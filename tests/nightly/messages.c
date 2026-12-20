@@ -1264,9 +1264,9 @@ static void test_history_app(void) {
 }
 
 /* dlp_refused_app:
- * - A message the workspace's content check refuses is not sent; the composer says "Not sent:" and why, and keeps the text to change and send again. (Desktop) — `messages/dlp_refused_app`
- * - When content checking is unavailable, the composer says "Not sent: content checking is unavailable, try again" and keeps the text. (Desktop) — `messages/dlp_refused_app`
- * - A message the check allows is sent as written. (All clients) — `messages/dlp_refused_app`
+ * - A message the workspace's content check refuses is not sent; the composer says "Not sent:" and why, and keeps the text to change and send again. (Desktop)
+ * - When content checking is unavailable, the composer says "Not sent: content checking is unavailable, try again" and keeps the text. (Desktop)
+ * - A message the check allows is sent as written. (All clients)
  */
 static void test_dlp_refused_app(void) {
     room r;
@@ -2060,7 +2060,7 @@ static void test_linkifiers_app(void) {
 /* edit_history_app:
  * - An edited message's "(edited)" opens its earlier versions, newest first, each with when it was replaced. (Desktop)
  * - Each earlier version shows the words the next edit took out and put in. (Desktop)
- * - Earlier versions are not searched, and are kept only while the message is. (All clients)
+ * - An edited message stays marked edited after a reload. (All clients)
  */
 static void test_edit_history_app(void) {
     room r;

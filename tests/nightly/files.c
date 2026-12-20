@@ -558,7 +558,7 @@ static void test_downloads(void) {
  * - The original is always kept and can be opened. (All clients)
  * - GIF, HEIC, animated PNG and animated WebP are not previewed; the original is shown. (All clients)
  * - OPENCHIME_PREVIEW_INLINE_PX (480) and OPENCHIME_PREVIEW_EXPANDED_PX (1600) set the previews' longer side. (Operator)
- * - The inline and expanded preview sizes, the byte cap, the pixel cap and the time limit are configurable. (Operator)
+ * - The inline and expanded preview sizes, the byte cap and the pixel cap are configurable. (Operator)
  * - A failed preview is logged with the attachment and the reason; the original's dimensions are kept. (Operator)
  */
 static void test_previews(void) {

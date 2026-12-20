@@ -401,6 +401,7 @@ static int name_is(ui_client *c, const char *id, const char *want) {
  * - Dictation keeps the microphone open for one conversation until stopped, in free talk or push to talk. (All clients)
  * - The mic button is red for push to talk or accent for free talk, ringed while speech is heard. (Desktop)
  * - A "speaking now" indicator shows when speech is heard. (All clients)
+ * - Opening the recorder stops voice input. (Desktop)
  */
 static void test_dictation_app(void) {
     room r;

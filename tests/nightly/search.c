@@ -384,7 +384,7 @@ static int search_for(ui_client *c, const char *q) {
 /* search_tabs_app:
  * - Search has Messages, Files, Channels and People tabs, filled by one query, each with its count. (Desktop)
  * - A file found opens its message; a channel opens, joined first; a person opens their profile. (Desktop)
- * - No tab shows anything the searcher cannot read or join. (All clients)
+ * - No search tab shows anything the searcher cannot read or join. (All clients)
  */
 static void test_search_tabs_app(void) {
     room r;

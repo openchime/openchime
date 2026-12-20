@@ -141,6 +141,7 @@ static void test_transcript_app(void) {
  * - An oversize video is refused with MEDIA_TOO_LARGE. (All clients)
  * - Video messages are up to 5 minutes and 1920×1080, with a poster up to 1 MiB, within the workspace's size. (All clients)
  * - OPENCHIME_MAX_VIDEO_SIZE caps a video message, 160 MiB by default, 1 to 200 MiB; clients learn it at sign-in. (Operator)
+ * - Video has its own size cap, OPENCHIME_MAX_VIDEO_SIZE. (Operator)
  */
 static void test_media_rules(void) {
     room r;
@@ -431,6 +432,8 @@ static void test_audio_clip_app(void) {
  * - Videos are played from memory. (All clients)
  * - Video is letterboxed in its box. (Desktop)
  * - Recently played videos are kept in memory, up to 8 and 256 MB, so replay is instant. (Desktop)
+ * - A video in the lightbox opens in the player; its poster shows a play mark. (Desktop)
+ * - The hint reads "Enter or click to play · ← → to move · Esc to close". (Desktop)
  */
 static void test_player_app(void) {
     room r;

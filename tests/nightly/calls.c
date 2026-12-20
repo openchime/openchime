@@ -911,6 +911,8 @@ static int seed_transcript(room *r, uint64_t call, uint64_t a, uint64_t b, int n
  * - Deleting a transcript or recording tells everyone in the call, and the recording's bytes are deleted. (All clients)
  * - An admin can delete a call's transcript; the starter or an admin can delete its recording. (All clients)
  * - Calls with a ready recording or a transcript are marked. (All clients)
+ * - Search also finds lines in call transcripts. (All clients)
+ * - Transcript results show only to the call's invitees. (All clients)
  */
 static void test_transcripts(void) {
     room r;

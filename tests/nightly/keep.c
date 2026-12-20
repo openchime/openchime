@@ -861,7 +861,6 @@ static void test_send_later_app(void) {
 /* reminders_app:
  * - Later lists my reminders, soonest first, with New reminder, Edit and Delete. (Desktop)
  * - A reminder is for me, another person or a channel, at a time, once, daily, on weekdays, weekly or monthly. (Desktop)
- * - "Remind someone…" on a message starts one with its text. (Desktop)
  */
 static int pick_named(ui_client *c, int field, const char *name) {
     char id[32], nm[200];

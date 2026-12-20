@@ -71,6 +71,7 @@ static int call_end(person *p, uint64_t call) {
  * - An aged message takes its search entries, summaries and read-aloud audio; its files are reclaimed. (Server)
  * - A forward keeps its excerpt until the forward itself ages out. (Server)
  * - A call's message in its conversation stays until it ages itself, naming no call. (All clients)
+ * - A message's audio is removed when the message ages out. (Server)
  */
 static void test_message_retention(void) {
     char data[300];
@@ -263,6 +264,7 @@ static void test_audit_retention(void) {
 /* recording_retention:
  * - OPENCHIME_CALL_RECORDING_DAYS deletes recordings that many days after their call; the call shows the recording gone. (Operator)
  * - OPENCHIME_CALL_RECORDING_DAYS (0 keeps as long as the call) sets how long recordings are kept. (Operator)
+ * - Recordings are deleted after the configured number of days. (Operator)
  */
 static void test_recording_retention(void) {
     for (int days = 0; days <= 1; days++) {

@@ -879,6 +879,11 @@ extern const size_t oc_poc_wasm_len;
  * and Decline; installed, its secrets once, each copied, until Done; then
  * listed; uninstalled after asking, its bot off and the list empty again.
  * - An external app's client secret is shown once, at its first upload, before approval. (Desktop) */
+/* apps_app:
+ * - An external app's client secret is shown once, at its first upload, before approval. (Desktop)
+ * - An in-workspace app may be a WebAssembly module, compiled from C or another language, under the same manifest as a JavaScript one. (Server)
+ * - A module's command is answered, and its bot posts through the Pulse API as a JavaScript app's does. (Server)
+ */
 static void test_apps_app(void) {
     room r;
     CHECK(room_open(&r, NULL) == 0);

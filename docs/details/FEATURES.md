@@ -1,6 +1,6 @@
 # OpenChime features
 
-Everything OpenChime does, written for the people who use it: members, admins and owners, operators who run the server, integrators, and contributors who build and package it. There are 384 features in 28 areas, described by 4651 behaviours. Each behaviour is one fact.
+Everything OpenChime does, written for the people who use it: members, admins and owners, operators who run the server, integrators, and contributors who build and package it. There are 396 features in 28 areas, described by 4945 behaviours. Each behaviour is one fact.
 
 Each behaviour is marked with where it applies:
 
@@ -18,9 +18,9 @@ Each behaviour is marked with where it applies:
 
 ## Areas
 
-- [Sign-in, accounts and sessions](#sign-in-accounts-and-sessions) (21 features)
+- [Sign-in, accounts and sessions](#sign-in-accounts-and-sessions) (22 features)
 - [Workspaces and connecting](#workspaces-and-connecting) (16 features)
-- [Channels](#channels) (22 features)
+- [Channels](#channels) (23 features)
 - [Direct and group messages, encrypted DMs](#direct-and-group-messages-encrypted-dms) (7 features)
 - [Messages: send, edit, delete, forward, move, delivery](#messages-send-edit-delete-forward-move-delivery) (23 features)
 - [Composer and formatting](#composer-and-formatting) (20 features)
@@ -30,7 +30,7 @@ Each behaviour is marked with where it applies:
 - [Pins, saved, reminders, drafts, scheduled messages](#pins-saved-reminders-drafts-scheduled-messages) (5 features)
 - [Unread and read state](#unread-and-read-state) (8 features)
 - [Search](#search) (4 features)
-- [Notifications, mute, block, do-not-disturb, email, push](#notifications-mute-block-do-not-disturb-email-push) (19 features)
+- [Notifications, mute, block, do-not-disturb, email, push](#notifications-mute-block-do-not-disturb-email-push) (21 features)
 - [Presence, status, typing](#presence-status-typing) (5 features)
 - [People, profiles, groups](#people-profiles-groups) (8 features)
 - [Files, images, previews](#files-images-previews) (9 features)
@@ -41,8 +41,8 @@ Each behaviour is marked with where it applies:
 - [Summaries](#summaries) (11 features)
 - [Client shell: navigation, sidebar, palette, keyboard, preferences, appearance, accessibility, window and platform](#client-shell-navigation-sidebar-palette-keyboard-preferences-appearance-accessibility-window-and-platform) (54 features)
 - [Administration and moderation](#administration-and-moderation) (12 features)
-- [Integrations: Pulse API, MCP, agents, webhooks, link previews](#integrations-pulse-api-mcp-agents-webhooks-link-previews) (15 features)
-- [Compliance and data: retention, audit log, export, import, legal hold](#compliance-and-data-retention-audit-log-export-import-legal-hold) (5 features)
+- [Integrations: Pulse API, MCP, agents, webhooks, link previews](#integrations-pulse-api-mcp-agents-webhooks-link-previews) (17 features)
+- [Compliance and data: retention, audit log, export, import, legal hold](#compliance-and-data-retention-audit-log-export-import-legal-hold) (6 features)
 - [Running the server: settings, command line, storage, TLS, relay, central services, limits, logs, upgrades](#running-the-server-settings-command-line-storage-tls-relay-central-services-limits-logs-upgrades) (39 features)
 - [Packaging, installing and releasing](#packaging-installing-and-releasing) (7 features)
 - [Building, testing and contributing](#building-testing-and-contributing) (14 features)
@@ -248,8 +248,8 @@ Each behaviour is marked with where it applies:
 - The demo's sample content is written once, and rolled back entirely if it fails. *(Operator)* — not asserted: nothing outside the daemon can make the sample's write fail part-way
 - A demo enforces daily limits per person and per workspace; past one, the action is refused with a sentence explaining it. *(Operator)* — `signin/demo_workspace`
 - Demo limits: 200 messages a person and 5,000 a workspace; 20 uploads a person and 500 a workspace, each up to 10 MB. *(Operator)* — `signin/demo_workspace`
-- Demo limits: 30 calls a person and 500 a workspace, each up to 20 minutes; 10 invitations a person and 50 a workspace. *(Operator)* — not asserted: only in part: 30 calls a person (`signin/demo_workspace`); the workspace's 500 and the invitations' limits are counted as the person's are, asserted in tests/test/demolimits.c; the 20 minutes as above
-- Demo limits: 5 summaries a person and 100 a workspace; 5,000 pushes and 20 invitation mails a workspace. *(Operator)* — not asserted: only in part: 5 summaries a person (`signin/demo_workspace`); the workspace's 100, its pushes and its invitation mails are counted as the person's are, asserted in tests/test/demolimits.c
+- Demo limits: 30 calls a person and 500 a workspace, each up to 20 minutes; 10 invitations a person and 50 a workspace. *(Operator)* — not asserted: only in part: 30 calls a person (`signin/demo_workspace`); the workspace's 500 and the invitations' limits are counted as the person's are, asserted in the `demolimits` suite; the 20 minutes as above
+- Demo limits: 5 summaries a person and 100 a workspace; 5,000 pushes and 20 invitation mails a workspace. *(Operator)* — not asserted: only in part: 5 summaries a person (`signin/demo_workspace`); the workspace's 100, its pushes and its invitation mails are counted as the person's are, asserted in the `demolimits` suite
 - Call recording is off in a demo. *(Operator)* — `signin/demo_workspace`
 - Demo mode needs OPENCHIME_AUTH=local,relay. *(Operator)* — `signin/demo_workspace`
 - OPENCHIME_DEMO_TERMS_URL links the demo's terms beside its sign-up form. *(Operator)* — `signin/demo_workspace`
@@ -494,9 +494,9 @@ Each behaviour is marked with where it applies:
 
 ### SCIM provisioning
 
-- With `OPENCHIME_SCIM_TOKEN` set, an identity provider makes, finds, renames, deactivates and brings back accounts over SCIM 2.0 at `/scim/v2/`, with that bearer token; unset, `/scim/` answers 404. *(Operator)* — not asserted: tests/test/netloop.c (the SCIM endpoint over loopback HTTPS) and tests/test/scim.c.
-- An account a provider makes is bound to its address and becomes the person whose provider first verifies that address at sign-in; an unverified address binds nothing. *(Server)* — not asserted: tests/test/dbwriter.c.
-- SCIM never changes an owner's or an admin's account, and never erases one: deactivating drops its connections and ends its sessions, and every change is audited without the token. *(Server)* — not asserted: tests/test/netloop.c.
+- With `OPENCHIME_SCIM_TOKEN` set, an identity provider makes, finds, renames, deactivates and brings back accounts over SCIM 2.0 at `/scim/v2/`, with that bearer token; unset, `/scim/` answers 404. *(Operator)* — not asserted: the `netloop` suite (the SCIM endpoint over loopback HTTPS) and the `scim` suite.
+- An account a provider makes is bound to its address and becomes the person whose provider first verifies that address at sign-in; an unverified address binds nothing. *(Server)* — not asserted: the `dbwriter` suite.
+- SCIM never changes an owner's or an admin's account, and never erases one: deactivating drops its connections and ends its sessions, and every change is audited without the token. *(Server)* — not asserted: the `netloop` suite.
 
 ### Account linking
 
@@ -814,7 +814,6 @@ Each behaviour is marked with where it applies:
 - Create a channel offers "Start from a template": Blank, Project, Help requests, Team, Announcements, Bug triage or Onboarding; choosing one fills the topic and description, which stay editable. *(Desktop)* — `channels/channel_templates_app`
 - A channel made from a template starts with its message pinned, its bookmarks, and, for Announcements, posting limited to its managers and admins. *(Desktop)* — `channels/channel_templates_app`
 - A channel just made opens with Add people showing, with Skip; text typed in a dialog never reaches what is behind it. *(Desktop)* — `channels/creating_channels_app`
-- Create a channel asks a lower-case name with no spaces, and Public or Private. *(Desktop)* — `channels/creating_channels_app`
 - A channel's bookmarks sit beside its tabs; its managers, admins and owners add, edit, move and remove them, and everyone in it sees each change. *(Desktop)* — `channels/bookmarks_app`
 - A bookmark opens a web address after saying where it goes, and a permalink in the app. *(Desktop)* — `channels/bookmarks_app`
 - A bookmark to a message or file can be shown as a tab after the channel's own, up to five; a web address cannot, and stays a bookmark; those who may change bookmarks move the tabs and turn one back into a bookmark. *(Desktop)* — `channels/link_tabs_app`
@@ -1057,12 +1056,12 @@ Each behaviour is marked with where it applies:
 - Encrypted DMs carry text only: no files, forwards or polls, and no AI client posts. *(All clients)* — `direct/encrypted_rules`
 - A person can open an encrypted DM where the server offers it. *(All clients)* — `direct/encrypted_app`
 - The other person's devices are invited, and accept or decline; a repeated invitation shows once. *(All clients)* — `direct/encrypted_app`
-- A device holding 16 encrypted DMs declines new ones. *(All clients)* — not asserted: the daemon refuses a person's 17th first (16 per person, asserted by `direct/pdm_capacity`), so no device is ever offered one; the client's own cap is held by the fast suite (tests/test/client_core.c)
+- A device holding 16 encrypted DMs declines new ones. *(All clients)* — not asserted: the daemon refuses a person's 17th first (16 per person, asserted by `direct/pdm_capacity`), so no device is ever offered one; the client's own cap is held by the fast suite (the `client_core` suite)
 - The app shows invited, opening, open with its safety words, key changed, or ended with the reason. *(All clients)* — `direct/encrypted_app`
 - Both devices show the same seven safety words, from the EFF large wordlist. *(All clients)* — `direct/encrypted_app`
 - If the other device's key changed, nothing is sent until you trust it. *(All clients)* — `direct/encrypted_devices`
-- Up to 16 peers' key fingerprints are remembered per workspace. *(All clients)* — not asserted: a 17th peer needs 17 people each to finish a handshake with one device: the fast suite holds the cap (tests/test/client_core.c), and `direct/encrypted_devices` asserts a remembered key at work (a changed one stops the send)
-- An encrypted message's text is at most 16384 bytes. *(All clients)* — not asserted: the message box holds 4,000 characters, about 12 KB of text, so only a message of large tables passes the cap; the seal's cap is held by the fast suite (tests/test/client_core.c, test_pdm_tick), and the box says so, keeping the words, when one does
+- Up to 16 peers' key fingerprints are remembered per workspace. *(All clients)* — not asserted: a 17th peer needs 17 people each to finish a handshake with one device: the fast suite holds the cap (the `client_core` suite), and `direct/encrypted_devices` asserts a remembered key at work (a changed one stops the send)
+- An encrypted message's text is at most 16384 bytes. *(All clients)* — not asserted: the message box holds 4,000 characters, about 12 KB of text, so only a message of large tables passes the cap; the seal's cap is held by the fast suite (the `client_core` suite, test_pdm_tick), and the box says so, keeping the words, when one does
 - Messages, replies and edits are encrypted before leaving the device. *(All clients)* — `direct/encrypted_app`
 - Writing where the conversation is not open on this device says "This encrypted conversation is not open on this device." *(All clients)* — not asserted: said by the network thread when a seal fails behind an open session, which the composer's own checks (asserted by `direct/encrypted_devices`: "not on this device", "trust the new key first", "has ended", "Waiting for the other device") leave no way to reach
 - Drafts, scheduled messages and polls are never sent in encrypted DMs; forwarding out drops the source. *(All clients)* — `direct/encrypted_rules`
@@ -1074,11 +1073,11 @@ Each behaviour is marked with where it applies:
 - A failed handshake ends the session as "lost" on both sides. *(All clients)* — `direct/pdm_invitations`
 - Forgetting an ended encrypted DM wipes its text; keys and texts are wiped on exit; only fingerprints are stored. *(All clients)* — `direct/encrypted_rules`
 - Encrypted DMs offer no server-reading features; an ended one offers no reply, reaction, edit or delete. *(All clients)* — `direct/encrypted_app`
-- Encrypted DMs start with a Noise handshake the server relays but cannot read, authenticating both devices with forward secrecy. *(All clients)* — not asserted: inside the cryptography, below anything a client shows or sends: held by the fast suite's Noise test vectors and handshake rules (tests/test/pdm_crypto.c); that the server relays it unread is asserted by `direct/pdm_routing`
-- Safety words come from the handshake, binding everything said in it. *(All clients)* — not asserted: the same seven words on both devices is asserted by `direct/encrypted_app`; that they come from the handshake's transcript is inside the cryptography (tests/test/pdm_crypto.c, tests/test/client_core.c)
-- Every message has its own key, wiped after use; a stolen key stops working after the next reply each way. *(All clients)* — not asserted: inside the ratchet, in memory: held by the fast suite (tests/test/pdm_crypto.c, test_ratchet and test_wipe)
-- Messages arriving out of order are still read, up to 256 behind. *(All clients)* — not asserted: the daemon relays in order, so nothing in a run reorders them: held by the fast suite (tests/test/pdm_crypto.c, test_ratchet and test_ratchet_skip_limit)
-- A forged or replayed message changes nothing. *(All clients)* — not asserted: a forgery needs the keys the devices hold in memory: held by the fast suite (tests/test/pdm_crypto.c, test_noise_rules and test_ratchet)
+- Encrypted DMs start with a Noise handshake the server relays but cannot read, authenticating both devices with forward secrecy. *(All clients)* — not asserted: inside the cryptography, below anything a client shows or sends: held by the fast suite's Noise test vectors and handshake rules (the `pdm_crypto` suite); that the server relays it unread is asserted by `direct/pdm_routing`
+- Safety words come from the handshake, binding everything said in it. *(All clients)* — not asserted: the same seven words on both devices is asserted by `direct/encrypted_app`; that they come from the handshake's transcript is inside the cryptography (the `pdm_crypto` suite, the `client_core` suite)
+- Every message has its own key, wiped after use; a stolen key stops working after the next reply each way. *(All clients)* — not asserted: inside the ratchet, in memory: held by the fast suite (the `pdm_crypto` suite, test_ratchet and test_wipe)
+- Messages arriving out of order are still read, up to 256 behind. *(All clients)* — not asserted: the daemon relays in order, so nothing in a run reorders them: held by the fast suite (the `pdm_crypto` suite, test_ratchet and test_ratchet_skip_limit)
+- A forged or replayed message changes nothing. *(All clients)* — not asserted: a forgery needs the keys the devices hold in memory: held by the fast suite (the `pdm_crypto` suite, test_noise_rules and test_ratchet)
 - Encryption state is kept only in memory. *(All clients)* — `direct/encrypted_rules`
 - Encrypted sends wait for an open session: "This encrypted conversation is not on this device.", "Compare the safety words and trust the new key first.", "This encrypted conversation has ended.", "Waiting for the other device." *(Desktop)* — `direct/encrypted_devices`
 - The encrypted composer offers only Emoji, @ and Insert a time, and no Send later. *(Desktop)* — `direct/encrypted_app`
@@ -1266,6 +1265,7 @@ Each behaviour is marked with where it applies:
 - An edited message's "(edited)" opens its earlier versions, newest first, each with when it was replaced. *(Desktop)* — `messages/edit_history_app`
 - Each earlier version shows the words the next edit took out and put in. *(Desktop)* — `messages/edit_history_app`
 - An edited message stays marked edited after a reload. *(All clients)* — `messages/edit_history_app`
+- Earlier versions are not searched, and are kept only while the message is. *(All clients)* — not asserted: no flow searches an earlier version's words or deletes an edited message
 - Earlier versions are kept, served only to readers, not searched, and gone once the message is deleted for good. *(Server)* — `dbwriter` `test_message_versions`
 - "Earlier versions" in a message's menu lists them. *(Terminal)* — not tested: the terminal client is not in the nightly yet
 - Editing loads the message into the composer, tables as cards; deleted messages cannot be edited. *(Desktop)* — `messages/edit_delete_app`
@@ -1425,7 +1425,7 @@ Each behaviour is marked with where it applies:
 ### Offline sending
 
 - Messages typed offline, or unconfirmed at a drop, are resent on reconnect without duplicates. *(All clients)* — `messages/offline_app`
-- A thread reply or a poll unconfirmed at a drop is resent on reconnect too, and one the server refuses for good is not. *(All clients)* — not asserted: no flow ends a connection between a message and its answer; tests/test/client_core.c does
+- A thread reply or a poll unconfirmed at a drop is resent on reconnect too, and one the server refuses for good is not. *(All clients)* — not asserted: no flow ends a connection between a message and its answer; the `client_core` suite does
 - A resent forward keeps its source. *(All clients)* — `messages/offline_app`
 - Unsent messages are kept in memory only; the app can warn before quitting with messages unsent. *(All clients)* — not asserted: the warning is a native dialog (SDL_ShowMessageBox) the headless harness cannot show or answer; resending what was unsent is asserted by `messages/offline_app`
 - A message delivered twice shows once; attachments, replies and search hits too. *(All clients)* — `messages/offline_app`
@@ -1438,13 +1438,13 @@ Each behaviour is marked with where it applies:
 - When content checking is unavailable, the composer says "Not sent: content checking is unavailable, try again" and keeps the text. *(Desktop)* — `messages/dlp_refused_app`
 - A refused reply's words go back to its thread, not to the conversation; refused once you have moved on, they are kept as that thread's draft. *(Desktop)* — `messages/refused_reply`
 - A message the check allows is sent as written. *(All clients)* — `messages/dlp_refused_app`
-- With `OPENCHIME_DLP_URL` set, every message, reply, edit, poll, task, scheduled message, webhook post, widget message, voice post and call transcript is checked before it is stored, and what the endpoint answers -- allow, replace, block -- is what is stored. *(Operator)* — not asserted: tests/test/netloop.c, against the stand-in endpoint in tests/test/dlp_endpoint.h
-- A replaced message is the endpoint's text everywhere: its mentions, search and previews come from it, and the original is stored nowhere. *(Server)* — not asserted: tests/test/netloop.c
-- A file is checked after its bytes are in and before the upload is confirmed; refused, its bytes are deleted and the uploader told why; nothing is made from it before its verdict. *(Server)* — not asserted: tests/test/netloop.c and tests/test/dlp.c
-- No verdict -- no answer in time, an error, an answer that is not one -- refuses the content (`OPENCHIME_DLP_FAILURE=closed`, the default) or stores it unscanned (`open`), after one retry; either way it is logged and audited. *(Operator)* — not asserted: tests/test/netloop.c and tests/test/dlp.c
-- Encrypted DMs are sent unscanned and audited, or refused, as `OPENCHIME_DLP_E2E` says. *(Operator)* — not asserted: tests/test/netloop.c
-- Requests follow the documented, versioned contract and are signed with the operator's secret, or the enrollment key at the OpenChime services. *(Server)* — not asserted: tests/test/dlp.c
-- Every decision but allow is in its own audit family, "content check", without what was written. *(Server)* — not asserted: tests/test/dbwriter.c and tests/test/netloop.c
+- With `OPENCHIME_DLP_URL` set, every message, reply, edit, poll, task, scheduled message, webhook post, widget message, voice post and call transcript is checked before it is stored, and what the endpoint answers -- allow, replace, block -- is what is stored. *(Operator)* — not asserted: the `netloop` suite, against its stand-in endpoint
+- A replaced message is the endpoint's text everywhere: its mentions, search and previews come from it, and the original is stored nowhere. *(Server)* — not asserted: the `netloop` suite
+- A file is checked after its bytes are in and before the upload is confirmed; refused, its bytes are deleted and the uploader told why; nothing is made from it before its verdict. *(Server)* — not asserted: the `netloop` suite and the `dlp` suite
+- No verdict -- no answer in time, an error, an answer that is not one -- refuses the content (`OPENCHIME_DLP_FAILURE=closed`, the default) or stores it unscanned (`open`), after one retry; either way it is logged and audited. *(Operator)* — not asserted: the `netloop` suite and the `dlp` suite
+- Encrypted DMs are sent unscanned and audited, or refused, as `OPENCHIME_DLP_E2E` says. *(Operator)* — not asserted: the `netloop` suite
+- Requests follow the documented, versioned contract and are signed with the operator's secret, or the enrollment key at the OpenChime services. *(Server)* — not asserted: the `dlp` suite
+- Every decision but allow is in its own audit family, "content check", without what was written. *(Server)* — not asserted: the `dbwriter` suite and the `netloop` suite
 
 ### Message display
 
@@ -1983,7 +1983,7 @@ Each behaviour is marked with where it applies:
 - Old shortcodes like :nerd:, :sun: and :check: still work; :+1: and :-1: are thumbs up and down. *(All clients)* — `reactions/picker_app`
 - Emoji search matches the start of a shortcode or any keyword: "art" finds :art: but not :heart:. *(All clients)* — `reactions/picker_app`
 - Six skin tones apply to people and body emoji. *(All clients)* — `reactions/picker_app`
-- Frequently used shows 10 of the 24 tracked, custom emoji included, most recent first. *(All clients)* — not asserted: the ranking -- ten shown of twenty-four kept, custom emoji among them, the most recent first -- is the shared library's, asserted by the unit suite (tests/test/emoji.c, oca_emoji_usage_rank); `reactions/picker_app` shows the row, the latest first, in the app
+- Frequently used shows 10 of the 24 tracked, custom emoji included, most recent first. *(All clients)* — not asserted: the ranking -- ten shown of twenty-four kept, custom emoji among them, the most recent first -- is the shared library's, asserted by the unit suite (the `emoji` suite, oca_emoji_usage_rank); `reactions/picker_app` shows the row, the latest first, in the app
 - Your skin tone applies to every emoji that takes one. *(All clients)* — `reactions/picker_app`
 - Clicking outside an emoji picker over a dialog closes the picker only. *(Desktop)* — `reactions/picker_app`
 - The picker opens above the composer, or floats by the control that opened it. *(Desktop)* — `reactions/picker_app`
@@ -2091,8 +2091,8 @@ Each behaviour is marked with where it applies:
 - A long paste, over 40 lines or 4096 bytes, is offered as a snippet. *(All clients)* — `structured/snippets_app`
 - A person can post text as a snippet with a title, default "Snippet", up to 120, and a language, up to 1 MiB; it says "snippet posted" (the desktop: "Posting the snippet…"). *(All clients)* — `structured/snippets_app`
 - An oversized snippet is refused before sending. *(All clients)* — not asserted: no desktop snippet can reach it: its text comes from the message box, which holds 4,000 characters, or from a paste offered as a snippet only while under the 1 MB limit; the daemon's own refusal past OCW_SNIPPET_MAX_SIZE is at UPLOAD_BEGIN, before any bytes
-- Snippets colour C, Python, JavaScript, shell, JSON, YAML, SQL and Go; others are plain. *(All clients)* — not asserted: the colouring is the shared lexer's, every language asserted by the unit suite (tests/test/richtext.c, oct_lex); `structured/snippets_app` shows a Python snippet coloured in the app
-- Language names accept aliases like py, js, ts, sh, bash, yml, golang. *(All clients)* — not asserted: the shared lexer's (oct_lex_language), asserted by the unit suite (tests/test/richtext.c)
+- Snippets colour C, Python, JavaScript, shell, JSON, YAML, SQL and Go; others are plain. *(All clients)* — not asserted: the colouring is the shared lexer's, every language asserted by the unit suite (the `richtext` suite, oct_lex); `structured/snippets_app` shows a Python snippet coloured in the app
+- Language names accept aliases like py, js, ts, sh, bash, yml, golang. *(All clients)* — not asserted: the shared lexer's (oct_lex_language), asserted by the unit suite (the `richtext` suite)
 - Clicking a snippet card opens the whole snippet in a viewer. *(Desktop)* — `structured/snippets_app`
 - A long paste offers to become a snippet: "Make it a snippet?"; declining pastes normally. *(Desktop)* — `structured/snippets_app`
 - Create snippet takes a title and a language: Plain text, C, Python, JavaScript, Shell, JSON, YAML, SQL or Go; it says "A snippet can be at most 1 MB." *(Desktop)* — `structured/snippets_app`
@@ -2380,7 +2380,7 @@ Each behaviour is marked with where it applies:
 - A message posted that its search finds appears in it at once. *(All clients)* — `search/search_channel_app`
 - Its maker can edit its search from its About tab; everyone in it is told the search changed. *(Desktop)* — `search/search_channel_app`
 - A search channel shows no unread badge. *(Desktop)* — `search/search_channel_app`
-- A personal search channel takes no second member, a search channel takes no archive or rename, and a person holds at most 20. *(Server)* — not asserted: tests/test/netloop.c drives each refusal over the wire
+- A personal search channel takes no second member, a search channel takes no archive or rename, and a person holds at most 20. *(Server)* — not asserted: the `netloop` suite drives each refusal over the wire
 - Search is kept in step with every send, edit and delete. *(Server)* — `search/words`
 - A snippet's title and first 64 KiB are searchable. *(Server)* — `search/snippets`
 - Search takes words plus from:person, in:channel, has:kind, after and before dates, and a sort order. *(All clients)* — `search/filters`
@@ -2661,10 +2661,10 @@ Each behaviour is marked with where it applies:
 - "Forward email to OpenChime" in Preferences gives an address of your own; what it gets comes to your notes to self. *(Desktop)* — `notifications/mail_in_app`
 - An email address typed in New message is offered "by email" and opens a private channel with that person. *(Desktop)* — `notifications/mail_in_app`
 - Their answers are posted under their name and address, without what they quote. *(All clients)* — `notifications/mail_in_app`
-- An old address works for a day after a new one is made. *(Server)* — not asserted: tests/test/mail_in.c, on a held clock.
-- A sender counts as proved only by the configured mail server or central. *(Server)* — not asserted: tests/test/mail_in.c.
-- Mail over 10 MiB or 20 attachments is refused whole. *(Server)* — not asserted: tests/test/mail_in.c.
-- Mail comes from a webhook, a mailbox or the OpenChime services. *(Operator)* — not asserted: The webhook is the flow's; the others are tests/test/imap.c's and mail_in.c's.
+- An old address works for a day after a new one is made. *(Server)* — not asserted: the `mail_in` suite, on a held clock.
+- A sender counts as proved only by the configured mail server or central. *(Server)* — not asserted: the `mail_in` suite.
+- Mail over 10 MiB or 20 attachments is refused whole. *(Server)* — not asserted: the `mail_in` suite.
+- Mail comes from a webhook, a mailbox or the OpenChime services. *(Operator)* — not asserted: The webhook is the flow's; the others are the `imap` suite's and the `mail_in` suite's.
 
 ### Email settings
 
@@ -2674,11 +2674,11 @@ Each behaviour is marked with where it applies:
 - Email settings are saved with Preferences and shown on the person's other devices. *(Desktop)* — `notifications/email_app`
 - Where the server sends no email, or the workspace has a kind off, the row says so in place of its choices. *(Desktop)* — `notifications/email_app`
 - Admin's Email tab shows the workspace's email settings, read-only. *(Desktop)* — `notifications/email_app`
-- A mention or direct message unread after the person's delay is emailed, at most once per conversation per delay, and never with what was written. *(Server)* — not asserted: tests/test/email.c, on a held clock.
-- A digest lists unread mentions, direct messages and starred channels at the person's time; an empty one is not sent. *(Server)* — not asserted: tests/test/email.c.
-- A sign-in on a device the account has not used in 90 days is emailed to its owner. *(Server)* — not asserted: tests/test/email.c.
-- With the operator's own mail server, an address is asked once before it is mailed, and can stop it from any email. *(Server)* — not asserted: tests/test/email.c.
-- "Email settings" edits the email settings as one line. *(Terminal)* — not asserted: The terminal client is not in the nightly; the line is tests/test/client_core.c's.
+- A mention or direct message unread after the person's delay is emailed, at most once per conversation per delay, and never with what was written. *(Server)* — not asserted: the `email` suite, on a held clock.
+- A digest lists unread mentions, direct messages and starred channels at the person's time; an empty one is not sent. *(Server)* — not asserted: the `email` suite.
+- A sign-in on a device the account has not used in 90 days is emailed to its owner. *(Server)* — not asserted: the `email` suite.
+- With the operator's own mail server, an address is asked once before it is mailed, and can stop it from any email. *(Server)* — not asserted: the `email` suite.
+- "Email settings" edits the email settings as one line. *(Terminal)* — not asserted: The terminal client is not in the nightly; the line is the `client_core` suite's.
 
 ### Desktop notifications
 
@@ -2965,7 +2965,7 @@ Each behaviour is marked with where it applies:
 - The format is judged from the file's bytes. *(Server)* — `files/previews`
 - Small images that fit inline, up to 256 KiB, get no preview. *(Server)* — `files/previews`
 - Size and pixel limits are checked before decoding. *(Server)* — `files/preview_limits`
-- A preview that runs out of time is abandoned. *(Server)* — not asserted: Needs a decode slower than the 100 ms floor, which a test image does not give; the unit suite (tests/test/preview.c) runs the limit on an injected clock.
+- A preview that runs out of time is abandoned. *(Server)* — not asserted: Needs a decode slower than the 100 ms floor, which a test image does not give; the unit suite (the `preview` suite) runs the limit on an injected clock.
 - An image that cannot be previewed just has none; nobody is told. *(Server)* — `files/previews`
 - CMYK JPEGs and corrupt images are not previewed. *(Server)* — `files/previews`
 - PNG transparency is kept; lossless WebP stays lossless. *(Server)* — `files/preview_limits`
@@ -3006,7 +3006,7 @@ Each behaviour is marked with where it applies:
 - A transfer cut off by a drop restarts first; a multi-file post restarts from its first file. *(All clients)* — `files/tray_send_app`
 - A post of several files whose server restarts while one is uploading starts over from its first file once reconnected, and arrives once. *(All clients)* — `files/restart_mid_upload`
 - A post the server refuses, its message or one of its files, says why, and puts its files and its words back to be sent again. *(Desktop)* — `files/refused_post`
-- A post with files, a snippet, an audio clip or a video message is shown as sent once the server has its message; if the connection ends first, it is sent again and arrives once. *(All clients)* — not asserted: no flow ends a connection between the two; tests/test/client_core.c does, and tests/test/dbwriter.c posts the repeat
+- A post with files, a snippet, an audio clip or a video message is shown as sent once the server has its message; if the connection ends first, it is sent again and arrives once. *(All clients)* — not asserted: no flow ends a connection between the two; the `client_core` suite does, and the `dbwriter` suite posts the repeat
 - Transfers queue, one at a time, each showing progress, completion, errors, and which file of a multi-file post. *(All clients)* — `files/tray_send_app`
 - The same image is never fetched twice at once. *(All clients)* — not asserted: Inside the app's transfer queue: nothing outside it (daemon, screen) tells one request from two that were merged.
 - A queued or running transfer can be cancelled ("cancelled"); only transfer errors stop one. *(All clients)* — `files/tray_send_app`
@@ -3046,7 +3046,7 @@ Each behaviour is marked with where it applies:
 - An attachment whose bytes were reclaimed is marked as such. *(All clients)* — `files/downloads`
 - A message's attachments arrive in order, up to the per-message limit. *(All clients)* — `files/attaching`
 - A message stays readable after its attachment is reclaimed, and says the file is no longer available. *(All clients)* — `files/downloads`
-- Video length, size and poster, and snippet titles and languages, come with attachments. *(All clients)* — `video_messages/recording_app`
+- Video length, size and poster, and snippet titles and languages, come with attachments. *(All clients)* — not asserted: only in part: a video's length, size and poster are stored (`video_messages/recording_app`); no flow reads them, or a snippet's title and language, as they arrive with an attachment
 - Another person's, missing, or unfinished uploads all answer the same "unknown attachment". *(All clients)* — `files/attaching`
 - Other files show as "📎 <file>", or "(no longer available)". *(Desktop)* — `files/image_app`
 - Attachments show "📎 name (size) #id", or dimmed "(no longer available)". *(Terminal)* — not tested: the terminal client is not in the nightly yet
@@ -3061,7 +3061,7 @@ Each behaviour is marked with where it applies:
 - Files list newest first, in pages. *(All clients)* — `files/files_list`
 - Uploads never attached are not listed; reclaimed files are listed and marked. *(All clients)* — `files/files_list`
 - Files on messages hidden by a block are not listed. *(All clients)* — `files/files_list`
-- Video messages in the list show their length. *(All clients)* — `video_messages/player_app`
+- Video messages in the list show their length. *(All clients)* — not asserted: no flow reads a video's length on its card
 - Files list up to 200 a page, with uploader, size, type, video length, and reclaimed files marked. *(All clients)* — `files/files_list`
 - File counts per channel, up to 128 channels. *(All clients)* — `files/files_list`
 - "Load more" fetches more files; "Loading…" while it comes. *(Desktop)* — `files/files_view_app`
@@ -3123,7 +3123,7 @@ Each behaviour is marked with where it applies:
 - The viewer shows a PDF a page at a time, "Page N of M", turned by its arrows, the arrow keys, Page Up, Page Down, Home and End. *(Desktop)* — `files/pdf_app`
 - Save keeps the PDF itself. *(Desktop)* — not asserted: Save opens the system's own dialog; the button is asserted by `files/pdf_app`
 - A PDF that can't be shown says so, and can still be saved. *(Desktop)* — `files/pdf_app`
-- An image or a PDF page is shown as failed only when the server says there is none to show, never for how long it has taken; opening it again tries again. *(Desktop)* — `files/pdf_app`
+- An image or a PDF page is shown as failed only when the server says there is none to show, never for how long it has taken; opening it again tries again. *(Desktop)* — not asserted: only in part: a PDF the server cannot show says so (`files/pdf_app`); no flow makes a page slow or opens a failed one again
 - A PDF in a message opens in the viewer in a browser, a real document's pages drawn and turned as on the desktop. *(Web)* — `files/pdf_web`
 - The daemon makes previews of a PDF's first page, and draws any page when it is asked for. *(Server)* — `files/pdf_app`
 - Files has Recently deleted: the files a deleted message carried, while they are kept, with Restore. *(Desktop)* — `files/recently_deleted_app`
@@ -3169,42 +3169,42 @@ Each behaviour is marked with where it applies:
 
 - A recording interrupted by a server stop resumes when the server starts again. *(Server)* — `calls/recordings_resumed`
 - A finished recording is saved with its size, duration and SHA-256, or marked failed with a reason. *(Server)* — `calls/recording_wire`
-- If a recording fails to start, it is stopped. *(Server)* — not asserted: Inside how a recording is made (the Recorder, its spool and the render), below what the app shows or the daemon stores; tests/test/callrec.c drives it on recorded spools. The nightly makes one real recording end to end (calls/recording_app) and checks its file, not how it was composed.
-- Recordings are processed only while no read-aloud or export work runs. *(Server)* — not asserted: Inside how a recording is made (the Recorder, its spool and the render), below what the app shows or the daemon stores; tests/test/callrec.c drives it on recorded spools. The nightly makes one real recording end to end (calls/recording_app) and checks its file, not how it was composed.
+- If a recording fails to start, it is stopped. *(Server)* — not asserted: Inside how a recording is made (the Recorder, its spool and the render), below what the app shows or the daemon stores; the `callrec` suite drives it on recorded spools. The nightly makes one real recording end to end (calls/recording_app) and checks its file, not how it was composed.
+- Recordings are processed only while no read-aloud or export work runs. *(Server)* — not asserted: Inside how a recording is made (the Recorder, its spool and the render), below what the app shows or the daemon stores; the `callrec` suite drives it on recorded spools. The nightly makes one real recording end to end (calls/recording_app) and checks its file, not how it was composed.
 - Stopping a recording processes it in the background. *(Server)* — `calls/recording_wire`
 - Recordings left processing are resumed at start, oldest first. *(Server)* — `calls/recordings_resumed`
-- The recorder receives every packet of a recorded call, cameras included. *(Server)* — not asserted: Inside how a recording is made (the Recorder, its spool and the render), below what the app shows or the daemon stores; tests/test/callrec.c drives it on recorded spools. The nightly makes one real recording end to end (calls/recording_app) and checks its file, not how it was composed.
-- The recorder asks senders again for lost video, as any viewer would. *(Server)* — not asserted: Inside how a recording is made (the Recorder, its spool and the render), below what the app shows or the daemon stores; tests/test/callrec.c drives it on recorded spools. The nightly makes one real recording end to end (calls/recording_app) and checks its file, not how it was composed.
-- Recordings keep media encoded until processed, readable by the server only. *(Server)* — not asserted: Inside how a recording is made (the Recorder, its spool and the render), below what the app shows or the daemon stores; tests/test/callrec.c drives it on recorded spools. The nightly makes one real recording end to end (calls/recording_app) and checks its file, not how it was composed.
-- A recording logs joins, leaves, cameras and sharing. *(Server)* — not asserted: Inside how a recording is made (the Recorder, its spool and the render), below what the app shows or the daemon stores; tests/test/callrec.c drives it on recorded spools. The nightly makes one real recording end to end (calls/recording_app) and checks its file, not how it was composed.
-- Stopping wipes every recorder key from memory. *(Server)* — not asserted: Inside how a recording is made (the Recorder, its spool and the render), below what the app shows or the daemon stores; tests/test/callrec.c drives it on recorded spools. The nightly makes one real recording end to end (calls/recording_app) and checks its file, not how it was composed.
-- Everyone's voice is aligned and mixed, short losses are smoothed, and loud moments are limited. *(Server)* — not asserted: Inside how a recording is made (the Recorder, its spool and the render), below what the app shows or the daemon stores; tests/test/callrec.c drives it on recorded spools. The nightly makes one real recording end to end (calls/recording_app) and checks its file, not how it was composed.
-- A device that rejoined or paused its audio picks up at the right moment in the recording. *(Server)* — not asserted: Inside how a recording is made (the Recorder, its spool and the render), below what the app shows or the daemon stores; tests/test/callrec.c drives it on recorded spools. The nightly makes one real recording end to end (calls/recording_app) and checks its file, not how it was composed.
-- Anyone heard or seen counts as present, even if the timeline missed them. *(Server)* — not asserted: Inside how a recording is made (the Recorder, its spool and the render), below what the app shows or the daemon stores; tests/test/callrec.c drives it on recorded spools. The nightly makes one real recording end to end (calls/recording_app) and checks its file, not how it was composed.
-- Recordings are made one at a time, at low priority, never while read-aloud runs. *(Server)* — not asserted: Inside how a recording is made (the Recorder, its spool and the render), below what the app shows or the daemon stores; tests/test/callrec.c drives it on recorded spools. The nightly makes one real recording end to end (calls/recording_app) and checks its file, not how it was composed.
+- The recorder receives every packet of a recorded call, cameras included. *(Server)* — not asserted: Inside how a recording is made (the Recorder, its spool and the render), below what the app shows or the daemon stores; the `callrec` suite drives it on recorded spools. The nightly makes one real recording end to end (calls/recording_app) and checks its file, not how it was composed.
+- The recorder asks senders again for lost video, as any viewer would. *(Server)* — not asserted: Inside how a recording is made (the Recorder, its spool and the render), below what the app shows or the daemon stores; the `callrec` suite drives it on recorded spools. The nightly makes one real recording end to end (calls/recording_app) and checks its file, not how it was composed.
+- Recordings keep media encoded until processed, readable by the server only. *(Server)* — not asserted: Inside how a recording is made (the Recorder, its spool and the render), below what the app shows or the daemon stores; the `callrec` suite drives it on recorded spools. The nightly makes one real recording end to end (calls/recording_app) and checks its file, not how it was composed.
+- A recording logs joins, leaves, cameras and sharing. *(Server)* — not asserted: Inside how a recording is made (the Recorder, its spool and the render), below what the app shows or the daemon stores; the `callrec` suite drives it on recorded spools. The nightly makes one real recording end to end (calls/recording_app) and checks its file, not how it was composed.
+- Stopping wipes every recorder key from memory. *(Server)* — not asserted: Inside how a recording is made (the Recorder, its spool and the render), below what the app shows or the daemon stores; the `callrec` suite drives it on recorded spools. The nightly makes one real recording end to end (calls/recording_app) and checks its file, not how it was composed.
+- Everyone's voice is aligned and mixed, short losses are smoothed, and loud moments are limited. *(Server)* — not asserted: Inside how a recording is made (the Recorder, its spool and the render), below what the app shows or the daemon stores; the `callrec` suite drives it on recorded spools. The nightly makes one real recording end to end (calls/recording_app) and checks its file, not how it was composed.
+- A device that rejoined or paused its audio picks up at the right moment in the recording. *(Server)* — not asserted: Inside how a recording is made (the Recorder, its spool and the render), below what the app shows or the daemon stores; the `callrec` suite drives it on recorded spools. The nightly makes one real recording end to end (calls/recording_app) and checks its file, not how it was composed.
+- Anyone heard or seen counts as present, even if the timeline missed them. *(Server)* — not asserted: Inside how a recording is made (the Recorder, its spool and the render), below what the app shows or the daemon stores; the `callrec` suite drives it on recorded spools. The nightly makes one real recording end to end (calls/recording_app) and checks its file, not how it was composed.
+- Recordings are made one at a time, at low priority, never while read-aloud runs. *(Server)* — not asserted: Inside how a recording is made (the Recorder, its spool and the render), below what the app shows or the daemon stores; the `callrec` suite drives it on recorded spools. The nightly makes one real recording end to end (calls/recording_app) and checks its file, not how it was composed.
 - Raw recording data is removed once the recording is made or can never be. *(Server)* — `calls/recording_wire`
 - A server stopped mid-processing makes the recording again at next start. *(Server)* — `calls/recordings_resumed`
-- Up to 64 recordings queue. *(Server)* — not asserted: Inside how a recording is made (the Recorder, its spool and the render), below what the app shows or the daemon stores; tests/test/callrec.c drives it on recorded spools. The nightly makes one real recording end to end (calls/recording_app) and checks its file, not how it was composed.
-- Long call recordings write to disk as they go; a failure leaves nothing. *(Server)* — not asserted: Inside how a recording is made (the Recorder, its spool and the render), below what the app shows or the daemon stores; tests/test/callrec.c drives it on recorded spools. The nightly makes one real recording end to end (calls/recording_app) and checks its file, not how it was composed.
+- Up to 64 recordings queue. *(Server)* — not asserted: Inside how a recording is made (the Recorder, its spool and the render), below what the app shows or the daemon stores; the `callrec` suite drives it on recorded spools. The nightly makes one real recording end to end (calls/recording_app) and checks its file, not how it was composed.
+- Long call recordings write to disk as they go; a failure leaves nothing. *(Server)* — not asserted: Inside how a recording is made (the Recorder, its spool and the render), below what the app shows or the daemon stores; the `callrec` suite drives it on recorded spools. The nightly makes one real recording end to end (calls/recording_app) and checks its file, not how it was composed.
 - Recording is offered only in builds with the recorder. *(All clients)* — `calls/recording_wire`
 - The recorder does not count toward a call's size limit. *(All clients)* — `calls/recording_wire`
 - The recorder only hears what is said after it joins. *(All clients)* — `calls/recording_app`
-- A recording shows who each participant is. *(All clients)* — not asserted: Inside how a recording is made (the Recorder, its spool and the render), below what the app shows or the daemon stores; tests/test/callrec.c drives it on recorded spools. The nightly makes one real recording end to end (calls/recording_app) and checks its file, not how it was composed.
+- A recording shows who each participant is. *(All clients)* — not asserted: Inside how a recording is made (the Recorder, its spool and the render), below what the app shows or the daemon stores; the `callrec` suite drives it on recorded spools. The nightly makes one real recording end to end (calls/recording_app) and checks its file, not how it was composed.
 - Anyone in a call can start or stop recording where it is offered; otherwise "recording is unavailable". *(All clients)* — `calls/recording_wire`
 - A finished recording is posted in the call's chat as a file. *(All clients)* — `calls/recording_app`
 - Only a ready or failed recording can be deleted, by its starter or an admin; an admin's deletion is audited. *(All clients)* — `calls/recording_app`
-- A recording cannot start once all recordings together reach the configured size cap. *(All clients)* — not asserted: The cap's floor is 1 MB (OPENCHIME_CALL_RECORDING_MAX_MB), past what a short test recording fills; tests/test/dbwriter.c refuses the start at the cap.
-- A recording shows each person's name and picture. *(All clients)* — not asserted: Inside how a recording is made (the Recorder, its spool and the render), below what the app shows or the daemon stores; tests/test/callrec.c drives it on recorded spools. The nightly makes one real recording end to end (calls/recording_app) and checks its file, not how it was composed.
+- A recording cannot start once all recordings together reach the configured size cap. *(All clients)* — not asserted: The cap's floor is 1 MB (OPENCHIME_CALL_RECORDING_MAX_MB), past what a short test recording fills; the `dbwriter` suite refuses the start at the cap.
+- A recording shows each person's name and picture. *(All clients)* — not asserted: Inside how a recording is made (the Recorder, its spool and the render), below what the app shows or the daemon stores; the `callrec` suite drives it on recorded spools. The nightly makes one real recording end to end (calls/recording_app) and checks its file, not how it was composed.
 - A finished recording is posted by its starter as "Recording of <subject>", an MP4 that plays as a video message. *(All clients)* — `calls/recording_app`
 - A failed recording shows the reason. *(All clients)* — `calls/recording_wire`
 - The recorder appears in the call, marked as the recorder. *(All clients)* — `calls/recording_wire`
 - A recording becomes one MP4 like a video message: 1280×720 at 15 fps, with one mixed audio track. *(All clients)* — `calls/recording_app`
-- The recording shows the speaker large and up to 6 others in a strip below; the speaker changes after 300 ms of someone else talking. *(All clients)* — not asserted: Inside how a recording is made (the Recorder, its spool and the render), below what the app shows or the daemon stores; tests/test/callrec.c drives it on recorded spools. The nightly makes one real recording end to end (calls/recording_app) and checks its file, not how it was composed.
-- A shared screen is shown large while shared, with everyone in the strip. *(All clients)* — not asserted: Inside how a recording is made (the Recorder, its spool and the render), below what the app shows or the daemon stores; tests/test/callrec.c drives it on recorded spools. The nightly makes one real recording end to end (calls/recording_app) and checks its file, not how it was composed.
-- Each person appears with their camera, or a circle with their picture or initials on their own colour, with their name. *(All clients)* — not asserted: Inside how a recording is made (the Recorder, its spool and the render), below what the app shows or the daemon stores; tests/test/callrec.c drives it on recorded spools. The nightly makes one real recording end to end (calls/recording_app) and checks its file, not how it was composed.
-- Names are cut with an ellipsis to fit. *(All clients)* — not asserted: Inside how a recording is made (the Recorder, its spool and the render), below what the app shows or the daemon stores; tests/test/callrec.c drives it on recorded spools. The nightly makes one real recording end to end (calls/recording_app) and checks its file, not how it was composed.
-- A blue ring marks whoever is speaking. *(All clients)* — not asserted: Inside how a recording is made (the Recorder, its spool and the render), below what the app shows or the daemon stores; tests/test/callrec.c drives it on recorded spools. The nightly makes one real recording end to end (calls/recording_app) and checks its file, not how it was composed.
-- Recordings longer than about 51 minutes are refused with that reason, not cut short. *(All clients)* — not asserted: Needs over 51 minutes of a call's media; tests/test/callrec.c makes the refusal on a spool that long.
+- The recording shows the speaker large and up to 6 others in a strip below; the speaker changes after 300 ms of someone else talking. *(All clients)* — not asserted: Inside how a recording is made (the Recorder, its spool and the render), below what the app shows or the daemon stores; the `callrec` suite drives it on recorded spools. The nightly makes one real recording end to end (calls/recording_app) and checks its file, not how it was composed.
+- A shared screen is shown large while shared, with everyone in the strip. *(All clients)* — not asserted: Inside how a recording is made (the Recorder, its spool and the render), below what the app shows or the daemon stores; the `callrec` suite drives it on recorded spools. The nightly makes one real recording end to end (calls/recording_app) and checks its file, not how it was composed.
+- Each person appears with their camera, or a circle with their picture or initials on their own colour, with their name. *(All clients)* — not asserted: Inside how a recording is made (the Recorder, its spool and the render), below what the app shows or the daemon stores; the `callrec` suite drives it on recorded spools. The nightly makes one real recording end to end (calls/recording_app) and checks its file, not how it was composed.
+- Names are cut with an ellipsis to fit. *(All clients)* — not asserted: Inside how a recording is made (the Recorder, its spool and the render), below what the app shows or the daemon stores; the `callrec` suite drives it on recorded spools. The nightly makes one real recording end to end (calls/recording_app) and checks its file, not how it was composed.
+- A blue ring marks whoever is speaking. *(All clients)* — not asserted: Inside how a recording is made (the Recorder, its spool and the render), below what the app shows or the daemon stores; the `callrec` suite drives it on recorded spools. The nightly makes one real recording end to end (calls/recording_app) and checks its file, not how it was composed.
+- Recordings longer than about 51 minutes are refused with that reason, not cut short. *(All clients)* — not asserted: Needs over 51 minutes of a call's media; the `callrec` suite makes the refusal on a spool that long.
 - A recording over 256 MB, a full disk, an empty or damaged recording fails with the reason, such as "nothing was recorded". *(All clients)* — `calls/recording_wire`
 - The call shows who started the recording. *(All clients)* — `calls/recording_wire`
 - Joining a call being recorded sends nothing until you acknowledge; people already in when recording starts are not held. *(All clients)* — `calls/recording_app`
@@ -3220,7 +3220,7 @@ Each behaviour is marked with where it applies:
 - While a call is transcribed, "Captions" in its settings shows the last three lines said, each with who said it, for six seconds; off to start, and remembered. *(Desktop)* — `calls/captions_app`
 - Captions go to everyone in the call as each line is heard, and only while it is transcribed. *(Server)* — `calls/captions_app`
 - When it stops, the transcript is posted in the call's chat by whoever started it, each line with when it was said and who said it. *(All clients)* — `calls/transcript_app`
-- Where summaries are on, the posted transcript carries notes on it first. *(All clients)* — not asserted: tests/test/summary.c.
+- Where summaries are on, the posted transcript carries notes on it first. *(All clients)* — not asserted: the `summary` suite.
 - Record toggles recording; the mark's Stop stops it. *(Desktop)* — `calls/recording_app`
 - Joining a recorded call confirms "Joined. This call is being recorded". *(Desktop)* — not asserted: Said when the held state is left by its own Join; every join the app makes goes through pre-join, whose Join already acknowledges the recording, so the held state is not reached from the desktop (calls/recording_app shows the pre-join's notice).
 - Recordings are deleted after the configured number of days. *(Operator)* — `compliance/recording_retention`
@@ -3235,11 +3235,11 @@ Each behaviour is marked with where it applies:
 
 ### Call relay
 
-- Every media packet carries its participant's token; unknown or revoked tokens are dropped. *(Server)* — not asserted: The relay's UDP path, below anything the app shows or the daemon stores; tests/test/netloop.c sends the relay crafted packets over UDP and asserts what it forwards. The nightly carries real audio, camera and screen between two apps through it (calls/camera_share_app).
-- The relay carries up to 2,048 participants at once. *(Server)* — not asserted: The relay's UDP path, below anything the app shows or the daemon stores; tests/test/netloop.c sends the relay crafted packets over UDP and asserts what it forwards. The nightly carries real audio, camera and screen between two apps through it (calls/camera_share_app).
-- Replies leave from the address the participant wrote to, so calls work behind NAT and multi-address hosts. *(Server)* — not asserted: The relay's UDP path, below anything the app shows or the daemon stores; tests/test/netloop.c sends the relay crafted packets over UDP and asserts what it forwards. The nightly carries real audio, camera and screen between two apps through it (calls/camera_share_app).
-- The relay is tried on IPv4 first, then IPv6. *(All clients)* — not asserted: The relay's UDP path, below anything the app shows or the daemon stores; tests/test/netloop.c sends the relay crafted packets over UDP and asserts what it forwards. The nightly carries real audio, camera and screen between two apps through it (calls/camera_share_app).
-- Without UDP within 3 seconds, a call switches to the connection, and returns to UDP when it answers. *(All clients)* — not asserted: The relay's UDP path, below anything the app shows or the daemon stores; tests/test/netloop.c sends the relay crafted packets over UDP and asserts what it forwards. The nightly carries real audio, camera and screen between two apps through it (calls/camera_share_app).
+- Every media packet carries its participant's token; unknown or revoked tokens are dropped. *(Server)* — not asserted: The relay's UDP path, below anything the app shows or the daemon stores; the `netloop` suite sends the relay crafted packets over UDP and asserts what it forwards. The nightly carries real audio, camera and screen between two apps through it (calls/camera_share_app).
+- The relay carries up to 2,048 participants at once. *(Server)* — not asserted: The relay's UDP path, below anything the app shows or the daemon stores; the `netloop` suite sends the relay crafted packets over UDP and asserts what it forwards. The nightly carries real audio, camera and screen between two apps through it (calls/camera_share_app).
+- Replies leave from the address the participant wrote to, so calls work behind NAT and multi-address hosts. *(Server)* — not asserted: The relay's UDP path, below anything the app shows or the daemon stores; the `netloop` suite sends the relay crafted packets over UDP and asserts what it forwards. The nightly carries real audio, camera and screen between two apps through it (calls/camera_share_app).
+- The relay is tried on IPv4 first, then IPv6. *(All clients)* — not asserted: The relay's UDP path, below anything the app shows or the daemon stores; the `netloop` suite sends the relay crafted packets over UDP and asserts what it forwards. The nightly carries real audio, camera and screen between two apps through it (calls/camera_share_app).
+- Without UDP within 3 seconds, a call switches to the connection, and returns to UDP when it answers. *(All clients)* — not asserted: The relay's UDP path, below anything the app shows or the daemon stores; the `netloop` suite sends the relay crafted packets over UDP and asserts what it forwards. The nightly carries real audio, camera and screen between two apps through it (calls/camera_share_app).
 - In the browser, calls ride the connection; there is no UDP. *(Web)* — not tested: the browser client is not in the nightly yet
 - If the call relay cannot start, calls are off and the log says so. *(Operator)* — `server/listeners`
 - Without a media socket configured, calls are refused. *(Operator)* — `server/listeners`
@@ -3329,7 +3329,7 @@ Each behaviour is marked with where it applies:
 - Stopping is announced "You stopped sharing". *(Desktop)* — `calls/camera_share_app`
 - Others sharing at the same time are seen on the stage while your own is shared. *(Desktop)* — `calls/camera_share_app`
 - With several others sharing, a choice of whose screen to see, the newest shown at first; choosing one shows it. *(Desktop)* — `calls/camera_share_app`
-- A fifth person who starts sharing is told that four are sharing already. *(All clients)* — not asserted: tests/test/netloop.c.
+- A fifth person who starts sharing is told that four are sharing already. *(All clients)* — not asserted: the `netloop` suite.
 - "Screen sharing stopped." when the source goes; the border follows a moved window. *(Desktop)* — not asserted: Real capture on Linux goes through the desktop portal and PipeWire; the nightly's capture is the synthetic one (OPENCHIME_DEV_CAPTURE), which has no portal, window or border.
 - "<name> started sharing their screen" is announced, with a toast when the call is not on screen. *(Desktop)* — `calls/camera_share_app`
 - Full screen shows "<name>'s screen" with Exit full screen. *(Desktop)* — `calls/camera_share_app`
@@ -3349,30 +3349,30 @@ Each behaviour is marked with where it applies:
 - A seat not reclaimed in time counts as leaving. *(Server)* — `calls/leaving_a_call`
 - When a connection drops, the person's seat is held and marked away; their camera and share stop. *(All clients)* — `calls/leaving_a_call`
 - Rejoining the same call, for example after an address change, keeps the person's place in its history. *(All clients)* — `calls/rejoining_app`
-- A participant whose address changes is dropped and rejoins with a fresh token. *(All clients)* — not asserted: The relay's UDP path, below anything the app shows or the daemon stores; tests/test/netloop.c sends the relay crafted packets over UDP and asserts what it forwards. The nightly carries real audio, camera and screen between two apps through it (calls/camera_share_app).
+- A participant whose address changes is dropped and rejoins with a fresh token. *(All clients)* — not asserted: The relay's UDP path, below anything the app shows or the daemon stores; the `netloop` suite sends the relay crafted packets over UDP and asserts what it forwards. The nightly carries real audio, camera and screen between two apps through it (calls/camera_share_app).
 - On a drop, call audio stops at once and the call is rejoined after signing back in. *(All clients)* — `calls/rejoining_app`
 - The app rejoins after a relay drop or lost connection, at once and then after 1, 2, 4… up to 30 seconds, until it is back in, the call ends or the person leaves, reporting "rejoining", "lost" or "left". *(All clients)* — `calls/rejoining_app`
-- After signing back in, a call not seen within 5 seconds is treated as over. *(All clients)* — not asserted: tests/test/callsig.c drives it frame by frame on a fake clock; in the nightly, a call that ended while away is told by the server first, so the 5-second fallback is not reached.
-- UDP that goes quiet for 12 seconds rejoins the call. *(All clients)* — not asserted: The relay's UDP path, below anything the app shows or the daemon stores; tests/test/netloop.c sends the relay crafted packets over UDP and asserts what it forwards. The nightly carries real audio, camera and screen between two apps through it (calls/camera_share_app).
+- After signing back in, a call not seen within 5 seconds is treated as over. *(All clients)* — not asserted: the `callsig` suite drives it frame by frame on a fake clock; in the nightly, a call that ended while away is told by the server first, so the 5-second fallback is not reached.
+- UDP that goes quiet for 12 seconds rejoins the call. *(All clients)* — not asserted: The relay's UDP path, below anything the app shows or the daemon stores; the `netloop` suite sends the relay crafted packets over UDP and asserts what it forwards. The nightly carries real audio, camera and screen between two apps through it (calls/camera_share_app).
 - Reconnecting shows "<subject> · Reconnecting to the call…" with Leave, and "next try in <n> s" while a retry waits. *(Desktop)* — `calls/rejoining_app`
 - Reconnection is announced, then "Back in the call." or "Lost the call. Join it again from the channel." *(Desktop)* — `calls/rejoining_app`
 
 ### Call audio
 
 - A participant silent for 20 seconds is dropped from the call. *(Server)* — `calls/call_audio`
-- Call media sent over a slow connection is dropped rather than queued. *(Server)* — not asserted: The relay's UDP path, below anything the app shows or the daemon stores; tests/test/netloop.c sends the relay crafted packets over UDP and asserts what it forwards. The nightly carries real audio, camera and screen between two apps through it (calls/camera_share_app).
+- Call media sent over a slow connection is dropped rather than queued. *(Server)* — not asserted: The relay's UDP path, below anything the app shows or the daemon stores; the `netloop` suite sends the relay crafted packets over UDP and asserts what it forwards. The nightly carries real audio, camera and screen between two apps through it (calls/camera_share_app).
 - A participant the relay stops hearing from is removed. *(Server)* — `calls/call_audio`
-- When UDP cannot reach the relay, call media travels over the client's connection. *(All clients)* — not asserted: The relay's UDP path, below anything the app shows or the daemon stores; tests/test/netloop.c sends the relay crafted packets over UDP and asserts what it forwards. The nightly carries real audio, camera and screen between two apps through it (calls/camera_share_app).
+- When UDP cannot reach the relay, call media travels over the client's connection. *(All clients)* — not asserted: The relay's UDP path, below anything the app shows or the daemon stores; the `netloop` suite sends the relay crafted packets over UDP and asserts what it forwards. The nightly carries real audio, camera and screen between two apps through it (calls/camera_share_app).
 - A participant dropped for silence can rejoin. *(All clients)* — `calls/call_audio`
-- The relay answers keep-alives, so a client knows it can be heard. *(All clients)* — not asserted: The relay's UDP path, below anything the app shows or the daemon stores; tests/test/netloop.c sends the relay crafted packets over UDP and asserts what it forwards. The nightly carries real audio, camera and screen between two apps through it (calls/camera_share_app).
-- A participant can move between UDP and their connection mid-call. *(All clients)* — not asserted: The relay's UDP path, below anything the app shows or the daemon stores; tests/test/netloop.c sends the relay crafted packets over UDP and asserts what it forwards. The nightly carries real audio, camera and screen between two apps through it (calls/camera_share_app).
-- Call media goes out ahead of uploads and voice input. *(All clients)* — not asserted: Inside the call engine's media path, which the nightly sees only as audio and video arriving (calls/camera_share_app); tests/test/call_media.c runs it against simulated networks with fixed outcomes.
-- Call voice uses Opus with error correction that follows measured loss, and sends nothing during silence. *(All clients)* — not asserted: Inside the call engine's media path, which the nightly sees only as audio and video arriving (calls/camera_share_app); tests/test/call_media.c runs it against simulated networks with fixed outcomes.
-- A lost voice packet is rebuilt or concealed. *(All clients)* — not asserted: Inside the call engine's media path, which the nightly sees only as audio and video arriving (calls/camera_share_app); tests/test/call_media.c runs it against simulated networks with fixed outcomes.
-- Calls cancel echo and clean the microphone. *(All clients)* — not asserted: Inside the call engine's media path, which the nightly sees only as audio and video arriving (calls/camera_share_app); tests/test/call_media.c runs it against simulated networks with fixed outcomes.
+- The relay answers keep-alives, so a client knows it can be heard. *(All clients)* — not asserted: The relay's UDP path, below anything the app shows or the daemon stores; the `netloop` suite sends the relay crafted packets over UDP and asserts what it forwards. The nightly carries real audio, camera and screen between two apps through it (calls/camera_share_app).
+- A participant can move between UDP and their connection mid-call. *(All clients)* — not asserted: The relay's UDP path, below anything the app shows or the daemon stores; the `netloop` suite sends the relay crafted packets over UDP and asserts what it forwards. The nightly carries real audio, camera and screen between two apps through it (calls/camera_share_app).
+- Call media goes out ahead of uploads and voice input. *(All clients)* — not asserted: Inside the call engine's media path, which the nightly sees only as audio and video arriving (calls/camera_share_app); the `call_media` suite runs it against simulated networks with fixed outcomes.
+- Call voice uses Opus with error correction that follows measured loss, and sends nothing during silence. *(All clients)* — not asserted: Inside the call engine's media path, which the nightly sees only as audio and video arriving (calls/camera_share_app); the `call_media` suite runs it against simulated networks with fixed outcomes.
+- A lost voice packet is rebuilt or concealed. *(All clients)* — not asserted: Inside the call engine's media path, which the nightly sees only as audio and video arriving (calls/camera_share_app); the `call_media` suite runs it against simulated networks with fixed outcomes.
+- Calls cancel echo and clean the microphone. *(All clients)* — not asserted: Inside the call engine's media path, which the nightly sees only as audio and video arriving (calls/camera_share_app); the `call_media` suite runs it against simulated networks with fixed outcomes.
 - Noise suppression and automatic gain can be switched on and off. *(All clients)* — `calls/call_settings_app`
 - Without a microphone you can still listen. *(All clients)* — `calls/devices_denied_app`
-- An adaptive jitter buffer per person keeps 40 to 240 ms. *(All clients)* — not asserted: Inside the call engine's media path, which the nightly sees only as audio and video arriving (calls/camera_share_app); tests/test/call_media.c runs it against simulated networks with fixed outcomes.
+- An adaptive jitter buffer per person keeps 40 to 240 ms. *(All clients)* — not asserted: Inside the call engine's media path, which the nightly sees only as audio and video arriving (calls/camera_share_app); the `call_media` suite runs it against simulated networks with fixed outcomes.
 - Per-person volume goes from 0 to 2x, remembered while the app runs, with a soft limiter. *(All clients)* — `calls/call_view_app`
 - One thing at a time holds the microphone; another gets "busy". *(All clients)* — not asserted: The microphone shared with dictation and video recording: asserted with those, in the voice_input and video_messages suites.
 - Push to talk in a call uses the dictation shortcut. *(Desktop)* — not asserted: The microphone shared with dictation and video recording: asserted with those, in the voice_input and video_messages suites.
@@ -3457,14 +3457,14 @@ Each behaviour is marked with where it applies:
 
 ### Cameras
 
-- Audio and screen share go to everyone; a camera goes only while on, to those who chose it. *(Server)* — not asserted: The relay's UDP path, below anything the app shows or the daemon stores; tests/test/netloop.c sends the relay crafted packets over UDP and asserts what it forwards. The nightly carries real audio, camera and screen between two apps through it (calls/camera_share_app).
+- Audio and screen share go to everyone; a camera goes only while on, to those who chose it. *(Server)* — not asserted: The relay's UDP path, below anything the app shows or the daemon stores; the `netloop` suite sends the relay crafted packets over UDP and asserts what it forwards. The nightly carries real audio, camera and screen between two apps through it (calls/camera_share_app).
 - A person can turn their camera on and off; others see the change. *(All clients)* — `calls/cameras`
 - Camera changes are shown in the call's timeline and the recording. *(All clients)* — `calls/cameras`
-- A person chooses whose cameras they receive: everyone's or a list. *(All clients)* — not asserted: The relay's UDP path, below anything the app shows or the daemon stores; tests/test/netloop.c sends the relay crafted packets over UDP and asserts what it forwards. The nightly carries real audio, camera and screen between two apps through it (calls/camera_share_app).
+- A person chooses whose cameras they receive: everyone's or a list. *(All clients)* — not asserted: The relay's UDP path, below anything the app shows or the daemon stores; the `netloop` suite sends the relay crafted packets over UDP and asserts what it forwards. The nightly carries real audio, camera and screen between two apps through it (calls/camera_share_app).
 - A camera starts off, and is off again after rejoining. *(All clients)* — `calls/cameras`
-- Cameras send up to 640x480 at 30 fps; the preview starts at once; the camera is released at once on stop. *(All clients)* — not asserted: Inside the call engine's media path, which the nightly sees only as audio and video arriving (calls/camera_share_app); tests/test/call_media.c runs it against simulated networks with fixed outcomes.
-- Camera quality steps down as bandwidth falls and back up after 3 seconds, 60 to 600 kbit/s. *(All clients)* — not asserted: Inside the call engine's media path, which the nightly sees only as audio and video arriving (calls/camera_share_app); tests/test/call_media.c runs it against simulated networks with fixed outcomes.
-- Cameras are lip-synced to voice. *(All clients)* — not asserted: Inside the call engine's media path, which the nightly sees only as audio and video arriving (calls/camera_share_app); tests/test/call_media.c runs it against simulated networks with fixed outcomes.
+- Cameras send up to 640x480 at 30 fps; the preview starts at once; the camera is released at once on stop. *(All clients)* — not asserted: Inside the call engine's media path, which the nightly sees only as audio and video arriving (calls/camera_share_app); the `call_media` suite runs it against simulated networks with fixed outcomes.
+- Camera quality steps down as bandwidth falls and back up after 3 seconds, 60 to 600 kbit/s. *(All clients)* — not asserted: Inside the call engine's media path, which the nightly sees only as audio and video arriving (calls/camera_share_app); the `call_media` suite runs it against simulated networks with fixed outcomes.
+- Cameras are lip-synced to voice. *(All clients)* — not asserted: Inside the call engine's media path, which the nightly sees only as audio and video arriving (calls/camera_share_app); the `call_media` suite runs it against simulated networks with fixed outcomes.
 - A camera turned off shows the placeholder. *(All clients)* — `calls/camera_share_app`
 - Capture errors are told apart: denied, no device, busy, failed, gone. *(All clients)* — `calls/devices_denied_app`
 - Your own preview is mirrored; others see it as captured. *(Desktop)* — `calls/camera_share_app`
@@ -3472,29 +3472,29 @@ Each behaviour is marked with where it applies:
 - Camera errors: access blocked, "No camera was found.", "The camera is in use by another app.", "The camera could not be opened." *(Desktop)* — `calls/devices_denied_app`
 - Camera on and off is announced; "The camera could not start." *(Desktop)* — `calls/camera_share_app`
 - A camera that stops by itself is turned off, with the reason for 8 seconds. *(Desktop)* — not asserted: Needs the camera to vanish mid-call; the synthetic camera does not.
-- Cameras send 640x480 at 30 fps on desktops, 15 fps in the browser. *(Desktop)* — not asserted: Inside the call engine's media path, which the nightly sees only as audio and video arriving (calls/camera_share_app); tests/test/call_media.c runs it against simulated networks with fixed outcomes.
+- Cameras send 640x480 at 30 fps on desktops, 15 fps in the browser. *(Desktop)* — not asserted: Inside the call engine's media path, which the nightly sees only as audio and video arriving (calls/camera_share_app); the `call_media` suite runs it against simulated networks with fixed outcomes.
 - On Linux, cameras come through the desktop portal and PipeWire, under Wayland or X11. *(Desktop)* — not asserted: Real capture on Linux goes through the desktop portal and PipeWire; the nightly's capture is the synthetic one (OPENCHIME_DEV_CAPTURE), which has no portal, window or border.
 - On Windows, the camera uses the nearest native size; denied and in-use are reported. *(Desktop)* — not asserted: Windows: the nightly runs the Linux desktop app only.
 
 ### Call encryption
 
-- The server forwards call keys without reading them; only the named participants can open them. *(Server)* — not asserted: The call keys and packet encryption, which the nightly sees only as calls that work end to end (calls/camera_share_app); tests/test/e2e.c checks SFrame and HPKE against their RFC vectors and what the vectors do not cover.
-- The relay forwards call media without decoding it; only participants hold the keys. *(Server)* — not asserted: The relay's UDP path, below anything the app shows or the daemon stores; tests/test/netloop.c sends the relay crafted packets over UDP and asserts what it forwards. The nightly carries real audio, camera and screen between two apps through it (calls/camera_share_app).
-- A participant's address is fixed by their first packet; packets from elsewhere are dropped, so nobody can hijack their audio. *(Server)* — not asserted: The relay's UDP path, below anything the app shows or the daemon stores; tests/test/netloop.c sends the relay crafted packets over UDP and asserts what it forwards. The nightly carries real audio, camera and screen between two apps through it (calls/camera_share_app).
-- The recorder can open only media from while it was present. *(Server)* — not asserted: Inside how a recording is made (the Recorder, its spool and the render), below what the app shows or the daemon stores; tests/test/callrec.c drives it on recorded spools. The nightly makes one real recording end to end (calls/recording_app) and checks its file, not how it was composed.
-- Each new epoch gets a fresh recorder key; old keys are wiped. *(Server)* — not asserted: Inside how a recording is made (the Recorder, its spool and the render), below what the app shows or the daemon stores; tests/test/callrec.c drives it on recorded spools. The nightly makes one real recording end to end (calls/recording_app) and checks its file, not how it was composed.
-- Every packet the recorder opens is checked for sender, freshness and authenticity. *(Server)* — not asserted: Inside how a recording is made (the Recorder, its spool and the render), below what the app shows or the daemon stores; tests/test/callrec.c drives it on recorded spools. The nightly makes one real recording end to end (calls/recording_app) and checks its file, not how it was composed.
-- Call audio is end-to-end encrypted, with a fresh key at every change of who is in the call. *(All clients)* — not asserted: The call keys and packet encryption, which the nightly sees only as calls that work end to end (calls/camera_share_app); tests/test/e2e.c checks SFrame and HPKE against their RFC vectors and what the vectors do not cover.
-- A key is accepted only from someone in the call, for the current call and epoch. *(All clients)* — not asserted: The call keys and packet encryption, which the nightly sees only as calls that work end to end (calls/camera_share_app); tests/test/e2e.c checks SFrame and HPKE against their RFC vectors and what the vectors do not cover.
-- Turning a camera on or off keeps the keys. *(All clients)* — not asserted: The call keys and packet encryption, which the nightly sees only as calls that work end to end (calls/camera_share_app); tests/test/e2e.c checks SFrame and HPKE against their RFC vectors and what the vectors do not cover.
-- Each workspace has a call key kept in the credential store, or for the session only. *(All clients)* — not asserted: The call keys and packet encryption, which the nightly sees only as calls that work end to end (calls/camera_share_app); tests/test/e2e.c checks SFrame and HPKE against their RFC vectors and what the vectors do not cover.
-- Call keys travel device to device sealed with HPKE (RFC 9180); only the device the roster names can open them. *(All clients)* — not asserted: The call keys and packet encryption, which the nightly sees only as calls that work end to end (calls/camera_share_app); tests/test/e2e.c checks SFrame and HPKE against their RFC vectors and what the vectors do not cover.
-- Keys come only from the system's randomness, with no weaker fallback. *(All clients)* — not asserted: The call keys and packet encryption, which the nightly sees only as calls that work end to end (calls/camera_share_app); tests/test/e2e.c checks SFrame and HPKE against their RFC vectors and what the vectors do not cover.
-- Every call packet is encrypted end to end with SFrame (RFC 9605). *(All clients)* — not asserted: The call keys and packet encryption, which the nightly sees only as calls that work end to end (calls/camera_share_app); tests/test/e2e.c checks SFrame and HPKE against their RFC vectors and what the vectors do not cover.
-- Replayed call packets are refused. *(All clients)* — not asserted: The call keys and packet encryption, which the nightly sees only as calls that work end to end (calls/camera_share_app); tests/test/e2e.c checks SFrame and HPKE against their RFC vectors and what the vectors do not cover.
-- The relay cannot relabel streams; counters never repeat. *(All clients)* — not asserted: The call keys and packet encryption, which the nightly sees only as calls that work end to end (calls/camera_share_app); tests/test/e2e.c checks SFrame and HPKE against their RFC vectors and what the vectors do not cover.
-- Keys rotate with a grace period and are wiped when retired. *(All clients)* — not asserted: The call keys and packet encryption, which the nightly sees only as calls that work end to end (calls/camera_share_app); tests/test/e2e.c checks SFrame and HPKE against their RFC vectors and what the vectors do not cover.
-- Packets are accepted only under a key their sender gave. *(All clients)* — not asserted: The call keys and packet encryption, which the nightly sees only as calls that work end to end (calls/camera_share_app); tests/test/e2e.c checks SFrame and HPKE against their RFC vectors and what the vectors do not cover.
+- The server forwards call keys without reading them; only the named participants can open them. *(Server)* — not asserted: The call keys and packet encryption, which the nightly sees only as calls that work end to end (calls/camera_share_app); the `e2e` suite checks SFrame and HPKE against their RFC vectors and what the vectors do not cover.
+- The relay forwards call media without decoding it; only participants hold the keys. *(Server)* — not asserted: The relay's UDP path, below anything the app shows or the daemon stores; the `netloop` suite sends the relay crafted packets over UDP and asserts what it forwards. The nightly carries real audio, camera and screen between two apps through it (calls/camera_share_app).
+- A participant's address is fixed by their first packet; packets from elsewhere are dropped, so nobody can hijack their audio. *(Server)* — not asserted: The relay's UDP path, below anything the app shows or the daemon stores; the `netloop` suite sends the relay crafted packets over UDP and asserts what it forwards. The nightly carries real audio, camera and screen between two apps through it (calls/camera_share_app).
+- The recorder can open only media from while it was present. *(Server)* — not asserted: Inside how a recording is made (the Recorder, its spool and the render), below what the app shows or the daemon stores; the `callrec` suite drives it on recorded spools. The nightly makes one real recording end to end (calls/recording_app) and checks its file, not how it was composed.
+- Each new epoch gets a fresh recorder key; old keys are wiped. *(Server)* — not asserted: Inside how a recording is made (the Recorder, its spool and the render), below what the app shows or the daemon stores; the `callrec` suite drives it on recorded spools. The nightly makes one real recording end to end (calls/recording_app) and checks its file, not how it was composed.
+- Every packet the recorder opens is checked for sender, freshness and authenticity. *(Server)* — not asserted: Inside how a recording is made (the Recorder, its spool and the render), below what the app shows or the daemon stores; the `callrec` suite drives it on recorded spools. The nightly makes one real recording end to end (calls/recording_app) and checks its file, not how it was composed.
+- Call audio is end-to-end encrypted, with a fresh key at every change of who is in the call. *(All clients)* — not asserted: The call keys and packet encryption, which the nightly sees only as calls that work end to end (calls/camera_share_app); the `e2e` suite checks SFrame and HPKE against their RFC vectors and what the vectors do not cover.
+- A key is accepted only from someone in the call, for the current call and epoch. *(All clients)* — not asserted: The call keys and packet encryption, which the nightly sees only as calls that work end to end (calls/camera_share_app); the `e2e` suite checks SFrame and HPKE against their RFC vectors and what the vectors do not cover.
+- Turning a camera on or off keeps the keys. *(All clients)* — not asserted: The call keys and packet encryption, which the nightly sees only as calls that work end to end (calls/camera_share_app); the `e2e` suite checks SFrame and HPKE against their RFC vectors and what the vectors do not cover.
+- Each workspace has a call key kept in the credential store, or for the session only. *(All clients)* — not asserted: The call keys and packet encryption, which the nightly sees only as calls that work end to end (calls/camera_share_app); the `e2e` suite checks SFrame and HPKE against their RFC vectors and what the vectors do not cover.
+- Call keys travel device to device sealed with HPKE (RFC 9180); only the device the roster names can open them. *(All clients)* — not asserted: The call keys and packet encryption, which the nightly sees only as calls that work end to end (calls/camera_share_app); the `e2e` suite checks SFrame and HPKE against their RFC vectors and what the vectors do not cover.
+- Keys come only from the system's randomness, with no weaker fallback. *(All clients)* — not asserted: The call keys and packet encryption, which the nightly sees only as calls that work end to end (calls/camera_share_app); the `e2e` suite checks SFrame and HPKE against their RFC vectors and what the vectors do not cover.
+- Every call packet is encrypted end to end with SFrame (RFC 9605). *(All clients)* — not asserted: The call keys and packet encryption, which the nightly sees only as calls that work end to end (calls/camera_share_app); the `e2e` suite checks SFrame and HPKE against their RFC vectors and what the vectors do not cover.
+- Replayed call packets are refused. *(All clients)* — not asserted: The call keys and packet encryption, which the nightly sees only as calls that work end to end (calls/camera_share_app); the `e2e` suite checks SFrame and HPKE against their RFC vectors and what the vectors do not cover.
+- The relay cannot relabel streams; counters never repeat. *(All clients)* — not asserted: The call keys and packet encryption, which the nightly sees only as calls that work end to end (calls/camera_share_app); the `e2e` suite checks SFrame and HPKE against their RFC vectors and what the vectors do not cover.
+- Keys rotate with a grace period and are wiped when retired. *(All clients)* — not asserted: The call keys and packet encryption, which the nightly sees only as calls that work end to end (calls/camera_share_app); the `e2e` suite checks SFrame and HPKE against their RFC vectors and what the vectors do not cover.
+- Packets are accepted only under a key their sender gave. *(All clients)* — not asserted: The call keys and packet encryption, which the nightly sees only as calls that work end to end (calls/camera_share_app); the `e2e` suite checks SFrame and HPKE against their RFC vectors and what the vectors do not cover.
 
 ### Call messages
 
@@ -3526,7 +3526,7 @@ Each behaviour is marked with where it applies:
 
 ### Transcripts
 
-- A new transcript replaces the old one, and its lines are searchable. *(Server)* — not asserted: Nothing in this build makes a transcript; the daemon's store for one (ocd_dbwriter_call_transcript) is driven by tests/test/netloop.c, and calls/transcripts shows a stored one paged, searched and deleted.
+- A new transcript replaces the old one, and its lines are searchable. *(Server)* — not asserted: Nothing in this build makes a transcript; the daemon's store for one (ocd_dbwriter_call_transcript) is driven by the `netloop` suite, and calls/transcripts shows a stored one paged, searched and deleted.
 - A transcript shows each line's speaker, times and text, in pages. *(All clients)* — `calls/transcripts`
 - Only admins and owners can delete a transcript; deleting is audited. *(All clients)* — `calls/transcripts`
 - A transcript shows its language. *(All clients)* — `calls/transcripts`
@@ -3547,7 +3547,7 @@ Each behaviour is marked with where it applies:
 
 ### Call view
 
-- People who leave are forgotten with their keys. *(All clients)* — not asserted: The call keys and packet encryption, which the nightly sees only as calls that work end to end (calls/camera_share_app); tests/test/e2e.c checks SFrame and HPKE against their RFC vectors and what the vectors do not cover.
+- People who leave are forgotten with their keys. *(All clients)* — not asserted: The call keys and packet encryption, which the nightly sees only as calls that work end to end (calls/camera_share_app); the `e2e` suite checks SFrame and HPKE against their RFC vectors and what the vectors do not cover.
 - The call view updates continuously: duration, levels, speaking rings. *(Desktop)* — `calls/call_view_app`
 - A tile shows camera or picture, name with "(you)", a speaking ring and a muted badge. *(Desktop)* — `calls/call_view_app`
 - A reconnecting participant's card dims with "Reconnecting…". *(Desktop)* — `calls/rejoining_app`
@@ -3562,7 +3562,8 @@ Each behaviour is marked with where it applies:
 - Self-view cycles shown, small, hidden; announced and remembered. *(Desktop)* — `calls/call_view_app`
 - Switching Speaker and Grid view is announced and remembered. *(Desktop)* — `calls/call_view_app`
 - Two people in a call sit side by side, with the chat open or not. *(Desktop)* — `calls/two_people_app`
-- A call's title and subtitle end where its header's buttons begin, a long subject shortened; when the buttons leave it too little room, as with the chat open in a small window, they take rows of their own under it. *(Desktop)* — `calls/header_title_app`
+- The call header's title and its buttons never overlap: the title is cut short, and the buttons shrink to icons first. *(Desktop)* — `calls/call_view_app`
+- A call's title and subtitle end where its header's buttons begin, a long subject shortened; when the buttons leave it too little room, as with the chat open in a small window, they take a row of their own under it. *(Desktop)* — `calls/header_title_app`
 
 ### Call banner
 
@@ -3600,28 +3601,28 @@ Each behaviour is marked with where it applies:
 
 ### Calls in the terminal
 
-- A call can be started from a conversation, with a subject and the people to ask, ticked; joined from its invitation, its conversation or its page; and left. *(Terminal)* — not tested: the terminal client is not in the nightly yet; its call module is checked by tests/test/tui_call.c
-- In a call, Ctrl+U mutes or unmutes and Ctrl+D held talks while muted. *(Terminal)* — not tested: the terminal client is not in the nightly yet; its call module is checked by tests/test/tui_call.c
-- One line says who is in the call, who is speaking or muted, and who is sharing their screen. *(Terminal)* — not tested: the terminal client is not in the nightly yet; its call module is checked by tests/test/tui_call.c
+- A call can be started from a conversation, with a subject and the people to ask, ticked; joined from its invitation, its conversation or its page; and left. *(Terminal)* — not tested: the terminal client is not in the nightly yet; its call module is checked by the `tui_call` suite
+- In a call, Ctrl+U mutes or unmutes and Ctrl+D held talks while muted. *(Terminal)* — not tested: the terminal client is not in the nightly yet; its call module is checked by the `tui_call` suite
+- One line says who is in the call, who is speaking or muted, and who is sharing their screen. *(Terminal)* — not tested: the terminal client is not in the nightly yet; its call module is checked by the `tui_call` suite
 
 ## Video messages
 
 ### Export
 
 - An exported copy is stored and reused until the codec changes. *(Server)* — `video_messages/export_app`
-- Everyone waiting on the same export is served when it finishes. *(Server)* — not asserted: Inside the export worker (its queue, its encoder settings, its streaming); the nightly makes a real export end to end (video_messages/export_app: an H.264 and MP3 MP4, stored once and reused) and its refusals (video_messages/export_refusals); tests/test/export.c covers the writer.
-- An export continues even if the requester disconnects. *(Server)* — not asserted: Inside the export worker (its queue, its encoder settings, its streaming); the nightly makes a real export end to end (video_messages/export_app: an H.264 and MP3 MP4, stored once and reused) and its refusals (video_messages/export_refusals); tests/test/export.c covers the writer.
-- No export starts while read-aloud audio is being made. *(Server)* — not asserted: Inside the export worker (its queue, its encoder settings, its streaming); the nightly makes a real export end to end (video_messages/export_app: an H.264 and MP3 MP4, stored once and reused) and its refusals (video_messages/export_refusals); tests/test/export.c covers the writer.
-- Each person may have three exports in hand; beyond that, or with the queue full, export is unavailable. *(Server)* — not asserted: Inside the export worker (its queue, its encoder settings, its streaming); the nightly makes a real export end to end (video_messages/export_app: an H.264 and MP3 MP4, stored once and reused) and its refusals (video_messages/export_refusals); tests/test/export.c covers the writer.
-- An export that finishes after its video was deleted is discarded. *(Server)* — not asserted: Inside the export worker (its queue, its encoder settings, its streaming); the nightly makes a real export end to end (video_messages/export_app: an H.264 and MP3 MP4, stored once and reused) and its refusals (video_messages/export_refusals); tests/test/export.c covers the writer.
-- Export streams, never holding the video whole in memory. *(Server)* — not asserted: Inside the export worker (its queue, its encoder settings, its streaming); the nightly makes a real export end to end (video_messages/export_app: an H.264 and MP3 MP4, stored once and reused) and its refusals (video_messages/export_refusals); tests/test/export.c covers the writer.
-- Bitrate follows picture size, with a keyframe every 2 seconds for seeking. *(Server)* — not asserted: Inside the export worker (its queue, its encoder settings, its streaming); the nightly makes a real export end to end (video_messages/export_app: an H.264 and MP3 MP4, stored once and reused) and its refusals (video_messages/export_refusals); tests/test/export.c covers the writer.
-- Audio becomes mono 96 kbps MP3, gapless. *(Server)* — not asserted: Inside the export worker (its queue, its encoder settings, its streaming); the nightly makes a real export end to end (video_messages/export_app: an H.264 and MP3 MP4, stored once and reused) and its refusals (video_messages/export_refusals); tests/test/export.c covers the writer.
-- A video that changes size mid-way cannot be exported. *(Server)* — not asserted: Inside the export worker (its queue, its encoder settings, its streaming); the nightly makes a real export end to end (video_messages/export_app: an H.264 and MP3 MP4, stored once and reused) and its refusals (video_messages/export_refusals); tests/test/export.c covers the writer.
+- Everyone waiting on the same export is served when it finishes. *(Server)* — not asserted: Inside the export worker (its queue, its encoder settings, its streaming); the nightly makes a real export end to end (video_messages/export_app: an H.264 and MP3 MP4, stored once and reused) and its refusals (video_messages/export_refusals); the `export` suite covers the writer.
+- An export continues even if the requester disconnects. *(Server)* — not asserted: Inside the export worker (its queue, its encoder settings, its streaming); the nightly makes a real export end to end (video_messages/export_app: an H.264 and MP3 MP4, stored once and reused) and its refusals (video_messages/export_refusals); the `export` suite covers the writer.
+- No export starts while read-aloud audio is being made. *(Server)* — not asserted: Inside the export worker (its queue, its encoder settings, its streaming); the nightly makes a real export end to end (video_messages/export_app: an H.264 and MP3 MP4, stored once and reused) and its refusals (video_messages/export_refusals); the `export` suite covers the writer.
+- Each person may have three exports in hand; beyond that, or with the queue full, export is unavailable. *(Server)* — not asserted: Inside the export worker (its queue, its encoder settings, its streaming); the nightly makes a real export end to end (video_messages/export_app: an H.264 and MP3 MP4, stored once and reused) and its refusals (video_messages/export_refusals); the `export` suite covers the writer.
+- An export that finishes after its video was deleted is discarded. *(Server)* — not asserted: Inside the export worker (its queue, its encoder settings, its streaming); the nightly makes a real export end to end (video_messages/export_app: an H.264 and MP3 MP4, stored once and reused) and its refusals (video_messages/export_refusals); the `export` suite covers the writer.
+- Export streams, never holding the video whole in memory. *(Server)* — not asserted: Inside the export worker (its queue, its encoder settings, its streaming); the nightly makes a real export end to end (video_messages/export_app: an H.264 and MP3 MP4, stored once and reused) and its refusals (video_messages/export_refusals); the `export` suite covers the writer.
+- Bitrate follows picture size, with a keyframe every 2 seconds for seeking. *(Server)* — not asserted: Inside the export worker (its queue, its encoder settings, its streaming); the nightly makes a real export end to end (video_messages/export_app: an H.264 and MP3 MP4, stored once and reused) and its refusals (video_messages/export_refusals); the `export` suite covers the writer.
+- Audio becomes mono 96 kbps MP3, gapless. *(Server)* — not asserted: Inside the export worker (its queue, its encoder settings, its streaming); the nightly makes a real export end to end (video_messages/export_app: an H.264 and MP3 MP4, stored once and reused) and its refusals (video_messages/export_refusals); the `export` suite covers the writer.
+- A video that changes size mid-way cannot be exported. *(Server)* — not asserted: Inside the export worker (its queue, its encoder settings, its streaming); the nightly makes a real export end to end (video_messages/export_app: an H.264 and MP3 MP4, stored once and reused) and its refusals (video_messages/export_refusals); the `export` suite covers the writer.
 - A failed or cancelled export leaves no file. *(Server)* — `video_messages/export_refusals`
-- Exports run one at a time, at low priority. *(Server)* — not asserted: Inside the export worker (its queue, its encoder settings, its streaming); the nightly makes a real export end to end (video_messages/export_app: an H.264 and MP3 MP4, stored once and reused) and its refusals (video_messages/export_refusals); tests/test/export.c covers the writer.
-- At most 16 exports wait across everyone. *(Server)* — not asserted: Inside the export worker (its queue, its encoder settings, its streaming); the nightly makes a real export end to end (video_messages/export_app: an H.264 and MP3 MP4, stored once and reused) and its refusals (video_messages/export_refusals); tests/test/export.c covers the writer.
-- Stopping the server cancels the export in progress. *(Server)* — not asserted: Inside the export worker (its queue, its encoder settings, its streaming); the nightly makes a real export end to end (video_messages/export_app: an H.264 and MP3 MP4, stored once and reused) and its refusals (video_messages/export_refusals); tests/test/export.c covers the writer.
+- Exports run one at a time, at low priority. *(Server)* — not asserted: Inside the export worker (its queue, its encoder settings, its streaming); the nightly makes a real export end to end (video_messages/export_app: an H.264 and MP3 MP4, stored once and reused) and its refusals (video_messages/export_refusals); the `export` suite covers the writer.
+- At most 16 exports wait across everyone. *(Server)* — not asserted: Inside the export worker (its queue, its encoder settings, its streaming); the nightly makes a real export end to end (video_messages/export_app: an H.264 and MP3 MP4, stored once and reused) and its refusals (video_messages/export_refusals); the `export` suite covers the writer.
+- Stopping the server cancels the export in progress. *(Server)* — not asserted: Inside the export worker (its queue, its encoder settings, its streaming); the nightly makes a real export end to end (video_messages/export_app: an H.264 and MP3 MP4, stored once and reused) and its refusals (video_messages/export_refusals); the `export` suite covers the writer.
 - The compatible copy is H.264 with MP3, under 3.75 GB, with sound lined up to picture; a failure leaves no file. *(Server)* — `video_messages/export_app`
 - Exporting something that is not a video is refused. *(All clients)* — `video_messages/export_refusals`
 - A refused export says why: not built in, turned off, or busy. *(All clients)* — `video_messages/export_refusals`
@@ -3677,7 +3678,7 @@ Each behaviour is marked with where it applies:
 - A video message recorded where the workspace offers voice input gets a transcript, made through its recognizer before it is sent. *(Desktop)* — `video_messages/transcript_app`
 - "Transcript" under a video message opens its lines, each with when it is said. *(Desktop)* — `video_messages/transcript_app`
 - A playing video message shows the line being said as a caption; CC turns captions off and on, on at first. *(Desktop)* — `video_messages/transcript_app`
-- Search finds a video message by a word in its transcript, and says it was found there. *(All clients)* — not asserted: tests/test/video_media.c.
+- Search finds a video message by a word in its transcript, and says it was found there. *(All clients)* — not asserted: the `video_media` suite.
 - Opening the recorder stops voice input. *(Desktop)* — `voice_input/dictation_app`
 - The composer's text becomes the caption, checked for broadcasts; it goes into the open thread. *(Desktop)* — `video_messages/recording_app`
 - Sending shows "Sending video message…", then "Video message sent." or the reason. *(Desktop)* — `video_messages/recording_app`
@@ -3702,7 +3703,7 @@ Each behaviour is marked with where it applies:
 
 - Videos are played from memory. *(All clients)* — `video_messages/player_app`
 - Playback starts on the first audible sample. *(All clients)* — not asserted: Inside the player's timing, which the nightly sees as playback that advances, pauses, seeks and ends (video_messages/player_app).
-- Only OpenChime's own video format is read, never outside the file. *(All clients)* — not asserted: The player's parser's bound, driven with crafted files by the fuzzing target tests/fuzzing/mp4.c, not on screen.
+- Only OpenChime's own video format is read, never outside the file. *(All clients)* — not asserted: The player's parser's bound, driven with crafted files by the `mp4` fuzzing harness, not on screen.
 - Seeking goes to the keyframe at or before the time. *(All clients)* — `video_messages/player_app`
 - The player opens paused on the first frame, with play, pause, seek and volume. *(All clients)* — `video_messages/recording_app`
 - Video stays in step with audio, showing a frame at least every 100 ms. *(All clients)* — not asserted: Inside the player's timing, which the nightly sees as playback that advances, pauses, seeks and ends (video_messages/player_app).
@@ -3763,7 +3764,7 @@ Each behaviour is marked with where it applies:
 - A picked voice never overwrites one the person set. *(Server)* — `read_aloud/voices`
 - A voice already on a profile is kept while it is still offered. *(Server)* — `read_aloud/voices`
 - Pronouns she or he, as whole words, pick a feminine or masculine voice; they/them leaves the choice open. *(Server)* — `read_aloud/voices`
-- Pronouns affect the voice only in English. *(Server)* — not asserted: The harness engine, like the built-in model, speaks only en-US, so no other language can be configured; the rule is ocd_voice_pick's (voice_pick.c), in English asserted by read_aloud/voices.
+- Pronouns affect the voice only in English. *(Server)* — not asserted: The harness engine, like the built-in model, speaks only en-US, so no other language can be configured; the rule is the daemon's voice choice, in English asserted by read_aloud/voices.
 - The same person always gets the same voice, and new people are spread across voices. *(Server)* — `read_aloud/voices`
 - After sign-in the client learns the read-aloud voices, their languages and the sample sentence. *(All clients)* — `read_aloud/availability`
 - A person can hear a voice before choosing it. *(All clients)* — `read_aloud/voices`
@@ -3793,16 +3794,16 @@ Each behaviour is marked with where it applies:
 - Two people asking for the same audio share one rendering; with the queue full, read-aloud is unavailable. *(Server)* — `read_aloud/listening`
 - An edited message is rendered again. *(Server)* — `read_aloud/listening`
 - Read-aloud unloads its model after 5 idle minutes, and allows 60 fetches per connection per minute. *(Server)* — `read_aloud/listening`
-- Words are pronounced from a dictionary, or guessed when unknown. *(Server)* — not asserted: The pronunciation of the built-in model, which the harness engine (a tone a letter) does not have: asserted word by word in libs/ttskit/tests/test/ttskit.c, and the real model run end to end by read_aloud/diagnostics.
+- Words are pronounced from a dictionary, or guessed when unknown. *(Server)* — not asserted: The pronunciation of the built-in model, which the harness engine (a tone a letter) does not have: asserted word by word in the `ttskit` suite, and the real model run end to end by read_aloud/diagnostics.
 - Text with nothing pronounceable makes no audio, without error. *(Server)* — `read_aloud/listening`
-- At most 256 segments of a message are read. *(Server)* — not asserted: Not reached by a flow: it needs over 256 segments in one message; the cap is MAX_SEGMENTS in tts_render.c, the path both engines share.
+- At most 256 segments of a message are read. *(Server)* — not asserted: Not reached by a flow: it needs over 256 segments in one message; the cap is in the rendering both engines share.
 - Rendering never blocks the server. *(Server)* — `read_aloud/listening`
-- Renders are made in the order asked. *(Server)* — not asserted: Across connections "asked" is the order the daemon reads them, which a flow does not control; the worker's first-in, first-out queue is tests/test/tts_worker.c's.
+- Renders are made in the order asked. *(Server)* — not asserted: Across connections "asked" is the order the daemon reads them, which a flow does not control; the worker's first-in, first-out queue is the `tts_worker` suite's.
 - The voice model loads on first use and unloads after an idle period, giving its memory back. *(Server)* — `read_aloud/listening`
 - Any change to the voice model, pronunciation data or speaking rate renders messages again. *(Server)* — not asserted: Needs a second model version; the rendering cache's key is the model version (rendered_audio's primary key), and the harness engine has one.
-- At stop, the current render finishes and queued ones are dropped. *(Server)* — not asserted: tests/test/tts_worker.c stops a worker with renders queued; in a flow the harness renders in milliseconds, so nothing is queued when the daemon stops.
+- At stop, the current render finishes and queued ones are dropped. *(Server)* — not asserted: the `tts_worker` suite stops a worker with renders queued; in a flow the harness renders in milliseconds, so nothing is queued when the daemon stops.
 - The same text in the same voice always gives the same audio. *(Server)* — `read_aloud/listening`
-- Very long text is cut at the model's 512-token limit. *(Server)* — not asserted: Inside the built-in model's rendering, which the harness engine replaces: libs/ttskit/tests/test/ttskit.c and tests/test/tts_worker.c; the real model run end to end by read_aloud/diagnostics.
+- Very long text is cut at the model's 512-token limit. *(Server)* — not asserted: Inside the built-in model's rendering, which the harness engine replaces: the `ttskit` suite and the `tts_worker` suite; the real model run end to end by read_aloud/diagnostics.
 - A message with nothing to read is reported as not readable. *(All clients)* — `read_aloud/listening`
 - A person can get a message's audio in a chosen voice. *(All clients)* — `read_aloud/listening`
 - Read-aloud needs read access, and is not available for encrypted DMs, deleted messages or call events. *(All clients)* — `read_aloud/listening`
@@ -3811,12 +3812,12 @@ Each behaviour is marked with where it applies:
 - A message's audio is an Opus MP4. *(All clients)* — `read_aloud/listening`
 - Audio is continuous, with silence at the end so the last words are not clipped. *(All clients)* — `read_aloud/listening`
 - Audio comes with its length and size. *(All clients)* — `read_aloud/listening`
-- Clips end cleanly, without a thump, click, or trailing noise, and without cutting the last word. *(All clients)* — not asserted: Inside the built-in model's rendering, which the harness engine replaces: libs/ttskit/tests/test/ttskit.c and tests/test/tts_worker.c; the real model run end to end by read_aloud/diagnostics.
-- A failed rendering is logged with the reason. *(Operator)* — not asserted: The harness engine does not fail; tests/test/tts_worker.c drives a failing segment and asserts its reason.
-- A failed rendering reports why: speaking, encoding or storing. *(Operator)* — not asserted: As above: tests/test/tts_worker.c.
+- Clips end cleanly, without a thump, click, or trailing noise, and without cutting the last word. *(All clients)* — not asserted: Inside the built-in model's rendering, which the harness engine replaces: the `ttskit` suite and the `tts_worker` suite; the real model run end to end by read_aloud/diagnostics.
+- A failed rendering is logged with the reason. *(Operator)* — not asserted: The harness engine does not fail; the `tts_worker` suite drives a failing segment and asserts its reason.
+- A failed rendering reports why: speaking, encoding or storing. *(Operator)* — not asserted: As above: the `tts_worker` suite.
 - A model that fails to load reports "opening the engine: …". *(Operator)* — not asserted: The harness engine always opens, and damaged model data is refused by the data check before any load (read_aloud/availability).
 - The log records model load time and each render's length, time and speed. *(Operator)* — `read_aloud/listening`
-- A run that produces nothing reports "the model produced no audio". *(Operator)* — not asserted: Inside the built-in model's rendering, which the harness engine replaces: libs/ttskit/tests/test/ttskit.c and tests/test/tts_worker.c; the real model run end to end by read_aloud/diagnostics.
+- A run that produces nothing reports "the model produced no audio". *(Operator)* — not asserted: Inside the built-in model's rendering, which the harness engine replaces: the `ttskit` suite and the `tts_worker` suite; the real model run end to end by read_aloud/diagnostics.
 
 ### Diagnostics
 
@@ -3827,34 +3828,34 @@ Each behaviour is marked with where it applies:
 
 ### Voice data
 
-- Pronunciation data is read from disk on demand, not held in memory. *(Server)* — not asserted: The built-in model's voice data, which the harness daemon does not carry (its engine is the fixed one): the checks are tests/test/tts_data.c's and libs/ttskit/tests/test/ttskit.c's, on the files a release ships; the same refusals on the harness data are read_aloud/availability's.
-- Voice data is files read from /usr/share/openchime/tts, or tts/ beside the server, loaded on demand. *(Operator)* — not asserted: tests/test/tts_data.c: the system directory, then the one beside the executable; read_aloud/diagnostics runs the release daemon on build/tts beside it.
-- Read-aloud needs voice.bin, the English lexicon and guesser, and voice_license. *(Operator)* — not asserted: The built-in model's voice data, which the harness daemon does not carry (its engine is the fixed one): the checks are tests/test/tts_data.c's and libs/ttskit/tests/test/ttskit.c's, on the files a release ships; the same refusals on the harness data are read_aloud/availability's.
+- Pronunciation data is read from disk on demand, not held in memory. *(Server)* — not asserted: The built-in model's voice data, which the harness daemon does not carry (its engine is the fixed one): the checks are the `tts_data` suite's and the `ttskit` suite's, on the files a release ships; the same refusals on the harness data are read_aloud/availability's.
+- Voice data is files read from /usr/share/openchime/tts, or tts/ beside the server, loaded on demand. *(Operator)* — not asserted: the `tts_data` suite: the system directory, then the one beside the executable; read_aloud/diagnostics runs the release daemon on build/tts beside it.
+- Read-aloud needs voice.bin, the English lexicon and guesser, and voice_license. *(Operator)* — not asserted: The built-in model's voice data, which the harness daemon does not carry (its engine is the fixed one): the checks are the `tts_data` suite's and the `ttskit` suite's, on the files a release ships; the same refusals on the harness data are read_aloud/availability's.
 - At start the data's manifest must match this build's model version and every file's SHA-256; otherwise read-aloud is off, with the reason. *(Operator)* — `read_aloud/availability`
-- Manifest entries cannot point outside the data directory. *(Operator)* — not asserted: The built-in model's voice data, which the harness daemon does not carry (its engine is the fixed one): the checks are tests/test/tts_data.c's and libs/ttskit/tests/test/ttskit.c's, on the files a release ships; the same refusals on the harness data are read_aloud/availability's.
-- Pronunciation data for another language is refused. *(Operator)* — not asserted: The built-in model's voice data, which the harness daemon does not carry (its engine is the fixed one): the checks are tests/test/tts_data.c's and libs/ttskit/tests/test/ttskit.c's, on the files a release ships; the same refusals on the harness data are read_aloud/availability's.
-- Without the dictionary every word is guessed; without the guesser unknown words are spelled. *(Operator)* — not asserted: The pronunciation of the built-in model, which the harness engine (a tone a letter) does not have: asserted word by word in libs/ttskit/tests/test/ttskit.c, and the real model run end to end by read_aloud/diagnostics.
+- Manifest entries cannot point outside the data directory. *(Operator)* — not asserted: The built-in model's voice data, which the harness daemon does not carry (its engine is the fixed one): the checks are the `tts_data` suite's and the `ttskit` suite's, on the files a release ships; the same refusals on the harness data are read_aloud/availability's.
+- Pronunciation data for another language is refused. *(Operator)* — not asserted: The built-in model's voice data, which the harness daemon does not carry (its engine is the fixed one): the checks are the `tts_data` suite's and the `ttskit` suite's, on the files a release ships; the same refusals on the harness data are read_aloud/availability's.
+- Without the dictionary every word is guessed; without the guesser unknown words are spelled. *(Operator)* — not asserted: The pronunciation of the built-in model, which the harness engine (a tone a letter) does not have: asserted word by word in the `ttskit` suite, and the real model run end to end by read_aloud/diagnostics.
 - A damaged data file is refused with a reason, never silently ignored. *(Operator)* — `read_aloud/availability`
-- Voice data missing any of the eight voices is refused, naming it. *(Operator)* — not asserted: The built-in model's voice data, which the harness daemon does not carry (its engine is the fixed one): the checks are tests/test/tts_data.c's and libs/ttskit/tests/test/ttskit.c's, on the files a release ships; the same refusals on the harness data are read_aloud/availability's.
-- Missing or wrong-sized model data is reported by name. *(Operator)* — not asserted: The built-in model's voice data, which the harness daemon does not carry (its engine is the fixed one): the checks are tests/test/tts_data.c's and libs/ttskit/tests/test/ttskit.c's, on the files a release ships; the same refusals on the harness data are read_aloud/availability's.
+- Voice data missing any of the eight voices is refused, naming it. *(Operator)* — not asserted: The built-in model's voice data, which the harness daemon does not carry (its engine is the fixed one): the checks are the `tts_data` suite's and the `ttskit` suite's, on the files a release ships; the same refusals on the harness data are read_aloud/availability's.
+- Missing or wrong-sized model data is reported by name. *(Operator)* — not asserted: The built-in model's voice data, which the harness daemon does not carry (its engine is the fixed one): the checks are the `tts_data` suite's and the `ttskit` suite's, on the files a release ships; the same refusals on the harness data are read_aloud/availability's.
 
 ### Pronunciation
 
-- Numbers are read as words, up to trillions, with thousands separators understood. *(Server)* — not asserted: The pronunciation of the built-in model, which the harness engine (a tone a letter) does not have: asserted word by word in libs/ttskit/tests/test/ttskit.c, and the real model run end to end by read_aloud/diagnostics.
-- Numbers over 18 digits are read digit by digit. *(Server)* — not asserted: The pronunciation of the built-in model, which the harness engine (a tone a letter) does not have: asserted word by word in libs/ttskit/tests/test/ttskit.c, and the real model run end to end by read_aloud/diagnostics.
-- Decimals are read with "point": 3.5 is "three point five". *(Server)* — not asserted: The pronunciation of the built-in model, which the harness engine (a tone a letter) does not have: asserted word by word in libs/ttskit/tests/test/ttskit.c, and the real model run end to end by read_aloud/diagnostics.
-- Ordinals are read as words: 1st is "first", 20th "twentieth". *(Server)* — not asserted: The pronunciation of the built-in model, which the harness engine (a tone a letter) does not have: asserted word by word in libs/ttskit/tests/test/ttskit.c, and the real model run end to end by read_aloud/diagnostics.
-- Years are read as years: 1984 "nineteen eighty four", 1905 "nineteen oh five". *(Server)* — not asserted: The pronunciation of the built-in model, which the harness engine (a tone a letter) does not have: asserted word by word in libs/ttskit/tests/test/ttskit.c, and the real model run end to end by read_aloud/diagnostics.
-- Times are read as spoken: 3:15 "three fifteen", 3:00 "three o'clock", with a m and p m. *(Server)* — not asserted: The pronunciation of the built-in model, which the harness engine (a tone a letter) does not have: asserted word by word in libs/ttskit/tests/test/ttskit.c, and the real model run end to end by read_aloud/diagnostics.
-- Money is read with dollars and cents: $3.50 is "three dollars and fifty cents". *(Server)* — not asserted: The pronunciation of the built-in model, which the harness engine (a tone a letter) does not have: asserted word by word in libs/ttskit/tests/test/ttskit.c, and the real model run end to end by read_aloud/diagnostics.
-- Percentages are read with "percent"; & is "and" and + is "plus". *(Server)* — not asserted: The pronunciation of the built-in model, which the harness engine (a tone a letter) does not have: asserted word by word in libs/ttskit/tests/test/ttskit.c, and the real model run end to end by read_aloud/diagnostics.
-- Common abbreviations are expanded: Dr. doctor, e.g. "for example", etc. "et cetera", and month names. *(Server)* — not asserted: The pronunciation of the built-in model, which the harness engine (a tone a letter) does not have: asserted word by word in libs/ttskit/tests/test/ttskit.c, and the real model run end to end by read_aloud/diagnostics.
-- A word glued to a number is read as both: 5km. *(Server)* — not asserted: The pronunciation of the built-in model, which the harness engine (a tone a letter) does not have: asserted word by word in libs/ttskit/tests/test/ttskit.c, and the real model run end to end by read_aloud/diagnostics.
-- Words come from a dictionary, then a trained guesser, then letter-by-letter spelling. *(Server)* — not asserted: The pronunciation of the built-in model, which the harness engine (a tone a letter) does not have: asserted word by word in libs/ttskit/tests/test/ttskit.c, and the real model run end to end by read_aloud/diagnostics.
-- Short capitalized words like API and CPU are spelled out, as are unknown capitals up to 5 letters. *(Server)* — not asserted: The pronunciation of the built-in model, which the harness engine (a tone a letter) does not have: asserted word by word in libs/ttskit/tests/test/ttskit.c, and the real model run end to end by read_aloud/diagnostics.
-- Common little words are read unstressed, unless they are an initialism like US or IT. *(Server)* — not asserted: The pronunciation of the built-in model, which the harness engine (a tone a letter) does not have: asserted word by word in libs/ttskit/tests/test/ttskit.c, and the real model run end to end by read_aloud/diagnostics.
-- Letters are spelled by name: W is "double-u". *(Server)* — not asserted: The pronunciation of the built-in model, which the harness engine (a tone a letter) does not have: asserted word by word in libs/ttskit/tests/test/ttskit.c, and the real model run end to end by read_aloud/diagnostics.
-- Punctuation becomes pauses; other symbols are skipped. *(Server)* — not asserted: The pronunciation of the built-in model, which the harness engine (a tone a letter) does not have: asserted word by word in libs/ttskit/tests/test/ttskit.c, and the real model run end to end by read_aloud/diagnostics.
+- Numbers are read as words, up to trillions, with thousands separators understood. *(Server)* — not asserted: The pronunciation of the built-in model, which the harness engine (a tone a letter) does not have: asserted word by word in the `ttskit` suite, and the real model run end to end by read_aloud/diagnostics.
+- Numbers over 18 digits are read digit by digit. *(Server)* — not asserted: The pronunciation of the built-in model, which the harness engine (a tone a letter) does not have: asserted word by word in the `ttskit` suite, and the real model run end to end by read_aloud/diagnostics.
+- Decimals are read with "point": 3.5 is "three point five". *(Server)* — not asserted: The pronunciation of the built-in model, which the harness engine (a tone a letter) does not have: asserted word by word in the `ttskit` suite, and the real model run end to end by read_aloud/diagnostics.
+- Ordinals are read as words: 1st is "first", 20th "twentieth". *(Server)* — not asserted: The pronunciation of the built-in model, which the harness engine (a tone a letter) does not have: asserted word by word in the `ttskit` suite, and the real model run end to end by read_aloud/diagnostics.
+- Years are read as years: 1984 "nineteen eighty four", 1905 "nineteen oh five". *(Server)* — not asserted: The pronunciation of the built-in model, which the harness engine (a tone a letter) does not have: asserted word by word in the `ttskit` suite, and the real model run end to end by read_aloud/diagnostics.
+- Times are read as spoken: 3:15 "three fifteen", 3:00 "three o'clock", with a m and p m. *(Server)* — not asserted: The pronunciation of the built-in model, which the harness engine (a tone a letter) does not have: asserted word by word in the `ttskit` suite, and the real model run end to end by read_aloud/diagnostics.
+- Money is read with dollars and cents: $3.50 is "three dollars and fifty cents". *(Server)* — not asserted: The pronunciation of the built-in model, which the harness engine (a tone a letter) does not have: asserted word by word in the `ttskit` suite, and the real model run end to end by read_aloud/diagnostics.
+- Percentages are read with "percent"; & is "and" and + is "plus". *(Server)* — not asserted: The pronunciation of the built-in model, which the harness engine (a tone a letter) does not have: asserted word by word in the `ttskit` suite, and the real model run end to end by read_aloud/diagnostics.
+- Common abbreviations are expanded: Dr. doctor, e.g. "for example", etc. "et cetera", and month names. *(Server)* — not asserted: The pronunciation of the built-in model, which the harness engine (a tone a letter) does not have: asserted word by word in the `ttskit` suite, and the real model run end to end by read_aloud/diagnostics.
+- A word glued to a number is read as both: 5km. *(Server)* — not asserted: The pronunciation of the built-in model, which the harness engine (a tone a letter) does not have: asserted word by word in the `ttskit` suite, and the real model run end to end by read_aloud/diagnostics.
+- Words come from a dictionary, then a trained guesser, then letter-by-letter spelling. *(Server)* — not asserted: The pronunciation of the built-in model, which the harness engine (a tone a letter) does not have: asserted word by word in the `ttskit` suite, and the real model run end to end by read_aloud/diagnostics.
+- Short capitalized words like API and CPU are spelled out, as are unknown capitals up to 5 letters. *(Server)* — not asserted: The pronunciation of the built-in model, which the harness engine (a tone a letter) does not have: asserted word by word in the `ttskit` suite, and the real model run end to end by read_aloud/diagnostics.
+- Common little words are read unstressed, unless they are an initialism like US or IT. *(Server)* — not asserted: The pronunciation of the built-in model, which the harness engine (a tone a letter) does not have: asserted word by word in the `ttskit` suite, and the real model run end to end by read_aloud/diagnostics.
+- Letters are spelled by name: W is "double-u". *(Server)* — not asserted: The pronunciation of the built-in model, which the harness engine (a tone a letter) does not have: asserted word by word in the `ttskit` suite, and the real model run end to end by read_aloud/diagnostics.
+- Punctuation becomes pauses; other symbols are skipped. *(Server)* — not asserted: The pronunciation of the built-in model, which the harness engine (a tone a letter) does not have: asserted word by word in the `ttskit` suite, and the real model run end to end by read_aloud/diagnostics.
 
 ### Talking mode
 
@@ -3866,7 +3867,7 @@ Each behaviour is marked with where it applies:
 - The talking-mode button lights with the count queued; not in encrypted DMs. *(Desktop)* — `read_aloud/talking_mode_app`
 - Talking mode toggles for the conversation on screen: "Reading new messages aloud" and "Stopped reading aloud". *(Desktop)* — `read_aloud/talking_mode_app`
 - Leaving the conversation stops talking mode. *(Desktop)* — `read_aloud/talking_mode_app`
-- Ctrl+L or "Read new messages aloud" turns talking mode on or off for the conversation on screen, with a status line ("Reading aloud: on, 3 queued"); moving away stops it; "No audio device" when nothing can play. *(Terminal)* — not tested: the terminal client is not in the nightly yet; its loop is checked by tests/test/tui_listen.c
+- Ctrl+L or "Read new messages aloud" turns talking mode on or off for the conversation on screen, with a status line ("Reading aloud: on, 3 queued"); moving away stops it; "No audio device" when nothing can play. *(Terminal)* — not tested: the terminal client is not in the nightly yet; its loop is checked by the `tui_listen` suite
 - New messages play one after another; ones that cannot play are skipped. *(Desktop)* — `read_aloud/talking_mode_app`
 - Once everything queued is heard, the conversation is marked read. *(Desktop)* — `read_aloud/talking_mode_app`
 
@@ -3896,7 +3897,7 @@ Each behaviour is marked with where it applies:
 
 - At most 4 speech segments may wait per connection. *(Server)* — `voice_input/errors`
 - Voice segments are limited per connection per minute, and only a few may wait; more get "too many segments". *(Server)* — `voice_input/errors`
-- Closing a connection drops its waiting speech. *(Server)* — not asserted: The harness recognizer answers in milliseconds, so nothing is still waiting when a flow closes a connection; ocd_nl_stt_drop (netloop.voice.c) is what does it.
+- Closing a connection drops its waiting speech. *(Server)* — not asserted: The harness recognizer answers in milliseconds, so nothing is still waiting when a flow closes a connection; the daemon's dropping of a closed connection's speech is what does it.
 - Speech segments are at most 30 seconds, heard in windows cut at a quiet moment; the model unloads after 5 idle minutes. *(Server)* — `voice_input/errors`
 
 ### Free talk
@@ -3904,8 +3905,8 @@ Each behaviour is marked with where it applies:
 - Free-talk posts count against the send limit and go into the thread when one is open. *(Server)* — `voice_input/free_talk`
 - In free talk, recognized speech is posted as the speaker through the normal send path. *(All clients)* — `voice_input/free_talk`
 - A posted segment returns its text and message; a refused post says "post refused". *(All clients)* — `voice_input/free_talk`
-- Free talk starts an utterance after 60 ms of speech, keeping the moment before, and ends it after 700 ms of quiet. *(All clients)* — not asserted: The client's segmenter, which the synthetic microphone's steady tone never pauses: tests/test/voice.c (the segmenter, over synthetic voiced sound and quiet).
-- Utterances with under 400 ms of speech are dropped as noise. *(All clients)* — not asserted: As above: tests/test/voice.c (the segmenter, over synthetic voiced sound and quiet).
+- Free talk starts an utterance after 60 ms of speech, keeping the moment before, and ends it after 700 ms of quiet. *(All clients)* — not asserted: The client's segmenter, which the synthetic microphone's steady tone never pauses: the `voice` suite (the segmenter, over synthetic voiced sound and quiet).
+- Utterances with under 400 ms of speech are dropped as noise. *(All clients)* — not asserted: As above: the `voice` suite (the segmenter, over synthetic voiced sound and quiet).
 - A composer button turns free talk on and off. *(Desktop)* — `voice_input/dictation_app`
 - Free talk is not offered in archived channels. *(Desktop)* — `voice_input/dictation_app`
 - Turning free talk on or off is announced "Free talk on" or "Free talk off"; push to talk announces "Listening". *(Desktop)* — `voice_input/dictation_app`
@@ -3915,34 +3916,34 @@ Each behaviour is marked with where it applies:
 - In push to talk, recognized words return to the speaker for editing and are not posted. *(All clients)* — `voice_input/push_to_talk`
 - Push to talk works in the New message pane before a conversation is chosen. *(All clients)* — `voice_input/push_to_talk`
 - Releasing sends what was said; cancelling drops it. *(All clients)* — `voice_input/dictation_app`
-- Push to talk keeps everything until release and drops presses with under 160 ms of speech. *(All clients)* — not asserted: As above: tests/test/voice.c (the segmenter, over synthetic voiced sound and quiet).
+- Push to talk keeps everything until release and drops presses with under 160 ms of speech. *(All clients)* — not asserted: As above: the `voice` suite (the segmenter, over synthetic voiced sound and quiet).
 - Push-to-talk words go to the composer and thread where spoken. *(All clients)* — `voice_input/dictation_app`
 - Holding the microphone button dictates; releasing ends it. *(Desktop)* — `voice_input/dictation_app`
 - Leaving the window ends a push-to-talk hold, so the microphone is never left open. *(Desktop)* — not asserted: Needs the window to lose focus, which a headless harness window does not.
-- Only the mouse or key that started push to talk can end it. *(Desktop)* — not asserted: The harness drives the button by invoke, which toggles (access.c says why: an invoke cannot be held); mouse and key holds need a real pointer and keyboard.
+- Only the mouse or key that started push to talk can end it. *(Desktop)* — not asserted: The harness drives the button by invoke, which toggles (an invoke cannot be held); mouse and key holds need a real pointer and keyboard.
 - Words are inserted at the caret, spaced, each piece undoable. *(Desktop)* — `voice_input/dictation_app`
 
 ### Voice input errors
 
 - Speech is checked before recognition; a person not allowed is refused with "segment refused". *(Server)* — `voice_input/push_to_talk`
-- A window that fails fails the whole segment with its reason. *(Server)* — not asserted: The harness recognizer does not fail; tests/test/stt.c (the recognition worker with a stub engine).
-- A failed recognition says "recognition failed" and is logged. *(All clients)* — not asserted: The harness recognizer does not fail; tests/test/stt.c (the recognition worker with a stub engine).
+- A window that fails fails the whole segment with its reason. *(Server)* — not asserted: The harness recognizer does not fail; the `stt` suite (the recognition worker with a stub engine).
+- A failed recognition says "recognition failed" and is logged. *(All clients)* — not asserted: The harness recognizer does not fail; the `stt` suite (the recognition worker with a stub engine).
 - Voice input is refused with "voice input is off", "bad segment", or "segment too long". *(All clients)* — `voice_input/errors`
 - Speech sent out of order or past its length is refused with "bad chunk"; incomplete speech with "incomplete segment". *(All clients)* — `voice_input/errors`
-- A busy recognizer says "recognizer busy". *(All clients)* — not asserted: Needs 64 segments waiting at once across connections; the queue's refusal is tests/test/stt.c (the recognition worker with a stub engine).
+- A busy recognizer says "recognizer busy". *(All clients)* — not asserted: Needs 64 segments waiting at once across connections; the queue's refusal is the `stt` suite (the recognition worker with a stub engine).
 - Speech too long for the model is refused with a reason. *(All clients)* — `voice_input/errors`
 - Speech being sent when the connection drops is lost. *(All clients)* — not asserted: Needs the connection dropped mid-segment, in the millisecond a segment takes to send.
 - Refusals are reported once, with where they were spoken. *(All clients)* — `voice_input/errors`
 - Microphone errors: "Microphone blocked by <settings>", "No microphone was found.", "The microphone is in use by a recording.", "The microphone could not be opened." *(Desktop)* — not asserted: As above: blocked asserted in voice_input/dictation_app.
 - Server refusals read "That was too long to recognize in one piece.", "Voice input is unavailable right now.", "Sending too fast. That piece was not posted", "What you said could not be recognized." and others. *(Desktop)* — not asserted: The app never sends a segment the server refuses (it cuts at the limit, keeps its pace, and offers dictation only where it is allowed); the refusals are asserted on the wire in voice_input/errors and push_to_talk.
-- A recognizer that fails to load reports "opening the engine: …". *(Operator)* — not asserted: The harness recognizer always opens; libs/sttkit/tests/test/sttkit.c (the recognizer, its file and a reference fixture).
-- A failure to turn tokens into text reports "cannot decode the tokens". *(Operator)* — not asserted: libs/sttkit/tests/test/sttkit.c (the recognizer, its file and a reference fixture).
+- A recognizer that fails to load reports "opening the engine: …". *(Operator)* — not asserted: The harness recognizer always opens; the `sttkit` suite (the recognizer, its file and a reference fixture).
+- A failure to turn tokens into text reports "cannot decode the tokens". *(Operator)* — not asserted: the `sttkit` suite (the recognizer, its file and a reference fixture).
 
 ### Mentions
 
 - Spoken names of conversation members become @mentions. *(Server)* — `voice_input/free_talk`
 - Trailing punctuation is not taken as part of a spoken name. *(Server)* — `voice_input/free_talk`
-- Names with characters a mention cannot hold never become mentions. *(Server)* — not asserted: tests/test/stt.c (spoken mentions); the seeded accounts' names have none.
+- Names with characters a mention cannot hold never become mentions. *(Server)* — not asserted: the `stt` suite (spoken mentions); the seeded accounts' names have none.
 - A name must end at a word boundary, so "at Danaher" never becomes @Dana. *(Server)* — `voice_input/free_talk`
 - "at <name>" becomes an @mention when exactly one member has that name, written in their own spelling. *(All clients)* — `voice_input/free_talk`
 - A name nobody has, or two people share, stays as words. *(All clients)* — `voice_input/free_talk`
@@ -3962,54 +3963,54 @@ Each behaviour is marked with where it applies:
 
 ### Voice data
 
-- Voice input needs recognizer.bin and recognizer_license. *(Operator)* — not asserted: The built-in recognizer's data, which the harness daemon does not carry: libs/sttkit/tests/test/sttkit.c (the recognizer, its file and a reference fixture); voice_input/diagnostics runs the release daemon on build/stt.
-- The recognizer is read from /usr/share/openchime/stt, or stt/ beside the server. *(Operator)* — not asserted: tests/test/tts_data.c (the shared lookup: the system directory, then beside the executable); voice_input/diagnostics runs the release daemon on build/stt beside it.
+- Voice input needs recognizer.bin and recognizer_license. *(Operator)* — not asserted: The built-in recognizer's data, which the harness daemon does not carry: the `sttkit` suite (the recognizer, its file and a reference fixture); voice_input/diagnostics runs the release daemon on build/stt.
+- The recognizer is read from /usr/share/openchime/stt, or stt/ beside the server. *(Operator)* — not asserted: the `tts_data` suite (the shared lookup: the system directory, then beside the executable); voice_input/diagnostics runs the release daemon on build/stt beside it.
 - The recognizer's manifest is checked at start; a mismatch turns voice input off. *(Operator)* — `voice_input/availability`
-- Missing recognizer data turns off voice input only, not read-aloud. *(Operator)* — not asserted: A release keeps the two in separate directories (tts/ and stt/), checked separately (main.c); the harness engines share one manifest, so a flow cannot spoil one without the other.
-- recognizer.bin that is the wrong version, truncated, corrupt, or for another model is refused, naming the fault. *(Operator)* — not asserted: libs/sttkit/tests/test/sttkit.c (the recognizer, its file and a reference fixture).
-- An unreadable recognizer file reports "cannot read" or "cannot map" with the path. *(Operator)* — not asserted: libs/sttkit/tests/test/sttkit.c (the recognizer, its file and a reference fixture).
+- Missing recognizer data turns off voice input only, not read-aloud. *(Operator)* — not asserted: A release keeps the two in separate directories (tts/ and stt/), checked separately at start; the harness engines share one manifest, so a flow cannot spoil one without the other.
+- recognizer.bin that is the wrong version, truncated, corrupt, or for another model is refused, naming the fault. *(Operator)* — not asserted: the `sttkit` suite (the recognizer, its file and a reference fixture).
+- An unreadable recognizer file reports "cannot read" or "cannot map" with the path. *(Operator)* — not asserted: the `sttkit` suite (the recognizer, its file and a reference fixture).
 
 ### Recognition
 
 - Speech recognition runs inside the server; no outside service is called. *(Server)* — `voice_input/availability`
-- Recognition has its own thread, so a long read-aloud never delays dictation. *(Server)* — not asserted: tests/test/stt.c (the recognition worker with a stub engine); read-aloud's worker is a separate one (tests/test/tts_worker.c).
+- Recognition has its own thread, so a long read-aloud never delays dictation. *(Server)* — not asserted: the `stt` suite (the recognition worker with a stub engine); read-aloud's worker is a separate one (the `tts_worker` suite).
 - Results return in the order speech was sent. *(Server)* — `voice_input/push_to_talk`
 - The recognizer loads on first use and unloads when idle. *(Server)* — `voice_input/push_to_talk`
-- Long speech is heard in windows cut at quiet moments, so words are not split. *(Server)* — not asserted: The harness recognizer hears a segment whole; the windowing is the built-in recognizer's, libs/sttkit/tests/test/sttkit.c (the recognizer, its file and a reference fixture).
-- Words from consecutive windows are joined with single spaces. *(Server)* — not asserted: As above: libs/sttkit/tests/test/sttkit.c (the recognizer, its file and a reference fixture).
-- At stop, the current segment finishes and queued ones are dropped. *(Server)* — not asserted: tests/test/stt.c (the recognition worker with a stub engine).
-- The recognizer runs on one thread with no outside library. *(Server)* — not asserted: A property of the build, libs/sttkit/tests/test/sttkit.c (the recognizer, its file and a reference fixture).
-- The recognizer's data is read in place, never copied. *(Server)* — not asserted: libs/sttkit/tests/test/sttkit.c (the recognizer, its file and a reference fixture).
-- Recognition matches the published model exactly. *(Server)* — not asserted: libs/sttkit/tests/test/sttkit.c (the recognizer, its file and a reference fixture) (a reference fixture).
-- Output is capped per second of audio, so noise cannot make it repeat itself endlessly. *(Server)* — not asserted: libs/sttkit/tests/test/sttkit.c (the recognizer, its file and a reference fixture) (the tokens-per-second ceiling).
+- Long speech is heard in windows cut at quiet moments, so words are not split. *(Server)* — not asserted: The harness recognizer hears a segment whole; the windowing is the built-in recognizer's, the `sttkit` suite (the recognizer, its file and a reference fixture).
+- Words from consecutive windows are joined with single spaces. *(Server)* — not asserted: As above: the `sttkit` suite (the recognizer, its file and a reference fixture).
+- At stop, the current segment finishes and queued ones are dropped. *(Server)* — not asserted: the `stt` suite (the recognition worker with a stub engine).
+- The recognizer runs on one thread with no outside library. *(Server)* — not asserted: A property of the build, the `sttkit` suite (the recognizer, its file and a reference fixture).
+- The recognizer's data is read in place, never copied. *(Server)* — not asserted: the `sttkit` suite (the recognizer, its file and a reference fixture).
+- Recognition matches the published model exactly. *(Server)* — not asserted: the `sttkit` suite (the recognizer, its file and a reference fixture) (a reference fixture).
+- Output is capped per second of audio, so noise cannot make it repeat itself endlessly. *(Server)* — not asserted: the `sttkit` suite (the recognizer, its file and a reference fixture) (the tokens-per-second ceiling).
 - Voice input understands US English. *(All clients)* — `voice_input/availability`
 - Hearing nothing returns empty text, without error. *(All clients)* — `voice_input/push_to_talk`
-- Recognized text is clean words, never cut mid-character. *(All clients)* — not asserted: libs/sttkit/tests/test/sttkit.c (the recognizer, its file and a reference fixture).
+- Recognized text is clean words, never cut mid-character. *(All clients)* — not asserted: the `sttkit` suite (the recognizer, its file and a reference fixture).
 - The log records load time and each segment's length and speed. *(Operator)* — `voice_input/push_to_talk`
 
 ### Privacy
 
-- Dictated audio is never stored; it is freed once heard. *(Server)* — not asserted: Held in memory only and freed once heard (netloop.voice.c, stt_worker.c); a flow sees the process from outside, where nothing of a segment appears.
+- Dictated audio is never stored; it is freed once heard. *(Server)* — not asserted: Held in memory only and freed once heard; a flow sees the process from outside, where nothing of a segment appears.
 - Nothing from dictation is written to disk, and the microphone is released when dictation ends. *(All clients)* — not asserted: As above; the microphone's release is asserted by the recorder taking it in voice_input/dictation_app.
 - Speech is sent ahead of file transfers and never written to disk. *(All clients)* — not asserted: The client library's send order, which a flow cannot time against a transfer.
 
 ### Dictation
 
-- Steady background noise is ignored without clipping the start of words. *(Server)* — not asserted: The client's segmenter: tests/test/voice.c (the segmenter, over synthetic voiced sound and quiet).
+- Steady background noise is ignored without clipping the start of words. *(Server)* — not asserted: The client's segmenter: the `voice` suite (the segmenter, over synthetic voiced sound and quiet).
 - Dictation keeps the microphone open for one conversation until stopped, in free talk or push to talk. *(All clients)* — `voice_input/dictation_app`
 - A person can choose the microphone, or use the default. *(All clients)* — not asserted: The synthetic device offers one microphone.
 - Dictation works in threads as well as channels. *(All clients)* — `voice_input/free_talk`
-- The client's own playback is cancelled from the microphone. *(All clients)* — not asserted: tests/test/voice.c (the echo canceller's ERLE harness).
+- The client's own playback is cancelled from the microphone. *(All clients)* — not asserted: the `voice` suite (the echo canceller's ERLE harness).
 - A failure to start says whether the microphone is blocked by the system, missing, or busy. *(All clients)* — not asserted: Blocked is asserted in voice_input/dictation_app; missing and busy need a machine with no microphone or one another program holds, which the synthetic device is not.
 - A "speaking now" indicator shows when speech is heard. *(All clients)* — `voice_input/dictation_app`
-- A segment is at most the server's limit, 30 seconds by default; longer speech continues in the next segment, cut at a pause. *(All clients)* — not asserted: The client's segmenter: tests/test/voice.c (the segmenter, over synthetic voiced sound and quiet); the server's limit is asserted in voice_input/errors.
+- A segment is at most the server's limit, 30 seconds by default; longer speech continues in the next segment, cut at a pause. *(All clients)* — not asserted: The client's segmenter: the `voice` suite (the segmenter, over synthetic voiced sound and quiet); the server's limit is asserted in voice_input/errors.
 - Dictation uses the microphone chosen for video messages. *(Desktop)* — not asserted: The synthetic device offers one microphone.
 - Leaving the conversation stops dictation, discarding it. *(Desktop)* — `voice_input/dictation_app`
 - The mic button is red for push to talk or accent for free talk, ringed while speech is heard. *(Desktop)* — `voice_input/dictation_app`
 
 ### In the terminal
 
-- Ctrl+D held is push to talk, its words put in at the composer's end; Ctrl+G or "Free talk: post what I say" turns free talk on or off; a status line says "Voice input: listening", "Voice input: recognizing" or what went wrong, and "Voice input isn't available on this workspace." where it is not offered. *(Terminal)* — not tested: the terminal client is not in the nightly yet; its loop is checked by tests/test/tui_dictate.c
+- Ctrl+D held is push to talk, its words put in at the composer's end; Ctrl+G or "Free talk: post what I say" turns free talk on or off; a status line says "Voice input: listening", "Voice input: recognizing" or what went wrong, and "Voice input isn't available on this workspace." where it is not offered. *(Terminal)* — not tested: the terminal client is not in the nightly yet; its loop is checked by the `tui_dictate` suite
 
 ## Summaries
 
@@ -4046,19 +4047,19 @@ Each behaviour is marked with where it applies:
 ### Summarizing
 
 - A stored summary is reused while the summarizer's version is unchanged. *(Server)* — `summaries/reuse`
-- Closing a connection drops its pending summary requests. *(Server)* — not asserted: What it drops is the watch: the request goes on and is told as a notice ([PROTOCOL.md](./PROTOCOL.md) §5.16m), asserted in summaries/notices; the queue's rows are tests/test/summary.c (test_queue).
+- Closing a connection drops its pending summary requests. *(Server)* — not asserted: What it drops is the watch: the request goes on and is told as a notice ([PROTOCOL.md](./PROTOCOL.md) §5.16m), asserted in summaries/notices; the queue's rows are the `summary` suite (test_queue).
 - Waiting summary requests survive a restart and arrive as notices when made. *(Server)* — `summaries/notices`
 - Any change to a message removes the summaries built on it. *(Server)* — `summaries/reuse`
 - If summaries cannot start, watched requests are answered; others wait. *(Server)* — not asserted: As above: no flow can ask while the bring-up is in hand.
-- A summary stored in an older form is written again. *(Server)* — not asserted: tests/test/summary.c (test_store): a stored body of an older shape is not readable and is made again.
+- A summary stored in an older form is written again. *(Server)* — not asserted: the `summary` suite (test_store): a stored body of an older shape is not readable and is made again.
 - Requests wait in a queue that survives restarts, oldest first, up to 64. *(Server)* — `summaries/the_queue`
-- A request whose asker left before it started is skipped. *(Server)* — not asserted: tests/test/summary.c (test_queue): a row taken after it was answered or cancelled is gone, and the worker looks again.
-- A request someone is waiting on comes before background work. *(Server)* — not asserted: tests/test/summary.c (the worker's whole build over a stub model, test_build and test_recursion).
+- A request whose asker left before it started is skipped. *(Server)* — not asserted: the `summary` suite (test_queue): a row taken after it was answered or cancelled is gone, and the worker looks again.
+- A request someone is waiting on comes before background work. *(Server)* — not asserted: the `summary` suite (the worker's whole build over a stub model, test_build and test_recursion).
 - Summaries run on one thread at the lowest CPU priority, one model call at a time. *(Server)* — not asserted: The worker's thread and priority are not observable from a flow beyond one call at a time, which the stub sees (summaries/the_queue holds one and the rest wait).
 - Everything already summarized is reused, so overlapping requests share work. *(Server)* — `summaries/reuse`
 - The same messages with different bounds or time zone make distinct summaries. *(Server)* — `summaries/spans`
 - A failed summary keeps the pieces it finished for the next try. *(Server)* — `summaries/notices`
-- At stop, generation is abandoned and waiting requests are answered with an error. *(Server)* — not asserted: tests/test/summary.c (the worker's whole build over a stub model, test_build and test_recursion); in a flow the hosted call in hand would hold the stop until it returns.
+- At stop, generation is abandoned and waiting requests are answered with an error. *(Server)* — not asserted: the `summary` suite (the worker's whole build over a stub model, test_build and test_recursion); in a flow the hosted call in hand would hold the stop until it returns.
 - Summaries cover people's and integrations' posts, never deleted messages or call events. *(Server)* — `summaries/spans`
 - A summary is stored only if every message it was built from is unchanged. *(Server)* — `summaries/reuse`
 - A person can summarize a conversation over a chosen span. *(All clients)* — `summaries/availability`
@@ -4070,7 +4071,7 @@ Each behaviour is marked with where it applies:
 - Cancelling answers "Summary canceled." and stops one in progress. *(All clients)* — `summaries/the_queue`
 - Spans: unread, today, since yesterday, last 7 days, or a date range, in your time zone. *(All clients)* — `summaries/spans`
 - A range must end after it starts. *(All clients)* — `summaries/spans`
-- A summary from an older version is shown while it is rebuilt. *(All clients)* — not asserted: tests/test/summary.c (test_store): found by an older version and readable, it is answered while the rebuild waits; the hosted engine's version is its model name, fixed for a run.
+- A summary from an older version is shown while it is rebuilt. *(All clients)* — not asserted: the `summary` suite (test_store): found by an older version and readable, it is answered while the rebuild waits; the hosted engine's version is its model name, fixed for a run.
 - Channels and DMs can be summarized for someone catching up. *(All clients)* — `summaries/availability`
 - A span with no messages gives an empty summary, not an error. *(All clients)* — `summaries/spans`
 - Summaries are offered only where the server offers them. *(All clients)* — `summaries/availability`
@@ -4083,7 +4084,7 @@ Each behaviour is marked with where it applies:
 - While working, the title reads "Summarizing unreads in #general". *(All clients)* — not asserted: The title is made by one function for every span (oca_summary_wait_title); summaries/summary_app asserts it as "Summarizing today in #general", since the unread span is empty for someone with the conversation open (it is asked over the wire in summaries/spans).
 - The range calendar shows two months; first click is the start, second the end; future days cannot be picked. *(All clients)* — `summaries/range_app`
 - The header's Summarize button opens a menu of spans. *(Desktop)* — `summaries/summary_app`
-- Summarize appears only where available, not in encrypted DMs. *(Desktop)* — not asserted: Encrypted DMs need two enrolled devices; the daemon's refusal is "An encrypted conversation cannot be summarized." (netloop.summaries.c), and the button's absence where summaries are off is asserted in summaries/availability's offer.
+- Summarize appears only where available, not in encrypted DMs. *(Desktop)* — not asserted: Encrypted DMs need two enrolled devices; the daemon's refusal is "An encrypted conversation cannot be summarized.", and the button's absence where summaries are off is asserted in summaries/availability's offer.
 - The Summarize menu offers unread, today, daily, past week and a custom range. *(Desktop)* — `summaries/summary_app`
 - The custom range calendar shows last month and this one, Start focused; future days cannot be picked. *(Desktop)* — `summaries/range_app`
 - Picking or typing fills Start and End; errors read "A date is written YYYY-MM-DD.", "That day has not happened yet.", "The end date is before the start date." *(Desktop)* — `summaries/range_app`
@@ -4106,53 +4107,53 @@ Each behaviour is marked with where it applies:
 
 - A refused summary says "You cannot read that conversation." or "The summary could not be made." *(All clients)* — `summaries/spans`
 - A full queue says "Too many summaries are being made; try again shortly." *(All clients)* — `summaries/the_queue`
-- If the conversation keeps changing during a summary, it fails with "the channel kept changing". *(All clients)* — not asserted: tests/test/summary.c (the worker's whole build over a stub model, test_build and test_recursion).
-- Failures say why: the model did not load or answer, the answer was malformed, or reading or storing failed. *(All clients)* — not asserted: tests/test/summary.c (the worker's whole build over a stub model, test_build and test_recursion) and tests/test/summary.c (the hosted engine over a fake API, test_cloud); a model refusing the request is asserted in summaries/the_queue.
+- If the conversation keeps changing during a summary, it fails with "the channel kept changing". *(All clients)* — not asserted: the `summary` suite (the worker's whole build over a stub model, test_build and test_recursion).
+- Failures say why: the model did not load or answer, the answer was malformed, or reading or storing failed. *(All clients)* — not asserted: the `summary` suite (the worker's whole build over a stub model, test_build and test_recursion) and the `summary` suite (the hosted engine over a fake API, test_cloud); a model refusing the request is asserted in summaries/the_queue.
 - Failures read "Summaries aren't available right now", "You can't summarize this conversation", "Summary canceled", or "This summary couldn't be made". *(All clients)* — not asserted: The titles the app gives each status (oca_summary_fail_title); the failed pane is asserted in summaries/notify_app (Try again).
 - A failure shows the title, reason and "Try again", unless refused. *(Desktop)* — not asserted: Asserted in summaries/notify_app (the failed pane and its Try again); the refusal's own pane is the same code with no button.
 - A failure shows the reason and "Press r to try again."; empty spans say "No messages in this span." *(Terminal)* — not tested: the terminal client is not in the nightly yet
-- A prompt too long for the model is refused with its size. *(Operator)* — not asserted: libs/sumkit/tests/test/sumkit.c (the local engine: its file, tokenizer, grammar and forward pass).
-- Local model failures say why: cannot load, cannot read the prompt, stopped mid-answer, or ran out of room. *(Operator)* — not asserted: libs/sumkit/tests/test/sumkit.c (the local engine: its file, tokenizer, grammar and forward pass).
-- Running out of memory for the context is reported with its size. *(Operator)* — not asserted: libs/sumkit/tests/test/sumkit.c (the local engine: its file, tokenizer, grammar and forward pass).
+- A prompt too long for the model is refused with its size. *(Operator)* — not asserted: the `sumkit` suite (the local engine: its file, tokenizer, grammar and forward pass).
+- Local model failures say why: cannot load, cannot read the prompt, stopped mid-answer, or ran out of room. *(Operator)* — not asserted: the `sumkit` suite (the local engine: its file, tokenizer, grammar and forward pass).
+- Running out of memory for the context is reported with its size. *(Operator)* — not asserted: the `sumkit` suite (the local engine: its file, tokenizer, grammar and forward pass).
 
 ### Summary model
 
-- The summary model's first download follows redirects, checks its SHA-256 and size, and can be stopped. *(Server)* — not asserted: tests/test/summary.c (the model's fetch and conversion, test_model_fetch and test_model_fetch_harness) and libs/sumkit/tests/test/sumkit.c.
-- Fetching and converting the local model runs at idle priority and pauses while the machine is busy. *(Server)* — not asserted: tests/test/summary.c (the model's fetch and conversion, test_model_fetch and test_model_fetch_harness) and libs/sumkit/tests/test/sumkit.c.
-- The model loads on first need and unloads after 5 minutes unused, or at once when memory stays low. *(Server)* — not asserted: tests/test/summary.c (the load gate, test_gate) and tests/test/summary.c (the worker's whole build over a stub model, test_build and test_recursion).
-- A local model runs in the server on one core. *(Server)* — not asserted: libs/sumkit/tests/test/sumkit.c (the local engine: its file, tokenizer, grammar and forward pass).
-- The model file is memory-mapped, so its memory can be given back under pressure. *(Server)* — not asserted: libs/sumkit/tests/test/sumkit.c (the local engine: its file, tokenizer, grammar and forward pass).
-- Fetching stops at shutdown. *(Server)* — not asserted: tests/test/summary.c (the model's fetch and conversion, test_model_fetch and test_model_fetch_harness) and libs/sumkit/tests/test/sumkit.c.
-- The local summary model runs on one thread with no outside library. *(Server)* — not asserted: libs/sumkit/tests/test/sumkit.c (the local engine: its file, tokenizer, grammar and forward pass).
+- The summary model's first download follows redirects, checks its SHA-256 and size, and can be stopped. *(Server)* — not asserted: the `summary` suite (the model's fetch and conversion, test_model_fetch and test_model_fetch_harness) and the `sumkit` suite.
+- Fetching and converting the local model runs at idle priority and pauses while the machine is busy. *(Server)* — not asserted: the `summary` suite (the model's fetch and conversion, test_model_fetch and test_model_fetch_harness) and the `sumkit` suite.
+- The model loads on first need and unloads after 5 minutes unused, or at once when memory stays low. *(Server)* — not asserted: the `summary` suite (the load gate, test_gate) and the `summary` suite (the worker's whole build over a stub model, test_build and test_recursion).
+- A local model runs in the server on one core. *(Server)* — not asserted: the `sumkit` suite (the local engine: its file, tokenizer, grammar and forward pass).
+- The model file is memory-mapped, so its memory can be given back under pressure. *(Server)* — not asserted: the `sumkit` suite (the local engine: its file, tokenizer, grammar and forward pass).
+- Fetching stops at shutdown. *(Server)* — not asserted: the `summary` suite (the model's fetch and conversion, test_model_fetch and test_model_fetch_harness) and the `sumkit` suite.
+- The local summary model runs on one thread with no outside library. *(Server)* — not asserted: the `sumkit` suite (the local engine: its file, tokenizer, grammar and forward pass).
 - Summaries are offered from the start; requests wait while the model loads. *(All clients)* — not asserted: While summaries come up the harness counts the bring-up as work in hand, so no flow can ask until it is done; offered from the start is the capability asserted in summaries/availability.
-- In cloud mode, summaries must answer a test prompt first; in local mode, the model, about 1.3 GB, is fetched at first start, the CPU checked and the model loaded; failures are logged. *(Operator)* — not asserted: Cloud: asserted in summaries/starting (refused probes leave summaries off, logged). Local: tests/test/summary.c (the model's fetch and conversion, test_model_fetch and test_model_fetch_harness) and libs/sumkit/tests/test/sumkit.c.
-- The local model is Qwen3.5 2B, under Apache-2.0. *(Operator)* — not asserted: The local model is 1.3 GB fetched from Qwen's repository; the nightly runs the hosted engine against the driver's endpoint, and tests/test/summary.c (the model's fetch and conversion, test_model_fetch and test_model_fetch_harness) and libs/sumkit/tests/test/sumkit.c pin it.
-- The local model is never packaged; it is fetched from Qwen's repository at a pinned commit when summaries are first on. *(Operator)* — not asserted: The local model is 1.3 GB fetched from Qwen's repository; the nightly runs the hosted engine against the driver's endpoint, and tests/test/summary.c (the model's fetch and conversion, test_model_fetch and test_model_fetch_harness) and libs/sumkit/tests/test/sumkit.c fetch it from a local server.
-- Each fetched file is checked against a pinned SHA-256 and size; good files are not fetched again. *(Operator)* — not asserted: tests/test/summary.c (the model's fetch and conversion, test_model_fetch and test_model_fetch_harness) and libs/sumkit/tests/test/sumkit.c.
-- The model is converted to summary/summary.bin beside the database, checked against a pinned SHA-256, and the licence is kept. *(Operator)* — not asserted: tests/test/summary.c (the model's fetch and conversion, test_model_fetch and test_model_fetch_harness) and libs/sumkit/tests/test/sumkit.c.
-- Later starts fetch nothing; a missing or altered model is made again. *(Operator)* — not asserted: tests/test/summary.c (the model's fetch and conversion, test_model_fetch and test_model_fetch_harness) and libs/sumkit/tests/test/sumkit.c.
-- If fetching or converting fails, nothing partial is left and summaries stay off, with the reason. *(Operator)* — not asserted: tests/test/summary.c (the model's fetch and conversion, test_model_fetch and test_model_fetch_harness) and libs/sumkit/tests/test/sumkit.c.
-- Fetching and converting are logged step by step. *(Operator)* — not asserted: tests/test/summary.c (the model's fetch and conversion, test_model_fetch and test_model_fetch_harness) and libs/sumkit/tests/test/sumkit.c.
-- A damaged or unrunnable summary.bin is refused at open, naming the fault. *(Operator)* — not asserted: libs/sumkit/tests/test/sumkit.c (the local engine: its file, tokenizer, grammar and forward pass).
-- summary.bin records whether it is quantised and its sources' SHA-256. *(Operator)* — not asserted: libs/sumkit/tests/test/sumkit.c (the local engine: its file, tokenizer, grammar and forward pass).
+- In cloud mode, summaries must answer a test prompt first; in local mode, the model, about 1.3 GB, is fetched at first start, the CPU checked and the model loaded; failures are logged. *(Operator)* — not asserted: Cloud: asserted in summaries/starting (refused probes leave summaries off, logged). Local: the `summary` suite (the model's fetch and conversion, test_model_fetch and test_model_fetch_harness) and the `sumkit` suite.
+- The local model is Qwen3.5 2B, under Apache-2.0. *(Operator)* — not asserted: The local model is 1.3 GB fetched from Qwen's repository; the nightly runs the hosted engine against the driver's endpoint, and the `summary` suite (the model's fetch and conversion, test_model_fetch and test_model_fetch_harness) and the `sumkit` suite pin it.
+- The local model is never packaged; it is fetched from Qwen's repository at a pinned commit when summaries are first on. *(Operator)* — not asserted: The local model is 1.3 GB fetched from Qwen's repository; the nightly runs the hosted engine against the driver's endpoint, and the `summary` suite (the model's fetch and conversion, test_model_fetch and test_model_fetch_harness) and the `sumkit` suite fetch it from a local server.
+- Each fetched file is checked against a pinned SHA-256 and size; good files are not fetched again. *(Operator)* — not asserted: the `summary` suite (the model's fetch and conversion, test_model_fetch and test_model_fetch_harness) and the `sumkit` suite.
+- The model is converted to summary/summary.bin beside the database, checked against a pinned SHA-256, and the licence is kept. *(Operator)* — not asserted: the `summary` suite (the model's fetch and conversion, test_model_fetch and test_model_fetch_harness) and the `sumkit` suite.
+- Later starts fetch nothing; a missing or altered model is made again. *(Operator)* — not asserted: the `summary` suite (the model's fetch and conversion, test_model_fetch and test_model_fetch_harness) and the `sumkit` suite.
+- If fetching or converting fails, nothing partial is left and summaries stay off, with the reason. *(Operator)* — not asserted: the `summary` suite (the model's fetch and conversion, test_model_fetch and test_model_fetch_harness) and the `sumkit` suite.
+- Fetching and converting are logged step by step. *(Operator)* — not asserted: the `summary` suite (the model's fetch and conversion, test_model_fetch and test_model_fetch_harness) and the `sumkit` suite.
+- A damaged or unrunnable summary.bin is refused at open, naming the fault. *(Operator)* — not asserted: the `sumkit` suite (the local engine: its file, tokenizer, grammar and forward pass).
+- summary.bin records whether it is quantised and its sources' SHA-256. *(Operator)* — not asserted: the `sumkit` suite (the local engine: its file, tokenizer, grammar and forward pass).
 
 ### Summary layout
 
-- A summary has an overview, titled topics each with what happened and where it stands, details of who did what, Needs attention, and More topics. *(All clients)* — not asserted: The stub's answers are the flow's own, fixed sentences, so what a model writes is not the nightly's to judge; tests/test/summary.c (the worker's whole build over a stub model, test_build and test_recursion) holds the form and the sizes.
-- A summary is about one word per 10 summarized, between 100 and 600, never longer than the original. *(All clients)* — not asserted: The stub's answers are the flow's own, fixed sentences, so what a model writes is not the nightly's to judge; tests/test/summary.c (the worker's whole build over a stub model, test_build and test_recursion) holds the form and the sizes.
-- A summary has 2 to 6 topics, about one per 100 words. *(All clients)* — not asserted: The stub's answers are the flow's own, fixed sentences, so what a model writes is not the nightly's to judge; tests/test/summary.c (the worker's whole build over a stub model, test_build and test_recursion) holds the form and the sizes.
-- Each topic has up to 3 details, at least 2 in longer summaries. *(All clients)* — not asserted: The stub's answers are the flow's own, fixed sentences, so what a model writes is not the nightly's to judge; tests/test/summary.c (the worker's whole build over a stub model, test_build and test_recursion) holds the form and the sizes.
-- Topic titles are 2 to 6 words; accounts one to three sentences; details one sentence. *(All clients)* — not asserted: The stub's answers are the flow's own, fixed sentences, so what a model writes is not the nightly's to judge; tests/test/summary.c (the worker's whole build over a stub model, test_build and test_recursion) holds the form and the sizes.
-- Needs attention lists only actions and unanswered questions, at most 5, and is left out when there are none. *(All clients)* — not asserted: The stub's answers are the flow's own, fixed sentences, so what a model writes is not the nightly's to judge; tests/test/summary.c (the worker's whole build over a stub model, test_build and test_recursion) holds the form and the sizes.
-- More topics names up to 10 further topics by title, in larger summaries. *(All clients)* — not asserted: The stub's answers are the flow's own, fixed sentences, so what a model writes is not the nightly's to judge; tests/test/summary.c (the worker's whole build over a stub model, test_build and test_recursion) holds the form and the sizes.
-- Every line cites up to 3 source messages, so the reader can jump to them. *(All clients)* — not asserted: The body clients get is tests/test/summary.c's (test_client_body); summaries/availability asserts its posters, count and sources on the wire, and summaries/summary_app the citation and topic in the pane.
-- Each topic shows how many messages are behind it and who took part. *(All clients)* — not asserted: The body clients get is tests/test/summary.c's (test_client_body); summaries/availability asserts its posters, count and sources on the wire, and summaries/summary_app the citation and topic in the pane.
-- Topics with decisions or actions come first, then questions, then the busiest and most recent. *(All clients)* — not asserted: The stub's answers are the flow's own, fixed sentences, so what a model writes is not the nightly's to judge; tests/test/summary.c (the worker's whole build over a stub model, test_build and test_recursion) holds the form and the sizes.
-- A summary comes with who posted in the span, the message count and the source messages it cites. *(All clients)* — not asserted: The body clients get is tests/test/summary.c's (test_client_body); summaries/availability asserts its posters, count and sources on the wire, and summaries/summary_app the citation and topic in the pane.
-- A cited message deleted since is left out of the sources. *(All clients)* — not asserted: The body clients get is tests/test/summary.c's (test_client_body); summaries/availability asserts its posters, count and sources on the wire, and summaries/summary_app the citation and topic in the pane.
+- A summary has an overview, titled topics each with what happened and where it stands, details of who did what, Needs attention, and More topics. *(All clients)* — not asserted: The stub's answers are the flow's own, fixed sentences, so what a model writes is not the nightly's to judge; the `summary` suite (the worker's whole build over a stub model, test_build and test_recursion) holds the form and the sizes.
+- A summary is about one word per 10 summarized, between 100 and 600, never longer than the original. *(All clients)* — not asserted: The stub's answers are the flow's own, fixed sentences, so what a model writes is not the nightly's to judge; the `summary` suite (the worker's whole build over a stub model, test_build and test_recursion) holds the form and the sizes.
+- A summary has 2 to 6 topics, about one per 100 words. *(All clients)* — not asserted: The stub's answers are the flow's own, fixed sentences, so what a model writes is not the nightly's to judge; the `summary` suite (the worker's whole build over a stub model, test_build and test_recursion) holds the form and the sizes.
+- Each topic has up to 3 details, at least 2 in longer summaries. *(All clients)* — not asserted: The stub's answers are the flow's own, fixed sentences, so what a model writes is not the nightly's to judge; the `summary` suite (the worker's whole build over a stub model, test_build and test_recursion) holds the form and the sizes.
+- Topic titles are 2 to 6 words; accounts one to three sentences; details one sentence. *(All clients)* — not asserted: The stub's answers are the flow's own, fixed sentences, so what a model writes is not the nightly's to judge; the `summary` suite (the worker's whole build over a stub model, test_build and test_recursion) holds the form and the sizes.
+- Needs attention lists only actions and unanswered questions, at most 5, and is left out when there are none. *(All clients)* — not asserted: The stub's answers are the flow's own, fixed sentences, so what a model writes is not the nightly's to judge; the `summary` suite (the worker's whole build over a stub model, test_build and test_recursion) holds the form and the sizes.
+- More topics names up to 10 further topics by title, in larger summaries. *(All clients)* — not asserted: The stub's answers are the flow's own, fixed sentences, so what a model writes is not the nightly's to judge; the `summary` suite (the worker's whole build over a stub model, test_build and test_recursion) holds the form and the sizes.
+- Every line cites up to 3 source messages, so the reader can jump to them. *(All clients)* — not asserted: The body clients get is the `summary` suite's (test_client_body); summaries/availability asserts its posters, count and sources on the wire, and summaries/summary_app the citation and topic in the pane.
+- Each topic shows how many messages are behind it and who took part. *(All clients)* — not asserted: The body clients get is the `summary` suite's (test_client_body); summaries/availability asserts its posters, count and sources on the wire, and summaries/summary_app the citation and topic in the pane.
+- Topics with decisions or actions come first, then questions, then the busiest and most recent. *(All clients)* — not asserted: The stub's answers are the flow's own, fixed sentences, so what a model writes is not the nightly's to judge; the `summary` suite (the worker's whole build over a stub model, test_build and test_recursion) holds the form and the sizes.
+- A summary comes with who posted in the span, the message count and the source messages it cites. *(All clients)* — not asserted: The body clients get is the `summary` suite's (test_client_body); summaries/availability asserts its posters, count and sources on the wire, and summaries/summary_app the citation and topic in the pane.
+- A cited message deleted since is left out of the sources. *(All clients)* — not asserted: The body clients get is the `summary` suite's (test_client_body); summaries/availability asserts its posters, count and sources on the wire, and summaries/summary_app the citation and topic in the pane.
 - Cited messages can be previewed with author, time, thread and full text. *(All clients)* — not asserted: The pane over a two-line summary has none of the longer parts or a hover the harness can hold; its topic toggle, citation and footer are asserted in summaries/summary_app, its frame the baseline frame summary_app_end.
-- Posters read "A, B, and C"; cited times "Today at 11:22 AM", with a 24-hour option. *(All clients)* — not asserted: The body clients get is tests/test/summary.c's (test_client_body); summaries/availability asserts its posters, count and sources on the wire, and summaries/summary_app the citation and topic in the pane.
-- Poster names in the text show as mentions. *(All clients)* — not asserted: The body clients get is tests/test/summary.c's (test_client_body); summaries/availability asserts its posters, count and sources on the wire, and summaries/summary_app the citation and topic in the pane.
+- Posters read "A, B, and C"; cited times "Today at 11:22 AM", with a 24-hour option. *(All clients)* — not asserted: The body clients get is the `summary` suite's (test_client_body); summaries/availability asserts its posters, count and sources on the wire, and summaries/summary_app the citation and topic in the pane.
+- Poster names in the text show as mentions. *(All clients)* — not asserted: The body clients get is the `summary` suite's (test_client_body); summaries/availability asserts its posters, count and sources on the wire, and summaries/summary_app the citation and topic in the pane.
 - A topic's chevron shows its details; a citation jumps to its message with the summary still open. *(Desktop)* — not asserted: The pane over a two-line summary has none of the longer parts or a hover the harness can hold; its topic toggle, citation and footer are asserted in summaries/summary_app, its frame the baseline frame summary_app_end.
 - Topic details open and close per summary. *(Desktop)* — `summaries/summary_app`
 - The summary is "of #channel" or "of @person". *(Desktop)* — `summaries/summary_app`
@@ -4176,79 +4177,79 @@ Each behaviour is marked with where it applies:
 
 ### Summary writing
 
-- Summaries say only what the messages say, name people only for their own words, and never interpret. *(Server)* — not asserted: The stub's answers are the flow's own, fixed sentences, so what a model writes is not the nightly's to judge; tests/test/summary.c (the worker's whole build over a stub model, test_build and test_recursion) holds the form and the sizes.
-- Greetings and small talk are left out. *(Server)* — not asserted: The stub's answers are the flow's own, fixed sentences, so what a model writes is not the nightly's to judge; tests/test/summary.c (the worker's whole build over a stub model, test_build and test_recursion) holds the form and the sizes.
-- Conversations are read in chunks, starting a new one after 45 quiet minutes. *(Server)* — not asserted: tests/test/summary.c (chunks and splits, test_cut and test_split).
-- Thread replies stay with their thread; a large thread is summarized on its own first. *(Server)* — not asserted: tests/test/summary.c (chunks and splits, test_cut and test_split).
-- A huge message is split at paragraphs, lines, sentences, then words. *(Server)* — not asserted: tests/test/summary.c (chunks and splits, test_cut and test_split).
-- Messages without an author name are attributed to "someone". *(Server)* — not asserted: tests/test/summary.c (the worker's whole build over a stub model, test_build and test_recursion).
-- Runs of near-identical messages collapse into one line with a count, like "(x14)". *(Server)* — not asserted: tests/test/summary.c (the worker's whole build over a stub model, test_build and test_recursion).
-- Dates are marked in what the model reads, so it knows when things happened. *(Server)* — not asserted: tests/test/summary.c (the worker's whole build over a stub model, test_build and test_recursion).
-- Long spans become notes on events, decisions, actions and questions, merged level by level until the summary can be written. *(Server)* — not asserted: tests/test/summary.c (the worker's whole build over a stub model, test_build and test_recursion).
-- Extra notes past what was asked are dropped, not the whole answer. *(Server)* — not asserted: tests/test/summary.c (the worker's whole build over a stub model, test_build and test_recursion).
-- A span small enough is summarized from its messages directly; larger ones from notes. *(Server)* — not asserted: tests/test/summary.c (the worker's whole build over a stub model, test_build and test_recursion).
-- Notes are grouped under their date in the reader's time zone. *(Server)* — not asserted: tests/test/summary.c (the worker's whole build over a stub model, test_build and test_recursion).
-- The model is told whether it reads a #channel or a direct message. *(Server)* — not asserted: tests/test/summary.c (the worker's whole build over a stub model, test_build and test_recursion).
-- A long message is summarized in parts, then merged. *(Server)* — not asserted: tests/test/summary.c (chunks and splits, test_cut and test_split).
-- An integration's post is attributed to the name it signs with. *(Server)* — not asserted: tests/test/summary.c (the worker's whole build over a stub model, test_build and test_recursion).
-- A thread belongs to the period of its last activity. *(Server)* — not asserted: tests/test/summary.c (chunks and splits, test_cut and test_split).
-- Each message is read as plain text; one with no text reads "(an attachment)". *(Server)* — not asserted: tests/test/summary.c (the worker's whole build over a stub model, test_build and test_recursion).
+- Summaries say only what the messages say, name people only for their own words, and never interpret. *(Server)* — not asserted: The stub's answers are the flow's own, fixed sentences, so what a model writes is not the nightly's to judge; the `summary` suite (the worker's whole build over a stub model, test_build and test_recursion) holds the form and the sizes.
+- Greetings and small talk are left out. *(Server)* — not asserted: The stub's answers are the flow's own, fixed sentences, so what a model writes is not the nightly's to judge; the `summary` suite (the worker's whole build over a stub model, test_build and test_recursion) holds the form and the sizes.
+- Conversations are read in chunks, starting a new one after 45 quiet minutes. *(Server)* — not asserted: the `summary` suite (chunks and splits, test_cut and test_split).
+- Thread replies stay with their thread; a large thread is summarized on its own first. *(Server)* — not asserted: the `summary` suite (chunks and splits, test_cut and test_split).
+- A huge message is split at paragraphs, lines, sentences, then words. *(Server)* — not asserted: the `summary` suite (chunks and splits, test_cut and test_split).
+- Messages without an author name are attributed to "someone". *(Server)* — not asserted: the `summary` suite (the worker's whole build over a stub model, test_build and test_recursion).
+- Runs of near-identical messages collapse into one line with a count, like "(x14)". *(Server)* — not asserted: the `summary` suite (the worker's whole build over a stub model, test_build and test_recursion).
+- Dates are marked in what the model reads, so it knows when things happened. *(Server)* — not asserted: the `summary` suite (the worker's whole build over a stub model, test_build and test_recursion).
+- Long spans become notes on events, decisions, actions and questions, merged level by level until the summary can be written. *(Server)* — not asserted: the `summary` suite (the worker's whole build over a stub model, test_build and test_recursion).
+- Extra notes past what was asked are dropped, not the whole answer. *(Server)* — not asserted: the `summary` suite (the worker's whole build over a stub model, test_build and test_recursion).
+- A span small enough is summarized from its messages directly; larger ones from notes. *(Server)* — not asserted: the `summary` suite (the worker's whole build over a stub model, test_build and test_recursion).
+- Notes are grouped under their date in the reader's time zone. *(Server)* — not asserted: the `summary` suite (the worker's whole build over a stub model, test_build and test_recursion).
+- The model is told whether it reads a #channel or a direct message. *(Server)* — not asserted: the `summary` suite (the worker's whole build over a stub model, test_build and test_recursion).
+- A long message is summarized in parts, then merged. *(Server)* — not asserted: the `summary` suite (chunks and splits, test_cut and test_split).
+- An integration's post is attributed to the name it signs with. *(Server)* — not asserted: the `summary` suite (the worker's whole build over a stub model, test_build and test_recursion).
+- A thread belongs to the period of its last activity. *(Server)* — not asserted: the `summary` suite (chunks and splits, test_cut and test_split).
+- Each message is read as plain text; one with no text reads "(an attachment)". *(Server)* — not asserted: the `summary` suite (the worker's whole build over a stub model, test_build and test_recursion).
 
 ### Summary checks
 
-- The model writes within a fixed form, each line opening with citations. *(Server)* — not asserted: tests/test/summary.c (the worker's whole build over a stub model, test_build and test_recursion).
-- Citations are read in many forms, and ones naming lines that do not exist are ignored. *(Server)* — not asserted: tests/test/summary.c (the checks on an answer, test_parse).
-- A sentence stating a number its sources do not contain is removed. *(Server)* — not asserted: tests/test/summary.c (the checks on an answer, test_parse).
-- A sentence naming someone its sources do not mention is removed. *(Server)* — not asserted: tests/test/summary.c (the checks on an answer, test_parse).
-- Lines that cite nothing, say nothing, or repeat another are dropped. *(Server)* — not asserted: tests/test/summary.c (the checks on an answer, test_parse).
-- Bullets, numbering and stray punctuation are tidied off. *(Server)* — not asserted: tests/test/summary.c (the checks on an answer, test_parse).
-- Answers that stray from the form are still read where possible. *(Server)* — not asserted: tests/test/summary.c (the checks on an answer, test_parse).
-- More topics lists each new topic once, without citations or trailing periods. *(Server)* — not asserted: tests/test/summary.c (the checks on an answer, test_parse).
-- Empty topics are removed; without an overview, the first topic's account stands in. *(Server)* — not asserted: tests/test/summary.c (the checks on an answer, test_parse).
-- An answer with nothing usable left is a failure. *(Server)* — not asserted: tests/test/summary.c (the checks on an answer, test_parse).
-- A summary more than 20% too long is shortened once by the model. *(Server)* — not asserted: tests/test/summary.c (the worker's whole build over a stub model, test_build and test_recursion).
-- A part over its cap is rewritten up to twice, keeping every name, number and fact, then cut at a sentence. *(Server)* — not asserted: tests/test/summary.c (the worker's whole build over a stub model, test_build and test_recursion).
-- A summary still too long moves low-ranked topics to More topics, then drops details and attention items, then cuts at a sentence. *(Server)* — not asserted: tests/test/summary.c (the worker's whole build over a stub model, test_build and test_recursion).
-- A runaway answer is asked for once more. *(Server)* — not asserted: tests/test/summary.c (the worker's whole build over a stub model, test_build and test_recursion).
-- A rewrite keeps the original citations, and one that fails the checks leaves the original. *(Server)* — not asserted: tests/test/summary.c (the worker's whole build over a stub model, test_build and test_recursion).
+- The model writes within a fixed form, each line opening with citations. *(Server)* — not asserted: the `summary` suite (the worker's whole build over a stub model, test_build and test_recursion).
+- Citations are read in many forms, and ones naming lines that do not exist are ignored. *(Server)* — not asserted: the `summary` suite (the checks on an answer, test_parse).
+- A sentence stating a number its sources do not contain is removed. *(Server)* — not asserted: the `summary` suite (the checks on an answer, test_parse).
+- A sentence naming someone its sources do not mention is removed. *(Server)* — not asserted: the `summary` suite (the checks on an answer, test_parse).
+- Lines that cite nothing, say nothing, or repeat another are dropped. *(Server)* — not asserted: the `summary` suite (the checks on an answer, test_parse).
+- Bullets, numbering and stray punctuation are tidied off. *(Server)* — not asserted: the `summary` suite (the checks on an answer, test_parse).
+- Answers that stray from the form are still read where possible. *(Server)* — not asserted: the `summary` suite (the checks on an answer, test_parse).
+- More topics lists each new topic once, without citations or trailing periods. *(Server)* — not asserted: the `summary` suite (the checks on an answer, test_parse).
+- Empty topics are removed; without an overview, the first topic's account stands in. *(Server)* — not asserted: the `summary` suite (the checks on an answer, test_parse).
+- An answer with nothing usable left is a failure. *(Server)* — not asserted: the `summary` suite (the checks on an answer, test_parse).
+- A summary more than 20% too long is shortened once by the model. *(Server)* — not asserted: the `summary` suite (the worker's whole build over a stub model, test_build and test_recursion).
+- A part over its cap is rewritten up to twice, keeping every name, number and fact, then cut at a sentence. *(Server)* — not asserted: the `summary` suite (the worker's whole build over a stub model, test_build and test_recursion).
+- A summary still too long moves low-ranked topics to More topics, then drops details and attention items, then cuts at a sentence. *(Server)* — not asserted: the `summary` suite (the worker's whole build over a stub model, test_build and test_recursion).
+- A runaway answer is asked for once more. *(Server)* — not asserted: the `summary` suite (the worker's whole build over a stub model, test_build and test_recursion).
+- A rewrite keeps the original citations, and one that fails the checks leaves the original. *(Server)* — not asserted: the `summary` suite (the worker's whole build over a stub model, test_build and test_recursion).
 
 ### Idle-time work
 
-- A local model pauses while the machine is busy; a hosted model does not. *(Server)* — not asserted: tests/test/summary.c (the load gate, test_gate) and tests/test/summary.c (the worker's whole build over a stub model, test_build and test_recursion) (idle work); tests/test/summary.c (test_remote_ungated) for the hosted model's.
-- When the machine is quiet, summaries are made ahead of time so they are ready when asked. *(Server)* — not asserted: tests/test/summary.c (the load gate, test_gate) and tests/test/summary.c (the worker's whole build over a stub model, test_build and test_recursion) (idle work); tests/test/summary.c (test_remote_ungated) for the hosted model's.
-- Changed parts of conversations are summarized again first. *(Server)* — not asserted: tests/test/summary.c (the load gate, test_gate) and tests/test/summary.c (the worker's whole build over a stub model, test_build and test_recursion) (idle work); tests/test/summary.c (test_remote_ungated) for the hosted model's.
-- Then every channel active in the last 7 days is summarized, a day at a time, most active first. *(Server)* — not asserted: tests/test/summary.c (the load gate, test_gate) and tests/test/summary.c (the worker's whole build over a stub model, test_build and test_recursion) (idle work); tests/test/summary.c (test_remote_ungated) for the hosted model's.
-- Background work skips deleted messages, call events and encrypted conversations. *(Server)* — not asserted: tests/test/summary.c (the load gate, test_gate) and tests/test/summary.c (the worker's whole build over a stub model, test_build and test_recursion) (idle work); tests/test/summary.c (test_remote_ungated) for the hosted model's.
-- Periods people asked for and a change purged are made again; one that fails is not retried until asked. *(Server)* — not asserted: tests/test/summary.c (the load gate, test_gate) and tests/test/summary.c (the worker's whole build over a stub model, test_build and test_recursion) (idle work); tests/test/summary.c (test_remote_ungated) for the hosted model's.
-- Periods made by an older model or prompt are rebuilt. *(Server)* — not asserted: tests/test/summary.c (the load gate, test_gate) and tests/test/summary.c (the worker's whole build over a stub model, test_build and test_recursion) (idle work); tests/test/summary.c (test_remote_ungated) for the hosted model's.
-- After a change removes summaries, that part of the conversation is summarized again. *(Server)* — not asserted: tests/test/summary.c (the load gate, test_gate) and tests/test/summary.c (the worker's whole build over a stub model, test_build and test_recursion) (idle work); tests/test/summary.c (test_remote_ungated) for the hosted model's.
-- A local generation pauses when the machine is busy and resumes where it left off. *(Server)* — not asserted: tests/test/summary.c (the load gate, test_gate) and tests/test/summary.c (the worker's whole build over a stub model, test_build and test_recursion) (idle work); tests/test/summary.c (test_remote_ungated) for the hosted model's.
-- Generation pauses above 70% CPU and resumes below 50%. *(Server)* — not asserted: tests/test/summary.c (the load gate, test_gate) and tests/test/summary.c (the worker's whole build over a stub model, test_build and test_recursion) (idle work); tests/test/summary.c (test_remote_ungated) for the hosted model's.
-- Generation pauses under 256 MB free memory, and the model unloads after 30 seconds of it. *(Server)* — not asserted: tests/test/summary.c (the load gate, test_gate) and tests/test/summary.c (the worker's whole build over a stub model, test_build and test_recursion) (idle work); tests/test/summary.c (test_remote_ungated) for the hosted model's.
-- Generation pauses while the server is busy with people's traffic. *(Server)* — not asserted: tests/test/summary.c (the load gate, test_gate) and tests/test/summary.c (the worker's whole build over a stub model, test_build and test_recursion) (idle work); tests/test/summary.c (test_remote_ungated) for the hosted model's.
-- Background work starts only after 15 quiet seconds. *(Server)* — not asserted: tests/test/summary.c (the load gate, test_gate) and tests/test/summary.c (the worker's whole build over a stub model, test_build and test_recursion) (idle work); tests/test/summary.c (test_remote_ungated) for the hosted model's.
+- A local model pauses while the machine is busy; a hosted model does not. *(Server)* — not asserted: the `summary` suite (the load gate, test_gate) and the `summary` suite (the worker's whole build over a stub model, test_build and test_recursion) (idle work); the `summary` suite (test_remote_ungated) for the hosted model's.
+- When the machine is quiet, summaries are made ahead of time so they are ready when asked. *(Server)* — not asserted: the `summary` suite (the load gate, test_gate) and the `summary` suite (the worker's whole build over a stub model, test_build and test_recursion) (idle work); the `summary` suite (test_remote_ungated) for the hosted model's.
+- Changed parts of conversations are summarized again first. *(Server)* — not asserted: the `summary` suite (the load gate, test_gate) and the `summary` suite (the worker's whole build over a stub model, test_build and test_recursion) (idle work); the `summary` suite (test_remote_ungated) for the hosted model's.
+- Then every channel active in the last 7 days is summarized, a day at a time, most active first. *(Server)* — not asserted: the `summary` suite (the load gate, test_gate) and the `summary` suite (the worker's whole build over a stub model, test_build and test_recursion) (idle work); the `summary` suite (test_remote_ungated) for the hosted model's.
+- Background work skips deleted messages, call events and encrypted conversations. *(Server)* — not asserted: the `summary` suite (the load gate, test_gate) and the `summary` suite (the worker's whole build over a stub model, test_build and test_recursion) (idle work); the `summary` suite (test_remote_ungated) for the hosted model's.
+- Periods people asked for and a change purged are made again; one that fails is not retried until asked. *(Server)* — not asserted: the `summary` suite (the load gate, test_gate) and the `summary` suite (the worker's whole build over a stub model, test_build and test_recursion) (idle work); the `summary` suite (test_remote_ungated) for the hosted model's.
+- Periods made by an older model or prompt are rebuilt. *(Server)* — not asserted: the `summary` suite (the load gate, test_gate) and the `summary` suite (the worker's whole build over a stub model, test_build and test_recursion) (idle work); the `summary` suite (test_remote_ungated) for the hosted model's.
+- After a change removes summaries, that part of the conversation is summarized again. *(Server)* — not asserted: the `summary` suite (the load gate, test_gate) and the `summary` suite (the worker's whole build over a stub model, test_build and test_recursion) (idle work); the `summary` suite (test_remote_ungated) for the hosted model's.
+- A local generation pauses when the machine is busy and resumes where it left off. *(Server)* — not asserted: the `summary` suite (the load gate, test_gate) and the `summary` suite (the worker's whole build over a stub model, test_build and test_recursion) (idle work); the `summary` suite (test_remote_ungated) for the hosted model's.
+- Generation pauses above 70% CPU and resumes below 50%. *(Server)* — not asserted: the `summary` suite (the load gate, test_gate) and the `summary` suite (the worker's whole build over a stub model, test_build and test_recursion) (idle work); the `summary` suite (test_remote_ungated) for the hosted model's.
+- Generation pauses under 256 MB free memory, and the model unloads after 30 seconds of it. *(Server)* — not asserted: the `summary` suite (the load gate, test_gate) and the `summary` suite (the worker's whole build over a stub model, test_build and test_recursion) (idle work); the `summary` suite (test_remote_ungated) for the hosted model's.
+- Generation pauses while the server is busy with people's traffic. *(Server)* — not asserted: the `summary` suite (the load gate, test_gate) and the `summary` suite (the worker's whole build over a stub model, test_build and test_recursion) (idle work); the `summary` suite (test_remote_ungated) for the hosted model's.
+- Background work starts only after 15 quiet seconds. *(Server)* — not asserted: the `summary` suite (the load gate, test_gate) and the `summary` suite (the worker's whole build over a stub model, test_build and test_recursion) (idle work); the `summary` suite (test_remote_ungated) for the hosted model's.
 
 ### Logging
 
 - Each model call is logged with its stage, tokens and times. *(Operator)* — `summaries/availability`
 - Each request logs its calls, tokens, time, dropped sentences, rewrites, retries and outcome. *(Operator)* — `summaries/availability`
-- Runaway and malformed answers, and model unloads, are logged. *(Operator)* — not asserted: tests/test/summary.c (the hosted engine over a fake API, test_cloud); a retry's real waits (2 to 32 seconds) are kept out of the nightly.
+- Runaway and malformed answers, and model unloads, are logged. *(Operator)* — not asserted: the `summary` suite (the hosted engine over a fake API, test_cloud); a retry's real waits (2 to 32 seconds) are kept out of the nightly.
 
 ### Hosted model
 
-- Requests send only the fields every such API reads, so any provider can answer. *(Server)* — not asserted: tests/test/summary.c (the hosted engine over a fake API, test_cloud); a retry's real waits (2 to 32 seconds) are kept out of the nightly.
-- The hosted model gets the same prompts; its answer's form is checked by parsing. *(Server)* — not asserted: tests/test/summary.c (the hosted engine over a fake API, test_cloud); a retry's real waits (2 to 32 seconds) are kept out of the nightly.
-- A leading <think> block is dropped. *(Server)* — not asserted: tests/test/summary.c (the hosted engine over a fake API, test_cloud); a retry's real waits (2 to 32 seconds) are kept out of the nightly.
-- At start a one-line probe detects a model that reasons before answering. *(Server)* — not asserted: tests/test/summary.c (the hosted engine over a fake API, test_cloud); a retry's real waits (2 to 32 seconds) are kept out of the nightly.
-- A reasoning model is told not to reason in each provider's way until one works. *(Server)* — not asserted: tests/test/summary.c (the hosted engine over a fake API, test_cloud); a retry's real waits (2 to 32 seconds) are kept out of the nightly.
-- Busy or failing servers are retried up to 5 times, honouring Retry-After, at most 60 seconds a wait. *(Server)* — not asserted: tests/test/summary.c (the hosted engine over a fake API, test_cloud); a retry's real waits (2 to 32 seconds) are kept out of the nightly.
-- One answer may take up to 10 minutes. *(Server)* — not asserted: tests/test/summary.c (the hosted engine over a fake API, test_cloud); a retry's real waits (2 to 32 seconds) are kept out of the nightly.
+- Requests send only the fields every such API reads, so any provider can answer. *(Server)* — not asserted: the `summary` suite (the hosted engine over a fake API, test_cloud); a retry's real waits (2 to 32 seconds) are kept out of the nightly.
+- The hosted model gets the same prompts; its answer's form is checked by parsing. *(Server)* — not asserted: the `summary` suite (the hosted engine over a fake API, test_cloud); a retry's real waits (2 to 32 seconds) are kept out of the nightly.
+- A leading <think> block is dropped. *(Server)* — not asserted: the `summary` suite (the hosted engine over a fake API, test_cloud); a retry's real waits (2 to 32 seconds) are kept out of the nightly.
+- At start a one-line probe detects a model that reasons before answering. *(Server)* — not asserted: the `summary` suite (the hosted engine over a fake API, test_cloud); a retry's real waits (2 to 32 seconds) are kept out of the nightly.
+- A reasoning model is told not to reason in each provider's way until one works. *(Server)* — not asserted: the `summary` suite (the hosted engine over a fake API, test_cloud); a retry's real waits (2 to 32 seconds) are kept out of the nightly.
+- Busy or failing servers are retried up to 5 times, honouring Retry-After, at most 60 seconds a wait. *(Server)* — not asserted: the `summary` suite (the hosted engine over a fake API, test_cloud); a retry's real waits (2 to 32 seconds) are kept out of the nightly.
+- One answer may take up to 10 minutes. *(Server)* — not asserted: the `summary` suite (the hosted engine over a fake API, test_cloud); a retry's real waits (2 to 32 seconds) are kept out of the nightly.
 - Summaries can use any OpenAI-style chat API, given a URL, model name and optional key. *(Operator)* — `summaries/availability`
-- The hosted endpoint must be https, or http to loopback. *(Operator)* — not asserted: tests/test/config.c reads OPENCHIME_SUMMARY's URL; the nightly's endpoint is http on loopback (summaries/availability).
-- A model that cannot stop reasoning but still answers is used and logged; one that answers nothing leaves summaries off. *(Operator)* — not asserted: tests/test/summary.c (the hosted engine over a fake API, test_cloud); a retry's real waits (2 to 32 seconds) are kept out of the nightly.
-- Each retry wait is logged. *(Operator)* — not asserted: tests/test/summary.c (the hosted engine over a fake API, test_cloud); a retry's real waits (2 to 32 seconds) are kept out of the nightly.
-- Hosted failures are told apart: unreachable, bad status, not JSON, refused, empty, or runaway. *(Operator)* — not asserted: tests/test/summary.c (the hosted engine over a fake API, test_cloud); a retry's real waits (2 to 32 seconds) are kept out of the nightly.
-- Each call records its tokens and time, retries and waits. *(Operator)* — not asserted: tests/test/summary.c (the hosted engine over a fake API, test_cloud); a retry's real waits (2 to 32 seconds) are kept out of the nightly.
+- The hosted endpoint must be https, or http to loopback. *(Operator)* — not asserted: the `config` suite reads OPENCHIME_SUMMARY's URL; the nightly's endpoint is http on loopback (summaries/availability).
+- A model that cannot stop reasoning but still answers is used and logged; one that answers nothing leaves summaries off. *(Operator)* — not asserted: the `summary` suite (the hosted engine over a fake API, test_cloud); a retry's real waits (2 to 32 seconds) are kept out of the nightly.
+- Each retry wait is logged. *(Operator)* — not asserted: the `summary` suite (the hosted engine over a fake API, test_cloud); a retry's real waits (2 to 32 seconds) are kept out of the nightly.
+- Hosted failures are told apart: unreachable, bad status, not JSON, refused, empty, or runaway. *(Operator)* — not asserted: the `summary` suite (the hosted engine over a fake API, test_cloud); a retry's real waits (2 to 32 seconds) are kept out of the nightly.
+- Each call records its tokens and time, retries and waits. *(Operator)* — not asserted: the `summary` suite (the hosted engine over a fake API, test_cloud); a retry's real waits (2 to 32 seconds) are kept out of the nightly.
 
 ## Client shell: navigation, sidebar, palette, keyboard, preferences, appearance, accessibility, window and platform
 
@@ -4268,7 +4269,7 @@ Each behaviour is marked with where it applies:
 - Release notes that cannot be fetched say "the release notes could not be fetched". *(All clients)* — `shell/whats_new`
 - The app shows what is new in the build it runs. *(All clients)* — `shell/about_app`
 - Source builds, "dev", never ask for notes. *(All clients)* — `shell/about_app`
-- Notes show the release number, date, and sections of items, some linked. *(All clients)* — not asserted: Release notes reach the app only for a release build; the harness app is a source build ("dev") and never asks (shell/about_app). The daemon's side is shell/whats_new; the notes' parsing is tests/test/release_notes.c.
+- Notes show the release number, date, and sections of items, some linked. *(All clients)* — not asserted: Release notes reach the app only for a release build; the harness app is a source build ("dev") and never asks (shell/about_app). The daemon's side is shell/whats_new; the notes' parsing is the `release_notes` suite.
 - The notes link to https://openchime.io/releases/build/<build id>. *(All clients)* — not asserted: As above: a source build has no notes to link; its "Open on openchime.io" is asserted in shell/about_app.
 - A build that is not a release is told apart from a failure. *(All clients)* — `shell/whats_new`
 - When notes are unavailable, the app offers the web page instead. *(All clients)* — not asserted: As above; "Open on openchime.io" offered for the source build is asserted in shell/about_app.
@@ -4281,10 +4282,10 @@ Each behaviour is marked with where it applies:
 ### Preferences
 
 - Each kind of client keeps its own settings, synced to all of a person's devices. *(All clients)* — `shell/prefs_app`
-- An empty value deletes a setting; settings sync only to devices of the same kind. *(All clients)* — not asserted: The desktop's bucket ("gui") synced to her other device is asserted in shell/sidebar_app, rail_and_menus_app and prefs_app; deletion and other kinds are the daemon's rules, tests/test/dbwriter.c.
+- An empty value deletes a setting; settings sync only to devices of the same kind. *(All clients)* — not asserted: The desktop's bucket ("gui") synced to her other device is asserted in shell/sidebar_app, rail_and_menus_app and prefs_app; deletion and other kinds are the daemon's rules, the `dbwriter` suite.
 - Settings are kept per kind of client, up to 128 with values up to 512 bytes, applied only to that kind. *(All clients)* — not asserted: The caps are the protocol's (OCW_MAX_CLIENT_SETTINGS, OCW_SETTING_VALUE_MAX), and a full sidebar (32 stars, sections of 32) passes 512 bytes, past which its stars and section members are dropped without a word; the sync is asserted in shell/prefs_app.
 - Preferences are stored with your account, so they follow you across machines. *(All clients)* — `shell/prefs_app`
-- Nothing is saved until stored preferences arrive, so start-up never overwrites them. *(All clients)* — not asserted: A start-up race between the settings' arrival and a save; the colour menu's "settings are still loading" guard is the code's (sidebar.c), and the flows sign in and wait for settings before changing any.
+- Nothing is saved until stored preferences arrive, so start-up never overwrites them. *(All clients)* — not asserted: A start-up race between the settings' arrival and a save; the colour menu's "settings are still loading" guard is the sidebar's code, and the flows sign in and wait for settings before changing any.
 - Preferences has a category list, including AI clients. *(Desktop)* — `shell/prefs_app`
 - Preferences apply on Save; Cancel restores them. *(Desktop)* — `shell/prefs_app`
 - Preferences has six categories: Appearance, Messages, Notifications, System, AI clients, Accessibility; it opens on Appearance. *(Desktop)* — `shell/prefs_app`
@@ -4315,7 +4316,7 @@ Each behaviour is marked with where it applies:
 - "Unreads only" keeps the open conversation even once read. *(All clients)* — `shell/sidebar_app`
 - "Find a conversation" matches the shown names, ignoring case. *(All clients)* — `shell/sidebar_app`
 - Section headers always show with counts; a collapsed section shows only its header. *(All clients)* — `shell/sidebar_app`
-- Unjoined unnamed channels and forgotten encrypted DMs are left out. *(All clients)* — not asserted: The sidebar's rows are oca_model_sidebar's, tests/test/client_core.c; encrypted DMs need two enrolled devices.
+- Unjoined unnamed channels and forgotten encrypted DMs are left out. *(All clients)* — not asserted: The sidebar's rows are oca_model_sidebar's, the `client_core` suite; encrypted DMs need two enrolled devices.
 - Private channels show a lock; your note-to-self is marked "you"; DMs show the other person's picture and presence. *(All clients)* — not asserted: Drawn in the sidebar, as the baseline frames of the direct and channels suites show it.
 - Conversations holding a draft are marked. *(All clients)* — not asserted: The mark is drawn; drafts are the keep suite's, its baseline frames showing the row.
 - Sidebar choices sync across your devices. *(All clients)* — `shell/sidebar_app`
@@ -4362,8 +4363,8 @@ Each behaviour is marked with where it applies:
 - Channel colours sync across devices. *(Desktop)* — `shell/rail_and_menus_app`
 - A channel's colour dot sits before its name. *(Desktop)* — `shell/rail_and_menus_app`
 - Colours: Blue, Indigo, Violet, Pink, Teal, Cyan, Slate, Brown or None, saved to your account. *(Desktop)* — `shell/rail_and_menus_app`
-- At the limit: "You have coloured as many channels as you can. Take the colour off one first." *(Desktop)* — not asserted: The cap of 64 is oca_chan_color_set's, tests/test/client_core.c (OCA_CHAN_COLOR_FULL); a flow would need 65 channels.
-- Channel colours are tuned per palette to stay legible. *(Desktop)* — not asserted: tests/test/theme.c grades the colours against each palette.
+- At the limit: "You have coloured as many channels as you can. Take the colour off one first." *(Desktop)* — not asserted: The cap of 64 is oca_chan_color_set's, the `client_core` suite (OCA_CHAN_COLOR_FULL); a flow would need 65 channels.
+- Channel colours are tuned per palette to stay legible. *(Desktop)* — not asserted: the `theme` suite grades the colours against each palette.
 - Channel colours show as the nearest terminal colour. *(Terminal)* — not tested: the terminal client is not in the nightly yet
 - Colours are refused while settings load or at the limit. *(Terminal)* — not tested: the terminal client is not in the nightly yet
 
@@ -4526,7 +4527,7 @@ Each behaviour is marked with where it applies:
 - Window position, size and maximised state are remembered per account and workspace. *(Desktop)* — not asserted: The harness window is headless, held at 1120x820 at 96 DPI and never moved, minimised, raised or re-scaled by a compositor, so placement and DPI changes do not happen; what DPI and text size do to the frame is asserted through the harness's settings (shell/appearance_app).
 - Placement is not remembered while minimised or off-screen; maximised keeps the normal size. *(Desktop)* — not asserted: The harness window is headless, held at 1120x820 at 96 DPI and never moved, minimised, raised or re-scaled by a compositor, so placement and DPI changes do not happen; what DPI and text size do to the frame is asserted through the harness's settings (shell/appearance_app).
 - Bringing OpenChime forward restores and raises the window. *(Desktop)* — not asserted: The harness window is headless, held at 1120x820 at 96 DPI and never moved, minimised, raised or re-scaled by a compositor, so placement and DPI changes do not happen; what DPI and text size do to the frame is asserted through the harness's settings (shell/appearance_app).
-- Opening from the tray or a link restores and raises the window. *(Desktop)* — not asserted: The harness app registers no tray, toast or link handler (main.c, OC_HARNESS: nothing of a person's installation is touched), so there is no tray to click; the tray's Linux side is libs/ocplat's.
+- Opening from the tray or a link restores and raises the window. *(Desktop)* — not asserted: The harness app registers no tray, toast or link handler (in harness mode: nothing of a person's installation is touched), so there is no tray to click; the tray's Linux side is libs/ocplat's.
 
 ### Taskbar badge
 
@@ -4547,12 +4548,12 @@ Each behaviour is marked with where it applies:
 
 ### Text selection
 
-- Double-click selects a word; triple-click the whole message or composer. *(Desktop)* — not asserted: Selection in the transcript needs a pointer dragged across rows; the harness drives the transcript by its items, and the selection code's rules are tests/test/richtext.c and table.c.
-- Dragging selects text across messages; Ctrl+C copies it. *(Desktop)* — not asserted: Selection in the transcript needs a pointer dragged across rows; the harness drives the transcript by its items, and the selection code's rules are tests/test/richtext.c and table.c.
-- Double-clicking just past a word takes the word. *(Desktop)* — not asserted: Selection in the transcript needs a pointer dragged across rows; the harness drives the transcript by its items, and the selection code's rules are tests/test/richtext.c and table.c.
-- Selection across messages takes a table whole or not at all. *(Desktop)* — not asserted: Selection in the transcript needs a pointer dragged across rows; the harness drives the transcript by its items, and the selection code's rules are tests/test/richtext.c and table.c.
-- Dragging selects across messages; double-click takes a word, triple-click the message; a click clears it. *(Desktop)* — not asserted: Selection in the transcript needs a pointer dragged across rows; the harness drives the transcript by its items, and the selection code's rules are tests/test/richtext.c and table.c.
-- Copying a selection keeps covered spoilers covered. *(Desktop)* — not asserted: Selection in the transcript needs a pointer dragged across rows; the harness drives the transcript by its items, and the selection code's rules are tests/test/richtext.c and table.c.
+- Double-click selects a word; triple-click the whole message or composer. *(Desktop)* — not asserted: Selection in the transcript needs a pointer dragged across rows; the harness drives the transcript by its items, and the selection code's rules are the `richtext` suite and the `table` suite.
+- Dragging selects text across messages; Ctrl+C copies it. *(Desktop)* — not asserted: Selection in the transcript needs a pointer dragged across rows; the harness drives the transcript by its items, and the selection code's rules are the `richtext` suite and the `table` suite.
+- Double-clicking just past a word takes the word. *(Desktop)* — not asserted: Selection in the transcript needs a pointer dragged across rows; the harness drives the transcript by its items, and the selection code's rules are the `richtext` suite and the `table` suite.
+- Selection across messages takes a table whole or not at all. *(Desktop)* — not asserted: Selection in the transcript needs a pointer dragged across rows; the harness drives the transcript by its items, and the selection code's rules are the `richtext` suite and the `table` suite.
+- Dragging selects across messages; double-click takes a word, triple-click the message; a click clears it. *(Desktop)* — not asserted: Selection in the transcript needs a pointer dragged across rows; the harness drives the transcript by its items, and the selection code's rules are the `richtext` suite and the `table` suite.
+- Copying a selection keeps covered spoilers covered. *(Desktop)* — not asserted: Selection in the transcript needs a pointer dragged across rows; the harness drives the transcript by its items, and the selection code's rules are the `richtext` suite and the `table` suite.
 
 ### Mouse
 
@@ -4602,20 +4603,20 @@ Each behaviour is marked with where it applies:
 
 ### Tray
 
-- "Hide to tray" keeps the app running when the window closes; the first time it says to quit with Ctrl+Q; without a tray it quits. *(Desktop)* — not asserted: The harness app registers no tray, toast or link handler (main.c, OC_HARNESS: nothing of a person's installation is touched), so there is no tray to click; the tray's Linux side is libs/ocplat's.
-- The tray icon shows the window on left click, opens a notification's conversation on balloon click, and opens its menu on right click. *(Desktop)* — not asserted: The harness app registers no tray, toast or link handler (main.c, OC_HARNESS: nothing of a person's installation is touched), so there is no tray to click; the tray's Linux side is libs/ocplat's.
-- "Minimise to tray" hides the window on minimise. *(Desktop)* — not asserted: The harness app registers no tray, toast or link handler (main.c, OC_HARNESS: nothing of a person's installation is touched), so there is no tray to click; the tray's Linux side is libs/ocplat's.
-- Close button: Quit (default) or Hide to tray. *(Desktop)* — not asserted: The harness app registers no tray, toast or link handler (main.c, OC_HARNESS: nothing of a person's installation is touched), so there is no tray to click; the tray's Linux side is libs/ocplat's.
-- Minimise to tray: Off (default) or On. *(Desktop)* — not asserted: The harness app registers no tray, toast or link handler (main.c, OC_HARNESS: nothing of a person's installation is touched), so there is no tray to click; the tray's Linux side is libs/ocplat's.
-- Quit closes OpenChime. *(Desktop)* — not asserted: The harness app registers no tray, toast or link handler (main.c, OC_HARNESS: nothing of a person's installation is touched), so there is no tray to click; the tray's Linux side is libs/ocplat's.
-- The tray icon responds to click, right-click and its balloons. *(Desktop)* — not asserted: The harness app registers no tray, toast or link handler (main.c, OC_HARNESS: nothing of a person's installation is touched), so there is no tray to click; the tray's Linux side is libs/ocplat's.
-- On Linux the tray menu has "Open OpenChime" and "More…". *(Desktop)* — not asserted: The harness app registers no tray, toast or link handler (main.c, OC_HARNESS: nothing of a person's installation is touched), so there is no tray to click; the tray's Linux side is libs/ocplat's.
-- The tray menu: Open OpenChime, Notifications, Quit OpenChime. *(Desktop)* — not asserted: The harness app registers no tray, toast or link handler (main.c, OC_HARNESS: nothing of a person's installation is touched), so there is no tray to click; the tray's Linux side is libs/ocplat's.
+- "Hide to tray" keeps the app running when the window closes; the first time it says to quit with Ctrl+Q; without a tray it quits. *(Desktop)* — not asserted: The harness app registers no tray, toast or link handler (in harness mode: nothing of a person's installation is touched), so there is no tray to click; the tray's Linux side is libs/ocplat's.
+- The tray icon shows the window on left click, opens a notification's conversation on balloon click, and opens its menu on right click. *(Desktop)* — not asserted: The harness app registers no tray, toast or link handler (in harness mode: nothing of a person's installation is touched), so there is no tray to click; the tray's Linux side is libs/ocplat's.
+- "Minimise to tray" hides the window on minimise. *(Desktop)* — not asserted: The harness app registers no tray, toast or link handler (in harness mode: nothing of a person's installation is touched), so there is no tray to click; the tray's Linux side is libs/ocplat's.
+- Close button: Quit (default) or Hide to tray. *(Desktop)* — not asserted: The harness app registers no tray, toast or link handler (in harness mode: nothing of a person's installation is touched), so there is no tray to click; the tray's Linux side is libs/ocplat's.
+- Minimise to tray: Off (default) or On. *(Desktop)* — not asserted: The harness app registers no tray, toast or link handler (in harness mode: nothing of a person's installation is touched), so there is no tray to click; the tray's Linux side is libs/ocplat's.
+- Quit closes OpenChime. *(Desktop)* — not asserted: The harness app registers no tray, toast or link handler (in harness mode: nothing of a person's installation is touched), so there is no tray to click; the tray's Linux side is libs/ocplat's.
+- The tray icon responds to click, right-click and its balloons. *(Desktop)* — not asserted: The harness app registers no tray, toast or link handler (in harness mode: nothing of a person's installation is touched), so there is no tray to click; the tray's Linux side is libs/ocplat's.
+- On Linux the tray menu has "Open OpenChime" and "More…". *(Desktop)* — not asserted: The harness app registers no tray, toast or link handler (in harness mode: nothing of a person's installation is touched), so there is no tray to click; the tray's Linux side is libs/ocplat's.
+- The tray menu: Open OpenChime, Notifications, Quit OpenChime. *(Desktop)* — not asserted: The harness app registers no tray, toast or link handler (in harness mode: nothing of a person's installation is touched), so there is no tray to click; the tray's Linux side is libs/ocplat's.
 
 ### Single instance
 
-- A second launch, toast click or link is handed to the running app, which shows itself. *(Desktop)* — not asserted: Starting the shipped app with these options opens a window on the screen, which the nightly never does; the harness's own launch takes them (driver.h) and links handed over are asserted in signin (open_url).
-- A second launch hands its link to the running OpenChime. *(Desktop)* — not asserted: Starting the shipped app with these options opens a window on the screen, which the nightly never does; the harness's own launch takes them (driver.h) and links handed over are asserted in signin (open_url).
+- A second launch, toast click or link is handed to the running app, which shows itself. *(Desktop)* — not asserted: Starting the shipped app with these options opens a window on the screen, which the nightly never does; the harness's own launch takes them and links handed over are asserted in signin (open_url).
+- A second launch hands its link to the running OpenChime. *(Desktop)* — not asserted: Starting the shipped app with these options opens a window on the screen, which the nightly never does; the harness's own launch takes them and links handed over are asserted in signin (open_url).
 
 ### Display scaling
 
@@ -4626,14 +4627,14 @@ Each behaviour is marked with where it applies:
 
 ### Themes
 
-- With theme System, the app follows the desktop's light, dark and high-contrast settings live. *(Desktop)* — not asserted: The system's appearance settings (light or dark, contrast, reduce motion) are the desktop's, which a headless run does not report; the harness holds them for its frames (shell/appearance_app), and tests/test/theme.c grades the palettes.
+- With theme System, the app follows the desktop's light, dark and high-contrast settings live. *(Desktop)* — not asserted: The system's appearance settings (light or dark, contrast, reduce motion) are the desktop's, which a headless run does not report; the harness holds them for its frames (shell/appearance_app), and the `theme` suite grades the palettes.
 - Theme: Dark, Light or System (default), "System follows the Windows theme."; the window caption matches. *(Desktop)* — `shell/prefs_app`
-- System reduce-motion, contrast and light or dark are read at start and when the window regains focus. *(Desktop)* — not asserted: The system's appearance settings (light or dark, contrast, reduce motion) are the desktop's, which a headless run does not report; the harness holds them for its frames (shell/appearance_app), and tests/test/theme.c grades the palettes.
-- On Linux, reduce motion, contrast and light or dark follow the desktop. *(Desktop)* — not asserted: The system's appearance settings (light or dark, contrast, reduce motion) are the desktop's, which a headless run does not report; the harness holds them for its frames (shell/appearance_app), and tests/test/theme.c grades the palettes.
-- The title bar follows dark or light. *(Desktop)* — not asserted: The system's appearance settings (light or dark, contrast, reduce motion) are the desktop's, which a headless run does not report; the harness holds them for its frames (shell/appearance_app), and tests/test/theme.c grades the palettes.
+- System reduce-motion, contrast and light or dark are read at start and when the window regains focus. *(Desktop)* — not asserted: The system's appearance settings (light or dark, contrast, reduce motion) are the desktop's, which a headless run does not report; the harness holds them for its frames (shell/appearance_app), and the `theme` suite grades the palettes.
+- On Linux, reduce motion, contrast and light or dark follow the desktop. *(Desktop)* — not asserted: The system's appearance settings (light or dark, contrast, reduce motion) are the desktop's, which a headless run does not report; the harness holds them for its frames (shell/appearance_app), and the `theme` suite grades the palettes.
+- The title bar follows dark or light. *(Desktop)* — not asserted: The system's appearance settings (light or dark, contrast, reduce motion) are the desktop's, which a headless run does not report; the harness holds them for its frames (shell/appearance_app), and the `theme` suite grades the palettes.
 - Popups have rounded corners on Windows 11. *(Desktop)* — not asserted: Windows only: the nightly runs the Linux desktop app.
 - On Windows, motion, contrast and light or dark follow the system settings. *(Desktop)* — not asserted: Windows only: the nightly runs the Linux desktop app.
-- Follow system is the default; dark when the system cannot say. *(Desktop)* — not asserted: The system's appearance settings (light or dark, contrast, reduce motion) are the desktop's, which a headless run does not report; the harness holds them for its frames (shell/appearance_app), and tests/test/theme.c grades the palettes.
+- Follow system is the default; dark when the system cannot say. *(Desktop)* — not asserted: The system's appearance settings (light or dark, contrast, reduce motion) are the desktop's, which a headless run does not report; the harness holds them for its frames (shell/appearance_app), and the `theme` suite grades the palettes.
 - Light keeps the rail darkest and uses a darker accent. *(Desktop)* — `shell/appearance_app`
 - The page follows OpenChime's theme; System means dark in the browser. *(Web)* — not tested: the browser client is not in the nightly yet
 - 256-colour dark theme with a purple accent, or 8 colours. *(Terminal)* — not tested: the terminal client is not in the nightly yet
@@ -4641,14 +4642,14 @@ Each behaviour is marked with where it applies:
 ### Command line
 
 - openchime --version prints the build and protocol version. *(Desktop)* — `shell/window_app`
-- Shipped builds refuse --harness options. *(Desktop)* — not asserted: Starting the shipped app with these options opens a window on the screen, which the nightly never does; the harness's own launch takes them (driver.h) and links handed over are asserted in signin (open_url).
-- An openchime:// link, or --open <url>, goes to the running app, or opens after sign-in. *(Desktop)* — not asserted: Starting the shipped app with these options opens a window on the screen, which the nightly never does; the harness's own launch takes them (driver.h) and links handed over are asserted in signin (open_url).
-- openchime --signin <ws>, with an optional --invite, starts a browser sign-in; a saved session reconnects instead. *(Desktop)* — not asserted: Starting the shipped app with these options opens a window on the screen, which the nightly never does; the harness's own launch takes them (driver.h) and links handed over are asserted in signin (open_url).
-- openchime <workspace> reconnects silently with a saved session, or opens sign-in prefilled. *(Desktop)* — not asserted: Starting the shipped app with these options opens a window on the screen, which the nightly never does; the harness's own launch takes them (driver.h) and links handed over are asserted in signin (open_url).
+- Shipped builds refuse --harness options. *(Desktop)* — not asserted: Starting the shipped app with these options opens a window on the screen, which the nightly never does; the harness's own launch takes them and links handed over are asserted in signin (open_url).
+- An openchime:// link, or --open <url>, goes to the running app, or opens after sign-in. *(Desktop)* — not asserted: Starting the shipped app with these options opens a window on the screen, which the nightly never does; the harness's own launch takes them and links handed over are asserted in signin (open_url).
+- openchime --signin <ws>, with an optional --invite, starts a browser sign-in; a saved session reconnects instead. *(Desktop)* — not asserted: Starting the shipped app with these options opens a window on the screen, which the nightly never does; the harness's own launch takes them and links handed over are asserted in signin (open_url).
+- openchime <workspace> reconnects silently with a saved session, or opens sign-in prefilled. *(Desktop)* — not asserted: Starting the shipped app with these options opens a window on the screen, which the nightly never does; the harness's own launch takes them and links handed over are asserted in signin (open_url).
 
 ### Desktop integration
 
-- The tray icon, notifications and openchime:// links are registered at every start. *(Desktop)* — not asserted: The harness app registers no tray, toast or link handler (main.c, OC_HARNESS: nothing of a person's installation is touched), so there is no tray to click; the tray's Linux side is libs/ocplat's.
+- The tray icon, notifications and openchime:// links are registered at every start. *(Desktop)* — not asserted: The harness app registers no tray, toast or link handler (in harness mode: nothing of a person's installation is touched), so there is no tray to click; the tray's Linux side is libs/ocplat's.
 
 ### Quitting
 
@@ -4682,9 +4683,9 @@ Each behaviour is marked with where it applies:
 ### High contrast
 
 - High contrast: Off, On or Follow system (default). *(Desktop)* — `shell/prefs_app`
-- The system high-contrast setting is followed when it changes. *(Desktop)* — not asserted: The system's appearance settings (light or dark, contrast, reduce motion) are the desktop's, which a headless run does not report; the harness holds them for its frames (shell/appearance_app), and tests/test/theme.c grades the palettes.
+- The system high-contrast setting is followed when it changes. *(Desktop)* — not asserted: The system's appearance settings (light or dark, contrast, reduce motion) are the desktop's, which a headless run does not report; the harness holds them for its frames (shell/appearance_app), and the `theme` suite grades the palettes.
 - High contrast uses fixed palettes: text 7:1, controls 4.5:1. *(Desktop)* — `shell/prefs_app`
-- Faint text is strengthened wherever it falls under 3:1. *(Desktop)* — not asserted: The system's appearance settings (light or dark, contrast, reduce motion) are the desktop's, which a headless run does not report; the harness holds them for its frames (shell/appearance_app), and tests/test/theme.c grades the palettes.
+- Faint text is strengthened wherever it falls under 3:1. *(Desktop)* — not asserted: The system's appearance settings (light or dark, contrast, reduce motion) are the desktop's, which a headless run does not report; the harness holds them for its frames (shell/appearance_app), and the `theme` suite grades the palettes.
 
 ### Colour schemes
 
@@ -4695,12 +4696,12 @@ Each behaviour is marked with where it applies:
 ### Fonts
 
 - Font: one chip per bundled typeface: "The whole interface. Code keeps its own." *(Desktop)* — `shell/prefs_app`
-- The interface font is picked from a fixed list; a missing font is detected. *(Desktop)* — not asserted: tests/test/typeface.c (resolution against what the system has, the fallback, the line box).
+- The interface font is picked from a fixed list; a missing font is detected. *(Desktop)* — not asserted: the `typeface` suite (resolution against what the system has, the fallback, the line box).
 - Fonts: Default (Segoe UI), Verdana, Calibri, Sitka; a missing one falls back to Default. *(Desktop)* — `shell/prefs_app`
 - Text is never clipped, whichever font. *(Desktop)* — `shell/appearance_app`
-- Text uses the system's installed fonts; nothing is bundled. *(Desktop)* — not asserted: tests/test/typeface.c (resolution against what the system has, the fallback, the line box).
-- On Linux, a missing family falls back to the system font, and missing characters to another font. *(Desktop)* — not asserted: tests/test/typeface.c (resolution against what the system has, the fallback, the line box).
-- On Linux, bold and italic are synthesized where a font lacks them. *(Desktop)* — not asserted: tests/test/typeface.c (resolution against what the system has, the fallback, the line box).
+- Text uses the system's installed fonts; nothing is bundled. *(Desktop)* — not asserted: the `typeface` suite (resolution against what the system has, the fallback, the line box).
+- On Linux, a missing family falls back to the system font, and missing characters to another font. *(Desktop)* — not asserted: the `typeface` suite (resolution against what the system has, the fallback, the line box).
+- On Linux, bold and italic are synthesized where a font lacks them. *(Desktop)* — not asserted: the `typeface` suite (resolution against what the system has, the fallback, the line box).
 - In the browser, text uses the system font stack down to sans-serif, with colour emoji fonts. *(Web)* — not tested: the browser client is not in the nightly yet
 
 ### Text size
@@ -4714,13 +4715,13 @@ Each behaviour is marked with where it applies:
 - Reduce motion: Off, On or Follow system (default): a steady caret and no fades or moving bars. *(Desktop)* — `shell/appearance_app`
 - A preference changed just before its page is loaded again or closed is not lost: the next page stores it. *(Web)* — `web/unsent_preference`
 - The caret blinks every 530 ms, or stays steady with reduced motion. *(Desktop)* — `shell/appearance_app`
-- With reduced motion, jump highlights hold, progress bars jump, and waiting bars hold steady. *(Desktop)* — not asserted: tests/test/motion.c (the jump highlight, the file tray's bar and pulse and the caret, held when reduced); the caret is asserted on screen in shell/appearance_app.
+- With reduced motion, jump highlights hold, progress bars jump, and waiting bars hold steady. *(Desktop)* — not asserted: the `motion` suite (the jump highlight, the file tray's bar and pulse and the caret, held when reduced); the caret is asserted on screen in shell/appearance_app.
 - In the browser, motion and contrast follow prefers-reduced-motion and prefers-contrast. *(Web)* — not tested: the browser client is not in the nightly yet
 
 ### Time format
 
 - Time format: 12-hour or 24-hour (default). *(All clients)* — `shell/prefs_app`
-- Times read now, N min, Nh, Yesterday, then a date; days Today, Yesterday, "Friday, July 25". *(Desktop)* — not asserted: The harness's clock is held, so messages read "now" and "Today"; the other spans are oca's formatting, tests/test/client_core.c.
+- Times read now, N min, Nh, Yesterday, then a date; days Today, Yesterday, "Friday, July 25". *(Desktop)* — not asserted: The harness's clock is held, so messages read "now" and "Today"; the other spans are oca's formatting, the `client_core` suite.
 - Times show in 24-hour or AM/PM, or "--:--". *(Terminal)* — not tested: the terminal client is not in the nightly yet
 
 ### Start at login
@@ -4761,7 +4762,7 @@ Each behaviour is marked with where it applies:
 - Sidebar arrangement and colours apply once they arrive from the server. *(Terminal)* — not tested: the terminal client is not in the nightly yet
 - The workspace's folders (OPENCHIME_SIDEBAR_FOLDER_<n>) are in everyone's sidebar below their own sections, holding the channels they name in that order. *(Desktop)* — `shell/sidebar_folders_app`
 - A folder collapses with a click and stays collapsed for that person; it has no menu and cannot be hidden. *(Desktop)* — `shell/sidebar_folders_app`
-- The workspace's pinned channels and folders are in the terminal's sidebar too, each section under its own name, with its unread count. *(Terminal)* — tests/test/tui_sidebar.c
+- The workspace's pinned channels and folders are in the terminal's sidebar too, each section under its own name, with its unread count. *(Terminal)* — the `tui_sidebar` suite
 
 ### Forms
 
@@ -4785,24 +4786,24 @@ Each behaviour is marked with where it applies:
 
 - A feature a platform lacks is simply unavailable. *(Desktop)* — not asserted: Asserted where it applies: the privacy-settings button absent on Linux (video_messages/recorder_denied_app).
 - A privacy-settings button appears only where the system has such a page. *(Desktop)* — not asserted: Asserted in video_messages/recorder_denied_app: none on Linux.
-- On Linux, data lives in $XDG_DATA_HOME/openchime, private to you. *(Desktop)* — not asserted: Where data lives is the platform layer's; the harness gives each client a home of its own (driver.h), so the person's directories are not touched.
+- On Linux, data lives in $XDG_DATA_HOME/openchime, private to you. *(Desktop)* — not asserted: Where data lives is the platform layer's; the harness gives each client a home of its own, so the person's directories are not touched.
 - On Windows, data lives in %LOCALAPPDATA%\OpenChime. *(Desktop)* — not asserted: Windows only: the nightly runs the Linux desktop app.
 
 ### Links
 
-- openchime:// links open OpenChime, registered per user without elevation. *(Desktop)* — not asserted: Starting the shipped app with these options opens a window on the screen, which the nightly never does; the harness's own launch takes them (driver.h) and links handed over are asserted in signin (open_url).
+- openchime:// links open OpenChime, registered per user without elevation. *(Desktop)* — not asserted: Starting the shipped app with these options opens a window on the screen, which the nightly never does; the harness's own launch takes them and links handed over are asserted in signin (open_url).
 - Links open in the desktop browser. *(Terminal)* — not tested: the terminal client is not in the nightly yet
 
 ### Text fields
 
 - Search boxes show a magnifier. *(Desktop)* — not asserted: The baseline frames'.
-- Fields move by character, word (Ctrl), line and whole text, Shift extending. *(Desktop)* — not asserted: The field's caret is the composer's code (composer.c), driven by keys throughout the composer suite.
+- Fields move by character, word (Ctrl), line and whole text, Shift extending. *(Desktop)* — not asserted: The field's caret is the composer's code, driven by keys throughout the composer suite.
 - Backspace and Delete by character, Ctrl by word. *(Desktop)* — `shell/dialogs_app`
 - Ctrl+A, C, X and V work in every field. *(Desktop)* — `shell/dialogs_app`
 - Password fields show bullets and cannot be copied. *(Desktop)* — not asserted: The signin suite's password field; its baseline frames show the bullets.
 - Pasting into one line stops at the first break. *(Desktop)* — `shell/dialogs_app`
 - Text over a field's limit is refused; emoji are never split. *(Desktop)* — not asserted: The section name's cap of 31 is asserted in shell/dialogs_app; the field's own cap and clusters are sdltext's (above).
-- Click places the caret; Shift+click extends; drag selects; double-click takes a word. *(Desktop)* — not asserted: Selection in the transcript needs a pointer dragged across rows; the harness drives the transcript by its items, and the selection code's rules are tests/test/richtext.c and table.c.
+- Click places the caret; Shift+click extends; drag selects; double-click takes a word. *(Desktop)* — not asserted: Selection in the transcript needs a pointer dragged across rows; the harness drives the transcript by its items, and the selection code's rules are the `richtext` suite and the `table` suite.
 - Clicking outside fields returns the keyboard to the window; with a dialog open only its fields respond. *(Desktop)* — not asserted: Needs a click on nothing; with a dialog open only its keys act is asserted in shell/keyboard_app.
 - Fields show a faint placeholder and keep the caret in view. *(Desktop)* — `shell/dialogs_app`
 - Copy also writes to the browser clipboard. *(Web)* — not tested: the browser client is not in the nightly yet
@@ -4816,8 +4817,8 @@ Each behaviour is marked with where it applies:
 
 ### Privacy
 
-- Directories are created private to you. *(All clients)* — not asserted: Where data lives is the platform layer's; the harness gives each client a home of its own (driver.h), so the person's directories are not touched.
-- OpenChime writes no files of its own and removes old ones. *(Desktop)* — not asserted: Where data lives is the platform layer's; the harness gives each client a home of its own (driver.h), so the person's directories are not touched.
+- Directories are created private to you. *(All clients)* — not asserted: Where data lives is the platform layer's; the harness gives each client a home of its own, so the person's directories are not touched.
+- OpenChime writes no files of its own and removes old ones. *(Desktop)* — not asserted: Where data lives is the platform layer's; the harness gives each client a home of its own, so the person's directories are not touched.
 - The terminal client writes no cache and removes old ones. *(Terminal)* — not tested: the terminal client is not in the nightly yet
 
 ### Sizes
@@ -4830,38 +4831,38 @@ Each behaviour is marked with where it applies:
 
 ### Right-to-left
 
-- In right-to-left paragraphs, left and right alignment mean leading and trailing. *(Desktop)* — not asserted: Text layout is sdltext's: libs/sdltext/tests/test/sdltext_layout.c and sdltext_unicode.c (breaks, bidi, clusters, trimming) on every backend.
-- Right-to-left and mixed text is laid out with the paragraph direction taken from its first strong character. *(Desktop)* — not asserted: Text layout is sdltext's: libs/sdltext/tests/test/sdltext_layout.c and sdltext_unicode.c (breaks, bidi, clusters, trimming) on every backend.
+- In right-to-left paragraphs, left and right alignment mean leading and trailing. *(Desktop)* — not asserted: Text layout is sdltext's: the `sdltext_layout` suite and the `sdltext_unicode` suite (breaks, bidi, clusters, trimming) on every backend.
+- Right-to-left and mixed text is laid out with the paragraph direction taken from its first strong character. *(Desktop)* — not asserted: Text layout is sdltext's: the `sdltext_layout` suite and the `sdltext_unicode` suite (breaks, bidi, clusters, trimming) on every backend.
 - Right-to-left runs draw in visual order in the browser. *(Web)* — not tested: the browser client is not in the nightly yet
 
 ### Text rendering
 
-- Invalid UTF-8 shows as �. *(Desktop)* — not asserted: Text layout is sdltext's: libs/sdltext/tests/test/sdltext_layout.c and sdltext_unicode.c (breaks, bidi, clusters, trimming) on every backend.
-- The caret and selection move by whole characters: emoji sequences, combining marks and flags stay whole. *(Desktop)* — not asserted: Text layout is sdltext's: libs/sdltext/tests/test/sdltext_layout.c and sdltext_unicode.c (breaks, bidi, clusters, trimming) on every backend.
-- Lines break after spaces and hyphens and between CJK characters or emoji, never inside numbers or before closing punctuation. *(Desktop)* — not asserted: Text layout is sdltext's: libs/sdltext/tests/test/sdltext_layout.c and sdltext_unicode.c (breaks, bidi, clusters, trimming) on every backend.
-- On Linux, colour emoji come from the system emoji font; VS15 forces text style. *(Desktop)* — not asserted: Text layout is sdltext's: libs/sdltext/tests/test/sdltext_layout.c and sdltext_unicode.c (breaks, bidi, clusters, trimming) on every backend.
-- Ligatures, kerning and complex scripts are shaped. *(Desktop)* — not asserted: Text layout is sdltext's: libs/sdltext/tests/test/sdltext_layout.c and sdltext_unicode.c (breaks, bidi, clusters, trimming) on every backend.
-- A tab is four spaces; control characters take no room. *(Desktop)* — not asserted: Text layout is sdltext's: libs/sdltext/tests/test/sdltext_layout.c and sdltext_unicode.c (breaks, bidi, clusters, trimming) on every backend.
-- Words longer than a line are cut where they stop fitting. *(Desktop)* — not asserted: Text layout is sdltext's: libs/sdltext/tests/test/sdltext_layout.c and sdltext_unicode.c (breaks, bidi, clusters, trimming) on every backend.
-- Trimmed text ends in "…"; a lone character that does not fit is clipped. *(Desktop)* — not asserted: Text layout is sdltext's: libs/sdltext/tests/test/sdltext_layout.c and sdltext_unicode.c (breaks, bidi, clusters, trimming) on every backend.
+- Invalid UTF-8 shows as �. *(Desktop)* — not asserted: Text layout is sdltext's: the `sdltext_layout` suite and the `sdltext_unicode` suite (breaks, bidi, clusters, trimming) on every backend.
+- The caret and selection move by whole characters: emoji sequences, combining marks and flags stay whole. *(Desktop)* — not asserted: Text layout is sdltext's: the `sdltext_layout` suite and the `sdltext_unicode` suite (breaks, bidi, clusters, trimming) on every backend.
+- Lines break after spaces and hyphens and between CJK characters or emoji, never inside numbers or before closing punctuation. *(Desktop)* — not asserted: Text layout is sdltext's: the `sdltext_layout` suite and the `sdltext_unicode` suite (breaks, bidi, clusters, trimming) on every backend.
+- On Linux, colour emoji come from the system emoji font; VS15 forces text style. *(Desktop)* — not asserted: Text layout is sdltext's: the `sdltext_layout` suite and the `sdltext_unicode` suite (breaks, bidi, clusters, trimming) on every backend.
+- Ligatures, kerning and complex scripts are shaped. *(Desktop)* — not asserted: Text layout is sdltext's: the `sdltext_layout` suite and the `sdltext_unicode` suite (breaks, bidi, clusters, trimming) on every backend.
+- A tab is four spaces; control characters take no room. *(Desktop)* — not asserted: Text layout is sdltext's: the `sdltext_layout` suite and the `sdltext_unicode` suite (breaks, bidi, clusters, trimming) on every backend.
+- Words longer than a line are cut where they stop fitting. *(Desktop)* — not asserted: Text layout is sdltext's: the `sdltext_layout` suite and the `sdltext_unicode` suite (breaks, bidi, clusters, trimming) on every backend.
+- Trimmed text ends in "…"; a lone character that does not fit is clipped. *(Desktop)* — not asserted: Text layout is sdltext's: the `sdltext_layout` suite and the `sdltext_unicode` suite (breaks, bidi, clusters, trimming) on every backend.
 - Emoji are never cropped at the line box. *(Web)* — not tested: the browser client is not in the nightly yet
 
 ## Administration and moderation
 
 ### Invitations
 
-- When enrolled, the server reports invitation emails to central. *(Server)* — not asserted: The invitation mail and central's queued invitations need an enrolled workspace with a central that relays mail; tests/test/invite_mail.c drives the report against a stand-in for central.
-- An invitation with an email address is mailed, unless demo mode forbids mail. *(Server)* — not asserted: The invitation mail and central's queued invitations need an enrolled workspace with a central that relays mail; tests/test/invite_mail.c.
-- Invitations requested by central are made, and central is told the outcome. *(Server)* — not asserted: tests/test/central_invites.c (central's queued invitations made, and the outcome reported).
+- When enrolled, the server reports invitation emails to central. *(Server)* — not asserted: The invitation mail and central's queued invitations need an enrolled workspace with a central that relays mail; the `invite_mail` suite drives the report against a stand-in for central.
+- An invitation with an email address is mailed, unless demo mode forbids mail. *(Server)* — not asserted: The invitation mail and central's queued invitations need an enrolled workspace with a central that relays mail; the `invite_mail` suite.
+- Invitations requested by central are made, and central is told the outcome. *(Server)* — not asserted: the `central_invites` suite (central's queued invitations made, and the outcome reported).
 - An invitation must be redeemed within 7 days. *(Server)* — `admin/invitations`
-- An invitation bound to a verified email admits that identity with the invitation's role, and spends every open invitation for the address. *(Server)* — not asserted: Needs a provider (OIDC) sign-in workspace, which the harness daemon is not; the address-bound path is tests/test/dbwriter.c's (invitations spent by a verified address).
-- When an address was invited twice, the newest invitation's role wins. *(Server)* — not asserted: Needs a provider (OIDC) sign-in workspace, which the harness daemon is not; the address-bound path is tests/test/dbwriter.c's (invitations spent by a verified address).
+- An invitation bound to a verified email admits that identity with the invitation's role, and spends every open invitation for the address. *(Server)* — not asserted: Needs a provider (OIDC) sign-in workspace, which the harness daemon is not; the address-bound path is the `dbwriter` suite's (invitations spent by a verified address).
+- When an address was invited twice, the newest invitation's role wins. *(Server)* — not asserted: Needs a provider (OIDC) sign-in workspace, which the harness daemon is not; the address-bound path is the `dbwriter` suite's (invitations spent by a verified address).
 - An expired or used-up invitation cannot be redeemed. *(Server)* — `admin/invitations`
 - An invitation token is shown once and stored only hashed. *(Server)* — `admin/invitations`
-- Invitations from the hosted service are single-use member invitations for an email; others are refused with a reason. *(Server)* — not asserted: tests/test/central_invites.c.
+- Invitations from the hosted service are single-use member invitations for an email; others are refused with a reason. *(Server)* — not asserted: the `central_invites` suite.
 - Invitations are audited with role and address. *(Server)* — `admin/invitations`
 - Revoking deletes the invitation and is audited. *(Server)* — `admin/invitations`
-- An enrolled workspace fetches invitations central has queued for it; central never calls in. *(Server)* — not asserted: tests/test/central_invites.c.
+- An enrolled workspace fetches invitations central has queued for it; central never calls in. *(Server)* — not asserted: the `central_invites` suite.
 - Invite and webhook tokens are shown as lowercase hex. *(All clients)* — `admin/invitations`
 - An admin can invite a person with a role, a number of uses and an optional email. *(All clients)* — `admin/invitations`
 - An admin can list invitations and revoke one. *(All clients)* — `admin/invitations`
@@ -4869,7 +4870,7 @@ Each behaviour is marked with where it applies:
 - Inviting by email where nobody signs in by email is refused with "invite with a token instead". *(All clients)* — `admin/invitations`
 - An invitation can have several uses, or unlimited when set to 0. *(All clients)* — `admin/invitations`
 - Owners and admins invite; only an owner invites admins and owners. *(All clients)* — `admin/invitations`
-- An invitation either names an email address, spent by that address's verified sign-in, or is a link. *(All clients)* — not asserted: The link is asserted in admin/invitations; the address-bound one needs a provider sign-in workspace: Needs a provider (OIDC) sign-in workspace, which the harness daemon is not; the address-bound path is tests/test/dbwriter.c's (invitations spent by a verified address).
+- An invitation either names an email address, spent by that address's verified sign-in, or is a link. *(All clients)* — not asserted: The link is asserted in admin/invitations; the address-bound one needs a provider sign-in workspace: Needs a provider (OIDC) sign-in workspace, which the harness daemon is not; the address-bound path is the `dbwriter` suite's (invitations spent by a verified address).
 - Links with several uses make members only. *(All clients)* — `admin/invitations`
 - An email invitation is refused where no provider sign-in could redeem it. *(All clients)* — `admin/invitations`
 - Open invitations list soonest-expiring first, with role, expiry, creator and uses. *(All clients)* — `admin/invitations`
@@ -4886,7 +4887,7 @@ Each behaviour is marked with where it applies:
 - Invite people as member or admin. *(Desktop)* — `admin/console_app`
 - Invite people takes several addresses at once, up to 50, and shows one invitation for all. *(Desktop)* — `signin/invite_many_app`
 - Password workspaces mint a link for One person, Up to 5, Up to 25, or Anyone with the link until it expires. *(Desktop)* — `admin/console_app`
-- Provider workspaces invite an email address; leaving it empty makes a link where links exist. *(Desktop)* — not asserted: Needs a provider (OIDC) sign-in workspace, which the harness daemon is not; the address-bound path is tests/test/dbwriter.c's (invitations spent by a verified address).
+- Provider workspaces invite an email address; leaving it empty makes a link where links exist. *(Desktop)* — not asserted: Needs a provider (OIDC) sign-in workspace, which the harness daemon is not; the address-bound path is the `dbwriter` suite's (invitations spent by a verified address).
 - Admin invitations are single-use. *(Desktop)* — not asserted: Asserted on the wire: an admin link for three is refused (admin/invitations); the dialog offers no uses for an admin invitation.
 - "An email address is needed to invite someone here." and "That does not look like an email address." *(Desktop)* — not asserted: Said by the invite dialog of a provider workspace, which the harness daemon is not.
 - The new invitation shows once. *(Desktop)* — `admin/console_app`
@@ -4960,9 +4961,9 @@ Each behaviour is marked with where it applies:
 
 ### Audit log
 
-- Audit entries come in five families: admin, account, security, moderation and MCP. *(Server)* — not asserted: The four a flow makes are asserted by family in admin/blocks_audit_usage_storage (account filtered); MCP's are tests/test/dbwriter.c's.
-- Each family is kept separately, so a flood of one kind cannot push out another. *(Server)* — not asserted: Not driven: a flood of one family needs thousands of entries; MCP's own 365 days are tests/test/dbwriter.c's.
-- MCP audit entries are kept for 365 days. *(Server)* — not asserted: tests/test/dbwriter.c and tests/test/mcp.c.
+- Audit entries come in five families: admin, account, security, moderation and MCP. *(Server)* — not asserted: The four a flow makes are asserted by family in admin/blocks_audit_usage_storage (account filtered); MCP's are the `dbwriter` suite's.
+- Each family is kept separately, so a flood of one kind cannot push out another. *(Server)* — not asserted: Not driven: a flood of one family needs thousands of entries; MCP's own 365 days are the `dbwriter` suite's.
+- MCP audit entries are kept for 365 days. *(Server)* — not asserted: the `dbwriter` suite and the `mcp` suite.
 - Audit entries keep the actor's name, so they read correctly after the actor is removed. *(Server)* — `admin/blocks_audit_usage_storage`
 - Audit details never contain the secret involved. *(Server)* — not asserted: Asserted for a reset link in admin/resets (the token in no detail).
 - A failure to write an audit entry never fails the action. *(Server)* — not asserted: Not driven: a failing audit write needs the database to refuse one insert and not the action's.
@@ -5019,7 +5020,7 @@ Each behaviour is marked with where it applies:
 ### Password resets
 
 - Only an owner can reset an owner's or admin's password; admins reset members; denied attempts are audited. *(Server)* — `admin/resets`
-- Accounts that sign in through a provider cannot be reset. *(Server)* — not asserted: Needs a provider (OIDC) sign-in workspace, which the harness daemon is not; the address-bound path is tests/test/dbwriter.c's (invitations spent by a verified address).
+- Accounts that sign in through a provider cannot be reset. *(Server)* — not asserted: Needs a provider (OIDC) sign-in workspace, which the harness daemon is not; the address-bound path is the `dbwriter` suite's (invitations spent by a verified address).
 - Issuing a reset is audited, and the link is stored only as a hash. *(Server)* — `admin/resets`
 - A removed account can be reset for its return. *(Server)* — `admin/resets`
 - An admin can reset someone's password, optionally clearing their second step, and gets a reset link. *(All clients)* — `admin/resets`
@@ -5031,12 +5032,12 @@ Each behaviour is marked with where it applies:
 
 ### Invitation mail
 
-- A failed mail never fails the invitation; its link still stands. *(Server)* — not asserted: tests/test/invite_mail.c.
-- Failed reports retry for a day, and over a restart. *(Server)* — not asserted: tests/test/email.c.
-- With OPENCHIME_INVITE_MAIL=on and enrollment active, central sends a fixed mail for each email invitation. *(Operator)* — not asserted: The invitation mail and central's queued invitations need an enrolled workspace with a central that relays mail; tests/test/invite_mail.c.
-- Logs name only the invitation, never the email address. *(Operator)* — not asserted: tests/test/invite_mail.c.
-- Invitation mail without enrollment logs that invitations are shared by copying. *(Operator)* — not asserted: tests/test/invite_mail.c.
-- OPENCHIME_INVITE_MAIL (off by default) has central mail email invitations. *(Operator)* — not asserted: tests/test/config.c reads it; the mail is tests/test/invite_mail.c's.
+- A failed mail never fails the invitation; its link still stands. *(Server)* — not asserted: the `invite_mail` suite.
+- Failed reports retry for a day, and over a restart. *(Server)* — not asserted: the `email` suite.
+- With OPENCHIME_INVITE_MAIL=on and enrollment active, central sends a fixed mail for each email invitation. *(Operator)* — not asserted: The invitation mail and central's queued invitations need an enrolled workspace with a central that relays mail; the `invite_mail` suite.
+- Logs name only the invitation, never the email address. *(Operator)* — not asserted: the `invite_mail` suite.
+- Invitation mail without enrollment logs that invitations are shared by copying. *(Operator)* — not asserted: the `invite_mail` suite.
+- OPENCHIME_INVITE_MAIL (off by default) has central mail email invitations. *(Operator)* — not asserted: the `config` suite reads it; the mail is the `invite_mail` suite's.
 
 ### Moderation
 
@@ -5063,29 +5064,29 @@ Each behaviour is marked with where it applies:
 
 ### Pulse API
 
-- Scripts, integrations and apps call the OpenChime Pulse API, the HTTP API at /api/<method>, with POST and a form or JSON body or with GET and a query, as apps written for the common chat platform do. *(Server)* — not asserted: tests/test/netloop.c, against the daemon
-- The API opens with an agent's token, an app's bot or user token, in the Authorization header; a missing, unknown or revoked token, a person's session or a person's AI client's token all get "invalid_auth". *(Server)* — not asserted: tests/test/netloop.c, against the daemon
-- A revoked token, or an agent removed from a channel, is refused on its very next call. *(Server)* — not asserted: tests/test/netloop.c, against the daemon
-- An agent reaches only the channels it is in; any other answers "channel_not_found", and an encrypted conversation is never listed, read or posted to. *(Server)* — not asserted: tests/test/netloop.c, against the daemon
-- Each method needs its scope; a missing one answers "missing_scope" with the scopes needed and held. *(Server)* — not asserted: tests/test/netloop.c, against the daemon
-- A message is named by its ts, the second it was posted and its id, which reads back as that message. *(Server)* — not asserted: tests/test/webapi.c and tests/test/webhooks_out.c
-- Lists page by an opaque cursor, so a message posted between pages makes none repeat or vanish. *(Server)* — not asserted: tests/test/netloop.c, against the daemon
-- search.messages takes the search box's operators, looks only in the agent's channels, and pages by cursor. *(Server)* — not asserted: tests/test/netloop.c, against the daemon
-- Posts, edits, deletes, scheduled messages, reactions, pins, bookmarks, topics, membership and user groups are made as a client's same act is, with its checks; what the wire refuses an agent the API refuses too. *(Server)* — not asserted: tests/test/netloop.c and tests/test/dbwriter.c, against the daemon
-- A post's text is offered to the content check, when one is set, as a client's is; a blocked one answers "content_blocked" with the reason. *(Server)* — not asserted: tests/test/netloop.c, against the daemon
-- The same Idempotency-Key from the same token makes one post; the same key with other text answers "idempotency_conflict". *(Server)* — not asserted: tests/test/netloop.c and tests/test/dbwriter.c, against the daemon
-- Reads, searches and posts each have a budget a minute per token, told in RateLimit headers; over it a call gets 429 with Retry-After, and a post also counts against the agent's sends. *(Server)* — not asserted: tests/test/netloop.c, against the daemon
-- Every call is audited as api.<method> with the token's name, never with text, a query or a token. *(Server)* — not asserted: tests/test/netloop.c and tests/test/dbwriter.c, against the daemon
-- A disabled user group is kept but not listed to the clients, and a mention of its handle reaches nobody until it is enabled. *(Server)* — not asserted: tests/test/netloop.c, against the daemon
-- Files are uploaded in three calls: an address of a length, held to the attachment limits; the bytes, streamed to it; then shared into a channel as the agent's message. *(Server)* — not asserted: tests/test/netloop.c, against the daemon
-- An upload address works once, for ten minutes, while the token that asked exists; a body not the length given is refused. *(Server)* — not asserted: tests/test/netloop.c and tests/test/dbwriter.c
-- An upload's bytes go to the store as they arrive, never gathered whole; the connection is not read while a piece is stored. *(Server)* — not asserted: tests/test/ioloop.c and tests/test/netloop.c
-- An upload is offered to the content check before it is kept; a blocked one is refused with the reason. *(Server)* — not asserted: tests/test/netloop.c, against the daemon
-- files.info and files.list show the files shared in the agent's channels and its own unshared uploads; a file is fetched whole with the agent's token. *(Server)* — not asserted: tests/test/netloop.c, against the daemon
-- Only a file's uploader can delete it; a shared one is removed by deleting the message it was shared on. *(Server)* — not asserted: tests/test/netloop.c, against the daemon
-- An app's bot holding chat:write.customize posts under another name and icon: username, icon_emoji or an https icon_url on chat.postMessage and chat.postEphemeral; the emoji wins, and a value that is not one is dropped, the post still made. *(Server)* — not asserted: tests/test/dbwriter.c and tests/test/netloop.c, against the daemon
-- Such a message reads back, and reaches apps' message events, with its username and icons. *(Server)* — not asserted: tests/test/dbwriter.c and tests/test/webhooks_out.c
-- A message an app posted under an emoji shows that emoji in the avatar's place, beside the name it gave; one under an address shows the app's own picture, since a client fetches no image itself. *(Desktop)* — not asserted: tests/test/client_core.c asserts what stands for the author
+- Scripts, integrations and apps call the OpenChime Pulse API, the HTTP API at /api/<method>, with POST and a form or JSON body or with GET and a query, as apps written for the common chat platform do. *(Server)* — not asserted: the `netloop` suite, against the daemon
+- The API opens with an agent's token, an app's bot or user token, in the Authorization header; a missing, unknown or revoked token, a person's session or a person's AI client's token all get "invalid_auth". *(Server)* — not asserted: the `netloop` suite, against the daemon
+- A revoked token, or an agent removed from a channel, is refused on its very next call. *(Server)* — not asserted: the `netloop` suite, against the daemon
+- An agent reaches only the channels it is in; any other answers "channel_not_found", and an encrypted conversation is never listed, read or posted to. *(Server)* — not asserted: the `netloop` suite, against the daemon
+- Each method needs its scope; a missing one answers "missing_scope" with the scopes needed and held. *(Server)* — not asserted: the `netloop` suite, against the daemon
+- A message is named by its ts, the second it was posted and its id, which reads back as that message. *(Server)* — not asserted: the `webapi` suite and the `webhooks_out` suite
+- Lists page by an opaque cursor, so a message posted between pages makes none repeat or vanish. *(Server)* — not asserted: the `netloop` suite, against the daemon
+- search.messages takes the search box's operators, looks only in the agent's channels, and pages by cursor. *(Server)* — not asserted: the `netloop` suite, against the daemon
+- Posts, edits, deletes, scheduled messages, reactions, pins, bookmarks, topics, membership and user groups are made as a client's same act is, with its checks; what the wire refuses an agent the API refuses too. *(Server)* — not asserted: the `netloop` suite and the `dbwriter` suite, against the daemon
+- A post's text is offered to the content check, when one is set, as a client's is; a blocked one answers "content_blocked" with the reason. *(Server)* — not asserted: the `netloop` suite, against the daemon
+- The same Idempotency-Key from the same token makes one post; the same key with other text answers "idempotency_conflict". *(Server)* — not asserted: the `netloop` suite and the `dbwriter` suite, against the daemon
+- Reads, searches and posts each have a budget a minute per token, told in RateLimit headers; over it a call gets 429 with Retry-After, and a post also counts against the agent's sends. *(Server)* — not asserted: the `netloop` suite, against the daemon
+- Every call is audited as api.<method> with the token's name, never with text, a query or a token. *(Server)* — not asserted: the `netloop` suite and the `dbwriter` suite, against the daemon
+- A disabled user group is kept but not listed to the clients, and a mention of its handle reaches nobody until it is enabled. *(Server)* — not asserted: the `netloop` suite, against the daemon
+- Files are uploaded in three calls: an address of a length, held to the attachment limits; the bytes, streamed to it; then shared into a channel as the agent's message. *(Server)* — not asserted: the `netloop` suite, against the daemon
+- An upload address works once, for ten minutes, while the token that asked exists; a body not the length given is refused. *(Server)* — not asserted: the `netloop` suite and the `dbwriter` suite
+- An upload's bytes go to the store as they arrive, never gathered whole; the connection is not read while a piece is stored. *(Server)* — not asserted: the `ioloop` suite and the `netloop` suite
+- An upload is offered to the content check before it is kept; a blocked one is refused with the reason. *(Server)* — not asserted: the `netloop` suite, against the daemon
+- files.info and files.list show the files shared in the agent's channels and its own unshared uploads; a file is fetched whole with the agent's token. *(Server)* — not asserted: the `netloop` suite, against the daemon
+- Only a file's uploader can delete it; a shared one is removed by deleting the message it was shared on. *(Server)* — not asserted: the `netloop` suite, against the daemon
+- An app's bot holding chat:write.customize posts under another name and icon: username, icon_emoji or an https icon_url on chat.postMessage and chat.postEphemeral; the emoji wins, and a value that is not one is dropped, the post still made. *(Server)* — not asserted: the `dbwriter` suite and the `netloop` suite, against the daemon
+- Such a message reads back, and reaches apps' message events, with its username and icons. *(Server)* — not asserted: the `dbwriter` suite and the `webhooks_out` suite
+- A message an app posted under an emoji shows that emoji in the avatar's place, beside the name it gave; one under an address shows the app's own picture, since a client fetches no image itself. *(Desktop)* — not asserted: the `client_core` suite asserts what stands for the author
 
 ### Incoming webhooks
 
@@ -5097,7 +5098,7 @@ Each behaviour is marked with where it applies:
 - A successful post answers 200 with the message's id. *(Server)* — `integrations/webhooks_in`
 - A revoked webhook gets 404 "unknown webhook"; an archived channel gets 403 "channel is archived". *(Server)* — `integrations/webhooks_in`
 - Incoming webhooks post to /webhook/<token>. *(Server)* — `integrations/webhooks_in`
-- A self-hosted workspace nothing outside can reach takes its incoming webhooks through central, at `https://<central>/v1/hooks/workspace/<audience id>/webhook/<token>`, when `OPENCHIME_WEBHOOK_FORWARDING` is on: each is handled as the same post made directly, and nothing of it is kept on the way. *(Operator)* — not asserted: tests/test/netloop.c and tests/test/hookfwd.c, against a stand-in for central.
+- A self-hosted workspace nothing outside can reach takes its incoming webhooks through central, at `https://<central>/v1/hooks/workspace/<audience id>/webhook/<token>`, when `OPENCHIME_WEBHOOK_FORWARDING` is on: each is handled as the same post made directly, and nothing of it is kept on the way. *(Operator)* — not asserted: the `netloop` suite and the `hookfwd` suite, against a stand-in for central.
 - A webhook stops when turned off or its creator is removed, but keeps working after the creator leaves the channel. *(Server)* — `integrations/webhooks_in`
 - A body that is neither JSON nor a form is posted as sent. *(Server)* — `integrations/webhooks_in`
 - Form bodies are read from their payload field as JSON. *(Server)* — `integrations/webhooks_in`
@@ -5169,8 +5170,8 @@ Each behaviour is marked with where it applies:
 - Webhooks receive channel_rename, channel_archive and channel_unarchive events. *(Server)* — `integrations/webhooks_out`
 - Webhooks receive Slack's messages for a channel's changes: channel_join, channel_leave, channel_topic, channel_purpose, channel_name and pinned_item. *(Server)* — `integrations/webhooks_out`
 - Webhooks receive subteam_created, subteam_updated and subteam_members_changed, whatever their channels. *(Server)* — `integrations/webhooks_out`
-- A file shared in a watched channel sends file_shared, and its message comes as file_share with its files, to webhooks and to apps holding files:read. *(Server)* — not asserted: the nightly webhook flow shares no file; held by the fast suite (tests/test/webhooks_out.c, test_app_events)
-- Apps are sent these events as webhooks are, from where their bot is, the user groups' to those holding usergroups:read; subteam_self_added and subteam_self_removed are accepted and never sent, since a bot is never in a group. *(Server)* — not asserted: the nightly suite installs no app that listens for them; held by the fast suite (tests/test/webhooks_out.c, test_app_events)
+- A file shared in a watched channel sends file_shared, and its message comes as file_share with its files, to webhooks and to apps holding files:read. *(Server)* — not asserted: the nightly webhook flow shares no file; held by the fast suite (the `webhooks_out` suite, test_app_events)
+- Apps are sent these events as webhooks are, from where their bot is, the user groups' to those holding usergroups:read; subteam_self_added and subteam_self_removed are accepted and never sent, since a bot is never in a group. *(Server)* — not asserted: the nightly suite installs no app that listens for them; held by the fast suite (the `webhooks_out` suite, test_app_events)
 - Webhooks receive reaction_added and reaction_removed; repeats produce no event. *(Server)* — `integrations/webhooks_out`
 - Mentions in webhook messages are written as <@U42>, <!here>, <!channel> or <!everyone>. *(Server)* — `integrations/webhooks_out`
 - Webhooks receive new, changed and deleted message events, with Slack-style subtypes for bots, actions and replies. *(Server)* — `integrations/webhooks_out`
@@ -5211,21 +5212,21 @@ Each behaviour is marked with where it applies:
 
 ### Web widget
 
-- A website the operator allows can embed a chat whose visitors write in without an account; off, every `/widget/` path answers 404. *(Server)* — not asserted: the widget is a website's, which no client of this repository is; tests/test/netloop.c drives it over the wire
-- A request from a site not allowed, or from none, is refused 403 and told nothing more; an allowed site is answered with its CORS headers. *(Server)* — not asserted: the widget is a website's, which no client of this repository is; tests/test/netloop.c drives it over the wire
-- A visitor's session is made with a token shown once, which resumes it later; only the token's hash is kept. *(Server)* — not asserted: the widget is a website's, which no client of this repository is; tests/test/netloop.c drives it over the wire
-- A visitor's first message opens a thread in the widget channel, "Chat with a visitor (from <site>) @<group>", notifying the answering group, whose members follow it. *(Server)* — not asserted: the widget is a website's, which no client of this repository is; tests/test/netloop.c drives it over the wire
-- Every reply in that thread reaches the visitor, pushed over its WebSocket or answering its poll, held up to 25 seconds. *(Server)* — not asserted: the widget is a website's, which no client of this repository is; tests/test/netloop.c drives it over the wire
-- A visitor reaches nothing but its own chat, and is a member of nothing. *(Server)* — not asserted: the widget is a website's, which no client of this repository is; tests/test/netloop.c drives it over the wire
-- With `OPENCHIME_WIDGET_LANDING` a channel, each chat is a private channel named by its pattern, with who answers as its members; what is said in a thread there is not sent to the visitor. *(Server)* — not asserted: the widget is a website's, which no client of this repository is; tests/test/netloop.c drives it over the wire
-- `OPENCHIME_WIDGET_ANSWERERS` takes a user group, people by name, or several of either. *(Server)* — not asserted: the widget is a website's, which no client of this repository is; tests/test/netloop.c drives it over the wire
-- Archiving a chat's channel ends the chat; what the visitor writes after that begins another. *(Server)* — not asserted: the widget is a website's, which no client of this repository is; tests/test/netloop.c drives it over the wire
-- A chat with nothing said in it for `OPENCHIME_WIDGET_IDLE_DAYS` (30) ends: the thread says so or the channel is archived, the visitor and the address they left are removed, and it is audited as widget.archive. *(Server)* — not asserted: the widget is a website's, which no client of this repository is; tests/test/netloop.c drives it over the wire
-- A site may say who its signed-in visitor is with a token its sign-in signed, checked against the keys in `OPENCHIME_WIDGET_JWKS`; the same person is the same visitor in any browser, and a token that fails is refused. *(Server)* — not asserted: the widget is a website's, which no client of this repository is; tests/test/netloop.c drives it over the wire
-- A visitor may give a name and email; the team sees the name marked (unverified) until the webhook at `OPENCHIME_WIDGET_VERIFY_URL` vouches for it. *(Server)* — not asserted: the widget is a website's, which no client of this repository is; tests/test/netloop.c drives it over the wire
-- A visitor the site named is kept when its chat ends idle, and its next message begins another. *(Server)* — not asserted: the widget is a website's, which no client of this repository is; tests/test/netloop.c drives it over the wire
-- A visitor's message is at most 4,000 characters; 30 requests a minute from one address, 600 from one site and 10 messages a minute from one visitor, then 429 with when to come back. *(Server)* — not asserted: the widget is a website's, which no client of this repository is; tests/test/netloop.c drives it over the wire
-- A visitor's message that was taken and then refused, by the content check or an archived channel, is told to its WebSocket as not sent. *(Server)* — not asserted: the widget is a website's, which no client of this repository is; tests/test/netloop.c drives it over the wire
+- A website the operator allows can embed a chat whose visitors write in without an account; off, every `/widget/` path answers 404. *(Server)* — not asserted: the widget is a website's, which no client of this repository is; the `netloop` suite drives it over the wire
+- A request from a site not allowed, or from none, is refused 403 and told nothing more; an allowed site is answered with its CORS headers. *(Server)* — not asserted: the widget is a website's, which no client of this repository is; the `netloop` suite drives it over the wire
+- A visitor's session is made with a token shown once, which resumes it later; only the token's hash is kept. *(Server)* — not asserted: the widget is a website's, which no client of this repository is; the `netloop` suite drives it over the wire
+- A visitor's first message opens a thread in the widget channel, "Chat with a visitor (from <site>) @<group>", notifying the answering group, whose members follow it. *(Server)* — not asserted: the widget is a website's, which no client of this repository is; the `netloop` suite drives it over the wire
+- Every reply in that thread reaches the visitor, pushed over its WebSocket or answering its poll, held up to 25 seconds. *(Server)* — not asserted: the widget is a website's, which no client of this repository is; the `netloop` suite drives it over the wire
+- A visitor reaches nothing but its own chat, and is a member of nothing. *(Server)* — not asserted: the widget is a website's, which no client of this repository is; the `netloop` suite drives it over the wire
+- With `OPENCHIME_WIDGET_LANDING` a channel, each chat is a private channel named by its pattern, with who answers as its members; what is said in a thread there is not sent to the visitor. *(Server)* — not asserted: the widget is a website's, which no client of this repository is; the `netloop` suite drives it over the wire
+- `OPENCHIME_WIDGET_ANSWERERS` takes a user group, people by name, or several of either. *(Server)* — not asserted: the widget is a website's, which no client of this repository is; the `netloop` suite drives it over the wire
+- Archiving a chat's channel ends the chat; what the visitor writes after that begins another. *(Server)* — not asserted: the widget is a website's, which no client of this repository is; the `netloop` suite drives it over the wire
+- A chat with nothing said in it for `OPENCHIME_WIDGET_IDLE_DAYS` (30) ends: the thread says so or the channel is archived, the visitor and the address they left are removed, and it is audited as widget.archive. *(Server)* — not asserted: the widget is a website's, which no client of this repository is; the `netloop` suite drives it over the wire
+- A site may say who its signed-in visitor is with a token its sign-in signed, checked against the keys in `OPENCHIME_WIDGET_JWKS`; the same person is the same visitor in any browser, and a token that fails is refused. *(Server)* — not asserted: the widget is a website's, which no client of this repository is; the `netloop` suite drives it over the wire
+- A visitor may give a name and email; the team sees the name marked (unverified) until the webhook at `OPENCHIME_WIDGET_VERIFY_URL` vouches for it. *(Server)* — not asserted: the widget is a website's, which no client of this repository is; the `netloop` suite drives it over the wire
+- A visitor the site named is kept when its chat ends idle, and its next message begins another. *(Server)* — not asserted: the widget is a website's, which no client of this repository is; the `netloop` suite drives it over the wire
+- A visitor's message is at most 4,000 characters; 30 requests a minute from one address, 600 from one site and 10 messages a minute from one visitor, then 429 with when to come back. *(Server)* — not asserted: the widget is a website's, which no client of this repository is; the `netloop` suite drives it over the wire
+- A visitor's message that was taken and then refused, by the content check or an archived channel, is told to its WebSocket as not sent. *(Server)* — not asserted: the widget is a website's, which no client of this repository is; the `netloop` suite drives it over the wire
 - A site that includes the widget's script shows its bubble, and loads the chat behind it only when pressed. *(Web)* — `web/widget_chat`
 - A visitor's message opens the chat, and a reply in its thread is shown as it is posted; one who writes nothing is nobody to the daemon. *(Web)* — `web/widget_chat`
 - The chat is opened, written in and closed with the keyboard alone, and a reply while it is closed marks the bubble. *(Web)* — `web/widget_chat`
@@ -5392,12 +5393,12 @@ Each behaviour is marked with where it applies:
 
 ### Apps acting as a person
 
-- An app's manifest asks for the scopes a person grants (reminders, to-dos, presence, profile) under oauth_config.scopes.user; asked for as a bot's, they are refused at upload, saying where they go. *(Server)* — not asserted: tests/test/manifest.c
-- For an installed app, a request asking only to act as a person is that person's to approve, whatever their role, and installs nothing; the app is given their user token, `ocpu_`, in `authed_user`. *(Server)* — not asserted: tests/test/netloop.c, against the daemon
-- A user token acts as its person on auth.test, users.profile.get, auth.revoke, reminders.*, todos.*, users.setPresence and users.profile.set, with their permissions and its scopes; any other method answers "not_allowed_token_type", as a bot's token does on those. *(Server)* — not asserted: tests/test/netloop.c and tests/test/apispec.c, against the daemon
-- An agent's token holding those scopes calls the same methods as the agent's own account. *(Server)* — not asserted: tests/test/apispec.c, against the daemon
-- Reminders take a Unix time or seconds from now, a person to remind and a recurrence (daily, weekdays, weekly, monthly); any other recurrence is "invalid_arguments". *(Server)* — not asserted: tests/test/netloop.c, against the daemon
-- A user token is kept only hashed, one per person per app, and stops when revoked, when the app is uninstalled or when its person is deactivated; each mint and revocation is audited. *(Server)* — not asserted: tests/test/netloop.c and tests/test/dbwriter.c, against the daemon
+- An app's manifest asks for the scopes a person grants (reminders, to-dos, presence, profile) under oauth_config.scopes.user; asked for as a bot's, they are refused at upload, saying where they go. *(Server)* — not asserted: the `manifest` suite
+- For an installed app, a request asking only to act as a person is that person's to approve, whatever their role, and installs nothing; the app is given their user token, `ocpu_`, in `authed_user`. *(Server)* — not asserted: the `netloop` suite, against the daemon
+- A user token acts as its person on auth.test, users.profile.get, auth.revoke, reminders.*, todos.*, users.setPresence and users.profile.set, with their permissions and its scopes; any other method answers "not_allowed_token_type", as a bot's token does on those. *(Server)* — not asserted: the `netloop` suite and the `apispec` suite, against the daemon
+- An agent's token holding those scopes calls the same methods as the agent's own account. *(Server)* — not asserted: the `apispec` suite, against the daemon
+- Reminders take a Unix time or seconds from now, a person to remind and a recurrence (daily, weekdays, weekly, monthly); any other recurrence is "invalid_arguments". *(Server)* — not asserted: the `netloop` suite, against the daemon
+- A user token is kept only hashed, one per person per app, and stops when revoked, when the app is uninstalled or when its person is deactivated; each mint and revocation is audited. *(Server)* — not asserted: the `netloop` suite and the `dbwriter` suite, against the daemon
 - An app's page asking only to act as a person sends them to Preferences > AI clients, not to an admin. *(Server)* — `integrations/app_grants_app`
 - "Apps acting as you" lists each app a person let act as them, what it may do, when approved and last used, with Revoke, or "None." *(Desktop)* — `integrations/app_grants_app`
 - "Approve by code" asks for the eight letters the app's page shows; the request reads "<app> wants to act as you", where it returns and what each scope lets it do, with Approve or Decline. *(Desktop)* — `integrations/app_grants_app`
@@ -5406,9 +5407,9 @@ Each behaviour is marked with where it applies:
 ### In-workspace apps in WebAssembly
 
 - An in-workspace app may be a WebAssembly module, compiled from C or another language, under the same manifest as a JavaScript one. *(Server)* — `admin/apps_app`
-- A module that imports anything but the daemon's host call, WASI included, is refused when its package is uploaded, saying why. *(Server)* — not asserted: the nightly installs a good module; tests/test/apppkg.c uploads one that imports WASI and asserts the refusal
+- A module that imports anything but the daemon's host call, WASI included, is refused when its package is uploaded, saying why. *(Server)* — not asserted: the nightly installs a good module; the `apppkg` suite uploads one that imports WASI and asserts the refusal
 - A module's command is answered, and its bot posts through the Pulse API as a JavaScript app's does. *(Server)* — `admin/apps_app`
-- A module has the same memory, stack and CPU limits as a JavaScript app; a loop that calls nothing is stopped at its CPU deadline. *(Server)* — not asserted: an overrun is invisible to a person until the third quarantines the app; tests/test/apprt.c asserts each limit
+- A module has the same memory, stack and CPU limits as a JavaScript app; a loop that calls nothing is stopped at its CPU deadline. *(Server)* — not asserted: an overrun is invisible to a person until the third quarantines the app; the `apprt` suite asserts each limit
 
 ### Block Kit's newer blocks
 
@@ -5489,12 +5490,12 @@ Each behaviour is marked with where it applies:
 - openchimed --export FILE writes the workspace's history to one compressed file, beside the running server, and prints the fingerprint it is signed by. *(Operator)* — `server/exports`
 - openchimed --check-export FILE says whether an export is whole and unchanged: 0 yes, 1 no, 3 signed by a key it was not told of. *(Operator)* — `server/exports`
 - An export never replaces a file that is there, and one that fails leaves none. *(Operator)* — `server/exports`
-- An export is signed, not encrypted: it holds private channels and DMs, readable. Encrypted DMs, drafts, sessions and passwords are never in it. *(Operator)* — not asserted: its contents are asserted in tests/test/wsexport.c
+- An export is signed, not encrypted: it holds private channels and DMs, readable. Encrypted DMs, drafts, sessions and passwords are never in it. *(Operator)* — not asserted: its contents are asserted in the `wsexport` suite
 
 ### Workspace import
 
 - openchimed --import FILE FINGERPRINT reads an export into a new workspace or one in use, with the server stopped; all of it goes in, or none. *(Operator)* — `server/imports`
-- People are matched by email; anyone else gets a deactivated account, which is theirs when they are invited later. *(Operator)* — not asserted: asserted in tests/test/wsimport.c and tests/test/dbwriter.c
+- People are matched by email; anyone else gets a deactivated account, which is theirs when they are invited later. *(Operator)* — not asserted: asserted in the `wsimport` suite and the `dbwriter` suite
 - Importing the same export again adds nothing. *(Operator)* — `server/imports`
 - It writes a log beside the export, ending in a report of what came, what needs attention and which accounts were made; never what a message says. *(Operator)* — `server/imports`
 - It refuses while the server is running, and an export signed by a key it was not told of. *(Operator)* — `server/imports`
@@ -5507,7 +5508,7 @@ Each behaviour is marked with where it applies:
 
 - An aged message takes its search entries, summaries and read-aloud audio; its files are reclaimed. *(Server)* — `compliance/message_retention`
 - A forward keeps its excerpt until the forward itself ages out. *(Server)* — `compliance/message_retention`
-- Ended calls past the age are removed with their people, timeline, recordings, transcripts, chat and files; running calls never are. *(Server)* — not asserted: only in part: an ended call's removal with its people, timeline, recording and chat is (`compliance/message_retention`); its transcript and files, and a call still going a day later (which needs its people's media every 20 seconds of the daemon's day), are asserted in tests/test/dbwriter.c
+- Ended calls past the age are removed with their people, timeline, recordings, transcripts, chat and files; running calls never are. *(Server)* — not asserted: only in part: an ended call's removal with its people, timeline, recording and chat is (`compliance/message_retention`); its transcript and files, and a call still going a day later (which needs its people's media every 20 seconds of the daemon's day), are asserted in the `dbwriter` suite
 - A call's message in its conversation stays until it ages itself, naming no call. *(All clients)* — `compliance/message_retention`
 - Messages older than the workspace's retention period are deleted. *(Operator)* — `compliance/message_retention`
 - A change to the retention setting is audited at start with its old and new values. *(Operator)* — `compliance/retention_settings`
@@ -5551,7 +5552,7 @@ Each behaviour is marked with where it applies:
 - Connections from outside OPENCHIME_ALLOWED_NETWORKS are closed before any TLS work. *(Operator)* — `server/allowed_networks`
 - The server counts the connections it has refused since it started. *(Operator)* — not asserted: only in part: the log's count is since it last said so (`server/allowed_networks`); the running total is read by no client or route
 - Refused connections are logged at most once a minute, with the count and the last address. *(Operator)* — `server/allowed_networks`
-- An address that does not parse is outside every allowed network. *(Operator)* — not asserted: a connection always has an address the kernel gave it; an unparsable one is made only inside the loop, which tests/test/netloop.c drives
+- An address that does not parse is outside every allowed network. *(Operator)* — not asserted: a connection always has an address the kernel gave it; an unparsable one is made only inside the loop, which the `netloop` suite drives
 - With no allowed networks set, everyone is served. *(Operator)* — `server/allowed_networks`
 - OPENCHIME_ALLOWED_NETWORKS limits who may connect to the TLS port, by address or CIDR, before TLS or sign-in; the health port is never restricted. *(Operator)* — `server/allowed_networks`
 
@@ -5561,12 +5562,12 @@ Each behaviour is marked with where it applies:
 
 ### Connection limits
 
-- A connection with more than 8 catch-up requests queued is closed. *(Server)* — not asserted: needs eight catch-ups held unanswered on one connection; the daemon answers each as it reads it. Asserted in tests/test/netloop.c
+- A connection with more than 8 catch-up requests queued is closed. *(Server)* — not asserted: needs eight catch-ups held unanswered on one connection; the daemon answers each as it reads it. Asserted in the `netloop` suite
 - One server holds at most 4,096 open sockets and files at once. *(Server)* — not asserted: a limit of the process's descriptors, set at start; reaching it needs four thousand connections, beyond a nightly flow
 - An action over its rate limit is refused with SEND_RATE_LIMITED. *(Server)* — `server/listeners`
 - Concurrent connections to single-sign-on providers are capped. *(Server)* — not asserted: needs that many sign-ins held open at a provider at once; the driver's provider answers at once
 - Connections are capped per address. *(Server)* — `server/connection_limits`
-- IPv6 clients are counted by their /64, so one host cannot spread across it. *(Server)* — not asserted: needs clients from many addresses of one /64; loopback has one. Asserted in tests/test/srccount.c
+- IPv6 clients are counted by their /64, so one host cannot spread across it. *(Server)* — not asserted: needs clients from many addresses of one /64; loopback has one. Asserted in the `srccount` suite
 - At most 1,024 connections per client address. *(Server)* — not asserted: the cap itself is shown at a smaller setting (`server/connection_limits`); a thousand connections is beyond a nightly flow
 - Each client address may hold at most max_conns_per_ip connections at once. *(Operator)* — `server/connection_limits`
 - A proxied client is counted by the address its forwarder names, and refused before TLS when over the cap. *(Operator)* — `server/connection_limits`
@@ -5610,7 +5611,7 @@ Each behaviour is marked with where it applies:
 
 ### Shutdown
 
-- Shutdown wipes the factor key and TLS private keys from memory. *(Server)* — not asserted: memory after exit cannot be read by a flow; the wiping is asserted in tests/test/totp.c and tests/test/dbwriter.c
+- Shutdown wipes the factor key and TLS private keys from memory. *(Server)* — not asserted: memory after exit cannot be read by a flow; the wiping is asserted in the `totp` suite and the `dbwriter` suite
 - Shutdown interrupts waits at once; a request in flight finishes. *(Server)* — not asserted: needs a request held in flight at the moment of the signal, which the driver cannot place
 - A client vanishing mid-write cannot kill the server. *(Server)* — not asserted: every flow's clients are closed under the daemon, sometimes mid-answer, and it keeps serving; no one flow can make the race happen on demand
 - On shutdown the server closes every connection and logs a stop message. *(Operator)* — `server/exit_codes`
@@ -5618,21 +5619,21 @@ Each behaviour is marked with where it applies:
 
 ### Object storage
 
-- On a managed box, S3 objects nobody references are deleted only after 30 days, past the restore window. *(Server)* — not asserted: the managed sweep needs a managed box with S3 and a prefix, healthy for days; asserted in tests/test/blob_cache.c
-- S3 transfers stream, so no file is held whole in memory. *(Server)* — not asserted: memory use is not visible to a flow; asserted in tests/test/blob_s3.c
-- An aborted upload never leaves a partial S3 object. *(Server)* — not asserted: needs an upload cut mid-transfer to the store; asserted in tests/test/blob_s3.c
+- On a managed box, S3 objects nobody references are deleted only after 30 days, past the restore window. *(Server)* — not asserted: the managed sweep needs a managed box with S3 and a prefix, healthy for days; asserted in the `blob_cache` suite
+- S3 transfers stream, so no file is held whole in memory. *(Server)* — not asserted: memory use is not visible to a flow; asserted in the `blob_s3` suite
+- An aborted upload never leaves a partial S3 object. *(Server)* — not asserted: needs an upload cut mid-transfer to the store; asserted in the `blob_s3` suite
 - Listing stays under the configured prefix, never the bucket root. *(Server)* — `server/object_storage`
 - The upload queue survives restarts, and a crash never loses an upload. *(Server)* — `server/object_storage`
-- Deletes are queued, so a store that was down still loses the object once back. *(Server)* — not asserted: an attachment is deleted from the store only when reclaimed, after its grace; asserted in tests/test/blob_cache.c
+- Deletes are queued, so a store that was down still loses the object once back. *(Server)* — not asserted: an attachment is deleted from the store only when reclaimed, after its grace; asserted in the `blob_cache` suite
 - Reads come from disk, or are fetched from S3 into the cache. *(Server)* — `server/object_storage`
-- Short of disk space, uploads go straight to S3 and reads stream uncached. *(Server)* — not asserted: needs the disk short of space; no setting fakes free space. Asserted in tests/test/blob_cache.c
-- The cache uses half the free space above the pressure point, evicting least recently read first, never anything not yet uploaded. *(Server)* — not asserted: needs the cache filled to its share of the disk; its eviction is asserted in tests/test/blob_cache.c
+- Short of disk space, uploads go straight to S3 and reads stream uncached. *(Server)* — not asserted: needs the disk short of space; no setting fakes free space. Asserted in the `blob_cache` suite
+- The cache uses half the free space above the pressure point, evicting least recently read first, never anything not yet uploaded. *(Server)* — not asserted: needs the cache filled to its share of the disk; its eviction is asserted in the `blob_cache` suite
 - Queued uploads go every minute, oldest first, retrying with growing delays forever. *(Server)* — `server/object_storage`
 - An upload in progress at shutdown stays queued. *(Server)* — not asserted: needs an upload caught in flight by the signal; a queued one surviving a restart is shown (`server/object_storage`)
 - Outbound services are verified against Mozilla's roots plus any the operator adds. *(Server)* — `server/outbound`
 - With S3, the blob cache's status is logged every pass while uploads wait or fail, and hourly otherwise. *(Operator)* — not asserted: only in part: the line is logged while an upload fails (`server/object_storage`); its hourly rhythm is not checked
-- With S3, free space is never low enough to refuse an upload. *(Operator)* — not asserted: needs the disk short of space; no setting fakes free space. Asserted in tests/test/storage.c
-- With S3, the local blob folder is a cache kept to a share of free space. *(Operator)* — not asserted: needs the cache filled to its share; asserted in tests/test/blob_cache.c
+- With S3, free space is never low enough to refuse an upload. *(Operator)* — not asserted: needs the disk short of space; no setting fakes free space. Asserted in the `storage` suite
+- With S3, the local blob folder is a cache kept to a share of free space. *(Operator)* — not asserted: needs the cache filled to its share; asserted in the `blob_cache` suite
 - Attachments stored on disk before S3 was turned on are uploaded to it. *(Operator)* — `server/object_storage`
 - Files can be stored in S3 or MinIO, with signed requests. *(Operator)* — `server/object_storage`
 - OPENCHIME_S3 stores attachments in S3 as an s3:// URL with key, secret, host, bucket, prefix and region, keeping blobs/ as a cache. *(Operator)* — `server/object_storage`
@@ -5644,71 +5645,71 @@ Each behaviour is marked with where it applies:
 - With S3, blobs/ is a disk cache; writes land on disk and upload in the background. *(Operator)* — `server/object_storage`
 - Upload failures are logged with the retry delay; recovery is logged "reachable again". *(Operator)* — `server/object_storage`
 - A blob directory newly given a store, or a different one, uploads everything it holds. *(Operator)* — `server/object_storage`
-- A managed box with a prefix deletes unreferenced S3 objects daily, only when everything is healthy. *(Operator)* — not asserted: needs a managed box with S3, healthy over days; asserted in tests/test/blob_cache.c
-- In the image, attachment storage credentials are passed in a private file, not the environment. *(Operator)* — not asserted: the image's entrypoint (tools/packaging/entrypoint.sh), checked by make dist (tools/dist/db_restore.sh); OPENCHIME_S3_FILE itself is `server/object_storage`
+- A managed box with a prefix deletes unreferenced S3 objects daily, only when everything is healthy. *(Operator)* — not asserted: needs a managed box with S3, healthy over days; asserted in the `blob_cache` suite
+- In the image, attachment storage credentials are passed in a private file, not the environment. *(Operator)* — not asserted: the image's entrypoint, checked by make dist; OPENCHIME_S3_FILE itself is `server/object_storage`
 
 ### Storage maintenance
 
-- A stored file that fails to delete is retried by the next sweep. *(Server)* — not asserted: needs a delete that fails on local disk; asserted in tests/test/storage.c
-- A stored file is kept while any attachment, audio, export or preview uses it. *(Server)* — not asserted: asserted in tests/test/storage.c, which builds every kind of use; a flow shows the plain attachment kept (`server/storage_maintenance`)
+- A stored file that fails to delete is retried by the next sweep. *(Server)* — not asserted: needs a delete that fails on local disk; asserted in the `storage` suite
+- A stored file is kept while any attachment, audio, export or preview uses it. *(Server)* — not asserted: asserted in the `storage` suite, which builds every kind of use; a flow shows the plain attachment kept (`server/storage_maintenance`)
 - A reclaimed file is marked with its reason before its bytes are deleted, so a crash never leaves a message pointing at nothing. *(Server)* — `server/storage_maintenance`
-- A reclaimed snippet is no longer searchable; a reclaimed video takes its poster. *(Server)* — not asserted: reclaiming a snippet or video needs pressure or age, neither reachable; asserted in tests/test/storage.c
-- Exports and previews whose original is gone are removed every pass; under pressure, the least recently used go. *(Server)* — not asserted: asserted in tests/test/storage.c and tests/test/preview.c
+- A reclaimed snippet is no longer searchable; a reclaimed video takes its poster. *(Server)* — not asserted: reclaiming a snippet or video needs pressure or age, neither reachable; asserted in the `storage` suite
+- Exports and previews whose original is gone are removed every pass; under pressure, the least recently used go. *(Server)* — not asserted: asserted in the `storage` suite and the `preview` suite
 - Uploads never attached to a message are reclaimed after a grace period. *(Server)* — `server/storage_maintenance`
-- Pictures, custom emoji and live video posters are never reclaimed. *(Server)* — not asserted: needs eviction to run, which needs pressure; asserted in tests/test/storage.c (test_avatars_kept)
+- Pictures, custom emoji and live video posters are never reclaimed. *(Server)* — not asserted: needs eviction to run, which needs pressure; asserted in the `storage` suite (test_avatars_kept)
 - Storage maintenance runs every 5 minutes. *(Server)* — `server/storage_maintenance`
 - Storage maintenance runs every five minutes, even when the server is idle. *(Operator)* — `server/storage_maintenance`
 - Every maintenance pass removes stored files no message refers to. *(Operator)* — `server/storage_maintenance`
 - Startup logs the maintenance interval, attachment age limit, eviction setting and free space. *(Operator)* — `server/storage_maintenance`
 - Maintenance logs how many files it reclaimed, by reason, and the free space. *(Operator)* — `server/storage_maintenance`
-- Maintenance works in batches of 64, so a store over its limits recovers without stalling. *(Operator)* — not asserted: needs more than 64 reclaimable files at once; asserted in tests/test/storage.c (test_batch_cap)
+- Maintenance works in batches of 64, so a store over its limits recovers without stalling. *(Operator)* — not asserted: needs more than 64 reclaimable files at once; asserted in the `storage` suite (test_batch_cap)
 - No attachment is reclaimed for its age alone; attachments are kept. *(Operator)* — not asserted: shown with "Attachments never expire by age" (`server/storage_maintenance`, an attachment kept 400 days)
 
 ### Disk pressure
 
-- Uploads are refused with STORAGE_FULL when the disk nears the space kept for the database. *(Server)* — not asserted: needs the disk short of space; no setting fakes free space. Asserted in tests/test/storage.c
-- Previews that are used are kept longest when storage is reclaimed. *(Server)* — not asserted: needs pressure; asserted in tests/test/storage.c and tests/test/preview.c
-- Exported copies nobody asks for are reclaimed first. *(Server)* — not asserted: needs pressure; asserted in tests/test/export.c and tests/test/storage.c
-- Read-aloud audio nobody played is reclaimed first. *(Server)* — not asserted: needs pressure; asserted in tests/test/storage.c (test_renderings_first)
-- Under disk pressure, read-aloud audio goes first, least recently heard first. *(Server)* — not asserted: needs pressure; asserted in tests/test/storage.c (test_renderings_first)
-- Reclaiming starts when free space falls below 512 MiB. *(Server)* — not asserted: needs the disk short of space; asserted in tests/test/storage.c (test_thresholds)
-- New uploads are refused below 256 MiB free, the database's reserve. *(Server)* — not asserted: needs the disk short of space; asserted in tests/test/storage.c (test_thresholds)
-- On local disk, eviction is always on, and nothing younger than 24 hours is evicted. *(Server)* — not asserted: needs pressure; asserted in tests/test/storage.c (test_pressure)
+- Uploads are refused with STORAGE_FULL when the disk nears the space kept for the database. *(Server)* — not asserted: needs the disk short of space; no setting fakes free space. Asserted in the `storage` suite
+- Previews that are used are kept longest when storage is reclaimed. *(Server)* — not asserted: needs pressure; asserted in the `storage` suite and the `preview` suite
+- Exported copies nobody asks for are reclaimed first. *(Server)* — not asserted: needs pressure; asserted in the `export` suite and the `storage` suite
+- Read-aloud audio nobody played is reclaimed first. *(Server)* — not asserted: needs pressure; asserted in the `storage` suite (test_renderings_first)
+- Under disk pressure, read-aloud audio goes first, least recently heard first. *(Server)* — not asserted: needs pressure; asserted in the `storage` suite (test_renderings_first)
+- Reclaiming starts when free space falls below 512 MiB. *(Server)* — not asserted: needs the disk short of space; asserted in the `storage` suite (test_thresholds)
+- New uploads are refused below 256 MiB free, the database's reserve. *(Server)* — not asserted: needs the disk short of space; asserted in the `storage` suite (test_thresholds)
+- On local disk, eviction is always on, and nothing younger than 24 hours is evicted. *(Server)* — not asserted: needs pressure; asserted in the `storage` suite (test_pressure)
 - Attachments never expire by age. *(Server)* — `server/storage_maintenance`
-- Pressure is handled least destructively first: reclaim orphans, evict the oldest files, then refuse uploads. *(Server)* — not asserted: needs pressure; asserted in tests/test/storage.c
-- A filesystem that cannot be measured is treated as unconstrained. *(Server)* — not asserted: needs a filesystem statvfs fails on; asserted in tests/test/storage.c (test_sample)
-- With S3, attachments are not evicted; only the database reserve applies. *(Server)* — not asserted: needs pressure; asserted in tests/test/storage.c and tests/test/blob_cache.c
-- Old attachments are evicted only when free space is below the watermark; on local disk eviction is always on. *(Operator)* — not asserted: needs pressure; asserted in tests/test/storage.c (test_pressure)
-- Under disk pressure the oldest files are evicted, except those younger than 24 hours. *(Operator)* — not asserted: needs pressure; asserted in tests/test/storage.c (test_pressure)
+- Pressure is handled least destructively first: reclaim orphans, evict the oldest files, then refuse uploads. *(Server)* — not asserted: needs pressure; asserted in the `storage` suite
+- A filesystem that cannot be measured is treated as unconstrained. *(Server)* — not asserted: needs a filesystem statvfs fails on; asserted in the `storage` suite (test_sample)
+- With S3, attachments are not evicted; only the database reserve applies. *(Server)* — not asserted: needs pressure; asserted in the `storage` suite and the `blob_cache` suite
+- Old attachments are evicted only when free space is below the watermark; on local disk eviction is always on. *(Operator)* — not asserted: needs pressure; asserted in the `storage` suite (test_pressure)
+- Under disk pressure the oldest files are evicted, except those younger than 24 hours. *(Operator)* — not asserted: needs pressure; asserted in the `storage` suite (test_pressure)
 
 ### Call relay
 
-- The length of call media tokens' prefix is configurable. *(Operator)* — not asserted: a managed box's front door setting (OPENCHIME_MANAGED_AUDIO_TOKEN_PREFIX); the prefix on a token is read by the relay alone, asserted in tests/test/netloop.c
-- Clients are told the media port in audio_advertise_port when set, otherwise the port the relay bound. *(Operator)* — not asserted: a managed box's setting; the port clients are told is asserted by the calls suite's joins (the relay's own port) and in tests/test/netloop.c
+- The length of call media tokens' prefix is configurable. *(Operator)* — not asserted: a managed box's front door setting (OPENCHIME_MANAGED_AUDIO_TOKEN_PREFIX); the prefix on a token is read by the relay alone, asserted in the `netloop` suite
+- Clients are told the media port in audio_advertise_port when set, otherwise the port the relay bound. *(Operator)* — not asserted: a managed box's setting; the port clients are told is asserted by the calls suite's joins (the relay's own port) and in the `netloop` suite
 
 ### Upgrades
 
-- Each migration runs in its own transaction, so a failure leaves the last good version and a restart resumes. *(Server)* — not asserted: needs a migration that fails part-way; asserted in tests/test/migrate.c
-- Moving the identity out of the main database is crash-safe; a fresh database beside a kept identity takes that identity. *(Server)* — not asserted: needs a database from before the identity's move; asserted in tests/test/migrate.c and tests/test/dbwriter.c
+- Each migration runs in its own transaction, so a failure leaves the last good version and a restart resumes. *(Server)* — not asserted: needs a migration that fails part-way; asserted in the `migrate` suite
+- Moving the identity out of the main database is crash-safe; a fresh database beside a kept identity takes that identity. *(Server)* — not asserted: needs a database from before the identity's move; asserted in the `migrate` suite and the `dbwriter` suite
 - A database written by a newer server is refused at start, naming both versions. *(Operator)* — `server/upgrades`
-- An old database is scanned once at start so every message's mentions are indexed. *(Operator)* — not asserted: runs only when migrating from before schema 60; asserted in tests/test/dbwriter.c (test_index_mentions)
+- An old database is scanned once at start so every message's mentions are indexed. *(Operator)* — not asserted: runs only when migrating from before schema 60; asserted in the `dbwriter` suite (test_index_mentions)
 - openchimed --check-data PATH says, writing nothing, whether this server can run on that database: 0 yes, 1 unopenable, 4 newer. *(Operator)* — `server/upgrades`
 - Database migrations run automatically at start; there is no separate step. *(Operator)* — `server/upgrades`
 - An upgrade removed member-less DMs and duplicate DMs, keeping the oldest. *(Operator)* — not asserted: a past migration's clean-up, of databases older than any a flow can make; not asserted by any test
 - An upgrade removed channels whose names clashed ignoring case, keeping the oldest. *(Operator)* — not asserted: a past migration's clean-up, of databases older than any a flow can make; not asserted by any test
-- Messages imported without mentions, such as Slack exports, are indexed for mentions. *(Operator)* — not asserted: runs only when migrating from before schema 60; asserted in tests/test/dbwriter.c (test_index_mentions)
+- Messages imported without mentions, such as Slack exports, are indexed for mentions. *(Operator)* — not asserted: runs only when migrating from before schema 60; asserted in the `dbwriter` suite (test_index_mentions)
 - Data written by a newer server refuses to start (exit 4). *(Operator)* — `server/upgrades`
 
 ### Performance
 
-- A fast client cannot starve others on the same thread. *(Server)* — not asserted: a matter of the I/O threads' turns under load, which a flow cannot measure; asserted in tests/test/ioloop.c
+- A fast client cannot starve others on the same thread. *(Server)* — not asserted: a matter of the I/O threads' turns under load, which a flow cannot measure; asserted in the `ioloop` suite
 - A slow file store cannot freeze other users. *(Server)* — not asserted: needs a store held slow while others are served, which no stand-in does; not asserted by any test
-- A client uploading faster than the store is slowed by flow control. *(Server)* — not asserted: needs a store slower than the client; the connection's pause is asserted in tests/test/ioloop.c
-- The idempotency map's retention and prune interval can be tuned. *(Operator)* — not asserted: development settings of the idempotency map, read by tests/test/dbwriter.c; no operator setting tunes it
+- A client uploading faster than the store is slowed by flow control. *(Server)* — not asserted: needs a store slower than the client; the connection's pause is asserted in the `ioloop` suite
+- The idempotency map's retention and prune interval can be tuned. *(Operator)* — not asserted: development settings of the idempotency map, read by the `dbwriter` suite; no operator setting tunes it
 
 ### Managed workspaces
 
-- The user cap counts only active people; removed members, visitors, agents and bots take no seat. *(Server)* — not asserted: the cap on sign-up is the signin suite's (signin/sign_up); who takes a seat is asserted in tests/test/dbwriter.c
+- The user cap counts only active people; removed members, visitors, agents and bots take no seat. *(Server)* — not asserted: the cap on sign-up is the signin suite's (signin/sign_up); who takes a seat is asserted in the `dbwriter` suite
 - A claim is active, pending and retried, or refused for good when the ticket is spent, expired, or another workspace's. *(Server)* — `server/managed`
 - A managed box claims its binding once serving, retrying for up to two minutes. *(Server)* — `server/managed`
 - After a claim, push, release notes, invitations and the central certificate start at once. *(Server)* — not asserted: only in part: invitations and the certificate start at once (`server/managed`); push and release notes are asked of central only when used
@@ -5718,20 +5719,20 @@ Each behaviour is marked with where it applies:
 - The workspace name in the welcome is cut to 64 bytes. *(Operator)* — `server/managed`
 - A managed box started with a one-time ticket claims its binding from central. *(Operator)* — `server/managed`
 - A managed box refuses to start under a different audience from the one it stored. *(Operator)* — `server/managed`
-- A managed box that moved asks central for a certificate covering both addresses during the move. *(Operator)* — not asserted: needs a managed box moved between addresses with central issuing for both; asserted in tests/test/enroll.c
+- A managed box that moved asks central for a certificate covering both addresses during the move. *(Operator)* — not asserted: needs a managed box moved between addresses with central issuing for both; asserted in the `enroll` suite
 - A box is managed when started with OPENCHIME_MANAGED_TICKET, which also needs OPENCHIME_ENROLL_URL and OPENCHIME_MANAGED_AUDIENCE. *(Operator)* — `server/managed`
 - OPENCHIME_MANAGED_TICKET is the one-time claim ticket that makes a box managed. *(Operator)* — `server/managed`
 - OPENCHIME_MANAGED_AUDIENCE is the audience registered with central. *(Operator)* — `server/managed`
-- OPENCHIME_MANAGED_RELAY_KEY pins a relay key beneath the published ones. *(Operator)* — not asserted: the relay keys a managed box checks sign-ins with; asserted in tests/test/relaykeys.c and the signin suite's relay flows
+- OPENCHIME_MANAGED_RELAY_KEY pins a relay key beneath the published ones. *(Operator)* — not asserted: the relay keys a managed box checks sign-ins with; asserted in the `relaykeys` suite and the signin suite's relay flows
 - OPENCHIME_MANAGED_ADDRESS gives the address after a move; clients re-file the workspace under it. *(Operator)* — not asserted: the clients' re-filing is the workspaces suite's (workspaces/workspace_moves)
-- OPENCHIME_MANAGED_AUDIO_ADVERTISE_PORT and OPENCHIME_MANAGED_AUDIO_TOKEN_PREFIX let a front door map and route call audio. *(Operator)* — not asserted: needs a front door between clients and the relay; asserted in tests/test/netloop.c
+- OPENCHIME_MANAGED_AUDIO_ADVERTISE_PORT and OPENCHIME_MANAGED_AUDIO_TOKEN_PREFIX let a front door map and route call audio. *(Operator)* — not asserted: needs a front door between clients and the relay; asserted in the `netloop` suite
 
 ### Identity file
 
 - Identity tables are recreated empty at start if lost. *(Server)* — `server/identity_file`
 - The factor key is kept, imported once from its old file, or made new, but never made new while second steps sealed under a lost key remain. *(Operator)* — `server/identity_file`
 - If the factor key is missing but authenticator secrets are stored, startup says so and asks for the identity to be restored. *(Operator)* — `server/identity_file`
-- The server's own sign-in token issuer is made once and kept in the identity file. *(Operator)* — not asserted: shown by every restart in the signin suite signing in with the same issuer; asserted in tests/test/dbwriter.c
+- The server's own sign-in token issuer is made once and kept in the identity file. *(Operator)* — not asserted: shown by every restart in the signin suite signing in with the same issuer; asserted in the `dbwriter` suite
 - The identity is its own file beside the database, so a replicator streams it. *(Operator)* — `server/data_directory`
 - A factor key of the wrong size or unreadable is reported, and no second step passes until it is fixed. *(Operator)* — `server/identity_file`
 - A factor key file readable by others is logged as a warning. *(Operator)* — `server/identity_file`
@@ -5747,45 +5748,45 @@ Each behaviour is marked with where it applies:
 
 ### TLS certificates
 
-- Names already validated at the CA are not proved again. *(Server)* — not asserted: the driver's CA asks for validation on every order; asserted in tests/test/acme.c
+- Names already validated at the CA are not proved again. *(Server)* — not asserted: the driver's CA asks for validation on every order; asserted in the `acme` suite
 - Every certificate gets a fresh key. *(Server)* — `server/tls_acme`
 - A renewal names the certificate it replaces. *(Server)* — `server/tls_acme`
 - The server follows the CA's suggested renewal window where offered. *(Server)* — `server/tls_acme`
 - A new certificate takes effect on the live listener without a restart; until then the starting one is used. *(Server)* — `server/tls_acme`
-- Renewal happens at a random point between 60% and two-thirds of the certificate's life. *(Server)* — not asserted: a draw over months; asserted in tests/test/acme.c (ocd_certs_window_pick)
+- Renewal happens at a random point between 60% and two-thirds of the certificate's life. *(Server)* — not asserted: a draw over months; asserted in the `acme` suite (ocd_certs_window_pick)
 - Where the CA suggests a window, it replaces the server's own. *(Server)* — `server/tls_acme`
 - Renewal is checked hourly; failures retry after 1, 10 and 100 minutes, then daily. *(Server)* — `server/tls_refused`
-- A certificate that will not load counts as a failure. *(Server)* — not asserted: needs a CA issuing a certificate the daemon cannot load; asserted in tests/test/acme.c
+- A certificate that will not load counts as a failure. *(Server)* — not asserted: needs a CA issuing a certificate the daemon cannot load; asserted in the `acme` suite
 - Through central, the server asks which names it may have, then requests a certificate for them with a fresh key. *(Server)* — `server/managed`
-- While central is still working, the server waits as told, 30 seconds by default. *(Server)* — not asserted: the driver's central issues at once; asserted in tests/test/enroll.c
-- Validation connections end after the handshake. *(Server)* — not asserted: the CA's side of the handshake; asserted in tests/test/ioloop.c and tests/test/acme.c
-- An ACME account is reused only with its own CA. *(Server)* — not asserted: needs a second CA; asserted in tests/test/acme.c
+- While central is still working, the server waits as told, 30 seconds by default. *(Server)* — not asserted: the driver's central issues at once; asserted in the `enroll` suite
+- Validation connections end after the handshake. *(Server)* — not asserted: the CA's side of the handshake; asserted in the `ioloop` suite and the `acme` suite
+- An ACME account is reused only with its own CA. *(Server)* — not asserted: needs a second CA; asserted in the `acme` suite
 - Every connection is TLS, with no plaintext fallback. *(Server)* — `server/tls_self`
 - Without a configured certificate, the server makes its own on first run and keeps it. *(Server)* — `server/tls_self`
 - The server publishes its certificate's SHA-256 fingerprint. *(Server)* — not asserted: every flow's clients pin the fingerprint the daemon presents (the workspaces suite's certificate flows show it to people)
 - A renewed certificate takes effect for new connections without disturbing existing ones. *(Server)* — `server/tls_acme`
-- ACME TLS-ALPN-01 validation answers only the matching challenge. *(Server)* — not asserted: needs a validation for another name; asserted in tests/test/acme.c
+- ACME TLS-ALPN-01 validation answers only the matching challenge. *(Server)* — not asserted: needs a validation for another name; asserted in the `acme` suite
 - Port 443 carries both the client protocol and HTTP. *(Server)* — `server/tls_self`
-- Clients can resume TLS sessions for 24 hours; a restart ends them. *(Server)* — not asserted: session tickets on the wall clock inside mbedTLS; asserted in tests/test/tls.c
+- Clients can resume TLS sessions for 24 hours; a restart ends them. *(Server)* — not asserted: session tickets on the wall clock inside mbedTLS; asserted in the `tls` suite
 - Operators can add trusted roots from a PEM file; if any fails to parse, none are used. *(Server)* — not asserted: only in part: added roots are trusted (`server/outbound`) and a file that is not PEM stops the start (`server/configuration`)
 - The TLS certificate and key are kept in the database, so they survive a restore onto a new machine. *(Operator)* — `server/tls_self`
 - The ACME account and the CA-issued certificate, with its names and expiry, are kept in the database. *(Operator)* — `server/tls_acme`
 - The server gets its own certificate from any ACME CA, public or internal, by its directory URL. *(Operator)* — `server/tls_acme`
 - Validation uses TLS-ALPN-01 on the port the server already serves. *(Operator)* — `server/tls_acme`
-- A CA without tls-alpn-01 fails with "the CA offers no tls-alpn-01 challenge for <name>". *(Operator)* — not asserted: the driver's CA offers tls-alpn-01 alone; asserted in tests/test/acme.c
+- A CA without tls-alpn-01 fails with "the CA offers no tls-alpn-01 challenge for <name>". *(Operator)* — not asserted: the driver's CA offers tls-alpn-01 alone; asserted in the `acme` suite
 - A validation failure reports the name, its status and the CA's detail. *(Operator)* — `server/tls_refused`
-- A certificate covers up to 16 names, comma-separated. *(Operator)* — not asserted: the driver's CA validates only names it can dial back (one); the cap is asserted in tests/test/acme.c
+- A certificate covers up to 16 names, comma-separated. *(Operator)* — not asserted: the driver's CA validates only names it can dial back (one); the cap is asserted in the `acme` suite
 - The ACME account is created once and kept, agreeing to the CA's terms, with an optional contact email. *(Operator)* — `server/tls_acme`
-- An unreadable kept account key fails with "the kept ACME account key does not parse". *(Operator)* — not asserted: asserted in tests/test/acme.c
-- The server checks pending orders every 2 seconds by default, up to 60 times, and stops promptly on shutdown. *(Operator)* — not asserted: the driver's CA answers at once; asserted in tests/test/acme.c
-- A CA without renewal information is reported, and issuance still works. *(Operator)* — not asserted: the driver's CA offers renewal information; asserted in tests/test/acme.c
+- An unreadable kept account key fails with "the kept ACME account key does not parse". *(Operator)* — not asserted: asserted in the `acme` suite
+- The server checks pending orders every 2 seconds by default, up to 60 times, and stops promptly on shutdown. *(Operator)* — not asserted: the driver's CA answers at once; asserted in the `acme` suite
+- A CA without renewal information is reported, and issuance still works. *(Operator)* — not asserted: the driver's CA offers renewal information; asserted in the `acme` suite
 - A certificate comes from ACME, or for a connected workspace, from a CA through central. *(Operator)* — `server/managed`
 - When the CA asks for renewal now, the server renews at once, logs it and raises the tls.replace alert. *(Operator)* — `server/tls_acme`
-- A refusal from central is not retried until restart. *(Operator)* — not asserted: asserted in tests/test/enroll.c; the address report's refusal is the same rule
+- A refusal from central is not retried until restart. *(Operator)* — not asserted: asserted in the `enroll` suite; the address report's refusal is the same rule
 - The tls.obtain alert is raised when a certificate cannot be obtained, and cleared on success. *(Operator)* — `server/tls_refused`
-- The tls.expiring alert is raised within 7 days of expiry. *(Operator)* — not asserted: needs a certificate near expiry the CA will not renew; asserted in tests/test/acme.c
+- The tls.expiring alert is raised within 7 days of expiry. *(Operator)* — not asserted: needs a certificate near expiry the CA will not renew; asserted in the `acme` suite
 - Each success logs the names and expiry; each failure logs the reason. *(Operator)* — `server/tls_acme`
-- Central giving no names, or refusing the certificate, is reported with its status. *(Operator)* — not asserted: asserted in tests/test/enroll.c
+- Central giving no names, or refusing the certificate, is reported with its status. *(Operator)* — not asserted: asserted in the `enroll` suite
 - OPENCHIME_TLS=central without enrollment refuses to start. *(Operator)* — `server/configuration`
 - A self-signed certificate is made on first run and kept, so a restored box keeps its fingerprint. *(Operator)* — `server/tls_self`
 - With OPENCHIME_TLS=file, the operator's own certificate is used and never stored. *(Operator)* — `server/tls_file`
@@ -5808,25 +5809,25 @@ Each behaviour is marked with where it applies:
 
 ### Backups
 
-- Writes wait up to 5 seconds for a replicator's lock rather than failing. *(Operator)* — not asserted: needs a replicator holding the database's lock; the busy timeout is asserted in tests/test/dbwriter.c
+- Writes wait up to 5 seconds for a replicator's lock rather than failing. *(Operator)* — not asserted: needs a replicator holding the database's lock; the busy timeout is asserted in the `dbwriter` suite
 
 ### Central services
 
-- Failed reports retry with growing waits for up to 15 minutes a round; a refusal stops reporting until restart. *(Server)* — not asserted: asserted in tests/test/address_report.c; a recorded report and its two-hourly repeat are `server/central_address`
-- Queued invitations are fetched at start, then when central says or hourly, backing off up to a day on failure. *(Server)* — not asserted: only in part: fetched at start (`server/managed`); the rhythm is asserted in tests/test/central_invites.c
+- Failed reports retry with growing waits for up to 15 minutes a round; a refusal stops reporting until restart. *(Server)* — not asserted: asserted in the `address_report` suite; a recorded report and its two-hourly repeat are `server/central_address`
+- Queued invitations are fetched at start, then when central says or hourly, backing off up to a day on failure. *(Server)* — not asserted: only in part: fetched at start (`server/managed`); the rhythm is asserted in the `central_invites` suite
 - The adopted name is dropped when central no longer lists it. *(Server)* — `server/central_address`
 - Calls to central use verified HTTPS; plain http only to loopback. *(Server)* — not asserted: the driver's central is plain http on loopback; an http enrollment URL elsewhere is refused (`server/configuration`)
 - Central can ask the server at /enroll-proof to prove its address, and the server signs the answer. *(Server)* — `server/central_address`
 - A connected self-hosted workspace reports its address to central, at start and every 2 hours. *(Operator)* — `server/central_address`
 - The log says when central recorded the address, refused it, or will try again. *(Operator)* — `server/central_address`
 - A self-hosted server adopts the first name of a central-issued certificate as its address. *(Operator)* — `server/central_address`
-- A box that moved to a new address gets a new certificate at boot. *(Operator)* — not asserted: needs a managed box moved between addresses; asserted in tests/test/enroll.c
+- A box that moved to a new address gets a new certificate at boot. *(Operator)* — not asserted: needs a managed box moved between addresses; asserted in the `enroll` suite
 - A TLS failure reaching central is logged with the host. *(Operator)* — not asserted: the driver's central is plain http; the same failure for other outbound calls is `server/outbound`
-- The reported address is OPENCHIME_MANAGED_ADDRESS, or the first ACME name, with the port unless 443. *(Operator)* — not asserted: asserted in tests/test/enroll.c (ocd_enroll_address_body); the flow reports none and has central prove it (`server/central_address`)
-- An address that is not a usable DNS name is rejected. *(Operator)* — not asserted: asserted in tests/test/enroll.c (ocd_enroll_address_body)
+- The reported address is OPENCHIME_MANAGED_ADDRESS, or the first ACME name, with the port unless 443. *(Operator)* — not asserted: asserted in the `enroll` suite (ocd_enroll_address_body); the flow reports none and has central prove it (`server/central_address`)
+- An address that is not a usable DNS name is rejected. *(Operator)* — not asserted: asserted in the `enroll` suite (ocd_enroll_address_body)
 - An adopted address is told to clients, linked from the landing page and logged. *(Operator)* — not asserted: only in part: linked and logged (`server/central_address`); clients told is the workspaces suite's
 - An adopted address is dropped, and logged, when its certificate lapses or central stops listing it. *(Operator)* — not asserted: only in part: dropped when central stops listing it (`server/central_address`); a lapse needs months
-- A non-DNS address is logged and not reported; a managed box reports none. *(Operator)* — not asserted: asserted in tests/test/enroll.c; a managed box reporting none is `server/managed` (no address report)
+- A non-DNS address is logged and not reported; a managed box reports none. *(Operator)* — not asserted: asserted in the `enroll` suite; a managed box reporting none is `server/managed` (no address report)
 
 ### Ports
 
@@ -5842,7 +5843,7 @@ Each behaviour is marked with where it applies:
 - A body over the route's limit is refused with 413 before it is read. *(Server)* — `server/http_hardening`
 - Unknown paths get 404 and wrong methods 405. *(Server)* — `server/http_hardening`
 - Error bodies are short plain text: "bad request", "not found", "too large" and the like. *(Server)* — `server/http_hardening`
-- WebSocket frames must be masked and within size limits, or the connection ends. *(Server)* — not asserted: the web client's WebSocket; asserted in tests/test/http.c and tests/test/ioloop.c
+- WebSocket frames must be masked and within size limits, or the connection ends. *(Server)* — not asserted: the web client's WebSocket; asserted in the `http` suite and the `ioloop` suite
 - A request must arrive whole within 10 seconds, or it gets 408. *(Server)* — `server/http_hardening`
 
 ### HTTP serving
@@ -5876,9 +5877,9 @@ Each behaviour is marked with where it applies:
 ### systemd
 
 - Once serving, the server notifies systemd with READY=1 when NOTIFY_SOCKET is set. *(Operator)* — `server/command_line`
-- The service starts after the network, as a dynamic user with a private state directory. *(Operator)* — not asserted: the packaged unit file's; checked by make dist (tools/dist/unit_file.sh)
-- The service holds only the right to bind low ports, and is sandboxed. *(Operator)* — not asserted: the packaged unit file's; checked by make dist (tools/dist/unit_file.sh)
-- It restarts on failure after 5 seconds. *(Operator)* — not asserted: the packaged unit file's; checked by make dist (tools/dist/unit_file.sh)
+- The service starts after the network, as a dynamic user with a private state directory. *(Operator)* — not asserted: the packaged unit file's; checked by make dist
+- The service holds only the right to bind low ports, and is sandboxed. *(Operator)* — not asserted: the packaged unit file's; checked by make dist
+- It restarts on failure after 5 seconds. *(Operator)* — not asserted: the packaged unit file's; checked by make dist
 
 ### Logs
 
@@ -5896,7 +5897,7 @@ Each behaviour is marked with where it applies:
 
 - Settings meant for clients are shared read-only, lower-cased without OPENCHIME_, never secrets. *(All clients)* — `server/client_settings`
 - Up to 64 read-only workspace settings are sent after sign-in. *(All clients)* — `server/client_settings`
-- Every environment variable the server reads is in one registry. *(Operator)* — not asserted: a property of the source (config.table.c), which no test reads
+- Every environment variable the server reads is in one registry. *(Operator)* — not asserted: a property of the settings registry's source, which no test reads
 - A bad value, unknown name or setting not this box's stops the server at once, naming the variable, value and what is accepted. *(Operator)* — `server/configuration`
 - An empty value counts as unset. *(Operator)* — `server/configuration`
 - An unknown OPENCHIME_ name is refused with "did you mean" the nearest setting. *(Operator)* — `server/configuration`
@@ -5942,22 +5943,22 @@ Each behaviour is marked with where it applies:
 
 ### Replication
 
-- First boot with an empty replica starts replicating. *(Operator)* — not asserted: the image's entrypoint with Litestream; checked by make dist (tools/dist/db_restore.sh)
-- An empty volume restores database and identity, keeping the same certificate. *(Operator)* — not asserted: the image's entrypoint with Litestream; checked by make dist (tools/dist/db_restore.sh)
-- Data can begin again under a new prefix, keeping identity. *(Operator)* — not asserted: the image's entrypoint with Litestream; checked by make dist (tools/dist/db_restore.sh)
-- Restoring to a time with no copy exits 3; a wrong secret fails; neither creates a database. *(Operator)* — not asserted: the image's entrypoint with Litestream; checked by make dist (tools/dist/db_restore.sh)
-- Replication without an identity prefix or endpoint is refused (exit 1). *(Operator)* — not asserted: the image's entrypoint; checked by make dist (tools/dist/db_restore.sh)
-- In the image the server does not run as root, and takes over a volume an earlier image wrote as root. *(Operator)* — not asserted: the image's entrypoint; checked by make dist (tools/dist/image.sh)
-- The image's health check asks `/healthz`. *(Operator)* — not asserted: the image's; checked by make dist (tools/dist/image.sh)
-- Without replica files the server runs without replication. *(Operator)* — not asserted: the image's entrypoint; checked by make dist (tools/dist/image.sh)
-- Replication is set by six files in /etc/openchime: replica-endpoint, -bucket, -prefix, -identity-prefix, -accesskey, -secretkey. *(Operator)* — not asserted: the image's entrypoint; checked by make dist (tools/dist/db_restore.sh)
-- Optional: replica-restore-at, replica-restore-from, replica-blob-prefix. *(Operator)* — not asserted: the image's entrypoint; checked by make dist (tools/dist/db_restore.sh)
-- Settings are validated; the identity and data prefixes must differ; mistakes exit 1. *(Operator)* — not asserted: the image's entrypoint; checked by make dist (tools/dist/db_restore.sh)
+- First boot with an empty replica starts replicating. *(Operator)* — not asserted: the image's entrypoint with Litestream; checked by make dist
+- An empty volume restores database and identity, keeping the same certificate. *(Operator)* — not asserted: the image's entrypoint with Litestream; checked by make dist
+- Data can begin again under a new prefix, keeping identity. *(Operator)* — not asserted: the image's entrypoint with Litestream; checked by make dist
+- Restoring to a time with no copy exits 3; a wrong secret fails; neither creates a database. *(Operator)* — not asserted: the image's entrypoint with Litestream; checked by make dist
+- Replication without an identity prefix or endpoint is refused (exit 1). *(Operator)* — not asserted: the image's entrypoint; checked by make dist
+- In the image the server does not run as root, and takes over a volume an earlier image wrote as root. *(Operator)* — not asserted: the image's entrypoint; checked by make dist
+- The image's health check asks `/healthz`. *(Operator)* — not asserted: the image's; checked by make dist
+- Without replica files the server runs without replication. *(Operator)* — not asserted: the image's entrypoint; checked by make dist
+- Replication is set by six files in /etc/openchime: replica-endpoint, -bucket, -prefix, -identity-prefix, -accesskey, -secretkey. *(Operator)* — not asserted: the image's entrypoint; checked by make dist
+- Optional: replica-restore-at, replica-restore-from, replica-blob-prefix. *(Operator)* — not asserted: the image's entrypoint; checked by make dist
+- Settings are validated; the identity and data prefixes must differ; mistakes exit 1. *(Operator)* — not asserted: the image's entrypoint; checked by make dist
 - Identity is kept in its own database. *(Operator)* — not asserted: the daemon's side is `server/data_directory` (identity/identity.db); its replication is the image's, checked by make dist
-- Replication syncs every 60 seconds, with daily snapshots kept 14 days. *(Operator)* — not asserted: Litestream's configuration in the image; checked by make dist (tools/dist/db_restore.sh)
-- An empty volume restores identity, then the database, with a full integrity check; a failed restore stops with exit 3. *(Operator)* — not asserted: the image's entrypoint; checked by make dist (tools/dist/db_restore.sh)
-- Boot reports stable tokens: replica=misconfigured, identity-restore=ok, empty or failed, restore=failed, data=too-new. *(Operator)* — not asserted: the image's entrypoint; checked by make dist (tools/dist/db_restore.sh)
-- The server runs under Litestream without its credentials in its environment. *(Operator)* — not asserted: the image's entrypoint; checked by make dist (tools/dist/db_restore.sh)
+- Replication syncs every 60 seconds, with daily snapshots kept 14 days. *(Operator)* — not asserted: Litestream's configuration in the image; checked by make dist
+- An empty volume restores identity, then the database, with a full integrity check; a failed restore stops with exit 3. *(Operator)* — not asserted: the image's entrypoint; checked by make dist
+- Boot reports stable tokens: replica=misconfigured, identity-restore=ok, empty or failed, restore=failed, data=too-new. *(Operator)* — not asserted: the image's entrypoint; checked by make dist
+- The server runs under Litestream without its credentials in its environment. *(Operator)* — not asserted: the image's entrypoint; checked by make dist
 
 ## Packaging, installing and releasing
 
