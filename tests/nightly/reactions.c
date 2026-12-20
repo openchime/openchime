@@ -724,7 +724,7 @@ static void test_react_newest_app(void) {
 
 int run_reactions_tests(void) {
     printf("reactions: reacting, who reacted, custom emoji, the emoji picker, quick reactions\n");
-    if (ui_goldens_ready() != 0) { failures++; return failures; }
+    if (ui_baseline_ready() != 0) { failures++; return failures; }
     FLOW(reacting);
     FLOW(custom_emoji);
     FLOW(emoji_who_adds);

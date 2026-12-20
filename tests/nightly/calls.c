@@ -2563,7 +2563,7 @@ static void test_call_policy_app(void) {
 
 int run_calls_tests(void) {
     printf("calls: starting, joining, inviting, leaving, recording, the call view\n");
-    if (ui_goldens_ready() != 0) { failures++; return failures; }
+    if (ui_baseline_ready() != 0) { failures++; return failures; }
     FLOW(starting_a_call);
     FLOW(thread_call_app);
     FLOW(preferred_device_app);

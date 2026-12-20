@@ -12,7 +12,7 @@
 #   tools/packaging/image_context.sh dist/openchimed-<version>-linux-<arch>.tar.gz image
 #   buildah build --arch <arch> -f Dockerfile -t openchime:<version> image
 #
-# bookworm's glibc is 2.36, above the 2.34 the binary is linked against. No
+# trixie's glibc is 2.41, above the 2.39 the binary is linked against. No
 # packages are added: the CA roots the daemon's outbound TLS verifies against
 # are compiled in (ARCH-10), and it creates and migrates its own database.
 #
@@ -20,7 +20,7 @@
 # replicator a deployment turns on by writing its replica-* files under
 # /etc/openchime; the entrypoint writes Litestream's configuration from them at
 # boot, and without them never starts it (ARCH-3, ARCH-39).
-FROM debian:bookworm-slim
+FROM debian:trixie-slim
 
 COPY --chmod=755 openchimed /usr/local/bin/openchimed
 # Where an installed daemon looks for its data (libs/openchimed/src/ocd/tts_data.h, webapp.h).

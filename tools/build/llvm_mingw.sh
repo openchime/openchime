@@ -14,7 +14,7 @@ HOST_ARCH="$(uname -m)"
 case "$HOST_ARCH" in x86_64|aarch64) ;; *) echo "llvm_mingw.sh: no pinned llvm-mingw for a $HOST_ARCH host" >&2; exit 1 ;; esac
 
 # Known-good SHA-256 of each host's tarball (the ucrt-ubuntu-22.04 builds run
-# on any glibc 2.35+ host). Bump with LLVM_MINGW_VERSION; a version without a
+# on any host with Ubuntu 22.04's glibc or newer). Bump with LLVM_MINGW_VERSION; a version without a
 # matching sum is refused rather than fetched unverified.
 LLVM_MINGW_SHA256_20261020_x86_64="55064b60b991a1e1e8090b8c2f84e82b22cfe5903d12c159d65064cf5e8ae335"
 LLVM_MINGW_SHA256_20261020_aarch64=""

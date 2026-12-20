@@ -122,9 +122,10 @@ After a policy failure on the pull request (`pr policy`), fix it, run
 step 1 again if anything but the title changed, and push once.
 
 That is all locally. **Before every push, `make build` and `make test`**,
-here, and once more in the release-candidate ([TESTING.md](./TESTING.md)). The
-release-candidate also builds and checks what a release ships (`make dist`),
-and a nightly run fuzzes and runs the nightly suites on `openchime/openchime`,
+here; `make test` runs again on the pull request (`pr-test.yml`). The
+release-candidate runs `make test-rc` ([TESTING.md](./TESTING.md)) and builds
+and checks what a release ships (`make dist`), and a nightly run
+(`make test-nightly`) fuzzes and runs the sanitizers on `openchime/openchime`,
 gating nothing.
 
 ## Commits
@@ -244,7 +245,7 @@ It runs three jobs, each its steps one after another on one runner:
 | Job | Environment | What it does |
 |---|---|---|
 | `test` (`test.yml`) | none | On `ubuntu-24.04`. The gate, then the suite (below), then the Linux client's `.deb`, `.rpm` and Flatpak for amd64 and arm64, built and checked (`make dist PART=linux-client`) on Ubuntu 24.04, the client's floor, and handed to `stage`. |
-| `stage` | `release` | On `ubuntu-22.04`, whose glibc 2.35 is the release binary's floor. Reports the release credentials; builds what a release ships — both daemons with their data and packages, the images and their manifest list, and the Windows clients with their installer and MSIX — each built and checked by `make dist` (PART=packages, image, windows); takes the Linux client's packages from `test` as they are; stores the daemon trees and packages, the client's packages, the Windows binaries and the images by commit, in the signed manifest. |
+| `stage` | `release` | On `ubuntu-24.04`, whose glibc 2.39 is the release binary's floor. Reports the release credentials; builds what a release ships — both daemons with their data and packages, the images and their manifest list, and the Windows clients with their installer and MSIX — each built and checked by `make dist` (PART=packages, image, windows); takes the Linux client's packages from `test` as they are; stores the daemon trees and packages, the client's packages, the Windows binaries and the images by commit, in the signed manifest. |
 | `publish` | `release` | Reads the stored build back and verifies it, tags the commit `release-N-rcK`, tags the image, publishes the prerelease, and copies all of it to the public repository. |
 
 The gate refuses any ref but staging's tip, a commit already released or
@@ -262,7 +263,7 @@ policy warns). Then, in the same job:
   package installed ([TESTING.md](./TESTING.md)).
 
 Only when all of them pass does `stage` build anything. It compiles the release
-with Ubuntu 22.04's own gcc 12, and the arm64 daemon with Ubuntu's gcc 12 cross packages
+with Ubuntu 24.04's gcc 12, and the arm64 daemon with Ubuntu's gcc 12 cross packages
 on the same x86 runner (`make ARCH=aarch64`); no compiler is fetched for
 either. Everything runs on Linux,
 the Windows packaging included (NSIS, makemsix). Every vendored library and
@@ -299,17 +300,23 @@ texts it would include, to compare with what the build links.
 
 **Every network call retries a failed connection.** Every workflow sets `BASH_ENV` to `.github/net-retry.bash`, so every bash step, and every bash script it runs, gets it: `git`, `gh` and `ssh-keyscan` (GitHub); `skopeo`, `docker`, `buildah` and `flyctl` (Fly's registry, API and builder); `curl`; and `dotnet restore`, while `rclone`, `npm` and NuGet are told through their own settings to retry harder and give up on a stall. Each attempt is bounded, so a stalled connection fails instead of hanging, and a call that failed in the connection (a timeout, a dropped, reset or refused connection, a 5xx) is retried with backoff, up to four times. A real refusal, such as a rejected push, a missing ref or image, a 4xx or a failed health check, fails at once.
 
-**The nightly suites** ([TESTING.md](./TESTING.md) §2.2b, §2.2c) run in `nightly.yml` on
+**The nightly** ([TESTING.md](./TESTING.md) §2.2b) runs in `nightly.yml` on
 `openchime/openchime`, on its free runners, at 02:17 UTC and when dispatched:
-one job a harness for the fuzzing suite (`make fuzzing MINUTES=60 HARNESS=<name>`:
-an hour each at night, ten minutes each when dispatched; an hour for every
-harness is longer than one job may run), one for each sanitizer pass
-(`HARNESS=threads`, `HARNESS=memory`), and one for the nightly suite
-(`make nightly`: the conversation proof against its goldens), each on
-`staging`'s tip, restoring the last night's corpus, history and goldens from
-the repository's Actions artifacts and uploading them again, kept 90 days. It
-gates nothing and runs only there (`github.repository`), not in the private
-repository. `nightly-findings.yml` runs in the private repository at 05:17
+one job a shard of `make test-nightly` (`make test-nightly SHARD=list` names
+them): `SHARD=<harness>`, five hours of fuzzing each, since every harness's
+hours together are longer than one job may run, and `SHARD=threads` and
+`SHARD=memory`, the sanitizer passes; each on `main`, what is released,
+restoring the last night's corpus and history from the repository's Actions
+artifacts and uploading them again, kept 90 days. The release-candidate
+replays the corpora it grows (`make test-rc`). It gates nothing and runs only
+there (`github.repository`), not in the private repository. The end-to-end
+proof's baseline frames are kept in the bucket by their manifest's hash
+([TESTING.md](./TESTING.md) §2.2c). They are captured only by `test-baseline.yml`,
+started by hand on `staging` for its tip, named as its `commit` input, which
+runs `make test-baseline` on the runner with `BASELINE_S3_WRITE_ACCESS_KEY` and
+`BASELINE_S3_WRITE_SECRET_KEY`, the one key that may write the bucket's
+`baseline/`; the release-candidate reads them with `BASELINE_S3_ACCESS_KEY` and
+`BASELINE_S3_SECRET_KEY`, a read-only key. `nightly-findings.yml` runs in the private repository at 05:17
 UTC and files what the night found ("Security", below), with two secrets:
 `NIGHTLY_AGE_KEY`, the private key for `tools/nightly/nightly.pub`, and
 `NIGHTLY_ADVISORY_TOKEN`, a token that can read `openchime/openchime`'s
@@ -364,7 +371,7 @@ reporting on [`openchime/openchime`](https://github.com/openchime/openchime/secu
 ("Report a vulnerability"), not in a public issue. Once its fix is ready it
 gets a plainly worded `OC` issue, which the fixing commit cites.
 
-**What the nightly suite finds** ([TESTING.md](./TESTING.md) §2.2b) is filed the same way,
+**What the nightly finds** ([TESTING.md](./TESTING.md) §2.2b) is filed the same way,
 without anyone reading a public log. The public repository's nightly run
 seals what it finds with `age` to a key whose private half only the private
 repository holds; there, `nightly-findings.yml` opens it each morning, groups

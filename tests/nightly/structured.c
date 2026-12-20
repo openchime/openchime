@@ -889,7 +889,7 @@ static void test_encrypted_app(void) {
 
 int run_structured_tests(void) {
     printf("structured: polls, to-do lists, snippets, the poll composer\n");
-    if (ui_goldens_ready() != 0) { failures++; return failures; }
+    if (ui_baseline_ready() != 0) { failures++; return failures; }
     FLOW(polls);
     FLOW(poll_edits);
     FLOW(todos);

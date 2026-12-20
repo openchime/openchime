@@ -700,7 +700,7 @@ static void test_unread_view_app(void) {
 
 int run_unread_tests(void) {
     printf("unread: read positions, counts, mark read and unread, receipts\n");
-    if (ui_goldens_ready() != 0) { failures++; return failures; }
+    if (ui_baseline_ready() != 0) { failures++; return failures; }
     FLOW(read_position);
     FLOW(mark_all_read);
     FLOW(mark_unread);

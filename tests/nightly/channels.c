@@ -2039,7 +2039,7 @@ int run_channels_tests(void) {
     printf("channels: members, creating, the list, joining and leaving, managers, settings, groups, description, "
            "details, adding people, errors, default channels, access, topic, renaming, visibility, archiving, "
            "removing members, browsing, tabs, links and the header\n");
-    if (ui_goldens_ready() != 0) { failures++; return failures; }
+    if (ui_baseline_ready() != 0) { failures++; return failures; }
     FLOW(creating_channels);
     FLOW(joining_and_leaving);
     FLOW(channel_managers);

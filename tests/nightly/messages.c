@@ -2254,7 +2254,7 @@ static void test_catch_up(void) {
 
 int run_messages_tests(void) {
     printf("messages: sending, limits, forwarding, editing, deleting, moving, notices, history, collapsing, actions, permalinks, windows, offline sending, display, the menu, focus, dates, source\n");
-    if (ui_goldens_ready() != 0) { failures++; return failures; }
+    if (ui_baseline_ready() != 0) { failures++; return failures; }
     FLOW(send_limits);
     FLOW(send_where);
     FLOW(editing);

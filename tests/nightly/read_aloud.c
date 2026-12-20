@@ -727,7 +727,7 @@ static void test_name_app(void) {
 
 int run_read_aloud_tests(void) {
     printf("read_aloud: voices, listening, talking mode, diagnostics\n");
-    if (ui_goldens_ready() != 0) { failures++; return failures; }
+    if (ui_baseline_ready() != 0) { failures++; return failures; }
     FLOW(availability);
     FLOW(voices);
     FLOW(listening);

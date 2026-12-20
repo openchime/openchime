@@ -663,7 +663,7 @@ static void test_threads_view_app(void) {
 
 int run_threads_tests(void) {
     printf("threads: reply counts, replying, following, opening, the Threads view\n");
-    if (ui_goldens_ready() != 0) { failures++; return failures; }
+    if (ui_baseline_ready() != 0) { failures++; return failures; }
     FLOW(reply_counts);
     FLOW(replying);
     FLOW(following);

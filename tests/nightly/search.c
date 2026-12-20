@@ -744,7 +744,7 @@ static void test_panel_app(void) {
 
 int run_search_tests(void) {
     printf("search: words, filters, pages, snippets, the search field\n");
-    if (ui_goldens_ready() != 0) { failures++; return failures; }
+    if (ui_baseline_ready() != 0) { failures++; return failures; }
     FLOW(words);
     FLOW(filters);
     FLOW(paging);

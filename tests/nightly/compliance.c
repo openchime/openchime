@@ -295,7 +295,7 @@ static void test_recording_retention(void) {
 
 int run_compliance_tests(void) {
     printf("compliance: retention of messages, calls, recordings and the audit log\n");
-    if (ui_goldens_ready() != 0) { failures++; return failures; }
+    if (ui_baseline_ready() != 0) { failures++; return failures; }
     FLOW(message_retention);
     FLOW(retention_settings);
     FLOW(audit_retention);

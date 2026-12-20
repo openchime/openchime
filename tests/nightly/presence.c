@@ -531,7 +531,7 @@ static void test_ooo_app(void) {
 
 int run_presence_tests(void) {
     printf("presence: presence, typing, status, out of office, do-not-disturb\n");
-    if (ui_goldens_ready() != 0) { failures++; return failures; }
+    if (ui_baseline_ready() != 0) { failures++; return failures; }
     FLOW(presence);
     FLOW(typing);
     FLOW(status);

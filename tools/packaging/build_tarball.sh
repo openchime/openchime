@@ -123,7 +123,7 @@ OpenChime daemon release ${VERSION} (linux-${ARCH}), build ${build}
 
   sudo ./install.sh
 
-Requires glibc 2.34 or newer. Everything else -- including TLS and SQLite --
+Requires glibc 2.39 or newer. Everything else -- including TLS and SQLite --
 is statically linked, read-aloud's voice data is in tts/ and voice input's
 recognizer in stt/ beside the binary, and a font for PDFs in pdf/, so there is nothing further to fetch. That makes this the
 offline install: no package repository, no network.

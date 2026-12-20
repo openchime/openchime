@@ -1,8 +1,8 @@
 name: test
 
 # The release-candidate's gate and its run of the suite (docs/details/TESTING.md),
-# in one job on one machine: the gate first, then `make build` and `make test`,
-# exactly as a person runs them before a push, then `make dist
+# in one job on one machine: the gate first, then `make build` and `make test-rc`
+# (docs/MAKE.md), exactly as a person runs them before cutting one, then `make dist
 # PART=linux-client` for each architecture: the Linux client's .deb, .rpm and
 # Flatpak, which build on Ubuntu 24.04 (ARCH-20) and so here, and reach
 # `stage` as an artifact, as the web client does.
@@ -31,6 +31,13 @@ on:
       run_number:
         description: The run number the Windows file version carries
         value: ${{ jobs.test.outputs.run_number }}
+    # A read-only key to the bucket's baseline/, for the end-to-end proof's
+    # baseline frames (tools/nightly/baseline.sh); the caller hands it on.
+    secrets:
+      BASELINE_S3_ACCESS_KEY:
+        required: true
+      BASELINE_S3_SECRET_KEY:
+        required: true
 
 # No concurrency group of its own: a called workflow's group would be evaluated
 # with the caller's workflow and ref, so two release-candidate runs of
@@ -55,7 +62,7 @@ jobs:
     # longer; the Linux client's two architectures take an hour more: each
     # builds the client twice, and a cold cache fetches the Freedesktop SDK
     # first.
-    timeout-minutes: 220
+    timeout-minutes: 330
     outputs:
       build_id: ${{ steps.id.outputs.build_id }}
       run_number: ${{ steps.id.outputs.run_number }}
@@ -190,7 +197,9 @@ jobs:
             libx11-dev libxext-dev libxcursor-dev libxfixes-dev libxi-dev libxrandr-dev libxss-dev \
             libwayland-dev libxkbcommon-dev libegl-dev libgl-dev libdecor-0-dev \
             gcc-12 g++-12 gcc-12-aarch64-linux-gnu g++-12-aarch64-linux-gnu libc6-dev-arm64-cross \
-            flatpak ostree desktop-file-utils appstream rpm
+            flatpak ostree desktop-file-utils appstream rpm \
+            libclang-rt-18-dev
+          tools/build/rclone.sh
       # Restored here and saved, each only when it missed, as soon as
       # `make build` has built it: a cache saved at the end of
       # the job would be lost to any later failure.
@@ -362,9 +371,44 @@ jobs:
         with:
           path: *wasm-speexdsp-path
           key: *wasm-speexdsp-key
-      - name: make test
-        timeout-minutes: 90
-        run: make test
+      # The baseline's remote, as tools/nightly/baseline.sh reads it: the bucket,
+      # through a read-only key.
+      - name: Configure the baseline's remote
+        timeout-minutes: 5
+        env:
+          ACCESS: ${{ secrets.BASELINE_S3_ACCESS_KEY }}
+          SECRET: ${{ secrets.BASELINE_S3_SECRET_KEY }}
+          ENDPOINT: ${{ vars.DIST_S3_ENDPOINT }}
+          REGION: ${{ vars.DIST_S3_REGION || 'auto' }}
+          BUCKET: ${{ vars.DIST_MIRROR_BUCKET }}
+        run: |
+          set -euo pipefail
+          for v in ACCESS SECRET ENDPOINT BUCKET; do
+            [ -n "${!v}" ] || { echo "::error::the baseline's remote needs ${v} (BASELINE_S3_ACCESS_KEY, BASELINE_S3_SECRET_KEY, DIST_S3_ENDPOINT, DIST_MIRROR_BUCKET)"; exit 1; }
+          done
+          mkdir -p ~/.config/rclone
+          cat > ~/.config/rclone/rclone.conf <<EOF
+          [baseline-s3]
+          type = s3
+          provider = Other
+          access_key_id = ${ACCESS}
+          secret_access_key = ${SECRET}
+          endpoint = ${ENDPOINT}
+          region = ${REGION}
+
+          [oc-baseline]
+          type = alias
+          remote = baseline-s3:${BUCKET}
+          EOF
+      # The release-candidate's suite (docs/details/TESTING.md): the test suite,
+      # the end-to-end proof, every harness over its known inputs, and the
+      # threaded suites under ThreadSanitizer. The corpora come from the public
+      # nightly's artifacts, read with the job's token.
+      - name: make test-rc
+        timeout-minutes: 150
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: make test-rc
       # The build and the suite write nothing outside build/ (docs/STRUCTURE.md §7).
       - name: Nothing written outside build/
         run: |

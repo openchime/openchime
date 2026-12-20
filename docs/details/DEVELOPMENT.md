@@ -52,15 +52,15 @@ tools/packaging/build_rpm.sh     <version> amd64 build/openchimed build/dist   #
 tools/packaging/build_tarball.sh <version> amd64 build/openchimed build/dist
 ```
 
-Note the release binaries are built on **Ubuntu 22.04**, with its own gcc 12,
+Note the release binaries are built on **Ubuntu 24.04**, with its gcc 12,
 because a binary linked against a newer glibc will not start on an older one:
-built there, they need glibc 2.35 at most, the oldest supported. The arm64
+built there, they need glibc 2.39 at most, the oldest supported. The arm64
 daemon comes off the same x86 runner, cross-compiled with Ubuntu's
-`aarch64-linux-gnu-gcc-12` against Ubuntu 22.04's arm64 glibc (`make dist ARCH=aarch64`).
-gcc 12 rather than the release's default gcc 11, which leaves read-aloud's
-kernels unvectorised and about five times slower.
+`aarch64-linux-gnu-gcc-12` against Ubuntu 24.04's arm64 glibc (`make dist ARCH=aarch64`).
+gcc 12, the compiler read-aloud's timings were measured with; gcc 11 leaves
+its kernels unvectorised and about five times slower.
 `make dist PART=packages` asserts the result rather than trusting it: if the built binary
-needs a symbol above `GLIBC_2.35`, the build fails. A binary built on a newer
+needs a symbol above `GLIBC_2.39`, the build fails. A binary built on a newer
 machine, this one say, links and runs there and is refused by that check. Linux runners build everything, the Windows installer and MSIX
 included (NSIS and makemsix, signed with jsign when configured); nothing in the
 pipeline uses Docker or Windows.

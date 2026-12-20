@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tools/nightly/fuzz.sh [--bin <binary>] <harness> <store> <seconds> <folder> [dictionary]
+# tools/nightly/fuzz.sh [--bin <binary>] [--shared] <harness> <store> <seconds> <folder> [dictionary]
 #
 # One harness's night of fuzzing (docs/details/TESTING.md, "The nightly suite"):
 #
@@ -24,14 +24,18 @@
 # either way, and non-zero only when it could not run.
 #
 # --bin replaces build/fuzz/<harness> with a binary of the caller's (the test's
-# stand-in), which is then run as it is.
+# stand-in), which is then run as it is. --shared fuzzes on one core
+# (-fork=1), for a run of every harness at once on one machine
+# (`make test-nightly` with no SHARD), where each would otherwise take them all.
 #
 # Needs: build/fuzz/<harness> and build/fuzz-seeds (make build), setarch, git, jq.
-# Run by: make fuzzing.
+# Run by: make test-nightly.
 set -uo pipefail
 standin=""
 if [ "${1:-}" = --bin ]; then standin=${2:?--bin takes a binary}; shift 2; fi
-usage="usage: tools/nightly/fuzz.sh [--bin <binary>] <harness> <store> <seconds> <folder> [dictionary]"
+shared=""
+if [ "${1:-}" = --shared ]; then shared=1; shift; fi
+usage="usage: tools/nightly/fuzz.sh [--bin <binary>] [--shared] <harness> <store> <seconds> <folder> [dictionary]"
 h=${1:?$usage}
 store=${2:?$usage}
 seconds=${3:?$usage}
@@ -39,7 +43,7 @@ fdir=${4:?$usage}   # the harness's folder (tools/make/tests.mk)
 dict=${5:-}
 cd "$(dirname "$0")/../.."
 bin=${standin:-build/fuzz/$h}
-[ -x "$bin" ] || { echo "fuzz.sh: $bin is missing (make fuzzing)" >&2; exit 2; }
+[ -x "$bin" ] || { echo "fuzz.sh: $bin is missing (make build)" >&2; exit 2; }
 
 findings="$store/findings/$h"
 grown="$store/corpus/$h"
@@ -68,6 +72,7 @@ fi
 # 2. The fuzzing.
 seed=$(( $(od -An -N4 -tu4 /dev/urandom | tr -d ' ') % 2147483647 + 1 ))
 cores=$(nproc 2>/dev/null || echo 1)
+[ -n "$shared" ] && cores=1
 fresh="$work/fresh"
 mkdir -p "$fresh"
 inputs=("$grown")

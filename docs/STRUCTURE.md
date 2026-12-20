@@ -188,13 +188,14 @@ names.
 
 ## 6. Tests
 
-Each suite is one make command ([MAKE.md](MAKE.md)):
+Each suite is one folder; each job that runs them is one make command
+([MAKE.md](MAKE.md), [TESTING.md](details/TESTING.md) §1):
 
-| Suite | Command | Runs |
-|---|---|---|
-| test | `make test` | before every push, and in the release-candidate |
-| nightly | `make nightly` | once a night: the conversation proof, the harness builds of the daemon and the graphical client driven as programs against golden frames |
-| fuzzing | `make fuzzing` | in CI, for 10 minutes or for 1 hour a harness; by hand, for 1 minute: coverage-guided fuzzing |
+| Suite | Runs in |
+|---|---|
+| test | `make test` (before every push, and on every pull request); `make test-rc`; under the sanitizers in `make test-rc` (the threaded suites) and `make test-nightly` |
+| nightly | `make test-rc`: the end-to-end proof, the harness builds of the daemon and the graphical client driven as programs against baseline frames |
+| fuzzing | `make test-rc`, over the inputs already known; `make test-nightly`, five hours a harness: coverage-guided fuzzing |
 
 Test placement is separate (PFL #src.tests.separate): tests are in a `tests/` directory,
 never beside the code.
@@ -313,7 +314,8 @@ tools/
   dist/        the checks `make dist` runs on the release's artifacts
   packaging/   builds the packages, and holds the inputs packed beside the binaries
   release/     the release-candidate's and the release's scripts
-  nightly/     the nightly and fuzzing suites' scripts, and the filing of what they find
+  nightly/     the scripts of make test-rc and make test-nightly: the replay, the baseline,
+               the fuzzing and sanitizer passes, and the filing of what they find
   policy/      the checks on a commit, a pull request and the tree's structure
   gen/         generators: those run by hand, and apispec, the Pulse API's
                description (`build/apispec`), which `make dist PART=api-spec` runs

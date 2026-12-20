@@ -1495,7 +1495,7 @@ static void test_sidebar_folders_app(void) {
 
 int run_shell_tests(void) {
     printf("shell: navigation, sidebar, palette, keyboard, preferences, appearance\n");
-    if (ui_goldens_ready() != 0) { failures++; return failures; }
+    if (ui_baseline_ready() != 0) { failures++; return failures; }
     FLOW(sidebar_app);
     FLOW(sections_app);
     FLOW(multi_select_app);

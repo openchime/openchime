@@ -4151,18 +4151,18 @@ Each behaviour is marked with where it applies:
 - Topics with decisions or actions come first, then questions, then the busiest and most recent. *(All clients)* — not asserted: The stub's answers are the flow's own, fixed sentences, so what a model writes is not the nightly's to judge; tests/test/summary.c (the worker's whole build over a stub model, test_build and test_recursion) holds the form and the sizes.
 - A summary comes with who posted in the span, the message count and the source messages it cites. *(All clients)* — not asserted: The body clients get is tests/test/summary.c's (test_client_body); summaries/availability asserts its posters, count and sources on the wire, and summaries/summary_app the citation and topic in the pane.
 - A cited message deleted since is left out of the sources. *(All clients)* — not asserted: The body clients get is tests/test/summary.c's (test_client_body); summaries/availability asserts its posters, count and sources on the wire, and summaries/summary_app the citation and topic in the pane.
-- Cited messages can be previewed with author, time, thread and full text. *(All clients)* — not asserted: The pane over a two-line summary has none of the longer parts or a hover the harness can hold; its topic toggle, citation and footer are asserted in summaries/summary_app, its frame the golden summary_app_end.
+- Cited messages can be previewed with author, time, thread and full text. *(All clients)* — not asserted: The pane over a two-line summary has none of the longer parts or a hover the harness can hold; its topic toggle, citation and footer are asserted in summaries/summary_app, its frame the baseline frame summary_app_end.
 - Posters read "A, B, and C"; cited times "Today at 11:22 AM", with a 24-hour option. *(All clients)* — not asserted: The body clients get is tests/test/summary.c's (test_client_body); summaries/availability asserts its posters, count and sources on the wire, and summaries/summary_app the citation and topic in the pane.
 - Poster names in the text show as mentions. *(All clients)* — not asserted: The body clients get is tests/test/summary.c's (test_client_body); summaries/availability asserts its posters, count and sources on the wire, and summaries/summary_app the citation and topic in the pane.
-- A topic's chevron shows its details; a citation jumps to its message with the summary still open. *(Desktop)* — not asserted: The pane over a two-line summary has none of the longer parts or a hover the harness can hold; its topic toggle, citation and footer are asserted in summaries/summary_app, its frame the golden summary_app_end.
+- A topic's chevron shows its details; a citation jumps to its message with the summary still open. *(Desktop)* — not asserted: The pane over a two-line summary has none of the longer parts or a hover the harness can hold; its topic toggle, citation and footer are asserted in summaries/summary_app, its frame the baseline frame summary_app_end.
 - Topic details open and close per summary. *(Desktop)* — `summaries/summary_app`
 - The summary is "of #channel" or "of @person". *(Desktop)* — `summaries/summary_app`
 - Posters show as mentions and citations [n] in accent. *(Desktop)* — `summaries/summary_app`
 - The header shows the dates, message count and up to three posters' faces. *(Desktop)* — `summaries/summary_app`
-- The overview, topics with people and message counts, "More details", "Needs attention" and "More topics" are shown with citations. *(Desktop)* — not asserted: The pane over a two-line summary has none of the longer parts or a hover the harness can hold; its topic toggle, citation and footer are asserted in summaries/summary_app, its frame the golden summary_app_end.
+- The overview, topics with people and message counts, "More details", "Needs attention" and "More topics" are shown with citations. *(Desktop)* — not asserted: The pane over a two-line summary has none of the longer parts or a hover the harness can hold; its topic toggle, citation and footer are asserted in summaries/summary_app, its frame the baseline frame summary_app_end.
 - The footer says "AI-generated summarization may be inaccurate." *(Desktop)* — `summaries/summary_app`
-- The summary pane scrolls; hovering shows message counts, posters and "More detail". *(Desktop)* — not asserted: The pane over a two-line summary has none of the longer parts or a hover the harness can hold; its topic toggle, citation and footer are asserted in summaries/summary_app, its frame the golden summary_app_end.
-- Hovering a citation shows its author, channel or thread, up to four lines and when. *(Desktop)* — not asserted: The pane over a two-line summary has none of the longer parts or a hover the harness can hold; its topic toggle, citation and footer are asserted in summaries/summary_app, its frame the golden summary_app_end.
+- The summary pane scrolls; hovering shows message counts, posters and "More detail". *(Desktop)* — not asserted: The pane over a two-line summary has none of the longer parts or a hover the harness can hold; its topic toggle, citation and footer are asserted in summaries/summary_app, its frame the baseline frame summary_app_end.
+- Hovering a citation shows its author, channel or thread, up to four lines and when. *(Desktop)* — not asserted: The pane over a two-line summary has none of the longer parts or a hover the harness can hold; its topic toggle, citation and footer are asserted in summaries/summary_app, its frame the baseline frame summary_app_end.
 - A summary pane closes when you leave its conversation. *(Desktop)* — `summaries/summary_app`
 - A thread pane offers Summarize thread where summaries are on; the summary opens in the summary pane, titled as the thread's. *(Desktop)* — `summaries/thread_app`
 - A thread is summarized from its root and replies alone, from the store until a new reply comes. *(Server)* — `netloop` `test_summaries`
@@ -4289,7 +4289,7 @@ Each behaviour is marked with where it applies:
 - Preferences has a category list, including AI clients. *(Desktop)* — `shell/prefs_app`
 - Preferences apply on Save; Cancel restores them. *(Desktop)* — `shell/prefs_app`
 - Preferences has six categories: Appearance, Messages, Notifications, System, AI clients, Accessibility; it opens on Appearance. *(Desktop)* — `shell/prefs_app`
-- Categories sit in a left column, or wrap as chips above the rows when narrow; rows scroll. *(Desktop)* — not asserted: The left column is the golden prefs_appearance; the narrow layout needs a window narrower than the harness's fixed 1120.
+- Categories sit in a left column, or wrap as chips above the rows when narrow; rows scroll. *(Desktop)* — not asserted: The left column is the baseline frame prefs_appearance; the narrow layout needs a window narrower than the harness's fixed 1120.
 - Each row has a label, choice chips and a hint. *(Desktop)* — `shell/prefs_app`
 - Changes apply live; Save keeps them and Cancel reverts them all. *(Desktop)* — `shell/prefs_app`
 - Each choice has a stable automation id prefs.<row>.<value>. *(Desktop)* — `shell/prefs_app`
@@ -4317,8 +4317,8 @@ Each behaviour is marked with where it applies:
 - "Find a conversation" matches the shown names, ignoring case. *(All clients)* — `shell/sidebar_app`
 - Section headers always show with counts; a collapsed section shows only its header. *(All clients)* — `shell/sidebar_app`
 - Unjoined unnamed channels and forgotten encrypted DMs are left out. *(All clients)* — not asserted: The sidebar's rows are oca_model_sidebar's, tests/test/client_core.c; encrypted DMs need two enrolled devices.
-- Private channels show a lock; your note-to-self is marked "you"; DMs show the other person's picture and presence. *(All clients)* — not asserted: Drawn in the sidebar, as the golden frames of the direct and channels suites show it.
-- Conversations holding a draft are marked. *(All clients)* — not asserted: The mark is drawn; drafts are the keep suite's, its golden frames showing the row.
+- Private channels show a lock; your note-to-self is marked "you"; DMs show the other person's picture and presence. *(All clients)* — not asserted: Drawn in the sidebar, as the baseline frames of the direct and channels suites show it.
+- Conversations holding a draft are marked. *(All clients)* — not asserted: The mark is drawn; drafts are the keep suite's, its baseline frames showing the row.
 - Sidebar choices sync across your devices. *(All clients)* — `shell/sidebar_app`
 - The sidebar stays usable in pane views. *(Desktop)* — not asserted: Asserted in shell/sidebar_app: a conversation opened from the sidebar while New message shows.
 - The sidebar header's compose button opens New message. *(Desktop)* — `shell/sidebar_app`
@@ -4334,7 +4334,7 @@ Each behaviour is marked with where it applies:
 - The header has the workspace name with ▾ and a compose button. *(Desktop)* — `shell/sidebar_app`
 - "Find a conversation" filters as you type; "Unreads" shows only unread, never hiding the open one. *(Desktop)* — `shell/sidebar_app`
 - The shelf has Threads with a count, "Drafts, scheduled & sent" with a count, amber after a failed schedule, and People. *(Desktop)* — `shell/rail_and_menus_app`
-- Channel rows show # or a lock and your colour; DMs show presence, a count for groups, a lock for encrypted, "you" after yours. *(Desktop)* — not asserted: Drawn in the sidebar: the golden frames sidebar and channel_colour (shell), and the direct suite's.
+- Channel rows show # or a lock and your colour; DMs show presence, a count for groups, a lock for encrypted, "you" after yours. *(Desktop)* — not asserted: Drawn in the sidebar: the baseline frames sidebar and channel_colour (shell), and the direct suite's.
 - The sidebar has Channels and Direct messages, with the desktop's sort, filter and collapse. *(Terminal)* — not tested: the terminal client is not in the nightly yet
 - Labels: "# name", "🔒 name", presence ● ◑ ○, and "you" on your own DM. *(Terminal)* — not tested: the terminal client is not in the nightly yet
 - Channels keys: ↑↓, ← and → collapse, s sort, f filter, n new, Enter. *(Terminal)* — not tested: the terminal client is not in the nightly yet
@@ -4410,7 +4410,7 @@ Each behaviour is marked with where it applies:
 ### Toasts
 
 - Toasts can be clicked even over a dialog. *(Desktop)* — not asserted: Needs a click at the toast while a dialog is open; toasts' actions are pressed by id (summaries/notify_app's View).
-- Toasts stay above call controls. *(Desktop)* — not asserted: Placement over the call view is the golden frames' of the calls suite.
+- Toasts stay above call controls. *(Desktop)* — not asserted: Placement over the call view is the baseline frames' of the calls suite.
 - Notices: Bottom centre (default), Bottom right or Top right. *(Desktop)* — `shell/dialogs_app`
 - Toasts confirm, report failures, show progress, or offer Undo; screen readers hear them, failures assertively. *(Desktop)* — `shell/dialogs_app`
 - Errors while signed in show as failure toasts every time. *(Desktop)* — not asserted: Asserted wherever a failure is said (shell/sections_app "Starred is full (32).", summaries/notify_app).
@@ -4419,7 +4419,7 @@ Each behaviour is marked with where it applies:
 - "Add to my daily recap" on a channel's menu puts it in the person's daily recap, which Preferences → Notifications → Per-conversation levels lists with its days and time; Edit sets them. *(Desktop)* — `summaries/daily_recap_app`
 - At the person's time on a chosen day, the daemon posts one "Daily recap" into their notes-to-self conversation, each chosen channel with something new by name and its summary. *(All clients)* — `summaries/daily_recap_app`
 - Toasts have an icon, an optional action like Undo or Retry, and ×. *(Desktop)* — `shell/dialogs_app`
-- Toasts stay clear of the composer and banners; with a dialog open they go bottom centre. *(Desktop)* — not asserted: Placement is the golden frames' (shell/toast, confirmation).
+- Toasts stay clear of the composer and banners; with a dialog open they go bottom centre. *(Desktop)* — not asserted: Placement is the baseline frames' (shell/toast, confirmation).
 - Hovering holds a toast; clicking it does nothing. *(Desktop)* — `shell/dialogs_app`
 - Confirmations leave by themselves after 4 to 10 seconds by length; Undo lasts 10 seconds; failures stay until dismissed. *(Desktop)* — `shell/dialogs_app`
 - At most 3 toasts; a repeat restarts rather than stacks. *(Desktop)* — `shell/dialogs_app`
@@ -4428,8 +4428,8 @@ Each behaviour is marked with where it applies:
 ### Dialogs
 
 - A dialog owns the window: ✕, its buttons, or a click outside it cancels. *(Desktop)* — `shell/dialogs_app`
-- Dropdowns open at the current value; a row picks it and anything else closes the list. *(Desktop)* — not asserted: The form controls are the dialogs' own, exercised wherever a flow fills a form (people/edit profile, summaries/range_app, shell/dialogs_app); the drawing of each state is the golden frames'.
-- Fields can have side buttons, such as test, upload or remove, and choice chips. *(Desktop)* — not asserted: The form controls are the dialogs' own, exercised wherever a flow fills a form (people/edit profile, summaries/range_app, shell/dialogs_app); the drawing of each state is the golden frames'.
+- Dropdowns open at the current value; a row picks it and anything else closes the list. *(Desktop)* — not asserted: The form controls are the dialogs' own, exercised wherever a flow fills a form (people/edit profile, summaries/range_app, shell/dialogs_app); the drawing of each state is the baseline frames'.
+- Fields can have side buttons, such as test, upload or remove, and choice chips. *(Desktop)* — not asserted: The form controls are the dialogs' own, exercised wherever a flow fills a form (people/edit profile, summaries/range_app, shell/dialogs_app); the drawing of each state is the baseline frames'.
 - Escape cancels a dialog; Enter commits it. *(Desktop)* — `shell/dialogs_app`
 - A dialog opened from another returns to it when closed. *(Desktop)* — not asserted: Edit profile opened from her own card returns to the card when saved (people suite: the card still showing after Save).
 - Closing overlays closes every sheet and pane. *(Desktop)* — not asserted: Asserted wherever a flow closes overlays with Esc (shell/keyboard_app, dialogs_app).
@@ -4496,12 +4496,12 @@ Each behaviour is marked with where it applies:
 ### Layout
 
 - The Home shelf opens Threads, Drafts and Sent and other views. *(Desktop)* — not asserted: The shelf's views are entered by id in the threads and keep suites.
-- The window has a top bar, rail, sidebar, header, tabs, banners, transcript, composer and members pane. *(Desktop)* — not asserted: The golden frames' (every suite's).
+- The window has a top bar, rail, sidebar, header, tabs, banners, transcript, composer and members pane. *(Desktop)* — not asserted: The baseline frames' (every suite's).
 - Views: Files, Later, New message, People, Calls home, call page with its Chat column, Threads, Drafts and Sent, Admin. *(Desktop)* — not asserted: Each is its own suite's.
 - The middle column shows a thread, search, pins, files, About, webhooks, storage or audit when open. *(Desktop)* — not asserted: Each is its own suite's.
-- Views share a header bar with title and subtitle. *(Desktop)* — not asserted: The golden frames'.
-- Panes have a title and ✕. *(Desktop)* — not asserted: The golden frames'; closing by ✕ is asserted in shell/window_app (the members pane).
-- Three columns: navigation, the conversation and people; settings open as dialogs. *(Desktop)* — not asserted: The golden frames'.
+- Views share a header bar with title and subtitle. *(Desktop)* — not asserted: The baseline frames'.
+- Panes have a title and ✕. *(Desktop)* — not asserted: The baseline frames'; closing by ✕ is asserted in shell/window_app (the members pane).
+- Three columns: navigation, the conversation and people; settings open as dialogs. *(Desktop)* — not asserted: The baseline frames'.
 - The sidebar is resized by dragging its edge, 180 to 480 points; double-click puts it back; the width is kept. *(Desktop)* — `shell/window_app`
 - A channel is selected when the list arrives, and replaced if it vanishes. *(Desktop)* — not asserted: Every flow starts on the channel selected when the list arrives; a vanishing channel is the channels suite's.
 - The terminal client shows a header, Channels, Messages and Members panels, a status line, a composer and key hints. *(Terminal)* — not tested: the terminal client is not in the nightly yet
@@ -4662,9 +4662,9 @@ Each behaviour is marked with where it applies:
 
 ### Empty states
 
-- Empty states show a faint icon, a headline, an explanation and a button. *(Desktop)* — not asserted: The golden frames of each view's empty state (files, keep, notifications).
+- Empty states show a faint icon, a headline, an explanation and a button. *(Desktop)* — not asserted: The baseline frames of each view's empty state (files, keep, notifications).
 - Placeholders include "Find a conversation", "Search messages", "Run an action or jump to a conversation", "What is the call about? (optional)" and "Add people, a group or a channel". *(Desktop)* — not asserted: The tree carries them as names (sidebar.find, topbar.search); the others are their suites'.
-- Placeholders are italic so they are not mistaken for content. *(Desktop)* — not asserted: The golden frames'.
+- Placeholders are italic so they are not mistaken for content. *(Desktop)* — not asserted: The baseline frames'.
 
 ### Top bar
 
@@ -4766,21 +4766,21 @@ Each behaviour is marked with where it applies:
 
 ### Forms
 
-- Fields are text, password, checkbox, chips, lists and multi-line; focus has an accent ring, errors a red border and hint. *(Desktop)* — not asserted: The form controls are the dialogs' own, exercised wherever a flow fills a form (people/edit profile, summaries/range_app, shell/dialogs_app); the drawing of each state is the golden frames'.
-- A checkbox's label is clickable; chips wrap. *(Desktop)* — not asserted: The form controls are the dialogs' own, exercised wherever a flow fills a form (people/edit profile, summaries/range_app, shell/dialogs_app); the drawing of each state is the golden frames'.
-- Lists open over the fields, up to 8 rows, scrolling, current highlighted. *(Desktop)* — not asserted: The form controls are the dialogs' own, exercised wherever a flow fills a form (people/edit profile, summaries/range_app, shell/dialogs_app); the drawing of each state is the golden frames'.
-- A list can have a button beside it, busy while it works. *(Desktop)* — not asserted: The form controls are the dialogs' own, exercised wherever a flow fills a form (people/edit profile, summaries/range_app, shell/dialogs_app); the drawing of each state is the golden frames'.
-- Multi-line fields are 5 to 16 lines; Enter breaks and Ctrl+Enter submits; in one-line fields Enter submits. *(Desktop)* — not asserted: The form controls are the dialogs' own, exercised wherever a flow fills a form (people/edit profile, summaries/range_app, shell/dialogs_app); the drawing of each state is the golden frames'.
-- Long forms scroll, bringing the focused row into view. *(Desktop)* — not asserted: The form controls are the dialogs' own, exercised wherever a flow fills a form (people/edit profile, summaries/range_app, shell/dialogs_app); the drawing of each state is the golden frames'.
-- Tab moves through every field; the first text field opens selected. *(Desktop)* — not asserted: The form controls are the dialogs' own, exercised wherever a flow fills a form (people/edit profile, summaries/range_app, shell/dialogs_app); the drawing of each state is the golden frames'.
-- Space or Enter toggles a check or opens a list; arrows change the value. *(Desktop)* — not asserted: The form controls are the dialogs' own, exercised wherever a flow fills a form (people/edit profile, summaries/range_app, shell/dialogs_app); the drawing of each state is the golden frames'.
-- Time fields list 48 half-hours, opening at the current time. *(Desktop)* — not asserted: The form controls are the dialogs' own, exercised wherever a flow fills a form (people/edit profile, summaries/range_app, shell/dialogs_app); the drawing of each state is the golden frames'.
+- Fields are text, password, checkbox, chips, lists and multi-line; focus has an accent ring, errors a red border and hint. *(Desktop)* — not asserted: The form controls are the dialogs' own, exercised wherever a flow fills a form (people/edit profile, summaries/range_app, shell/dialogs_app); the drawing of each state is the baseline frames'.
+- A checkbox's label is clickable; chips wrap. *(Desktop)* — not asserted: The form controls are the dialogs' own, exercised wherever a flow fills a form (people/edit profile, summaries/range_app, shell/dialogs_app); the drawing of each state is the baseline frames'.
+- Lists open over the fields, up to 8 rows, scrolling, current highlighted. *(Desktop)* — not asserted: The form controls are the dialogs' own, exercised wherever a flow fills a form (people/edit profile, summaries/range_app, shell/dialogs_app); the drawing of each state is the baseline frames'.
+- A list can have a button beside it, busy while it works. *(Desktop)* — not asserted: The form controls are the dialogs' own, exercised wherever a flow fills a form (people/edit profile, summaries/range_app, shell/dialogs_app); the drawing of each state is the baseline frames'.
+- Multi-line fields are 5 to 16 lines; Enter breaks and Ctrl+Enter submits; in one-line fields Enter submits. *(Desktop)* — not asserted: The form controls are the dialogs' own, exercised wherever a flow fills a form (people/edit profile, summaries/range_app, shell/dialogs_app); the drawing of each state is the baseline frames'.
+- Long forms scroll, bringing the focused row into view. *(Desktop)* — not asserted: The form controls are the dialogs' own, exercised wherever a flow fills a form (people/edit profile, summaries/range_app, shell/dialogs_app); the drawing of each state is the baseline frames'.
+- Tab moves through every field; the first text field opens selected. *(Desktop)* — not asserted: The form controls are the dialogs' own, exercised wherever a flow fills a form (people/edit profile, summaries/range_app, shell/dialogs_app); the drawing of each state is the baseline frames'.
+- Space or Enter toggles a check or opens a list; arrows change the value. *(Desktop)* — not asserted: The form controls are the dialogs' own, exercised wherever a flow fills a form (people/edit profile, summaries/range_app, shell/dialogs_app); the drawing of each state is the baseline frames'.
+- Time fields list 48 half-hours, opening at the current time. *(Desktop)* — not asserted: The form controls are the dialogs' own, exercised wherever a flow fills a form (people/edit profile, summaries/range_app, shell/dialogs_app); the drawing of each state is the baseline frames'.
 - Prompts for new channel, search, display name, webhook label and AI client code. *(Terminal)* — not tested: the terminal client is not in the nightly yet
 
 ### Dates and calendars
 
-- Calendars start on Sunday, ring today, fill the chosen day and band a range. *(Desktop)* — not asserted: The form controls are the dialogs' own, exercised wherever a flow fills a form (people/edit profile, summaries/range_app, shell/dialogs_app); the drawing of each state is the golden frames'.
-- Dates can be typed as 2026-05-03, "3 May" or "May 3 2026"; times as 14:30, tomorrow if passed. *(Desktop)* — not asserted: The form controls are the dialogs' own, exercised wherever a flow fills a form (people/edit profile, summaries/range_app, shell/dialogs_app); the drawing of each state is the golden frames'.
+- Calendars start on Sunday, ring today, fill the chosen day and band a range. *(Desktop)* — not asserted: The form controls are the dialogs' own, exercised wherever a flow fills a form (people/edit profile, summaries/range_app, shell/dialogs_app); the drawing of each state is the baseline frames'.
+- Dates can be typed as 2026-05-03, "3 May" or "May 3 2026"; times as 14:30, tomorrow if passed. *(Desktop)* — not asserted: The form controls are the dialogs' own, exercised wherever a flow fills a form (people/edit profile, summaries/range_app, shell/dialogs_app); the drawing of each state is the baseline frames'.
 
 ### Platforms
 
@@ -4796,11 +4796,11 @@ Each behaviour is marked with where it applies:
 
 ### Text fields
 
-- Search boxes show a magnifier. *(Desktop)* — not asserted: The golden frames'.
+- Search boxes show a magnifier. *(Desktop)* — not asserted: The baseline frames'.
 - Fields move by character, word (Ctrl), line and whole text, Shift extending. *(Desktop)* — not asserted: The field's caret is the composer's code (composer.c), driven by keys throughout the composer suite.
 - Backspace and Delete by character, Ctrl by word. *(Desktop)* — `shell/dialogs_app`
 - Ctrl+A, C, X and V work in every field. *(Desktop)* — `shell/dialogs_app`
-- Password fields show bullets and cannot be copied. *(Desktop)* — not asserted: The signin suite's password field; its golden frames show the bullets.
+- Password fields show bullets and cannot be copied. *(Desktop)* — not asserted: The signin suite's password field; its baseline frames show the bullets.
 - Pasting into one line stops at the first break. *(Desktop)* — `shell/dialogs_app`
 - Text over a field's limit is refused; emoji are never split. *(Desktop)* — not asserted: The section name's cap of 31 is asserted in shell/dialogs_app; the field's own cap and clusters are sdltext's (above).
 - Click places the caret; Shift+click extends; drag selects; double-click takes a word. *(Desktop)* — not asserted: Selection in the transcript needs a pointer dragged across rows; the harness drives the transcript by its items, and the selection code's rules are tests/test/richtext.c and table.c.
@@ -4823,7 +4823,7 @@ Each behaviour is marked with where it applies:
 
 ### Sizes
 
-- Sizes show as B, KB, MB, GB, TB. *(Desktop)* — not asserted: Shown in the files suite's rows and golden frames ("18 KB"); no flow steps through the units.
+- Sizes show as B, KB, MB, GB, TB. *(Desktop)* — not asserted: Shown in the files suite's rows and baseline frames ("18 KB"); no flow steps through the units.
 
 ### Lists
 
@@ -4891,7 +4891,7 @@ Each behaviour is marked with where it applies:
 - Admin invitations are single-use. *(Desktop)* — not asserted: Asserted on the wire: an admin link for three is refused (admin/invitations); the dialog offers no uses for an admin invitation.
 - "An email address is needed to invite someone here." and "That does not look like an email address." *(Desktop)* — not asserted: Said by the invite dialog of a provider workspace, which the harness daemon is not.
 - The new invitation shows once. *(Desktop)* — `admin/console_app`
-- A one-time token shows in a selectable field, already copied, never shown again. *(Desktop)* — not asserted: Shown once and copied: admin/console_app (the golden invite_shown_once and the clipboard).
+- A one-time token shows in a selectable field, already copied, never shown again. *(Desktop)* — not asserted: Shown once and copied: admin/console_app (the baseline frame invite_shown_once and the clipboard).
 - A new invitation copies the full text to send, with how to sign in, expiry and a web link. *(Desktop)* — `admin/console_app`
 - Invitation links go straight to sign-up. *(Web)* — not tested: the browser client is not in the nightly yet
 - An invitation shows a web link where pages open directly. *(Terminal)* — not tested: the terminal client is not in the nightly yet
@@ -4975,7 +4975,7 @@ Each behaviour is marked with where it applies:
 - The audit log pages by time, newest first, steady as new entries arrive. *(All clients)* — `admin/blocks_audit_usage_storage`
 - An audit page holds 50 entries by default, at most 200. *(All clients)* — `admin/blocks_audit_usage_storage`
 - The audit log never shows secrets. *(All clients)* — not asserted: As above (admin/resets).
-- The audit log filters by family chips, actor and action; clicking an entry's actor or action filters by it. *(Desktop)* — not asserted: The filters' effect is asserted on the wire (admin/blocks_audit_usage_storage); the chips are in the golden audit_log; clicking a row's actor needs its row published.
+- The audit log filters by family chips, actor and action; clicking an entry's actor or action filters by it. *(Desktop)* — not asserted: The filters' effect is asserted on the wire (admin/blocks_audit_usage_storage); the chips are in the baseline frame audit_log; clicking a row's actor needs its row published.
 - The audit log loads older entries at the bottom. *(Desktop)* — not asserted: Needs more than a page of entries; paging by time is asserted on the wire.
 - Right-clicking an entry shows where it leads and filters to apply. *(Desktop)* — not asserted: The audit rows are drawn rows without ids.
 - Filters: All, Admin, Account, Security, Moderation. *(Desktop)* — `admin/console_app`
@@ -5967,7 +5967,7 @@ Each behaviour is marked with where it applies:
 - The tarball's README covers install, glibc, removal and checksums. *(Operator)*
 - Archives are reproducible, with a .sha256 beside them. *(Operator)*
 - make dist PART=packages builds the server's .deb, .rpm and tarball for x86_64 and arm64. *(Build)*
-- The server runs on glibc 2.35 or later. *(Build)*
+- The server runs on glibc 2.39 or later; older systems run the container image. *(Build)*
 - Release builds carry no test or harness hooks. *(Build)*
 - The .deb, .rpm and tarball carry the identical binary. *(Build)*
 - Each release binary speaks a sentence and hears it back before shipping. *(Build)*
@@ -6016,7 +6016,7 @@ Each behaviour is marked with where it applies:
 - Defaults: data in /data, health on 8080, chat on 8443 TCP and UDP. *(Operator)*
 - Arguments pass to the server. *(Operator)*
 - Images are tagged :N, :latest and :rc by digest. *(Operator)*
-- The image is built per architecture without emulation, on debian:bookworm-slim. *(Build)*
+- The image is built per architecture without emulation, on debian:trixie-slim. *(Build)*
 - Before shipping, the image must answer /healthz within 60 seconds and pass replication and restore scenarios. *(Build)*
 
 ### Flatpak
@@ -6123,15 +6123,16 @@ Each behaviour is marked with where it applies:
 
 - A test build runs headless, driven by automation ids, keys, settings, a fixed clock and screenshots. *(Build)*
 - ThreadSanitizer and AddressSanitizer builds are available. *(Build)*
-- make test builds and runs the tests and records the tree as tested. *(Build)*
+- make test builds and runs the tests and records the tree as tested; every pull request runs it. *(Build)*
 - Test suites are found by folder. *(Build)*
-- make nightly runs the conversation test against recorded frames. *(Build)*
-- make fuzzing MINUTES=1, 10 or 60 runs fuzzing, optionally one harness, threads or memory. *(Build)*
+- make test-rc runs the release-candidate's suite: the tests, the conversation test against recorded frames, every fuzz harness over its known inputs, and the threaded suites under ThreadSanitizer for at most 180 seconds. *(Build)*
+- make test-nightly runs five hours of fuzzing a harness and both sanitizer passes; SHARD=list names the shards, SHARD=<shard> runs one. *(Build)*
+- make test-baseline records new frames and writes their manifest. *(Build)*
 - build/fuzz-seeds generates seed corpora. *(Build)*
 - The sanitizer tool runs the suite under ThreadSanitizer, or AddressSanitizer with leak checks, recording the report. *(Build)*
-- The nightly runs on the public repository, from staging, gating nothing: each fuzz harness and sanitizer for 60 minutes. *(Build)*
+- The nightly runs on the public repository, from main, gating nothing: one job a shard, each fuzz harness for five hours. *(Build)*
 - The nightly keeps corpus and history 90 days and uploads findings only sealed. *(Build)*
-- The nightly runs make nightly against recorded frames; baseline mode records new ones. *(Build)*
+- The recorded frames are kept by their manifest's hash; the release-candidate fetches the set the committed manifest names. *(Build)*
 
 ### Diagnostics
 
@@ -6140,10 +6141,10 @@ Each behaviour is marked with where it applies:
 ### Building
 
 - make with no goal runs make build. *(Build)*
-- Goals: build, test, nightly, fuzzing, clean, dist PART=, build-server, build-tui, build-gui, build-web, or any single output. *(Build)*
+- Goals: build, test, test-rc, test-nightly, baseline, clean, dist PART=, build-server, build-tui, build-gui, build-web, or any single output. *(Build)*
 - One build runs per machine at a time; others wait. *(Build)*
 - Parallel jobs default to the lower of CPUs and GiB of RAM; -jN overrides. *(Build)*
-- Switches: ARCH, PART, PKG_VERSION, OC_BUILD_ID, OC_BUILD_NUM, MINUTES, HARNESS. *(Build)*
+- Switches: ARCH, PART, PKG_VERSION, OC_BUILD_ID, OC_BUILD_NUM, SHARD. *(Build)*
 - Everything compiles as C11 with warnings as errors. *(Build)*
 - The build id is compiled in, "dev" when unset; changing it or the compiler flags rebuilds what depends on them. *(Build)*
 - A missing system package is named before compiling: gio-2.0, libsecret-1, libpipewire-0.3, freetype2, harfbuzz, fontconfig. *(Build)*

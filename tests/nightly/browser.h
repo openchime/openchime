@@ -156,7 +156,7 @@ static inline int br_until(browser *b, const char *cond) {
                 "if (!ok && !bad) return; if (on) on.disconnect(); done(ok ? 1 : 0); }; "
                 "const BR_BAD = [\"can't be shown\", 'could not be loaded']; "
                 "on = new MutationObserver(look); on.observe(document, { subtree: true, childList: true, attributes: true, characterData: true }); document.addEventListener('readystatechange', look); look(); })", cond);
-    if (getenv("OC_UI_TRACE")) fprintf(stderr, "browser: until %s\n", cond);
+    if (oc_ui_trace) fprintf(oc_ui_trace, "browser: until %s\n", cond);
     while (b) {
         if (br_eval(b, js, v, sizeof v) == 0) { seen = v[0] == '1'; break; }
         char *alive = br_call(b, "Browser.getVersion", "{}");

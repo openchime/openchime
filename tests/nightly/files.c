@@ -1946,7 +1946,7 @@ done:
 
 int run_files_tests(void) {
     printf("files: uploads, attachments, downloads, previews, the files view\n");
-    if (ui_goldens_ready() != 0) { failures++; return failures; }
+    if (ui_baseline_ready() != 0) { failures++; return failures; }
     FLOW(uploads);
     FLOW(attaching);
     FLOW(downloads);

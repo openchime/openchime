@@ -12,7 +12,7 @@
 #   --check        only fetch and check them; build nothing
 #
 # Needs: curl, sha256sum, tar, make and a C compiler.
-# Run by: make nightly.
+# Run by: make test-rc.
 set -euo pipefail
 unset MAKEFLAGS MFLAGS
 

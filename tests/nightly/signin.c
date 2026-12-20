@@ -3232,7 +3232,7 @@ int run_signin_tests(void) {
     printf("signin: sessions, password and browser sign-in, the card, device codes, passkeys, the demo, single "
            "sign-on, the pages, sign-up, passwords, two-step sign-in, resets, errors, signing out, closing an "
            "account, linking, email codes, recovery codes and saved sign-ins\n");
-    if (ui_goldens_ready() != 0) { failures++; return failures; }
+    if (ui_baseline_ready() != 0) { failures++; return failures; }
     FLOW(sessions);
     FLOW(sessions_client);
     FLOW(password_sign_in);

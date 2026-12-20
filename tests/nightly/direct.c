@@ -1742,7 +1742,7 @@ static void test_encrypted_rules(void) {
 
 int run_direct_tests(void) {
     printf("direct: encrypted DMs, direct messages, group messages, notes to self, New message, the DMs view, starting a DM\n");
-    if (ui_goldens_ready() != 0) { failures++; return failures; }
+    if (ui_baseline_ready() != 0) { failures++; return failures; }
 #define PDM_FLOW(name) do { pend_reset(); FLOW(name); } while (0)
     PDM_FLOW(pdm_routing);
     PDM_FLOW(pdm_limits);

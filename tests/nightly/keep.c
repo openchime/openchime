@@ -1051,7 +1051,7 @@ static void test_drafts_app(void) {
 
 int run_keep_tests(void) {
     printf("keep: pins, scheduled messages, saved for later, reminders, drafts\n");
-    if (ui_goldens_ready() != 0) { failures++; return failures; }
+    if (ui_baseline_ready() != 0) { failures++; return failures; }
     FLOW(pins);
     FLOW(scheduled);
     FLOW(saved);

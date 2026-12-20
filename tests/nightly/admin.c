@@ -980,7 +980,7 @@ static void test_apps_app(void) {
 
 int run_admin_tests(void) {
     printf("admin: invitations, roles, removal, resets, alerts, blocks, audit, usage, storage, the console\n");
-    if (ui_goldens_ready() != 0) { failures++; return failures; }
+    if (ui_baseline_ready() != 0) { failures++; return failures; }
     FLOW(invitations);
     FLOW(roles_and_removal);
     FLOW(resets);

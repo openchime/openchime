@@ -612,7 +612,7 @@ static void test_http_app(void) {
 
 int run_apps_tests(void) {
     printf("apps: Block Kit's newer blocks drawn and used, through apps in JavaScript and WebAssembly\n");
-    if (ui_goldens_ready() != 0) { failures++; return failures; }
+    if (ui_baseline_ready() != 0) { failures++; return failures; }
     FLOW(newer_blocks_app);
     FLOW(table_app);
     FLOW(charts_app);

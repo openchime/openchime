@@ -1,4 +1,5 @@
-# The three suites (docs/details/TESTING.md), each found by folder.
+# The three suites (docs/details/TESTING.md), each found by folder, and the
+# three jobs that run them, one target each (below, "The suites").
 #
 # test and nightly: every tests/<suite>/*.c and libs/*/tests/<suite>/*.c but
 # the runner, tests/<suite>/main.c, is a suite named for its file, defining
@@ -96,39 +97,88 @@ build/pdf-compare: tools/nightly/pdf_compare.c $(call oc_archives,host,pdfkit) $
 	$(CC) $(CSTD) $(WARN) -O2 $(COMMON_INC) $(HOST_INC) $< -Wl,--start-group $(call oc_archives,host,pdfkit) -Wl,--end-group $(HOST_LIBS) $(LINUX_SYS) -ldl -o $@
 
 # --- The suites ---------------------------------------------------------------------------
-# Where the nightly suites keep what they find and grow (tools/nightly/).
+# One target for each job that runs tests (docs/MAKE.md, docs/details/TESTING.md),
+# each run the same way by a person as by its workflow:
+#   make test          the test suite: before every push, and on every pull request
+#   make test-rc       the release-candidate's suite: the test suite, the
+#                      end-to-end proof, the known-input replay and a short thread
+#                      run; deterministic, and loud on a failure
+#   make test-nightly  the nightly's: hours of fuzzing, and the whole test suite
+#                      under each sanitizer; findings sealed, never printed
+# and make test-baseline, which captures the end-to-end proof's baseline frames. Every length
+# and every selection is fixed here; SHARD, the nightly's alone, is the one switch.
+
+# Where the release-candidate and the nightly keep what they fetch, find and grow (tools/nightly/).
 NIGHTLY_STORE := build/nightly-store
+# The repository whose nightly grows the corpora the release-candidate replays.
+CORPUS_REPO := openchime/openchime
+# The release-candidate's thread run: the suites that drive threads of their
+# own, under ThreadSanitizer, and how long it may take before it fails.
+THREADS_SUITES  := ioloop netloop dbwriter client_core xferpool authpool tts_worker
+THREADS_SECONDS := 180
+# How long each of the nightly's fuzzing shards fuzzes: five hours.
+NIGHTLY_FUZZ_SECONDS := 18000
+# The nightly's shards: every harness, then the two sanitizer passes.
+NIGHTLY_SHARDS := $(HARNESSES) threads memory
+TSAN_ENV := TSAN_OPTIONS="halt_on_error=1 second_deadlock_stack=1 suppressions=$(CURDIR)/tools/nightly/tsan.supp"
 
 test: build/tests
 	build/tests
 	@tools/build/tested_tree.sh record tested
 
-# The nightly suite: the conversation proof, the harness builds driven
-# against the goldens in $(NIGHTLY_STORE)/goldens/ (tests/nightly/driver.h).
-nightly: build
+# The release-candidate's suite, in order: the test suite; the end-to-end
+# proof (pdfkit beside MuPDF and PDFium, then the conversation proof against
+# the baseline fetched for the committed manifest); every harness over its
+# checked-in crashes and the public nightly's latest corpus, with no new
+# fuzzing (tools/nightly/replay.sh); and the threaded suites under
+# ThreadSanitizer, failed when they pass THREADS_SECONDS.
+test-rc: build build/tests-tsan
+	build/tests
+	tools/nightly/baseline.sh fetch $(NIGHTLY_STORE)
 	tools/nightly/pdf_refs.sh
 	build/pdf-compare --draw $(NIGHTLY_STORE)/pdf-refs build/deps/pdf-refs/mutool build/deps/pdf-refs/libpdfium.so
 	build/pdf-compare --refs $(NIGHTLY_STORE)/pdf-refs $(NIGHTLY_STORE)/pdf-compare.txt && cat $(NIGHTLY_STORE)/pdf-compare.txt
 	build/tests-nightly
+	$(foreach h,$(HARNESSES),tools/nightly/restore.sh fuzzing-$(h) $(NIGHTLY_STORE) $(CORPUS_REPO) &&) true
+	fail=0; for h in $(HARNESSES); do tools/nightly/replay.sh $$h $(NIGHTLY_STORE) || fail=1; done; exit $$fail
+	$(TSAN_ENV) timeout $(THREADS_SECONDS) setarch $$(uname -m) -R build/tests-tsan $(THREADS_SUITES) || { \
+	    rc=$$?; [ $$rc != 124 ] || echo "test-rc: the thread run took longer than $(THREADS_SECONDS)s" >&2; exit $$rc; }
 
-# `make fuzzing MINUTES=<n> [HARNESS=<name>]` (docs/MAKE.md): every harness, or
-# the one named, for that many minutes each; and the sanitizer passes, the
-# test suite under ThreadSanitizer (`threads`) and under AddressSanitizer and
-# UndefinedBehaviorSanitizer (`memory`), each named as a harness is.
-FUZZ_MINUTES := 1 10 60
-SANITIZERS   := threads memory
-SAN_BIN_threads := build/tests-tsan
-SAN_BIN_memory  := build/tests-asan
-FUZZ_RUN     := $(if $(HARNESS),$(filter $(HARNESS),$(HARNESSES)),$(HARNESSES))
-SAN_RUN      := $(if $(HARNESS),$(filter $(HARNESS),$(SANITIZERS)),$(SANITIZERS))
-ifneq ($(filter fuzzing,$(MAKECMDGOALS)),)
-ifneq ($(words $(MINUTES)):$(filter $(MINUTES),$(FUZZ_MINUTES)),1:$(MINUTES))
-$(error make fuzzing: MINUTES is one of: $(FUZZ_MINUTES))
+# New baseline frames for the end-to-end proof: the conversation proof run to write
+# them, the manifest written to tests/nightly/data/baseline.manifest for a person
+# to look over and commit, and the set uploaded under that manifest's hash
+# (tools/nightly/baseline.sh), which nothing uses until the manifest is committed.
+test-baseline: build
+	build/tests-nightly --baseline
+	tools/nightly/baseline.sh upload $(NIGHTLY_STORE)
+
+# The nightly: `make test-nightly SHARD=list` names the shards; SHARD=<harness>
+# fuzzes that harness for NIGHTLY_FUZZ_SECONDS; SHARD=threads and SHARD=memory
+# run the whole test suite under ThreadSanitizer and under AddressSanitizer and
+# UndefinedBehaviorSanitizer. Each then seals what it found (tools/nightly/seal.sh)
+# and exits 0 whether or not it found something. With no SHARD, every fuzzing
+# shard at once, sharing the machine's cores, for the same time, then both
+# sanitizer passes.
+ifneq ($(filter test-nightly,$(MAKECMDGOALS)),)
+ifneq ($(SHARD),)
+ifneq ($(words $(SHARD)):$(filter list $(NIGHTLY_SHARDS),$(SHARD)),1:$(SHARD))
+$(error make test-nightly: SHARD is list or one of: $(NIGHTLY_SHARDS))
 endif
-ifneq ($(words $(HARNESS) $(FUZZ_RUN) $(SAN_RUN)),$(if $(HARNESS),2,$(words $(HARNESSES) $(SANITIZERS))))
-$(error make fuzzing: HARNESS is one of: $(HARNESSES) $(SANITIZERS))
 endif
 endif
-fuzzing: $(addprefix build/fuzz/,$(FUZZ_RUN)) build/fuzz-seeds $(foreach k,$(SAN_RUN),$(SAN_BIN_$(k)))
-	$(foreach h,$(FUZZ_RUN),tools/nightly/fuzz.sh $(h) $(NIGHTLY_STORE) $$(( $(MINUTES) * 60 )) $(call oc_fuzz_dir,$(h)) $(wildcard $(call oc_fuzz_dir,$(h))/$(h).dict) &&) true
-	$(foreach k,$(SAN_RUN),tools/nightly/sanitizer.sh $(NIGHTLY_STORE) $(k) &&) true
+oc_shard_needs = $(if $(filter threads,$(1)),build/tests-tsan,$(if $(filter memory,$(1)),build/tests-asan,build/fuzz/$(1) build/fuzz-seeds))
+oc_fuzz_shard  = tools/nightly/fuzz.sh $(2) $(1) $(NIGHTLY_STORE) $(NIGHTLY_FUZZ_SECONDS) $(call oc_fuzz_dir,$(1)) $(wildcard $(call oc_fuzz_dir,$(1))/$(1).dict)
+test-nightly: $(if $(filter list,$(SHARD)),,$(sort $(foreach s,$(or $(SHARD),$(NIGHTLY_SHARDS)),$(call oc_shard_needs,$(s)))))
+ifeq ($(SHARD),list)
+	@printf '%s\n' $(NIGHTLY_SHARDS)
+else ifneq ($(filter threads memory,$(SHARD)),)
+	tools/nightly/sanitizer.sh $(NIGHTLY_STORE) $(SHARD)
+	tools/nightly/seal.sh $(NIGHTLY_STORE) $(SHARD)
+else ifneq ($(SHARD),)
+	$(call oc_fuzz_shard,$(SHARD),)
+	tools/nightly/seal.sh $(NIGHTLY_STORE) $(SHARD)
+else
+	$(foreach h,$(HARNESSES),$(call oc_fuzz_shard,$(h),--shared) & ) wait
+	$(foreach k,threads memory,tools/nightly/sanitizer.sh $(NIGHTLY_STORE) $(k) &&) true
+	$(foreach s,$(NIGHTLY_SHARDS),tools/nightly/seal.sh $(NIGHTLY_STORE) $(s) &&) true
+endif

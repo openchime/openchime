@@ -92,6 +92,12 @@ done
 printf '/etc/openchime/openchimed.env\n' > "$stage/DEBIAN/conffiles"
 chmod 0644 "$stage/DEBIAN/conffiles"
 
+# The newest glibc symbol version the binary needs is the least glibc it runs
+# on, so apt refuses the package on an older system instead of installing a
+# daemon that cannot start; readelf reads either architecture's ELF.
+glibc=$(readelf --dyn-syms --wide "$BINARY" | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sort -Vu | tail -1)
+[ -n "$glibc" ] || { echo "build_deb.sh: $BINARY needs no versioned glibc symbol: not the dynamically linked daemon" >&2; exit 1; }
+
 # In kilobytes, as the field expects. Wrong here is cosmetic, but apt shows it
 # to the operator before they agree to the install.
 size_kb=$(du -ks "$stage" | cut -f1)
@@ -104,6 +110,7 @@ Priority: optional
 Architecture: ${ARCH}
 Maintainer: Danny Heskett <dan@danheskett.com>
 Installed-Size: ${size_kb}
+Depends: libc6 (>= ${glibc#GLIBC_})
 Homepage: https://openchime.io
 Description: OpenChime chat daemon
  The OpenChime server: a single-binary chat daemon holding one tenant's

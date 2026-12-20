@@ -1883,7 +1883,7 @@ static void test_mail_in_app(void) {
 
 int run_notifications_tests(void) {
     printf("notifications: push, who is woken, pauses, schedules, mutes, blocks, keywords, the feed, the desktop\n");
-    if (ui_goldens_ready() != 0) { failures++; return failures; }
+    if (ui_baseline_ready() != 0) { failures++; return failures; }
     FLOW(push);
     FLOW(who);
     FLOW(pause);

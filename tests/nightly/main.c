@@ -53,6 +53,9 @@ static const char *volatile g_suite = "(before the first suite)";
 int oc_test_skips;
 /* Flows run (tests/nightly/check.h FLOW), summed over the suites. */
 int oc_flows_run;
+/* The run's mode and its trace (driver.h). */
+int oc_ui_baseline;
+FILE *oc_ui_trace;
 static struct timespec g_start;
 
 static double elapsed_s(void) {
@@ -127,17 +130,15 @@ static void crash_report_install(void) {
     for (size_t i = 0; i < sizeof sigs / sizeof sigs[0]; i++) sigaction(sigs[i], &sa, NULL);
 }
 
-/* OC_TEST_ONLY: a comma-separated list of suite names to run ("media,audio"),
- * empty or unset for every suite. A name matches whole. */
-static const char *g_only;
+/* The suites a run names as its arguments, none for every suite. A name
+ * matches whole, and one that is no suite is refused before anything runs. */
+static char **g_only;
+static int g_nonly;
 
 static int suite_wanted(const char *name) {
-    if (!g_only || !*g_only) return 1;
-    for (const char *p = g_only; *p; ) {
-        size_t n = strcspn(p, ",");
-        if (n == strlen(name) && !memcmp(p, name, n)) return 1;
-        p += n + (p[n] == ',');
-    }
+    if (g_nonly == 0) return 1;
+    for (int i = 0; i < g_nonly; i++)
+        if (!strcmp(g_only[i], name)) return 1;
     return 0;
 }
 
@@ -198,11 +199,23 @@ static int run_here(const struct suite *su) {
 }
 
 int main(int argc, char **argv) {
-    (void)argv;
-    if (argc > 1) {
-        fprintf(stderr, "usage: OC_TEST_ONLY=<suite,...> %s\n", argv[0]);
-        return 2;
+    /* `--baseline` first: the baseline frames are written, not compared (make test-baseline). */
+    if (argc > 1 && !strcmp(argv[1], "--baseline")) {
+        oc_ui_baseline = 1;
+        argv++;
+        argc--;
     }
+    for (int a = 1; a < argc; a++) {
+        int known = 0;
+        for (int i = 0; i < N_SUITES && !known; i++) known = !strcmp(SUITES[i].name, argv[a]);
+        if (!known) {
+            fprintf(stderr, "%s: %s is not a suite; the suites are:\n", argv[0], argv[a]);
+            for (int i = 0; i < N_SUITES; i++) fprintf(stderr, "  %s\n", SUITES[i].name);
+            return 2;
+        }
+    }
+    g_only = argv + 1;
+    g_nonly = argc - 1;
     crash_report_install();
     sqlite3_auto_extension((void (*)(void))test_sql_functions_ext);
     /* The suites run in development mode (CONFIG.md "Mode"): the daemon's
@@ -210,7 +223,12 @@ int main(int argc, char **argv) {
      * so a run may try another mode. */
     setenv("OPENCHIME_MODE", "development", 0);
     ocd_config_load(NULL, 0);   /* the writer reads its configuration */
-    g_only = getenv("OC_TEST_ONLY");
+    /* The trace, this run's alone. */
+    mkdir("build", 0755);
+    mkdir("build/ui-out", 0755);
+    oc_ui_trace = fopen(UI_TRACE_FILE, "w");
+    if (oc_ui_trace) setvbuf(oc_ui_trace, NULL, _IOLBF, 0);
+    else fprintf(stderr, "cannot write %s\n", UI_TRACE_FILE);
     /* A baseline run's before-and-after images are this run's alone. */
     if (ui_baseline() == 1) oc_test_rmtree(UI_CHANGED);
     int total = 0;
@@ -222,8 +240,8 @@ int main(int argc, char **argv) {
      * new ones and those that differ from what was saved before the run, for a
      * person to look over (TESTING.md §2.2c). */
     if (ui_baseline() == 1) {
-        ui_goldens_print_manifest();
-        ui_goldens_report();
+        ui_baseline_print_manifest();
+        ui_baseline_report();
     }
     if (oc_test_skips) printf("\n%d check(s) could not run: see the SKIP lines above (each is a failure)\n", oc_test_skips);
     if (total == 0) { printf("\nOK: all suites passed\n"); return 0; }

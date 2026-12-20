@@ -15,7 +15,7 @@
 # AGE replaces `age` on PATH; NIGHTLY_RECIPIENT replaces the recipient file.
 #
 # Needs: age (Ubuntu's package), GNU tar and find, jq.
-# Run by: .github/workflows/nightly.yml, after fuzz.sh or sanitizer.sh.
+# Run by: make test-nightly, after fuzz.sh or sanitizer.sh.
 set -euo pipefail
 store=${1:?usage: tools/nightly/seal.sh <store> <harness>}
 h=${2:?usage: tools/nightly/seal.sh <store> <harness>}

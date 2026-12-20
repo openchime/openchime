@@ -2003,7 +2003,7 @@ static void test_toolbar_app(void) {
 
 int run_composer_tests(void) {
     printf("composer: mentions, times, broadcasts, emoticons, autocomplete, To:, tables, spoilers, links, rich text, sending, toolbar, pasting, formatting, keys, preview, channel links, input methods\n");
-    if (ui_goldens_ready() != 0) { failures++; return failures; }
+    if (ui_baseline_ready() != 0) { failures++; return failures; }
     FLOW(mentions);
     FLOW(mentions_outside);
     FLOW(broadcast_wire);

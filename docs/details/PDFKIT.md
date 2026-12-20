@@ -124,7 +124,7 @@ should do it in a process that can be ended.
   each picture beside its page is what it must be to the byte. A page that differs is left in
   `build/pdfkit/`; after looking at it, that file is the new picture.
 - `libs/pdfkit/tests/fuzzing/`: the four harnesses ([TESTING.md](./TESTING.md)).
-- `make nightly` draws the same pages with MuPDF and PDFium, which `tools/nightly/pdf_refs.sh`
+- `make test-rc` draws the same pages with MuPDF and PDFium, which `tools/nightly/pdf_refs.sh`
   fetches, checks against pinned hashes and refuses otherwise, and `build/pdf-compare` says of
   each page whether pdfkit **agrees**, **differs** from both, or whether the two do not agree
   with each other (**ambiguous**). It is a report, kept in the store as `pdf-compare.txt`, and

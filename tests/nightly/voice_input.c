@@ -542,7 +542,7 @@ static void test_diagnostics(void) {
 
 int run_voice_input_tests(void) {
     printf("voice_input: push to talk, free talk, refusals, dictation\n");
-    if (ui_goldens_ready() != 0) { failures++; return failures; }
+    if (ui_baseline_ready() != 0) { failures++; return failures; }
     FLOW(availability);
     FLOW(push_to_talk);
     FLOW(free_talk);

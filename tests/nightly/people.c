@@ -960,7 +960,7 @@ static void test_photo_app(void) {
 
 int run_people_tests(void) {
     printf("people: profile fields, groups, profiles, the profile card\n");
-    if (ui_goldens_ready() != 0) { failures++; return failures; }
+    if (ui_baseline_ready() != 0) { failures++; return failures; }
     FLOW(fields);
     FLOW(groups);
     FLOW(profiles);

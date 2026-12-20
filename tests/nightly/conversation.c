@@ -3,7 +3,7 @@
  * harness builds of the graphical client, alice's and bob's, each signed in
  * through the daemon's page. Alice writes to bob and bob sees it; bob answers
  * and alice sees that. Every step ends on a command's answer or the daemon's
- * barrier, and four key frames are compared with their goldens. */
+ * barrier, and four key frames are compared with their baseline frames. */
 #include "check.h"
 #include "driver.h"
 
@@ -41,10 +41,10 @@ static void test_conversation(void) {
 
 int run_conversation_tests(void) {
     printf("conversation: the harness daemon and two harness clients; alice writes, bob sees it and answers, "
-           "alice sees that; four key frames against their goldens\n");
-    /* Before any program starts: without the goldens there is nothing to
+           "alice sees that; four key frames against their baseline frames\n");
+    /* Before any program starts: without the baseline there is nothing to
      * compare with, and that is a failure, never a skip. */
-    if (ui_goldens_ready() != 0) { failures++; return failures; }
+    if (ui_baseline_ready() != 0) { failures++; return failures; }
     FLOW(conversation);
     return failures;
 }

@@ -2513,7 +2513,7 @@ static void test_connections_cap(void) {
 
 int run_integrations_tests(void) {
     printf("integrations: webhooks, link previews, MCP, AI clients and agents\n");
-    if (ui_goldens_ready() != 0) { failures++; return failures; }
+    if (ui_baseline_ready() != 0) { failures++; return failures; }
     FLOW(webhooks_in);
     FLOW(webhooks_out);
     FLOW(link_previews);

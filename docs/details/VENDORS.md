@@ -263,7 +263,7 @@ and puts it first on `PATH` for every recipe and vendor script, so nothing
 depends on what a machine or a runner image happens to have installed.
 `make build` needs only cc and c++ (C++17), make, cmake, python3, git, curl, xz, bzip2 and nasm beyond them.
 The release's Linux daemon is the exception: it compiles with the build
-machine's own gcc 12, on Ubuntu 22.04 so that its glibc 2.35 is the binary's floor
+machine's own gcc 12, on Ubuntu 24.04 so that its glibc 2.39 is the binary's floor
 ([ARCHITECTURE.md](../ARCHITECTURE.md), ARCH-20), and the arm64 daemon with Ubuntu's cross packages,
 installed from the distribution, not fetched.
 A bump is the version and the sum in one script and a pull request, built and
@@ -272,7 +272,7 @@ has moved.
 
 | Toolchain | Version | Script | Builds | License |
 |-----------|---------|--------|--------|---------|
-| **gcc 12** (Ubuntu 22.04's `gcc-12` and `g++-12`, with `gcc-12-aarch64-linux-gnu`, `g++-12-aarch64-linux-gnu` and `libc6-dev-arm64-cross` for arm64; not the default gcc 11, which leaves read-aloud's kernels unvectorised; the same packages of Ubuntu 24.04 for the Linux client) | the distribution's 12.3 (22.04), 12.4 (24.04) | none: installed from Ubuntu's packages on the runner (`release-candidate.yml`, `stage`; `test.yml` for the Linux client) | the release's Linux daemon against glibc 2.35 and the arm64 daemon cross-built from x86 (`make dist PART=packages`, `ARCH=x86_64` or `aarch64`); the Linux client's packages (`make dist PART=linux-client`), against the sysroots below | GPL-3.0 with the GCC Runtime Library Exception |
+| **gcc 12** (Ubuntu 24.04's `gcc-12` and `g++-12`, with `gcc-12-aarch64-linux-gnu`, `g++-12-aarch64-linux-gnu` and `libc6-dev-arm64-cross` for arm64; not gcc 11, which leaves read-aloud's kernels unvectorised; the same packages for the daemon and the Linux client) | the distribution's 12.4 | none: installed from Ubuntu's packages on the runner (`release-candidate.yml`, `stage`; `test.yml` for the Linux client) | the release's Linux daemon against glibc 2.39 and the arm64 daemon cross-built from x86 (`make dist PART=packages`, `ARCH=x86_64` or `aarch64`); the Linux client's packages (`make dist PART=linux-client`), against the sysroots below | GPL-3.0 with the GCC Runtime Library Exception |
 | **Emscripten** (emsdk) | 6.0.13 | `tools/build/emsdk.sh` | the web client (`make build-web`) and the loader compiled into the daemon | MIT / NCSA |
 | **esbuild** | 0.28.2 | `tools/build/widget_deps.sh` | the web widget (`tools/build/widget.sh`), a native program from its own npm package | MIT |
 | **llvm-mingw** (clang, lld, LLVM binutils, mingw-w64 headers and CRT) | 20261020 | `tools/build/llvm_mingw.sh` | the Windows GUI and TUI and their libraries (`make build`), through the `x86_64-w64-mingw32-*` names | Apache-2.0 with LLVM exception; mingw-w64 under its own permissive terms |
@@ -574,7 +574,7 @@ development headers are needed, to build it.
 
 | Image / tool | Version | Purpose | License | Source |
 |--------------|---------|---------|---------|--------|
-| **Debian** | `bookworm-slim` | Runtime base of the container image (glibc 2.36, above the binary's 2.35 floor) | mixed (base OS) | https://www.debian.org |
+| **Debian** | `trixie-slim` | Runtime base of the container image (glibc 2.41, above the binary's 2.39 floor) | mixed (base OS) | https://www.debian.org |
 | **Litestream** | 0.5.17 | In the image only: streams `openchime.db` and the identity to the deployment's bucket, each to `<prefix>/db` under its own prefix, and restores each onto a box that has none, when the deployment writes its `replica-*` files (ARCH-3, ARCH-39; [CONFIG.md](./CONFIG.md)); a separate program, not linked into the daemon | Apache-2.0 (its `LICENSE` ships in the image at `/usr/share/doc/litestream/LICENSE`) | https://github.com/benbjohnson/litestream |
 
 One image, and it is an **output** rather than a tool: the OCI image the staging
@@ -605,8 +605,8 @@ use the runner's Ubuntu `rclone` package, installed through `tools/build/apt.sh`
 
 The project runs no containers for development or testing (ARCH-36), so this
 table holds exactly one image. The sole image the repo builds on is the
-`FROM debian:bookworm-slim` in `Dockerfile` (the only other image named is
-`rockylinux:9`, which the release's dnf smoke runs under podman) — a tag rather than a digest, which
+`FROM debian:trixie-slim` in `Dockerfile` (the only other images named are
+`ubuntu:24.04` and `rockylinux:10`, which the release's apt and dnf smoke checks run under podman) — a tag rather than a digest, which
 is the upstream's own stability contract for a base OS.
 
 ## 5. Build & dev tooling (not linked into the product)
@@ -622,7 +622,7 @@ is the upstream's own stability contract for a base OS.
   packages (§3).
 - **Emscripten, llvm-mingw** — fetched by make, pinned (§2, "Toolchains").
   `make build` uses the system cc;
-  the release uses Ubuntu 22.04's `gcc-12`, and for arm64 Ubuntu's
+  the release uses Ubuntu 24.04's `gcc-12`, and for arm64 Ubuntu's
   `gcc-12-aarch64-linux-gnu`, `g++-12-aarch64-linux-gnu` and `libc6-dev-arm64-cross`.
 - **age** (BSD-3-Clause, https://github.com/FiloSottile/age) — Ubuntu's
   package, never fetched or shipped. The nightly suite seals what it finds

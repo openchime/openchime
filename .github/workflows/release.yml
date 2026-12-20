@@ -999,9 +999,8 @@ jobs:
       # and leaves nothing to repair by hand. The release's verification of
       # what it published (tools/release/smoke.sh, every check in
       # tools/release/smoke/): the apt repository installs the daemon, and
-      # the client on ubuntu:24.04; the dnf repository installs the daemon on
-      # rockylinux:9 (the oldest RHEL the glibc 2.34 floor exists to
-      # support), and the client on rockylinux:10, the oldest its floor
+      # the client on ubuntu:24.04; the dnf repository installs the daemon and
+      # the client on rockylinux:10, the oldest RHEL their glibc 2.39 floor
       # supports; each index lists this release once more, and the Flatpak
       # repository this release's client, signed; the Flatpak repository adds
       # from its .flatpakrepo and lists the client for both architectures;

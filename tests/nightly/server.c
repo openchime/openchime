@@ -1826,7 +1826,7 @@ static void test_tls_file(void) {
 
 int run_server_tests(void) {
     printf("server: running, configuring, checking and keeping the daemon\n");
-    if (ui_goldens_ready() != 0) { failures++; return failures; }
+    if (ui_baseline_ready() != 0) { failures++; return failures; }
     FLOW(command_line);
     FLOW(checking_configuration);
     FLOW(configuration);

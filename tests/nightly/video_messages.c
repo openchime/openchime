@@ -732,7 +732,7 @@ static void test_five_minutes_app(void) {
 
 int run_video_messages_tests(void) {
     printf("video_messages: recording, sending, playing, exporting\n");
-    if (ui_goldens_ready() != 0) { failures++; return failures; }
+    if (ui_baseline_ready() != 0) { failures++; return failures; }
     FLOW(media_rules);
     FLOW(export_refusals);
     FLOW(recording_app);

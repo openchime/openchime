@@ -10,22 +10,34 @@
  * daemon's wall clock is held at the instant the run names
  * (OPENCHIME_HARNESS_WALL_MS), and each client's by `ui_clock_*`.
  *
- * Key frames are compared with goldens (`ui_check`): build/nightly-store/goldens/,
- * restored from the nightly's artifact, each checked first against
- * tests/nightly/data/goldens.manifest (`ui_goldens_ready`).
+ * Key frames are compared with baseline frames (`ui_check`): build/nightly-store/baseline/,
+ * fetched by `make test-rc` for the committed manifest (tools/nightly/baseline.sh),
+ * each checked first against tests/nightly/data/baseline.manifest
+ * (`ui_baseline_ready`). `make test-baseline` captures new ones (`--baseline`).
+ *
+ * The clients always run headless. Every command sent to a client and its
+ * answer go to build/ui-out/trace.log (`oc_ui_trace`), so a failure can be
+ * read back without running again.
  */
 #ifndef OC_TEST_UI_DRIVER_H
 #define OC_TEST_UI_DRIVER_H
 
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
+
+/* Set by the runner (tests/nightly/main.c): 1 in a baseline run (`--baseline`),
+ * and the trace every command and answer is written to, or NULL. */
+extern int oc_ui_baseline;
+extern FILE *oc_ui_trace;
+#define UI_TRACE_FILE "build/ui-out/trace.log"
 
 #define UI_DAEMON_BIN "build/harness/openchimed"
 #define UI_CLIENT_BIN "build/harness/openchime-gui"
-#define UI_GOLDENS    "build/nightly-store/goldens"
-#define UI_MANIFEST   "tests/nightly/data/goldens.manifest"
+#define UI_BASELINE    "build/nightly-store/baseline"
+#define UI_MANIFEST   "tests/nightly/data/baseline.manifest"
 #define UI_CHANGED    "build/ui-out/changed"
-#define UI_MAX_GOLDENS 8192
+#define UI_MAX_BASELINE 8192
 
 /* The instant every flow starts at (2026-01-01 12:00 UTC), and the four people
  * every daemon starts with: alice the owner, dave an admin, bob and carol
@@ -108,13 +120,12 @@ static inline int ui_browse(const char *method, const char *url, const char *ori
  * no longer than the shortest timer it is exercising. */
 static inline int ui_daemon_clock(ui_daemon *d, uint64_t ms);
 
-/* The settings a run chooses; a golden belongs to them. */
+/* The settings a run chooses; a baseline frame belongs to them. */
 typedef struct { int dpi, w, h; const char *tz; const char *theme; int textsize; const char *motion; int density; } ui_settings;
 /* UI_DEFAULT, below: 96 DPI, 1120x820, UTC, dark, text size 1, motion "on" (as designed; "reduced", "system"), density 1 (cozy; 0 compact). */
 
-/* A client: the harness build of the Linux graphical client, headless unless
- * OC_UI_VISIBLE=1 (which only a person sets), its clock held at `wall_ms`, its
- * home a directory of its own. NULL when it did not start or did not present
+/* A client: the harness build of the Linux graphical client, headless, its
+ * clock held at `wall_ms`, its home a directory of its own. NULL when it did not start or did not present
  * its token. */
 typedef struct ui_client ui_client;
 static inline int ui_browser_link(ui_client *c, char *url, size_t cap);
@@ -183,26 +194,26 @@ static inline void ui_client_setenv(ui_client *c, const char *kv);
 /* Every client of a flow and its daemon moved by `ms`, `step` at a time. */
 static inline int ui_advance(ui_daemon *d, ui_client *const *cs, int n, uint64_t ms, uint64_t step);
 
-/* Whether the goldens are there to compare with: every file the manifest
+/* Whether the baseline are there to compare with: every file the manifest
  * names, with its hash, and nothing else. 0 ready; -1 not, saying why and
- * that new goldens must be captured. In a baseline run, always 0: there is
- * nothing yet to check. An OC_MODE that is neither mode, always -1. */
-static inline int ui_goldens_ready(void);
-/* The run's mode, from OC_MODE: `normal` (or unset) compares with the goldens;
- * `baseline` writes them instead. 1 for a baseline run, 0 for a normal one,
- * -1 for anything else, which is refused. */
+ * that a new baseline must be captured. In a baseline run, always 0: there is
+ * nothing yet to check. */
+static inline int ui_baseline_ready(void);
+/* The run's mode: 1 for a baseline run (`--baseline`), which writes the baseline;
+ * 0 for a normal one, which compares with them. */
 static inline int ui_baseline(void);
-/* Compare the tree and the frame with the goldens <test>/<step>, exactly.
+/* Compare the tree and the frame with the baseline <test>/<step>, exactly.
  * In a baseline run, they are written instead. 0 equal (or written); -1 different,
  * saying which on stderr and leaving what was seen under build/ui-out/. */
 static inline int ui_check(ui_client *c, const char *test, const char *step, const ui_settings *s);
-/* A baseline run: print the manifest of the goldens written, for a person to look
- * over and commit as tests/nightly/data/goldens.manifest. */
-static inline void ui_goldens_print_manifest(void);
+/* A baseline run: write the manifest of the baseline written to
+ * tests/nightly/data/baseline.manifest, and print it, for a person to look over
+ * and commit. */
+static inline void ui_baseline_print_manifest(void);
 /* A baseline run's report: only the screenshots that are new and those that
  * differ from the ones saved before the run, a before and an after of each
  * changed one left under build/ui-out/changed/. Their number. */
-static inline int ui_goldens_report(void);
+static inline int ui_baseline_report(void);
 
 
 /* ---- the implementation, inlined: a test folder holds no helper .c ---- */
@@ -1174,16 +1185,13 @@ static inline int ui_client_spawn(ui_client *c, const ui_settings *s, uint64_t w
         getsockname(c->lfd, (struct sockaddr *)&a, &al) != 0) return -1;
     char port[16];
     snprintf(port, sizeof port, "%d", ntohs(a.sin_port));
-    const char *vis = getenv("OC_UI_VISIBLE");
-    int visible = vis && !strcmp(vis, "1");
     char bin[1024];
     if (!oc_test_tree_path(UI_CLIENT_BIN, bin, sizeof bin) || access(bin, X_OK) != 0) {
         fprintf(stderr, "ui: no %s (make build builds it)\n", UI_CLIENT_BIN);
         return -1;
     }
     char *argv[10] = { bin, "--harness", port, "--harness-token", (char *)present,
-                       "--harness-host", (char *)ui_host(), NULL, NULL, NULL };
-    if (!visible) argv[7] = "--harness-headless";
+                       "--harness-host", (char *)ui_host(), "--harness-headless", NULL, NULL };
     char e_home[400], e_data[400], e_conf[400], e_cache[400], e_run[400];
     snprintf(e_home, sizeof e_home, "HOME=%s", c->home);
     snprintf(e_data, sizeof e_data, "XDG_DATA_HOME=%s/data", c->home);
@@ -1201,8 +1209,7 @@ static inline int ui_client_spawn(ui_client *c, const ui_settings *s, uint64_t w
     envp[ne++] = e_wall;
     for (int i = 0; i < c->nenv && ne < 31; i++) envp[ne++] = c->env[i];
     envp[ne] = NULL;
-    /* Shown to a person (OC_UI_VISIBLE=1, theirs alone to set), it needs their display. */
-    if (posix_spawn(&c->pid, argv[0], NULL, NULL, argv, visible ? environ : envp) != 0) { c->pid = 0; return -1; }
+    if (posix_spawn(&c->pid, argv[0], NULL, NULL, argv, envp) != 0) { c->pid = 0; return -1; }
     c->pidfd = (int)syscall(SYS_pidfd_open, c->pid, 0);
     /* The client's connection, or its end: whichever comes. */
     struct pollfd pf[2] = { { c->lfd, POLLIN, 0 }, { c->pidfd, POLLIN, 0 } };
@@ -1305,13 +1312,11 @@ static inline void ui_client_stop(ui_client *c) {
 
 static inline int ui_cmd(ui_client *c, const char *json, char *reply, size_t cap) {
     if (!c || c->fd < 0) return -1;
-    const char *tr = getenv("OC_UI_TRACE");
-    int trace = tr && !strcmp(tr, "1");
-    if (trace) fprintf(stderr, "ui> %s\n", json);
+    if (oc_ui_trace) fprintf(oc_ui_trace, "ui> %s\n", json);
     if (send_all(c->fd, json, strlen(json)) != 0 || send_all(c->fd, "\n", 1) != 0) return -1;
     char line[4096];
     if (read_line(c, line, sizeof line) < 0) return -1;
-    if (trace) fprintf(stderr, "ui< %s\n", line);
+    if (oc_ui_trace) fprintf(oc_ui_trace, "ui< %s\n", line);
     if (reply && cap) snprintf(reply, cap, "%s", line);
     const char *f = strstr(line, "\"frame\":");
     if (f) c->frame = strtoull(f + 8, NULL, 10);
@@ -1606,14 +1611,9 @@ static inline uint8_t *png_read(const char *path, int *w, int *h) {
     return px;
 }
 
-/* ---- goldens ------------------------------------------------------------------ */
+/* ---- baseline ----------------------------------------------------------------- */
 
-static inline int ui_baseline(void) {
-    const char *m = getenv("OC_MODE");
-    if (!m || !*m || !strcmp(m, "normal")) return 0;
-    if (!strcmp(m, "baseline")) return 1;
-    return -1;
-}
+static inline int ui_baseline(void) { return oc_ui_baseline ? 1 : 0; }
 
 static inline void ref_path(char *out, size_t cap, const char *root, const char *test, const char *step,
                      const ui_settings *s, const char *ext) {
@@ -1673,23 +1673,22 @@ static inline int ui_list_files(const char *root, const char *rel, char (*out)[2
 
 static inline int ui_cmp_name(const void *a, const void *b) { return strcmp((const char *)a, (const char *)b); }
 
-static inline void ui_goldens_refuse(const char *why) {
+static inline void ui_baseline_refuse(const char *why) {
     fprintf(stderr,
-            "ui: the goldens cannot be used: %s.\n"
-            "ui: new goldens must be captured: OC_MODE=baseline make nightly, look over the frames it\n"
-            "ui: writes under %s/, and commit the manifest it prints as %s.\n",
-            why, UI_GOLDENS, UI_MANIFEST);
+            "ui: the baseline cannot be used: %s.\n"
+            "ui: a new baseline must be captured: start the test-baseline workflow\n"
+            "ui: (.github/workflows/test-baseline.yml) on staging for its tip, look over the frames\n"
+            "ui: it keeps, and commit the manifest it writes, %s (here: %s/).\n",
+            why, UI_MANIFEST, UI_BASELINE);
 }
 
-static inline int ui_goldens_ready(void) {
-    int mode = ui_baseline();
-    if (mode < 0) { fprintf(stderr, "ui: OC_MODE is \"%s\": it is normal (compare with the goldens) or baseline (write them)\n", getenv("OC_MODE")); return -1; }
-    if (mode) return 0;
+static inline int ui_baseline_ready(void) {
+    if (ui_baseline()) return 0;
     size_t n = 0;
     char *man = read_file(UI_MANIFEST, &n);
-    if (!man) { ui_goldens_refuse("no manifest, " UI_MANIFEST); return -1; }
-    static char have[UI_MAX_GOLDENS][256];
-    int nh = ui_list_files(UI_GOLDENS, "", have, UI_MAX_GOLDENS, 0);
+    if (!man) { ui_baseline_refuse("no manifest, " UI_MANIFEST); return -1; }
+    static char have[UI_MAX_BASELINE][256];
+    int nh = ui_list_files(UI_BASELINE, "", have, UI_MAX_BASELINE, 0);
     qsort(have, (size_t)nh, sizeof have[0], ui_cmp_name);
     int listed = 0, rc = 0;
     char why[1400];
@@ -1699,31 +1698,36 @@ static inline int ui_goldens_ready(void) {
         if (sscanf(line, "%64s %255s", want, name) != 2) { snprintf(why, sizeof why, "a manifest line is not \"<sha256> <name>\": %.80s", line); rc = -1; break; }
         listed++;
         char path[600], got[65];
-        snprintf(path, sizeof path, "%s/%s", UI_GOLDENS, name);
+        snprintf(path, sizeof path, "%s/%s", UI_BASELINE, name);
         if (ui_sha256_file(path, got) != 0) { snprintf(why, sizeof why, "%s is missing", path); rc = -1; }
-        else if (strcmp(got, want) != 0) { snprintf(why, sizeof why, "%s is not the golden the manifest names", path); rc = -1; }
+        else if (strcmp(got, want) != 0) { snprintf(why, sizeof why, "%s is not the baseline frame the manifest names", path); rc = -1; }
     }
-    if (!rc && listed == 0) { snprintf(why, sizeof why, "the manifest names no golden"); rc = -1; }
-    if (!rc && nh != listed) { snprintf(why, sizeof why, "%s holds %d files and the manifest names %d", UI_GOLDENS, nh, listed); rc = -1; }
+    if (!rc && listed == 0) { snprintf(why, sizeof why, "the manifest names no baseline frame"); rc = -1; }
+    if (!rc && nh != listed) { snprintf(why, sizeof why, "%s holds %d files and the manifest names %d", UI_BASELINE, nh, listed); rc = -1; }
     free(man);
-    if (rc) ui_goldens_refuse(why);
+    if (rc) ui_baseline_refuse(why);
     return rc;
 }
 
-static inline void ui_goldens_print_manifest(void) {
-    static char have[UI_MAX_GOLDENS][256];
-    int nh = ui_list_files(UI_GOLDENS, "", have, UI_MAX_GOLDENS, 0);
+static inline void ui_baseline_print_manifest(void) {
+    static char have[UI_MAX_BASELINE][256];
+    int nh = ui_list_files(UI_BASELINE, "", have, UI_MAX_BASELINE, 0);
     qsort(have, (size_t)nh, sizeof have[0], ui_cmp_name);
-    printf("ui: the goldens' manifest, for %s:\n", UI_MANIFEST);
+    FILE *man = fopen(UI_MANIFEST, "w");
+    if (!man) fprintf(stderr, "ui: cannot write %s\n", UI_MANIFEST);
+    printf("ui: the baseline's manifest, written to %s:\n", UI_MANIFEST);
     for (int i = 0; i < nh; i++) {
         char path[600], hex[65];
-        snprintf(path, sizeof path, "%s/%s", UI_GOLDENS, have[i]);
-        if (ui_sha256_file(path, hex) == 0) printf("%s %s\n", hex, have[i]);
+        snprintf(path, sizeof path, "%s/%s", UI_BASELINE, have[i]);
+        if (ui_sha256_file(path, hex) != 0) continue;
+        printf("%s %s\n", hex, have[i]);
+        if (man) fprintf(man, "%s %s\n", hex, have[i]);
     }
+    if (man && fclose(man) != 0) fprintf(stderr, "ui: cannot write %s\n", UI_MANIFEST);
 }
 
 /* The baseline report's lists: new (0) and changed (1), each a name below the
- * goldens' root. */
+ * baseline frames' root. */
 static char  *g_ui_report[2];
 static size_t g_ui_report_len[2], g_ui_report_cap[2];
 
@@ -1742,7 +1746,7 @@ static inline void ui_report_add(int which, const char *name) {
     g_ui_report[which][g_ui_report_len[which]] = '\0';
 }
 
-static inline int ui_goldens_report(void) {
+static inline int ui_baseline_report(void) {
     int n = 0;
     for (int which = 0; which < 2; which++) {
         printf("ui: %s screenshots:%s\n", which ? "changed" : "new", g_ui_report_len[which] ? "" : " none");
@@ -1764,8 +1768,8 @@ static inline int ui_check(ui_client *c, const char *test, const char *step, con
     uint8_t *px = ui_shot(c, &w, &h);
     if (!tree || !px) { free(tree); free(px); fprintf(stderr, "ui: %s/%s: no tree or frame\n", test, step); return -1; }
     char rt[600], rp[600], ot[600], op[600];
-    ref_path(rt, sizeof rt, UI_GOLDENS, test, step, s, "tree.json");
-    ref_path(rp, sizeof rp, UI_GOLDENS, test, step, s, "png");
+    ref_path(rt, sizeof rt, UI_BASELINE, test, step, s, "tree.json");
+    ref_path(rp, sizeof rp, UI_BASELINE, test, step, s, "png");
     ref_path(ot, sizeof ot, "build/ui-out", test, step, s, "tree.json");
     ref_path(op, sizeof op, "build/ui-out", test, step, s, "png");
     int rc = 0;
@@ -1798,7 +1802,7 @@ static inline int ui_check(ui_client *c, const char *test, const char *step, con
         char *want = read_file(rt, &n);
         int rw = 0, rh = 0;
         uint8_t *rpx = png_read(rp, &rw, &rh);
-        if (!want || !rpx) { fprintf(stderr, "ui: %s/%s: no golden %s\n", test, step, !want ? rt : rp); rc = -1; }
+        if (!want || !rpx) { fprintf(stderr, "ui: %s/%s: no baseline frame %s\n", test, step, !want ? rt : rp); rc = -1; }
         else {
             if (strcmp(want, tree) != 0) { fprintf(stderr, "ui: %s/%s: the tree differs from %s\n", test, step, rt); rc = -1; }
             if (rw != w || rh != h || memcmp(rpx, px, (size_t)w * (size_t)h * 4u) != 0) {

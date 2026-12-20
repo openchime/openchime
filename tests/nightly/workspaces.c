@@ -2139,7 +2139,7 @@ int run_workspaces_tests(void) {
     printf("workspaces: the handshake, slow readers, the web client, workspace information, finding a workspace, "
            "server features, reconnecting, connecting, versions, certificates, the connection's status, switching, "
            "moves, the workspace menu and saved workspaces\n");
-    if (ui_goldens_ready() != 0) { failures++; return failures; }
+    if (ui_baseline_ready() != 0) { failures++; return failures; }
     FLOW(protocol_handshake);
     FLOW(slow_clients);
     FLOW(web_client);

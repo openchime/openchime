@@ -4,7 +4,7 @@
  * and into <dir>/framebuf/, streams of those frames under a few chunkings,
  * prefixed as tests/fuzzing/framebuf.c reads them; and for each pre-authentication
  * parser and the image decoders, a few real inputs of their kind, into
- * <dir>/<harness>/. make fuzzing seeds a
+ * <dir>/<harness>/. make test-nightly seeds a
  * harness whose grown corpus is empty from it; a new message type's encoder is added
  * here as well as to tests/fuzzing/fuzz.h.
  *

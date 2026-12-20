@@ -889,7 +889,7 @@ static void test_notify_app(void) {
 
 int run_summaries_tests(void) {
     printf("summaries: spans, the queue, notices, the summary pane\n");
-    if (ui_goldens_ready() != 0) { failures++; return failures; }
+    if (ui_baseline_ready() != 0) { failures++; return failures; }
     FLOW(availability);
     FLOW(spans);
     FLOW(reuse);

@@ -5,14 +5,21 @@ a decision in [ARCHITECTURE.md](../ARCHITECTURE.md) (ARCH-48).
 
 ## 1. The suites
 
-Every test belongs to one of three suites, each one make command
-([MAKE.md](../MAKE.md)) and one folder ([STRUCTURE.md](../STRUCTURE.md) §6):
+Every test belongs to one of three suites, each one folder
+([STRUCTURE.md](../STRUCTURE.md) §6), and runs in one or more of three jobs,
+each one make command ([MAKE.md](../MAKE.md)):
 
-| Suite | Command | Folders | Runs | Gate for |
+| Suite | Folders | What it is |
+|---|---|---|
+| test | `tests/test/`, `libs/*/tests/test/` | the unit and in-process integration suites |
+| nightly | `tests/nightly/` | the end-to-end proof: the harness builds of the daemon and the graphical client driven as programs, against baseline frames (§2.2c) |
+| fuzzing | `tests/fuzzing/`, `libs/*/tests/fuzzing/` | the coverage-guided harnesses (§2.2b) |
+
+| Job | Command | Runs | Where | Gate for |
 |---|---|---|---|---|
-| test | `make test` | `tests/test/`, `libs/*/tests/test/` | locally before every push (the pre-push hook refuses a tree `make test` has not passed on), and in the release-candidate (`test.yml`) | a push, and so a pull request; and the `release-N-rcK` tag |
-| nightly | `make nightly` | `tests/nightly/` | once a night on `openchime/openchime` (`nightly.yml`): the harness builds of the daemon and the graphical client driven through a conversation, against golden frames (§2.2c) | nothing |
-| fuzzing | `make fuzzing` | `tests/fuzzing/`, `libs/*/tests/fuzzing/` | once a night on `openchime/openchime` (`nightly.yml`): every harness, and the test suite under ThreadSanitizer and under AddressSanitizer and UndefinedBehaviorSanitizer (§2.2b) | nothing |
+| pull request | `make test` | the test suite | locally before every push (the pre-push hook refuses a tree `make test` has not passed on), and on every pull request into `staging` (`pr-test.yml`) | a push and a pull request |
+| release-candidate | `make test-rc` | the test suite; the end-to-end proof against the baseline; every harness over its checked-in crashes and the latest corpus, with no new fuzzing; the threaded suites under ThreadSanitizer for at most 180 seconds | the release-candidate (`test.yml`) | the `release-N-rcK` tag |
+| nightly | `make test-nightly` | every harness for five hours, and every suite of the test suite under ThreadSanitizer and under AddressSanitizer and UndefinedBehaviorSanitizer (§2.2b) | once a night on `openchime/openchime`'s `main` (`nightly.yml`), one job a shard | nothing |
 
 A suite is found by its folder: every C file in a `test` or `nightly`
 folder but the runner (`main.c`) is a suite named for its file, defining
@@ -20,11 +27,14 @@ folder but the runner (`main.c`) is a suite named for its file, defining
 (`suites.inc`). Each folder builds one binary: `build/tests` and
 `build/tests-nightly`; the test suite is built twice more, under
 ThreadSanitizer (`build/tests-tsan`) and under AddressSanitizer and
-UndefinedBehaviorSanitizer (`build/tests-asan`), which `make fuzzing` runs. Every harness in `tests/fuzzing/` and
+UndefinedBehaviorSanitizer (`build/tests-asan`), which `make test-rc` (the
+threaded suites) and `make test-nightly` (every suite) run. Every harness in `tests/fuzzing/` and
 `libs/*/tests/fuzzing/` is its own libFuzzer
 binary, `build/fuzz/<harness>`, with `tests/fuzzing/<harness>.dict` as its
 dictionary when there is one.
-`OC_TEST_ONLY=<suite,...>` runs the named suites alone.
+A runner given suite names as arguments (`build/tests ioloop netloop`) runs
+those alone, and refuses a name that is no suite; `make test-rc` runs its
+threaded suites that way.
 
 Beside them, one thing is not a suite: **the release's artifacts** -- the
 daemon's packages, the image, the Windows installers, the Linux client's
@@ -41,28 +51,42 @@ test drives the code's steps on its own thread with the clock held at a fixed
 instant and moved by the test (§2.3, [WRITING-TESTS.md](WRITING-TESTS.md)),
 so no suite sits out a timer in real time. Neither runner has a guard against
 a hang.
-No test runs on a pull request (`pr-policy.yml` runs policy checks: the
-title, the attribution scan, the issue references, the tree's layout), in a
-release or in a promotion.
+On a pull request, `pr-test.yml` runs `make test` on its merge with `staging`,
+beside `pr-policy.yml`'s policy checks (the title, the attribution scan, the
+issue references, the tree's layout). No test runs in a release or in a
+promotion.
 
 **A documentation-only change is the one exception.** A branch whose every
 change is documentation (`tools/policy/docs_only.sh`, the one rule) may be
-pushed without `make test`: the pre-push hook lets it through, and
-`pr-policy` still checks it. Once merged, `promote.yml` can put it on `main`
+pushed without `make test`: the pre-push hook lets it through, `pr-test`
+passes it at its first step without running the suite, and `pr-policy` still
+checks it. Once merged, `promote.yml` can put it on `main`
 without a release.
 
-**`make nightly`** builds everything, then runs `build/tests-nightly`: the
-conversation proof (§2.2c), the harness builds of the daemon and the
-graphical client driven as programs, with four key frames compared against
-their goldens.
+**`make test-rc`** builds everything, then runs, in order, stopping at the
+first failure and printing its report: `build/tests`; the end-to-end proof
+(§2.2c), the PDF comparison and then `build/tests-nightly` against the baseline
+for the committed manifest (`tools/nightly/baseline.sh fetch`); every harness
+once over its checked-in crashes and the corpus the public nightly last grew
+(`tools/nightly/restore.sh`, then `tools/nightly/replay.sh`, `-runs=0`: no new
+fuzzing, so the same tree gives the same result); and `build/tests-tsan` over
+the suites that drive threads of their own (`ioloop`, `netloop`, `dbwriter`,
+`client_core`, `xferpool`, `authpool`, `tts_worker`), which fails when it takes
+longer than 180 seconds. Every length and selection is fixed in
+`tools/make/tests.mk`.
 
-**`make fuzzing MINUTES=<n>`** runs every harness, or the one `HARNESS` names,
-for `MINUTES` minutes (1, 10 or 60), each from the corpus
-the last night grew, seeded by `build/fuzz-seeds` when there is none
-(`tools/nightly/fuzz.sh`, §2.2b); and the two sanitizer passes, `HARNESS=threads`
-and `HARNESS=memory`: every suite of the test suite under ThreadSanitizer
+**`make test-nightly`** runs the nightly's shards (`make test-nightly
+SHARD=list` names them): each harness for five hours from the corpus the last
+night grew, seeded by `build/fuzz-seeds` when there is none
+(`tools/nightly/fuzz.sh`, §2.2b), and the two sanitizer passes, `threads` and
+`memory`: every suite of the test suite under ThreadSanitizer
 (`build/tests-tsan`) and under AddressSanitizer and UndefinedBehaviorSanitizer
-(`build/tests-asan`) (`tools/nightly/sanitizer.sh`).
+(`build/tests-asan`) (`tools/nightly/sanitizer.sh`). Each shard seals what it
+found (`tools/nightly/seal.sh`) and exits 0 either way. `SHARD=<shard>` runs one,
+as the nightly's jobs do; with none, every harness runs at once on one core
+each, then both sanitizer passes.
+
+**`make test-baseline`** captures a new baseline (§2.2c), only in `test-baseline.yml`.
 
 **After a release publishes**, `release.yml` verifies what it published
 (`tools/release/smoke.sh`, every check in `tools/release/smoke/`). That is
@@ -140,10 +164,13 @@ arm64 sysroot, which the build fetches pinned ([VENDORS.md](./VENDORS.md) §2); 
 other artifacts `podman`, `buildah`, `rpm`, `cpio`, `nsis`,
 and clang and the pinned CMake `tools/build/makemsix.sh` fetches.
 
-**`make fuzzing`** needs a clang with libFuzzer and the sanitizer runtimes
-(`libclang-rt-18-dev`), `setarch` and `age` (§2.2b). **`make nightly`** needs,
-beyond `make build`'s, the goldens (§2.2c) and Chrome or Chromium, which the
-workflow's runner image carries.
+**`make test-rc`** needs, beyond `make build`'s, a clang with libFuzzer and the
+sanitizer runtimes (`libclang-rt-18-dev`), `setarch`, Chrome or Chromium,
+which the workflow's runner image carries, `gh` signed in (the public
+nightly's corpora) and rclone with an `oc-baseline` remote whose root is the
+bucket that holds `baseline/` (§2.2c). **`make test-nightly`** needs the same
+clang, `setarch` and `age` (§2.2b). **`make test-baseline`** needs Chrome or
+Chromium and the same rclone remote.
 
 ### One build at a time
 
@@ -552,19 +579,18 @@ resolved to file and line by `addr2line`, and — where `gdb` is installed, as i
 on CI — every thread's stack. Then it raises the signal again, so the exit status
 is the one it would have been.
 
-`OC_TEST_ONLY=audio,netloop` runs only the suites named, each name matching a
-suite's whole name; a selection that names no suite fails rather than passing
-empty. Unset, every suite runs. The suites run **in one process**
+`build/tests audio netloop` runs only the suites named, each name matching a
+suite's whole name; a name that is no suite is refused, listing the suites.
+With none, every suite runs. The suites run **in one process**
 (§2.4), so a suite that leaves a fixture switched must put it back, or a later
 suite fails somewhere that has nothing to do with the cause.
 
 ### 2.2b Fuzzing and the sanitizers
 
-`make fuzzing` (a job a harness: `MINUTES=60 HARNESS=<name>`, or `MINUTES=10`
-when started by hand, and a job for each sanitizer pass, `HARNESS=threads`
-and `HARNESS=memory`) runs once a
+`make test-nightly` (a job a shard: `SHARD=<harness>`, and one for each
+sanitizer pass, `SHARD=threads` and `SHARD=memory`) runs once a
 night in `.github/workflows/nightly.yml` on `openchime/openchime`'s free
-runners against its `staging`. They gate nothing: a finding becomes a private
+runners against its `main`, what is released. It gates nothing: a finding becomes a private
 advisory and an issue (below), fixed like any other. Both write into one
 store, `build/nightly-store/`, which the workflow restores from the last
 night's Actions artifacts first (`tools/nightly/restore.sh`).
@@ -586,9 +612,9 @@ big-endian u16.
 
 **A night of one harness** (`tools/nightly/fuzz.sh`): it replays
 `tests/fuzzing/crashes/<harness>/` once, so a fixed crash that came back is
-found; fuzzes for the time it is given (`make fuzzing`'s `MINUTES`: an hour at
-night, ten minutes when the workflow is started by hand, one minute at a desk)
-on every core (`-fork`), from the store's grown
+found; fuzzes for five hours (`make test-nightly`'s fixed length)
+on every core (`-fork`; on one with `--shared`, when every harness runs at
+once), from the store's grown
 corpus -- seeded by `build/fuzz-seeds` when there is none -- with the
 dictionary and a random seed, carrying on past a crash, a timeout or running
 out of memory; minimises the grown corpus back into the store (`-merge=1`), so
@@ -691,18 +717,22 @@ nothing.
 **A crash.** Reproduce it with `build/fuzz/<harness> <file>`, and minimize it
 with `build/fuzz/<harness> -minimize_crash=1 -runs=10000 <file>`. The fix
 lands with the minimized input under `tests/fuzzing/crashes/<harness>/` in the
-same commit; every night replays it, so it stays a regression test.
+same commit; every night and every release-candidate replays it, so it stays a
+regression test. The release-candidate also replays the corpus the nights
+grew (`make test-rc`, `tools/nightly/replay.sh`): an input the nightly has kept
+that now fails is a regression found before a release, printed in full
+since the private repository's logs are private.
 
 ### 2.2c The nightly suite
 
-`make nightly` proves the product end to end: the daemon and the graphical
+The end-to-end proof, which `make test-rc` runs, proves the product end to end: the daemon and the graphical
 client as programs, each started the way it starts for a person or an
 operator, driven through every area of the feature list
 ([FEATURES.md](./FEATURES.md)), with what the screen shows compared exactly
-against golden frames and what the daemon stored, sent, logged or exited with
+against baseline frames and what the daemon stored, sent, logged or exited with
 read back. It is `tests/nightly/`, one binary, `build/tests-nightly`, over the
-driver `tests/nightly/driver.h`; it runs once a night on
-`openchime/openchime` and gates nothing.
+driver `tests/nightly/driver.h`; it runs in every release-candidate and gates
+its tag.
 
 **The harness builds.** `make build` builds, beside the programs that ship,
 `build/harness/openchimed` and `build/harness/openchime-gui`: the same sources
@@ -742,8 +772,9 @@ for assistive technology, and presses them with the mouse. The `web/widget_*`
 flows open a site of the driver's own instead, which embeds the chat ([WEB-WIDGET.md](./WEB-WIDGET.md) §8). That client is the
 one that ships and keeps its own time, so nothing here may depend on it: a wait
 looks at the page whenever the page changes, and ends when it is as expected or
-says it failed. `OC_UI_TRACE=1` says what is being waited for. The daemon's clock is
-held at the instant the run starts, for a client that compares the two. What a page looks like is not compared with a golden, since the
+says it failed. What is being waited for is written to the run's trace,
+`build/ui-out/trace.log`, beside every command sent to a client and its answer. The daemon's clock is
+held at the instant the run starts, for a client that compares the two. What a page looks like is not compared with a baseline frame, since the
 browser's version is the machine's; the flow asserts what was drawn and saved.
 
 **The clocks are held, all of them.** The daemon holds both its clocks from its
@@ -789,8 +820,7 @@ first `clock` command. Two driver steps move them:
   session, no tray, toast or link registration; the keyring, the
   notification service, the clipboard, the idle monitor and focus are the
   harness's own, read and set by `platform` and `platform_set`.
-  `OC_UI_VISIBLE=1`, which only a person sets, shows each client in a window
-  on their display.
+  The clients always run headless.
 - **One command, one frame.** The loop is the client's own `pump()`: in
   harness mode each turn reads one command, applies it, takes in what the
   core has, ticks, draws exactly one frame, and answers with that frame's
@@ -884,8 +914,8 @@ defining `run_<suite>_tests`, its flows run by `FLOW` (`check.h`); and
 page and exchange messages. Each [FEATURES.md](./FEATURES.md) behaviour of an area names the
 flow that asserts it (`` `<suite>/<flow>` ``), or says why it is not asserted
 or not yet tested. Each flow's comment lists the behaviours it asserts, in
-[FEATURES.md](./FEATURES.md)'s words. `OC_TEST_ONLY=<suite,…>` runs some suites,
-`OC_TEST_FLOW=<flow>` one flow; the runner prints each suite's flow count and
+[FEATURES.md](./FEATURES.md)'s words. `build/tests-nightly <suite> …` runs some
+suites, `OC_TEST_FLOW=<flow>` one flow; the runner prints each suite's flow count and
 time, and the total.
 
 | Area | Suite | Flows | Asserted | Not asserted | Not yet tested | Why not, mostly |
@@ -927,42 +957,51 @@ checks cover them.
 flow that checks an exit code or a log) ends on its assertions. A flow may
 compare key frames before its end too.
 
-**Goldens.** `ui_check(client, test, step, settings)` compares the tree and
-the frame with `build/nightly-store/goldens/<test>/<step>_<settings>.tree.json`
-and `.png`, exactly; a golden belongs to its settings. The goldens are not in
-the tree. They are kept as the nightly's Actions artifact, `nightly-goldens`,
-restored before the run (`tools/nightly/restore.sh goldens`) and uploaded again
-by a night that passes, so they live as long as the nights do. The tree holds
-their manifest, `tests/nightly/data/goldens.manifest`: each golden's SHA-256 and
-name. Before any program starts, the suite checks the goldens against it;
-missing, extra or different, and it refuses to run, saying new goldens must be
-captured -- a failure, never a skip. A difference from a golden fails naming
-the file, and what was seen is left under `build/ui-out/` (the night uploads it
-as `nightly-ui-out`).
+**The baseline.** `ui_check(client, test, step, settings)` compares the tree and
+the frame with `build/nightly-store/baseline/<test>/<step>_<settings>.tree.json`
+and `.png`, exactly; a baseline frame belongs to its settings. The baseline frames are not in
+the tree. They are kept in the bucket by the SHA-256 of their manifest,
+`baseline/<hash>/` on the `oc-baseline` rclone remote, and fetched for the
+committed manifest before the run (`tools/nightly/baseline.sh fetch`, which
+`make test-rc` runs). The tree holds their manifest, `tests/nightly/data/baseline.manifest`: each baseline frame's SHA-256 and
+name. Before any program starts, the suite checks the baseline against it;
+missing, extra or different, and it refuses to run, saying a new baseline must be
+captured -- a failure, never a skip. A difference from a baseline frame fails naming
+the file, and what was seen is left under `build/ui-out/`.
 
-**Capturing goldens: the baseline report.** It is done on purpose, never by a
-normal run. `OC_MODE=baseline make nightly` writes every screenshot to
-`build/nightly-store/goldens/`, prints their manifest (it never writes the
-manifest file), and then reports only what a person needs to look at: the
+**Capturing the baseline: the baseline report.** It is done on purpose, never by a
+normal run, and only on the runner `make test-rc` compares on: `test-baseline.yml`,
+started by hand on `staging` for its tip, named as the `commit` input
+(`gh workflow run test-baseline.yml --ref staging -f commit=<tip>`), when
+`staging` holds a change that means the frames to change (a change to what a
+flow shows) or a new runner image draws differently, before the release is
+graded; never on a schedule, a feature branch, `main` or a person's machine,
+whose frames would not be the runner's. The run stops when the commit it
+checked out is not the one named, so the frames are always that commit's. It
+runs `make build` and `make test-baseline`, and keeps the frames, the manifest
+and the report as the run's artifact, `baseline-<short commit>`; the manifest
+then reaches `staging` through a pull request of its own, where the frames are
+reviewed. A frame that differs in `make test-rc` with no such change is a
+regression, not a reason to capture. `make test-baseline` runs `build/tests-nightly --baseline`, which writes
+every screenshot to `build/nightly-store/baseline/`, writes and prints their
+manifest, `tests/nightly/data/baseline.manifest`, and then reports only what a person needs to look at: the
 screenshots that are new (`ui: new screenshots:`) and those that differ from
 the ones saved before the run (`ui: changed screenshots:`), each by name, with
 a before and an after of each changed one, tree and frame, left under
 `build/ui-out/changed/`. A run that changed nothing says `none` twice. A person
 looks over those, and commits the manifest in the change that needs it, where
-it is reviewed. The goldens the nights compare with are the runner's own: a
-manual dispatch of `nightly.yml` with `mode: baseline` runs the nightly suite
-alone with `OC_MODE=baseline` on the runner, uploads what it wrote as
-`nightly-goldens` and prints the manifest and the report in its log. Goldens
-are Linux's: the Windows client is not driven.
+it is reviewed. `make test-baseline` then uploads the set under the new manifest's
+hash (`tools/nightly/baseline.sh upload`); nothing uses it until that manifest
+is committed, so committing it is the approval. Baseline frames are Linux's: the
+Windows client is not driven.
 
 **Running it.**
 
-    make build
-    tools/nightly/restore.sh goldens build/nightly-store openchime/openchime   # the night's goldens (gh, signed in)
-    make nightly                                                              # headless (OC_MODE=normal)
-    OC_MODE=baseline make nightly                                             # capture goldens, and the report
-    OC_TEST_ONLY=server OC_TEST_FLOW=listeners build/tests-nightly            # one flow
-    OC_UI_TRACE=1 OC_TEST_ONLY=conversation build/tests-nightly               # each command and its answer
+    make test-rc                                                  # the whole release-candidate suite, the proof among it
+    gh workflow run test-baseline.yml --ref staging -f commit=<tip>   # capture a new baseline, on the runner
+    tools/nightly/baseline.sh fetch build/nightly-store            # the baseline for the committed manifest
+    OC_TEST_FLOW=listeners build/tests-nightly server             # one flow
+    build/tests-nightly conversation; cat build/ui-out/trace.log  # each command and its answer
 
 ### 2.3 Determinism rules
 
@@ -1167,7 +1206,7 @@ pipefail turns the match into a failure, so the output is captured first
 ### 2.4 Which suites run where
 
 A suite runs where its folder says (§1): `tests/test/` and the libraries'
-`tests/test/` in `make test`, `tests/nightly/` in `make nightly`. Each binary runs its suites one after
+`tests/test/` in `make test`, `tests/nightly/` in `make test-rc`. Each binary runs its suites one after
 another, in one process, and ends by printing each suite's time, slowest
 first.
 
@@ -1192,7 +1231,7 @@ unknown name gets and a new password's key, where production uses 19 MiB.
 Passwords a test sets on the pages must pass the policy ([AUTH.md](./AUTH.md) §2): fifteen
 characters or more, not common, not built on the username.
 
-`make fuzzing` also runs every suite of the test suite under
+`make test-nightly` also runs every suite of the test suite under
 ThreadSanitizer (address randomization off, `tools/nightly/tsan.supp` for the
 one test-only reconfiguration), and under AddressSanitizer and
 UndefinedBehaviorSanitizer, each in one process, one suite after another
@@ -1336,7 +1375,7 @@ behaviour is covered by the assertions below and by the in-process suites.
 
 ### 3.3 Scenarios
 
-The black-box run is `make nightly`'s; every in-process scenario
+The black-box run is `make test-rc`'s; every in-process scenario
 below runs in `make test`. **Which level runs it is
 the part that matters**, because the two levels reach different things: the
 black-box run drives the daemon and the client as programs, each a process of
@@ -1349,7 +1388,7 @@ is `make dist PART=image`'s to prove (§3.2).
 **Black-box, the harness daemon and two harness clients (the nightly
 `conversation` suite):** both sign in on the daemon's page as a person does,
 alice writes and bob sees it, bob answers and alice sees that, and four key
-frames match their goldens (REQ-023, REQ-090/092; §2.2c).
+frames match their baseline frames (REQ-023, REQ-090/092; §2.2c).
 
 **In-process, through the event loop's test seam over an inline writer, TLS
 over a socket pair, the stepped client and the writer's own suite (`netloop`,
@@ -1551,22 +1590,23 @@ PART=packages|image|windows|linux-client` (`tools/make/dist.mk`, the checks in
 suite, the rest in `release-candidate.yml`'s `stage` job on the artifacts it
 then stores. That is how a release is built, not a suite.
 
-**`make nightly` and `make fuzzing`** run in `nightly.yml` on
-`openchime/openchime`, `make nightly` as one job and `make fuzzing` as one job
-a harness and one a sanitizer pass; the fuzzing and sanitizer findings are
-filed by `nightly-findings.yml` in the private repository (§2.2b). They gate
-nothing.
+**`make test`** runs on every pull request (`pr-test.yml`) and **`make
+test-rc`** in every release-candidate (`test.yml`). **`make test-nightly`**
+runs in `nightly.yml` on `openchime/openchime`, one job a shard; its findings
+are filed by `nightly-findings.yml` in the private repository (§2.2b). It
+gates nothing.
 
-Nothing is checked twice: each suite runs once in `make test`, and again only
-under the sanitizers at night, which judge races and memory and not speed (§2.4); the release compiles with the same gcc as `make build`, so
+Nothing is checked twice without a reason: each suite runs in `make test`,
+again in the release-candidate on the tip it cuts, and under the sanitizers
+(the threaded suites briefly in the release-candidate, every suite at night), which judge races and memory and not speed (§2.4); the release compiles with the same gcc as `make build`, so
 there is no second release-compiler pass, and the daemon's release compile is
 `stage`'s alone; and the conversation proof (§2.2c) is the one thing the
 in-process suites cannot show, since they link the programs' code without
 their `main()`.
 
-The tests run on `ubuntu-24.04`; the release builds on `ubuntu-22.04`
-(`stage`), whose glibc 2.35 is the release binary's floor. The native build,
-the tests use the runner's gcc, the release Ubuntu 22.04's gcc 12 and the
+Every job runs on `ubuntu-24.04`; the release builds there too (`stage`),
+and its glibc 2.39 is the release binary's floor. The native build,
+the tests use the runner's gcc, the release Ubuntu 24.04's gcc 12 and the
 arm64 release its gcc 12 cross compiler, installed from the runner's packages; Emscripten and llvm-mingw are
 fetched pinned by make ([VENDORS.md](./VENDORS.md) §2, "Toolchains"). The Linux GUI's
 system development packages, and the headers SDL3's Linux build needs, come

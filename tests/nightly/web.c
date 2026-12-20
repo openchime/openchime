@@ -190,7 +190,7 @@ static int wg_until(browser *b, const char *cond) {
     snprintf(js, sizeof js, "new Promise((done) => { const w = " WG "; let on; const look = () => { let ok = false; try { ok = !!(%s); } catch (e) {} "
              "if (!ok && w.querySelector('.failed:not([hidden])') === null) return; if (on) on.disconnect(); done(ok ? 1 : 0); }; "
              "on = new MutationObserver(look); on.observe(w, { subtree: true, childList: true, attributes: true, characterData: true }); look(); })", cond);
-    if (getenv("OC_UI_TRACE")) fprintf(stderr, "widget: until %s\n", cond);
+    if (oc_ui_trace) fprintf(oc_ui_trace, "widget: until %s\n", cond);
     return br_eval(b, js, v, sizeof v) == 0 && v[0] == '1';
 }
 static int wg_is(browser *b, const char *cond) {

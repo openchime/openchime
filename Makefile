@@ -3,10 +3,11 @@
 # under build/ (docs/STRUCTURE.md §7).
 #
 #   make build        everything: the daemon, the clients, their harness copies, the test binaries, the harnesses
-#   make test         the test suite (it builds build/tests alone)
-#   make nightly      the nightly suite, then the test suites under ThreadSanitizer
-#                     and under AddressSanitizer and UndefinedBehaviorSanitizer
-#   make fuzzing      the fuzzing suite
+#   make test         the pull request's suite: the test suite (it builds build/tests alone)
+#   make test-rc      the release-candidate's: the test suite, the end-to-end proof,
+#                     the fuzzing harnesses' known inputs and a short thread run
+#   make test-nightly the nightly's: hours of fuzzing and both sanitizers, SHARD=<shard>
+#   make test-baseline a new baseline for the end-to-end proof
 #   make clean        everything built, but build/deps/ and the compiled speech models
 #   make dist         one of the release's artifacts, PART=<part>
 #   make build-daemon, build-tui, build-gui, build-web   one part of the build
