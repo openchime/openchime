@@ -32,6 +32,7 @@ typedef struct {
     int            imports;              /* WM_* */
     uint32_t       pages, max_pages;     /* its memory; max 0 for none */
     int            no_memory;            /* exports no memory */
+    uint8_t        mem_flags;            /* the memory's limits flags as written, or 0 for the usual */
     int            global;               /* one mutable i32, 0 to start */
     wm_func        f[6];
     int            nf;
@@ -92,7 +93,7 @@ static size_t wm_build(const wm_spec *s, uint8_t *out, size_t cap) {
 
     t = (wm_out){ scratch, 0, sizeof scratch, 0 };
     wm_u32(&t, 1);
-    wm_byte(&t, s->max_pages ? 1 : 0);
+    wm_byte(&t, s->mem_flags ? s->mem_flags : s->max_pages ? 1 : 0);
     wm_u32(&t, s->pages);
     if (s->max_pages) wm_u32(&t, s->max_pages);
     wm_section(&o, 5, &t);
@@ -174,6 +175,15 @@ static const uint8_t WM_READY[] = { 0x00, 0x41, 0x80, 0x10, 0xad, 0x42, 0x20, 0x
 static const uint8_t WM_CALLER[] = { 0x00, 0x20, 0x00, 0x20, 0x01, 0x20, 0x00, 0x20, 0x01, 0x10, 0x00, 0x1a,
                                      0x41, 0x80, 0xc0, 0x00, 0xad, 0x42, 0x20, 0x86,
                                      0x41, 0x80, 0xc0, 0x00, 0x41, 0x80, 0x20, 0x10, 0x01, 0xad, 0x84, 0x0b };
+
+/* oc_dispatch: memory grown by as many pages as the input is long, an empty
+ * answer; a trap when it cannot be. */
+static const uint8_t WM_GROW_BY[] = { 0x00, 0x20, 0x01, 0x40, 0x00, 0x41, 0x7f, 0x46, 0x04, 0x40, 0x00, 0x0b, 0x42, 0x00, 0x0b };
+/* oc_dispatch bodies using what an app's runtime is built without, each then an empty answer:
+ * a SIMD v128.const; a reference type's ref.null; a tail call (return_call, of itself). */
+static const uint8_t WM_SIMD[] = { 0x00, 0xfd, 0x0c, 0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0, 0x1a, 0x42, 0x00, 0x0b };
+static const uint8_t WM_REFTYPE[] = { 0x00, 0xd0, 0x70, 0x1a, 0x42, 0x00, 0x0b };
+static const uint8_t WM_TAILCALL[] = { 0x00, 0x20, 0x00, 0x20, 0x01, 0x12, 0x01, 0x0b };
 
 #define WM_F(n, t, b) { n, t, b, sizeof b }
 

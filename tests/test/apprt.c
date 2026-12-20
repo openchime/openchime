@@ -5,6 +5,7 @@
 #include "check.h"
 #include "ocd/activity.h"
 #include "ocd/apprt.h"
+#include "wk/wasmkit.h"
 #include "ocd/config.h"
 #include "ocd/dbwriter.h"
 
@@ -21,8 +22,15 @@ static int      g_calls, g_quarantined, g_quarantine_why, g_done, g_done_rc;
 static uint64_t g_quarantine_app, g_done_ticket;
 static char     g_last_method[64], g_last_args[200], g_done_answer[200];
 
+/* A run's timer expiry, delivered from inside a host call: none; the run
+ * before's, late; or this run's own. */
+enum { EXPIRE_NONE, EXPIRE_LATE, EXPIRE_OWN };
+static int g_expire, g_run_before;
 static char *host_call(void *ctx, uint64_t install, const char *method, const char *args, char *err, size_t cap) {
     (void)ctx; (void)install;
+    if (g_expire == EXPIRE_LATE) wk_expire(g_run_before);
+    if (g_expire == EXPIRE_OWN) wk_expire(wk_run_now());
+    g_run_before = wk_run_now();
     pthread_mutex_lock(&g_mu);
     g_calls++;
     snprintf(g_last_method, sizeof g_last_method, "%s", method);
@@ -554,6 +562,21 @@ static void test_wasm_refused(void) {
     /* An oc_init that never ends: stopped at the deadline, and refused. */
     wm_spec init_spin = { .pages = 1, .nf = 3, .f = { WM_F("oc_alloc", 0, WM_ALLOC), WM_F("oc_dispatch", 1, WM_ECHO), WM_F("oc_init", 2, WM_INIT_SPIN) } };
     CHECK(load_wasm(rt, 1, &init_spin, err, sizeof err) == -1 && strstr(err, "terminated"));
+    /* What the runtime is built without, refused at load, never run: SIMD, reference
+     * types, a tail call, memory shared between threads, and 64-bit memory. */
+    {
+        static const struct { const char *why; wm_spec s; } NO[] = {
+            { "unsupported opcode fd", { .pages = 1, .nf = 2, .f = { WM_F("oc_alloc", 0, WM_ALLOC), WM_F("oc_dispatch", 1, WM_SIMD) } } },
+            { "unsupported opcode d0", { .pages = 1, .nf = 2, .f = { WM_F("oc_alloc", 0, WM_ALLOC), WM_F("oc_dispatch", 1, WM_REFTYPE) } } },
+            { "unsupported opcode 12", { .pages = 1, .nf = 2, .f = { WM_F("oc_alloc", 0, WM_ALLOC), WM_F("oc_dispatch", 1, WM_TAILCALL) } } },
+            { "invalid limits flags", { .pages = 1, .max_pages = 2, .mem_flags = 3, .nf = 2, .f = { WM_F("oc_alloc", 0, WM_ALLOC), WM_F("oc_dispatch", 1, WM_ECHO) } } },
+            { "invalid limits flags", { .pages = 1, .mem_flags = 4, .nf = 2, .f = { WM_F("oc_alloc", 0, WM_ALLOC), WM_F("oc_dispatch", 1, WM_ECHO) } } },
+        };
+        for (size_t i = 0; i < sizeof NO / sizeof NO[0]; i++) {
+            err[0] = '\0';
+            CHECK(load_wasm(rt, 1, &NO[i].s, err, sizeof err) == -1 && strstr(err, NO[i].why) && !ocd_apprt_loaded(rt, 1));
+        }
+    }
     /* Not a module past its first bytes, and a module cut short. */
     static const char junk[] = "\0asm\1\0\0\0this is not a module";
     CHECK(ocd_apprt_load(rt, 1, "app.wasm", junk, sizeof junk - 1, err, sizeof err) == -1 && err[0]);
@@ -620,6 +643,54 @@ static void test_wasm_budget(void) {
     ocd_apprt_free(rt);
 }
 
+/* One heap budget for every app, each app's memory counted as its own: an app
+ * stopped at the budget under its own cap, and what another held given back. */
+static void test_wasm_heaps(void) {
+    ocd_apprt *rt = rt_new(5u << 20);
+    if (!rt) { CHECK(0); return; }
+    char err[300], pages[40];
+    wm_spec grow = { .pages = 1, .nf = 2, .f = { WM_F("oc_alloc", 0, WM_ALLOC), WM_F("oc_dispatch", 1, WM_GROW_BY) } };
+    CHECK(load_wasm(rt, 1, &grow, err, sizeof err) == 0 && load_wasm(rt, 2, &grow, err, sizeof err) == 0);
+    memset(pages, 'p', sizeof pages - 1);
+    pages[32] = '\0';                                              /* 2 MiB */
+    size_t base = ocd_apprt_heap_used(rt);
+    CHECK(run_is(rt, 1, pages, OCD_APPRT_OK, ""));
+    size_t one = ocd_apprt_heap_used(rt);
+    CHECK(run_is(rt, 2, pages, OCD_APPRT_OK, ""));
+    size_t two = ocd_apprt_heap_used(rt);
+    CHECK(one >= base + (2u << 20) && two >= one + (2u << 20));
+    /* 1 MiB more for the second: 3 MiB, under its own 4, but past the 5 of both. */
+    pages[16] = '\0';
+    CHECK(run_is(rt, 2, pages, OCD_APPRT_HEAP, NULL) && ocd_apprt_heap_used(rt) <= (5u << 20));
+    /* The first gone, its memory comes back, and the second may have it. */
+    ocd_apprt_unload(rt, 1);
+    CHECK(ocd_apprt_heap_used(rt) + (2u << 20) <= two);
+    CHECK(run_is(rt, 2, pages, OCD_APPRT_OK, ""));
+    ocd_apprt_free(rt);
+}
+
+/* A CPU timer's expiry belongs to its run: one delivered after its run ended
+ * stops nothing, not the run after it; a run's own stops it. */
+static void test_wasm_late_expiry(void) {
+    ocd_apprt *rt = rt_new(0);
+    if (!rt) { CHECK(0); return; }
+    char err[300];
+    wm_spec caller = { .imports = WM_CALL | WM_RESULT, .pages = 1, .nf = 2,
+                       .f = { WM_F("oc_alloc", 0, WM_ALLOC), WM_F("oc_dispatch", 1, WM_CALLER) } };
+    CHECK(load_wasm(rt, 1, &caller, err, sizeof err) == 0 && load_wasm(rt, 2, &caller, err, sizeof err) == 0);
+    g_expire = EXPIRE_NONE;
+    CHECK(run_is(rt, 1, "users.list", OCD_APPRT_OK, "{\"ok\":true,\"method\":\"users.list\"}"));
+    int before = g_run_before;
+    g_expire = EXPIRE_LATE;
+    CHECK(before > 0 && run_is(rt, 2, "users.list", OCD_APPRT_OK, "{\"ok\":true,\"method\":\"users.list\"}"));
+    CHECK(g_run_before != before);
+    g_expire = EXPIRE_OWN;
+    CHECK(run_is(rt, 2, "users.list", OCD_APPRT_DEADLINE, NULL));
+    g_expire = EXPIRE_NONE;
+    CHECK(run_is(rt, 2, "users.list", OCD_APPRT_OK, "{\"ok\":true,\"method\":\"users.list\"}"));
+    ocd_apprt_free(rt);
+}
+
 int run_apprt_tests(void) {
     test_runs();
     test_nothing_ambient();
@@ -633,5 +704,7 @@ int run_apprt_tests(void) {
     test_wasm_refused();
     test_wasm_limits();
     test_wasm_budget();
+    test_wasm_heaps();
+    test_wasm_late_expiry();
     return failures;
 }

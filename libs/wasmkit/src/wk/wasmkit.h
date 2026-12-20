@@ -54,6 +54,12 @@ int wk_run(wk_app *w, const char *input, uint32_t cpu_ms, char **answer, uint64_
 /* The memory `w` holds now, in bytes. */
 size_t wk_heap(const wk_app *w);
 
+/* The run in progress on this thread, by its id (0 for none), and its CPU
+ * timer's expiry delivered as the timer delivers it: an id whose run has
+ * ended stops nothing. For the tests, which deliver one late. */
+int  wk_run_now(void);
+void wk_expire(int run);
+
 /* A worker thread done with WebAssembly, as it ends. */
 void wk_thread_end(void);
 

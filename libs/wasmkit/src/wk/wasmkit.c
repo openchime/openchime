@@ -131,16 +131,21 @@ enum { RUNS_MAX = 64 };
 static pthread_mutex_t g_runs_mu = PTHREAD_MUTEX_INITIALIZER;
 static struct { int id; wasm_module_inst_t inst; int fired; } g_runs[RUNS_MAX];
 static int g_next_run;
+static __thread int t_run;     /* this thread's run in progress, 0 for none */
 
-static void expired(union sigval v) {
+int wk_run_now(void) { return t_run; }
+
+void wk_expire(int run) {
     pthread_mutex_lock(&g_runs_mu);
     for (int i = 0; i < RUNS_MAX; i++)
-        if (g_runs[i].id == v.sival_int && g_runs[i].inst) {
+        if (g_runs[i].id == run && g_runs[i].inst) {
             g_runs[i].fired = 1;
             wasm_runtime_terminate(g_runs[i].inst);
         }
     pthread_mutex_unlock(&g_runs_mu);
 }
+
+static void expired(union sigval v) { wk_expire(v.sival_int); }
 
 /* A run registered and its timer armed for `ms` of this thread's CPU. 0, or -1
  * when no timer could be had (the run is then refused). */
@@ -176,6 +181,7 @@ static int timer_begin(wk_app *w, uint32_t ms) {
     if (!ms) its.it_value.tv_nsec = 1;
     timer_settime(w->timer, 0, &its, NULL);
     w->timed = 1;
+    t_run = w->run_id;
     return 0;
 }
 
@@ -189,6 +195,7 @@ static int timer_end(wk_app *w) {
     pthread_mutex_unlock(&g_runs_mu);
     timer_delete(w->timer);
     w->timed = 0;
+    t_run = 0;
     return fired;
 }
 
