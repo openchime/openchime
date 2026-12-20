@@ -3163,7 +3163,6 @@ Each behaviour is marked with where it applies:
 - Call actions over the limit are refused with "call signalling rate exceeded". *(All clients)* — `calls/call_limits`
 - Call actions from outside the call are refused with "not in this call". *(All clients)* — `calls/call_limits`
 - A call holds at most 32 people, not counting the recorder. *(All clients)* — `calls/call_capacity`
-- The terminal client has no calls. *(Terminal)* — not tested: the terminal client is not in the nightly yet
 - Participants plus pending invitations are capped at call_max; an invitation that would not fit is refused in full. *(Operator)* — `calls/inviting_people`
 
 ### Recording calls

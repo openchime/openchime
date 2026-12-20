@@ -1437,7 +1437,9 @@ where one exists.
 
 - **REQ-150.** A user has been able to start a server-relayed audio call, from
   Calls home or from a channel, a direct message or a group DM, and to join one
-  they were asked to (REQ-301/302), from the graphical clients: Win32, Linux and web. No
+  they were asked to (REQ-301/302), from the graphical clients, Win32, Linux
+  and web, and from the terminal client, audio only, which has named a person
+  sharing a screen rather than shown it (ARCH-75). No
   peer-to-peer or ICE negotiation path has existed (ARCH-18).
 - **REQ-151.** Audio has been encoded with Opus by the client — 16 kHz, in-band
   FEC and DTX, through the echo canceller and noise suppression — and relayed
