@@ -21,6 +21,7 @@
 #include "ocw/protocol.h"
 
 #include <mbedtls/base64.h>
+#include <unistd.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -202,6 +203,11 @@ static void test_mentions(void) {
     CHECK(say(&s, s.ana, 1, "@cy look") != 0 && tick(&s, 400 * MIN) == 0 && OWED("mention", s.cy) == 0);
     sqlf("UPDATE notification_prefs SET muted=0 WHERE user_id=%lld;", (long long)s.cy, 0);
     CHECK(tick(&s, 401 * MIN) == 1 && OWED("mention", s.cy) == 1);
+    /* Nor one from a person muted. */
+    sqlf("INSERT INTO muted_users(user_id, muted_id, created_at_ms) VALUES(%lld, %lld, 0);", (long long)s.cy, (long long)s.ana);
+    CHECK(say(&s, s.ana, 1, "@cy one more") != 0 && tick(&s, 460 * MIN) == 0 && OWED("mention", s.cy) == 1);
+    sqlf("DELETE FROM muted_users WHERE user_id=%lld AND muted_id=%lld;", (long long)s.cy, (long long)s.ana);
+    CHECK(tick(&s, 461 * MIN) == 1 && OWED("mention", s.cy) == 2);
     /* Nobody without an address. */
     sqlf("UPDATE users SET email='' WHERE id=%lld;", (long long)s.cy, 0);
     ocs_clock_set_wall(T0 + 500 * MIN);
@@ -398,26 +404,87 @@ static void test_outbox(void) {
     ocs_clock_set_wall(now + DAY);
     CHECK(say(&s, s.ana, 1, "@bo hello") != 0 && tick(&s, DAY + 61 * MIN) == 1);
     uint64_t owed = T0 + DAY + 61 * MIN, due = owed;
+    char logp[460], said[2048] = "";
+    snprintf(logp, sizeof logp, "%s/outbox.log", g_dir);
+    fflush(stderr);
+    int saved = dup(2);
+    FILE *lf = fopen(logp, "w");
+    if (lf && saved >= 0) dup2(fileno(lf), 2);
     for (int k = 0; k < 60 && due != UINT64_MAX; k++) {
         ocs_clock_set_wall(due);
         due = ocd_email_step(e, due);
         ocd_dbwriter_seam_run(s.w);
         if (due != UINT64_MAX) CHECK(due <= owed + DAY);
     }
+    fflush(stderr);
+    if (saved >= 0) { dup2(saved, 2); close(saved); }
+    if (lf) fclose(lf);
+    lf = fopen(logp, "r");
+    if (lf) { size_t got = fread(said, 1, sizeof said - 1, lf); said[got] = '\0'; fclose(lf); }
     CHECK(due == UINT64_MAX && t.n > 20 && sql("SELECT state FROM email_outbox ORDER BY id DESC LIMIT 1;") == OCD_EMAIL_STATE_LATE);
+    CHECK(strstr(said, "given up") && !strstr(said, "@example.com"));        /* logged, without the address */
     t = (taker){ OCD_EMAIL_REFUSED, 0, "", "", 0 };
     ocs_clock_set_wall(owed + 2 * DAY);
     CHECK(say(&s, s.ana, 1, "@bo hello") != 0 && tick(&s, 3 * DAY + 200 * MIN) == 1);
     CHECK(ocd_email_step(e, T0 + 3 * DAY + 200 * MIN) == UINT64_MAX && t.n == 1);
     ocd_dbwriter_seam_run(s.w);
     CHECK(sql("SELECT state FROM email_outbox ORDER BY id DESC LIMIT 1;") == OCD_EMAIL_STATE_REFUSED);
-    /* An invitation waits for a worker that sends them. */
     ocd_email_stop(e);
+    /* Done rows go a week after they were done, with the storage pass. */
+    int64_t refused_at = sql("SELECT done_at_ms FROM email_outbox ORDER BY id DESC LIMIT 1;");
+    CHECK(sql("SELECT COUNT(*) FROM email_outbox WHERE state<>0;") == 3);
+    ocs_clock_set_wall((uint64_t)refused_at + 7 * DAY - MIN);
+    ocd_job *pj = ocd_job_new(OCD_JOB_STORAGE_MAINT, 0);
+    pj->maint_grace_ms = 3600000;
+    pj->maint_batch = 100;
+    CHECK(done(s.w, pj, OCD_RES_STORAGE_MAINT, NULL));
+    CHECK(sql("SELECT COUNT(*) FROM email_outbox;") == 1 && sql("SELECT state FROM email_outbox;") == OCD_EMAIL_STATE_REFUSED);
+    ocs_clock_set_wall((uint64_t)refused_at + 7 * DAY + MIN);
+    pj = ocd_job_new(OCD_JOB_STORAGE_MAINT, 0);
+    pj->maint_grace_ms = 3600000;
+    pj->maint_batch = 100;
+    CHECK(done(s.w, pj, OCD_RES_STORAGE_MAINT, NULL) && sql("SELECT COUNT(*) FROM email_outbox;") == 0);
+    /* On its own thread, as the daemon runs it: woken, it sends what is owed,
+     * and stops when told. */
+    t = (taker){ OCD_EMAIL_SENT, 0, "", "", 0 };
+    uint64_t later = (uint64_t)refused_at + 8 * DAY - T0;
+    ocs_clock_set_wall(T0 + later);
+    CHECK(say(&s, s.ana, 1, "@bo on its own") != 0 && tick(&s, later + 30 * MIN) == 1);
+    e = ocd_email_start(g_path, s.w, &p, NULL);
+    CHECK(e != NULL);
+    ocd_email_wake(e);
+    for (int i = 0; i < 500 && __atomic_load_n(&t.n, __ATOMIC_ACQUIRE) < 1; i++) usleep(10000);
+    ocd_email_stop(e);
+    ocd_dbwriter_seam_run(s.w);
+    CHECK(t.n == 1 && !strcmp(t.kind, "mention") && sql("SELECT state FROM email_outbox;") == OCD_EMAIL_STATE_SENT);
     /* `null` takes it, and counts. */
     ocd_email_msg m = { "mention", "0", "x@example.com", "" };
     uint64_t before = ocd_email_null_count();
     CHECK(ocd_email_null_send(NULL, &m, (char[8]){ 0 }, 8) == OCD_EMAIL_SENT && ocd_email_null_count() == before + 1);
     close_ws(&s);
+}
+
+/* What the boot refuses: `openchime` without an enrollment, `smtp` without
+ * what it needs; with them, either starts. */
+static void test_boot(void) {
+    SET("OPENCHIME_EMAIL_PROVIDER", "openchime");
+    ocd_config c = *ocd_config_get();
+    const char *no = ocd_email_boot_refusal(&c, 0);
+    CHECK(c.email.provider == OCD_EMAIL_OPENCHIME && no && strstr(no, "needs an enrollment"));
+    CHECK(ocd_email_boot_refusal(&c, 1) == NULL);
+    c.email.provider = OCD_EMAIL_SMTP;
+    c.email.smtp_host = "";
+    no = ocd_email_boot_refusal(&c, 1);
+    CHECK(no && strstr(no, "OPENCHIME_SMTP_HOST"));
+    c.email.smtp_host = "smtp.example.com";
+    c.email.from = "chat@example.com";
+    c.email.links = "http://chat.example.com";
+    CHECK(ocd_email_boot_refusal(&c, 0) != NULL);                       /* links not https */
+    c.email.links = "https://chat.example.com";
+    CHECK(ocd_email_boot_refusal(&c, 0) == NULL);
+    c.email.provider = OCD_EMAIL_NULL;
+    CHECK(ocd_email_boot_refusal(&c, 0) == NULL);
+    SET("OPENCHIME_EMAIL_PROVIDER", "null");
 }
 
 /* --- through central ------------------------------------------------------------------------------------ */
@@ -635,6 +702,7 @@ int run_email_tests(void) {
     printf("test_email: what makes a mention email, a digest and a new-device notice due; the outbox's retries and restart; central's contract; the smtp provider\n");
     if (oc_test_mkdtemp("email", g_dir, sizeof g_dir) != 0) { printf("  FAIL test_email: no directory of its own\n"); return failures + 1; }
     ocs_clock_hold(OC_TEST_MONO_MS, T0);
+    test_boot();
     test_addresses();
     test_mentions();
     test_settings();

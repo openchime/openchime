@@ -12,6 +12,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "ocd/config.h"
 #include "ocd/dbwriter.h"
 #include "ocd/emailmsg.h"
 
@@ -35,6 +36,11 @@ typedef struct ocd_email_central ocd_email_central;
 ocd_email_central *ocd_email_central_open(const char *enroll_url, const char *audience, const char *privkey_pem);
 ocd_email_outcome  ocd_email_central_send(void *central, const ocd_email_msg *m, char *why, size_t cap);
 void               ocd_email_central_close(ocd_email_central *c);
+
+/* What the boot refuses of the email settings in `cfg`, in words for the log,
+ * or NULL: `openchime` without an enrollment (`enrolled` when this box has its
+ * key and audience), or `smtp` without its host, sender or https links. */
+const char *ocd_email_boot_refusal(const ocd_config *cfg, int enrolled);
 
 /* --- the outbox ------------------------------------------------------------------ */
 

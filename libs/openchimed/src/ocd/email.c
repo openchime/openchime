@@ -269,3 +269,12 @@ void ocd_email_stop(ocd_email *e) {
     sqlite3_close(e->db);
     free(e);
 }
+
+const char *ocd_email_boot_refusal(const ocd_config *cfg, int enrolled) {
+    if (cfg->email.provider == OCD_EMAIL_OPENCHIME && !enrolled)
+        return "OPENCHIME_EMAIL_PROVIDER=openchime needs an enrollment (OPENCHIME_ENROLL_URL); refusing to start without one";
+    if (cfg->email.provider == OCD_EMAIL_SMTP && (!cfg->email.smtp_host[0] || !cfg->email.from[0] || strncmp(cfg->email.links, "https://", 8) != 0))
+        return "OPENCHIME_EMAIL_PROVIDER=smtp needs OPENCHIME_SMTP_HOST, OPENCHIME_EMAIL_FROM and "
+               "OPENCHIME_EMAIL_LINKS (https://...); refusing to start without them";
+    return NULL;
+}

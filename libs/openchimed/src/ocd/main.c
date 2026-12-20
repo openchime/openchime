@@ -1338,14 +1338,9 @@ int main(int argc, char **argv) {
         }
         ocd_netloop_mail(mail_start, &svc, 1);
     }
-    if (cfg->email.provider == OCD_EMAIL_OPENCHIME && !(svc.privkey && svc.audience)) {
-        fprintf(stderr, "openchimed: OPENCHIME_EMAIL_PROVIDER=openchime needs an enrollment "
-                        "(OPENCHIME_ENROLL_URL); refusing to start without one\n");
-        ocd_dbwriter_stop(db); return 1;
-    }
-    if (cfg->email.provider == OCD_EMAIL_SMTP && (!cfg->email.smtp_host[0] || !cfg->email.from[0] || strncmp(cfg->email.links, "https://", 8) != 0)) {
-        fprintf(stderr, "openchimed: OPENCHIME_EMAIL_PROVIDER=smtp needs OPENCHIME_SMTP_HOST, OPENCHIME_EMAIL_FROM and "
-                        "OPENCHIME_EMAIL_LINKS (https://...); refusing to start without them\n");
+    const char *email_no = ocd_email_boot_refusal(cfg, svc.privkey && svc.audience);
+    if (email_no) {
+        fprintf(stderr, "openchimed: %s\n", email_no);
         ocd_dbwriter_stop(db); return 1;
     }
     if (!enroll_active && !svc.ticket) email_start(&svc, 0);      /* a box on its own; an enrolled one's starts with the rest */

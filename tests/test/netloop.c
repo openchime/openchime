@@ -10923,6 +10923,18 @@ static void test_notify_prefs_vertical(void) {
       CHECK(sc.mode == OCW_DND_CUSTOM && sc.count == 2 && sc.tz_offset_min == -300);
       CHECK(read_frame(&a1, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_ALERT_PREFS); }
 
+    /* Email settings changed on one device reach the other (REQ-365): past
+     * any snapshot still unread, the change itself. */
+    { ocw_email_prefs ep = { 0, 1, 60, 1, 0x3E, 480, 1 };
+      ocw_wbuf_init(&w, buf, sizeof buf);
+      CHECK(ocw_encode_set_email_prefs(&w, OCW_PROTOCOL_VERSION, &ep) == OCW_OK && send_frame(&a1, buf, w.len) == 0);
+      for (int d = 0; d < 2; d++) {
+          ocw_email_prefs got; memset(&got, 0, sizeof got);
+          for (int k = 0; k < 3 && got.delay_min != 60; k++)
+              CHECK(read_type(devs[d], OCW_MSG_EMAIL_PREFS, &hdr, &p) == 0 && ocw_decode_email_prefs(&p, &got) == OCW_OK);
+          CHECK(got.mentions == 1 && got.delay_min == 60 && got.digest == 1 && got.digest_days == 0x3E && got.digest_min == 480);
+      } }
+
     client_close(&a1);
     client_close(&a2);
 }
