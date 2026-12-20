@@ -1882,6 +1882,14 @@ where one exists.
   every event has been checked against them and against the bot's channel
   memberships. An update asking for a new scope has waited for approval again
   ([details/APPS.md](./details/APPS.md) §4, ARCH-131).
+- **REQ-427.** An app holding `chat:write.customize` has been able to **post
+  under another name and icon**: a name, and an emoji shortcode or an `https`
+  image address, the emoji winning, on a message or an ephemeral message; a
+  value that is not one of those has been dropped and the post has gone ahead.
+  The name and icon have been read back and delivered with the message, and a
+  workspace export has kept them. Clients have never fetched an image address:
+  they have shown the emoji in the avatar's place, or else the app's own avatar
+  ([APPS.md](./details/APPS.md) §7.1).
 - **REQ-379.** Slash commands have been **namespaced by app**, `/<app>/<command>`,
   with an unqualified alias only where exactly one app declares it, and a
   channel-scoped command has resolved only where its app is a member
