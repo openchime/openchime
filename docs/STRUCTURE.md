@@ -288,7 +288,9 @@ docs/
 - Names are `UPPERCASE.md`, words joined by `-` ([`IMAGE-PREVIEWS.md`](./details/IMAGE-PREVIEWS.md)).
 - Every document is listed in [`OVERVIEW.md`](./OVERVIEW.md).
 - A document cites requirements and decisions by number and other documents by
-  relative link; it never cites an issue.
+  relative link, except in [CONFIG.md](./details/CONFIG.md)'s settings
+  reference, which is printed by `openchimed --config-reference` as it is; it
+  never cites an issue.
 - `details/` explains and does not decide: a requirement lives in
   [`REQUIREMENTS.md`](./REQUIREMENTS.md), a decision in [`ARCHITECTURE.md`](./ARCHITECTURE.md).
 - A plan leaves `plans/` when it is built.

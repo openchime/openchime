@@ -267,7 +267,8 @@ while read -r f; do [ -z "$f" ] || no "$f: docs/ holds OVERVIEW, REQUIREMENTS, A
     < <(printf '%s\n' "$files" | grep '^docs/' |
         grep -vE '^docs/(OVERVIEW|REQUIREMENTS|ARCHITECTURE|STRUCTURE|MAKE)\.md$|^docs/(details|plans)/[A-Z0-9]+(-[A-Z0-9]+)*\.md$')
 # §9: every document is listed in OVERVIEW.md; a document cites another by
-# relative link, outside its code blocks, and cites no issue.
+# relative link, outside its code blocks and the generated settings reference
+# (between the config-reference markers), and cites no issue.
 docs=$(printf '%s\n' "$files" | grep -E '^docs/([^/]+/)?[^/]+\.md$')
 doc_names=$(printf '%s\n' "$docs" | sed 's|.*/||')
 for f in $docs; do
@@ -276,6 +277,9 @@ for f in $docs; do
         [ -z "$hit" ] || no "$f:${hit%%:*} names ${hit#*:} without a relative link (docs/STRUCTURE.md §9)"
     done < <(awk -v self="${f##*/}" -v names="$doc_names" '
         BEGIN { n = split(names, a, "\n"); for (i = 1; i <= n; i++) doc[a[i]] = 1 }
+        /^<!-- config-reference -->/ { gen = 1; next }
+        /^<!-- \/config-reference -->/ { gen = 0; next }
+        gen { next }
         /^[ \t]*(```+|~~~+)[^`]*$/ { fence = !fence; next }
         fence { next }
         { s = $0; gsub(/\[[^]]*\]\([^)]*\)/, "", s)
