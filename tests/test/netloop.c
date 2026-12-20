@@ -14773,6 +14773,7 @@ static void test_groups_vertical(void) {
         CHECK(read_type(&b, OCW_MSG_CHANNEL_INFO, &hdr, &p) == 0);
         ocw_channel_info gci; CHECK(ocw_decode_channel_info(&p, &gci) == OCW_OK);
         CHECK(gci.channel_id == ch && gci.creator_id == ua && gci.joined == 1);
+        CHECK(gci.n_managers == 1 && gci.managers[0] == ua);            /* its creator manages it */
         int other = 0;
         while (read_frame_or_quiet(&b2, &hdr, &p) == 1) if (hdr.msg_type == OCW_MSG_CHANNEL_INFO) other = 1;
         CHECK(!other);                                                   /* his other device: nothing */
@@ -14804,6 +14805,7 @@ static void test_groups_vertical(void) {
             if (ocw_decode_channel_info(&p, &xci) == OCW_OK && xci.channel_id == oci.channel_id) got = 1;
         }
         CHECK(got && xci.creator_id == ua && xci.joined == 0);          /* public: his to read */
+        CHECK(xci.n_managers == 1 && xci.managers[0] == ua);
         client_close(&x);
         client_close(&b2);
     }
