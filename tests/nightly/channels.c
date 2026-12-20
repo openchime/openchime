@@ -1962,7 +1962,7 @@ static void test_member_cap(void) {
 
 /* properties_app:
  * - Clicking a channel's name in its header opens Channel properties: the star, notifications and Start a call, then About, Members, Integrations and Settings, and the channel's id to copy. (Desktop)
- * - About shows the topic, description, who created the channel and who manages it; Settings its visibility and archive. Each change is offered only to whoever may make it. (Desktop)
+ * - About shows the topic, description, who created the channel and who manages it; Settings its visibility, archive and who may post. Each change is offered only to whoever may make it. (Desktop)
  * - Left and Right move between its tabs, Tab between its controls, Enter presses one; the Members tab searches the roster. (Desktop)
  */
 static void test_properties_app(void) {
@@ -1979,23 +1979,25 @@ static void test_properties_app(void) {
     if (c) {
         /* A member: the dialog, its tabs, who made it and who runs it; nothing she may not change. */
         CHECK(open_conv(c, ch) == 0 && ui_click_id(c, "header.name") == 0 && ui_sync(c) == 0);
-        /* A change to the channel tells its members its state, its creator and managers with it. */
-        CHECK(ch_update(&r.bob, ch, OCW_CHUP_TOPIC, "Shipping Friday", &ci) == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_tree_has(c, "chprops.tab.about", nm, sizeof nm) && strstr(nm, "selected") &&
                         ui_tree_has(c, "chprops.tab.members", NULL, 0) && ui_tree_has(c, "chprops.tab.integrations", NULL, 0) &&
                         ui_tree_has(c, "chprops.tab.settings", NULL, 0) && ui_tree_has(c, "chprops.star", NULL, 0) &&
                         ui_tree_has(c, "chprops.notify.all", NULL, 0) && ui_shows(c, "Channel ID"));
         for (int k = 0; k < 40 && !(ui_tree_has(c, "chprops.managers", nm, sizeof nm) && strstr(nm, "bob")); k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        /* The dialog asks who made it and who runs it: nothing else has told her. */
         CHECK_SCREEN(c, ui_tree_has(c, "chprops.managers", nm, sizeof nm) && strstr(nm, "bob") &&
                         ui_tree_has(c, "chprops.created", nm, sizeof nm) && strstr(nm, "bob") &&
                         ui_tree_has(c, "chprops.topic", NULL, 0) && !ui_tree_has(c, "chprops.rename", NULL, 0));
+        CHECK(ch_update(&r.bob, ch, OCW_CHUP_TOPIC, "Shipping Friday", &ci) == 0 && ui_sync(c) == 0);
         CHECK(ui_check(c, "channels", "properties_member", &UI_DEFAULT) == 0);
         /* Tab reaches its first control, the star; Enter presses it. */
         CHECK(ui_key(c, "Tab", 0, 0) == 0 && ui_key(c, "Return", 0, 0) == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_tree_has(c, "chprops.star", nm, sizeof nm) && !strncmp(nm, "Starred", 7) && ui_tree_has(c, "chprops.tab.about", NULL, 0));
         CHECK(ui_key(c, "Right", 0, 0) == 0 && ui_key(c, "Right", 0, 0) == 0 && ui_key(c, "Right", 0, 0) == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_tree_has(c, "chprops.tab.settings", nm, sizeof nm) && strstr(nm, "selected") &&
-                        !ui_tree_has(c, "chprops.visibility", NULL, 0) && !ui_tree_has(c, "chprops.archive", NULL, 0));
+                        !ui_tree_has(c, "chprops.visibility", NULL, 0) && !ui_tree_has(c, "chprops.archive", NULL, 0) &&
+                        ui_tree_has(c, "chprops.post_policy.state", nm, sizeof nm) && !strcmp(nm, "Everyone in it can post here.") &&
+                        !ui_tree_has(c, "chprops.post_policy", NULL, 0));
         /* Members: the roster, searched. */
         CHECK(ui_click_id(c, "chprops.tab.members") == 0 && ui_sync(c) == 0);
         for (int k = 0; k < 40 && !ui_tree_has(c, "chprops.members.add", NULL, 0); k++) { ui_clock_advance(c, 100); ui_sync(c); }
@@ -2018,8 +2020,19 @@ static void test_properties_app(void) {
         CHECK_SCREEN(a, ui_tree_has(a, "chprops.rename", NULL, 0));
         CHECK(ui_click_id(a, "chprops.tab.settings") == 0 && ui_sync(a) == 0);
         CHECK_SCREEN(a, ui_tree_has(a, "chprops.visibility", nm, sizeof nm) && !strcmp(nm, "Make private") &&
-                        ui_tree_has(a, "chprops.archive", NULL, 0));
+                        ui_tree_has(a, "chprops.archive", NULL, 0) && ui_tree_has(a, "chprops.post_policy", NULL, 0));
         CHECK(ui_check(a, "channels", "properties_settings", &UI_DEFAULT) == 0);
+        /* Who may post, changed from Settings. */
+        CHECK(ui_click_id(a, "chprops.post_policy") == 0 && ui_sync(a) == 0);
+        {
+            char pq[160];
+            snprintf(pq, sizeof pq, "SELECT COUNT(*) FROM channels WHERE id=%llu AND post_policy=%d", (unsigned long long)ch, (int)OCW_POST_MANAGERS);
+            long long pv = 0;
+            for (int k = 0; k < 40 && (pv = ui_db_int(r.f.d, pq)) != 1; k++) { ui_clock_advance(a, 100); ui_sync(a); }
+            CHECK(pv == 1);
+            for (int k = 0; k < 40 && !(ui_tree_has(a, "chprops.post_policy", nm, sizeof nm) && !strcmp(nm, "Let everyone post")); k++) { ui_clock_advance(a, 100); ui_sync(a); }
+            CHECK_SCREEN(a, ui_tree_has(a, "chprops.post_policy.state", nm, sizeof nm) && !strcmp(nm, "Only its managers and admins can post here."));
+        }
         CHECK(ui_click_id(a, "chprops.tab.about") == 0 && ui_sync(a) == 0 && ui_click_id(a, "chprops.rename") == 0 && ui_sync(a) == 0);
         CHECK(field_type(a, "launch-day") == 0 && ui_click_id(a, "modal.button.ok") == 0 && ui_sync(a) == 0);
         char q[160];

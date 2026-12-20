@@ -9,7 +9,7 @@
 #include "ocg/modal.h"
 
 enum { H_TAB = 1, H_STAR, H_NOTIFY, H_CALL, H_TOPIC, H_DESC, H_RENAME, H_LEAVE, H_ADD, H_REMOVE, H_HOOKS,
-       H_VISIBILITY, H_ARCHIVE, H_MAIL, H_MAIL_COPY, H_MAIL_FROM };
+       H_VISIBILITY, H_ARCHIVE, H_MAIL, H_MAIL_COPY, H_MAIL_FROM, H_POST };
 
 typedef struct { ocg_rectf r; int kind; uint64_t arg; } hit;
 
@@ -23,6 +23,7 @@ static int       g_q_made;
 static ocg_rectf g_qbox;
 static uint64_t  g_mail_asked;     /* its email address was asked for */
 static uint64_t  g_asked;          /* the roster was asked for this channel */
+static uint64_t  g_info_asked;     /* its creator and managers were asked for (GET_CHANNEL_INFO) */
 static char      g_title[OCW_MAX_CHANNEL_NAME + 8];
 static char      g_sub[48];
 
@@ -100,7 +101,12 @@ static void draw_about(ocg_gfx *rt, const oca_model *m, const oca_channel *c, fl
                 !c->description);
     if (c->joined) { ocg_rectf b = button(rt, x, y, c->description ? "Edit description" : "Add a description", OCG_COL_MUTED, 0);
       add_hit(b, H_DESC, 0, "chprops.description", c->description ? "Edit description" : "Add a description"); y = b.bottom + OCG_UIS(14.0f); }
-    /* Who made it and who runs it, as CHANNEL_INFO said. */
+    /* Who made it and who runs it, as CHANNEL_INFO said: asked for here, once,
+     * when not yet known. */
+    if (!c->managers_known && g_info_asked != c->channel_id && ocg_ui_client()) {
+        oca_client_get_channel_info(ocg_ui_client(), c->channel_id);
+        g_info_asked = c->channel_id;
+    }
     if (c->creator_id) {
         const char *cn = oca_model_user_name((oca_model *)m, c->creator_id);
         char when[40] = "";
@@ -235,6 +241,17 @@ static void draw_settings(ocg_gfx *rt, const oca_model *m, const oca_channel *c,
         const char *l = c->archived ? "Unarchive" : "Archive channel";
         ocg_rectf b = button(rt, x, y, l, c->archived ? OCG_COL_NOTICE : OCG_COL_DANGER, 0);
         add_hit(b, H_ARCHIVE, 0, "chprops.archive", l);
+        y = b.bottom + OCG_UIS(16.0f);
+    }
+    /* Who may post: a manager's, an admin's or an owner's (REQ-398). */
+    int kept = c->post_policy == OCW_POST_MANAGERS;
+    const char *pl = kept ? "Only its managers and admins can post here." : "Everyone in it can post here.";
+    y = section(rt, x, y, w, "POSTING", pl, 0);
+    ocg_draw_control("chprops.post_policy.state", pl, ocg_draw_rf(x, y - OCG_UIS(30.0f), x + w, y - OCG_UIS(8.0f)));
+    if (may_manage(m, c)) {
+        const char *l = kept ? "Let everyone post" : "Let only managers and admins post";
+        ocg_rectf b = button(rt, x, y, l, OCG_COL_MUTED, 0);
+        add_hit(b, H_POST, 0, "chprops.post_policy", l);
     }
 }
 
@@ -349,6 +366,7 @@ static void act(ocg_window *hwnd, const hit *h) {
         } else oca_client_mail_address(ocg_ui_client(), OCW_MAIL_ON, c->channel_id, (uint8_t)h->arg, NULL);
         break;
     case H_ARCHIVE: ocg_about_act(hwnd, c, OCG_ABOUT_ACT_ARCHIVE); break;
+    case H_POST:    ocg_about_act(hwnd, c, OCG_ABOUT_ACT_POST_POLICY); break;
     case H_HOOKS: { uint64_t cid = c->channel_id; ocg_ui_modal_finish(0);
                     const oca_channel *cc = oca_model_channel((oca_model *)ocg_ui_model(), cid);
                     if (cc) ocg_about_act(hwnd, cc, OCG_ABOUT_ACT_HOOKS); break; }
@@ -408,6 +426,7 @@ void ocg_chprops_open(ocg_window *hwnd, uint64_t cid, int tab) {
     g_cid = cid;
     g_tab = tab >= 0 && tab < OCG_CHP_TABS ? tab : OCG_CHP_ABOUT;
     g_asked = 0;
+    g_info_asked = 0;
     g_mail_asked = 0;
     g_kfocus = -1;
     snprintf(g_title, sizeof g_title, "%s%s", c->is_public ? "#" : "", c->name ? c->name : "");
