@@ -22,6 +22,10 @@ enum { OCD_MAIL_FROM_ANYONE = 0, OCD_MAIL_FROM_MEMBERS = 1, OCD_MAIL_FROM_LIST =
 /* The key and how an address is written: "chime+{token}@example.com". Copied; NULL
  * for either leaves it as it is, "" for no format. Any thread may read them after. */
 void ocd_mailaddr_set(const uint8_t key[32], const char *format);
+/* Through central, the format central assigns: "<alias>.{token}@<domain>",
+ * from its `ready` message's `mail_alias` and `mail_domain`. 0, or -1 when it
+ * names none that makes one. */
+int  ocd_mailaddr_central_format(const char *ready_json, size_t len, char *out, size_t cap);
 /* Whether `format` is one: "{token}" once, right before its "@" and after a ".", "+" or "-". */
 int  ocd_mailaddr_format_ok(const char *format);
 

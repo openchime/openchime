@@ -93,7 +93,11 @@ static void test_codec(void) {
           ocd_hookfwd_hop_header("Transfer-Encoding") && !ocd_hookfwd_hop_header("Content-Type"));
 }
 
-static char g_mail[256];
+static char g_mail[256], g_ready[256];
+static void on_ready(void *ctx, const char *json, size_t len) {
+    (void)ctx;
+    snprintf(g_ready, sizeof g_ready, "%.*s", (int)len, json);
+}
 static void on_mail(void *ctx, const char *json, size_t len) {
     (void)ctx;
     snprintf(g_mail, sizeof g_mail, "%.*s", (int)len, json);
@@ -126,7 +130,7 @@ static void test_worker(void) {
     char url[64], path[128], m[8192], nonce[] = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG", sig[256], a[128];
     CHECK(fc_listen(&f) == 0);
     snprintf(url, sizeof url, "http://127.0.0.1:%d", f.port);
-    CHECK(ocd_hookfwd_on("mail", on_mail, NULL) == 0);
+    CHECK(ocd_hookfwd_on("mail", on_mail, NULL) == 0 && ocd_hookfwd_on("ready", on_ready, NULL) == 0);
     /* The log, while the worker runs: what it says of each request. */
     fflush(stderr);
     char logp[] = "/tmp/oc-hookfwd-log-XXXXXX";
@@ -153,6 +157,7 @@ static void test_worker(void) {
     CHECK(wait_state(h, OCD_HOOKFWD_READY, NULL));
     char v[64];
     CHECK(ocd_hookfwd_ready_field(h, "mail_domain", v, sizeof v) == 0 && !strcmp(v, "hooks.example"));
+    CHECK(strstr(g_ready, "\"mail_alias\":\"acme\"") != NULL);    /* and to whoever wants it, as it came */
 
     /* Two webhooks in flight, answered in the other order, each by its id. */
     CHECK(fc_request(&f, "q1", "POST", "/webhook/secret-path-1?a=b", "application/json", "{\"text\":\"secret-body-1\"}") == 0);

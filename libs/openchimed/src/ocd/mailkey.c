@@ -76,6 +76,16 @@ int ocd_mailkey_rotate(const char *path, uint64_t now_ms, ocd_mailkey *k, char *
     return 0;
 }
 
+int ocd_mailkey_rotate_file(const char *path, uint64_t now_ms, char id[17], char *err, size_t cap) {
+    ocd_mailkey k;
+    int rc = -1;
+    if (ocd_mailkey_load(path, now_ms, &k, err, cap) != 0) return -1;
+    if (k.old_id[0]) snprintf(err, cap, "the key before it is still kept for mail central has queued under it; rotate again once it is let go");
+    else if (ocd_mailkey_rotate(path, now_ms, &k, err, cap) == 0) { memcpy(id, k.id, 17); rc = 0; }
+    ocx_e2e_wipe(&k, sizeof k);
+    return rc;
+}
+
 int ocd_mailkey_forget_old(const char *path, ocd_mailkey *k, char *err, size_t cap) {
     ocx_e2e_wipe(k->old_sk, 32);
     k->old_id[0] = '\0';

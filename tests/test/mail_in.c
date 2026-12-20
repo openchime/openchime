@@ -183,6 +183,11 @@ static void test_channel(void) {
     CHECK(mail_(&s, a, "x@y.example", "", "a", -1) == 404 && mail_(&s, b, "x@y.example", "", "b", -1) == 202 && POSTS() == 5);
     address(&s, s.ana, OCW_MAIL_OFF, 1, 0, NULL, a, NULL);
     CHECK(!a[0] && mail_(&s, b, "x@y.example", "", "b", -1) == 404);
+    /* Each change audited, by whom and for which channel; a refusal and a showing are not changes. */
+    char aq[200];
+    snprintf(aq, sizeof aq, "SELECT group_concat(detail, ',') FROM (SELECT detail FROM audit_log WHERE action='channel.email' AND actor_id=%llu AND target_id=1 ORDER BY id);",
+             (unsigned long long)s.ana);
+    CHECK(strcmp(text(aq), "on,renewed,off") == 0 && sql("SELECT COUNT(*) FROM audit_log WHERE action='channel.email';") == 3);
     /* An address nobody has, none at all, and what is no message. */
     CHECK(mail_(&s, "chime+aaaaaaaaaaaaaaaaaaaaaaaaaa@in.example", "x@y.example", "", "b", -1) == 404 && mail_(&s, "chime@in.example", "x@y.example", "", "b", -1) == 404);
     CHECK(ocd_mail_in_take(s.in, "nothing", 7, &t) == 404 && POSTS() == 5);
@@ -227,6 +232,9 @@ static void test_senders(void) {
     CHECK(sql(q) == 1);
     address(&s, s.bo, OCW_MAIL_ON, 0, OCW_MAIL_ANYONE, NULL, a, &err);
     CHECK(mail_(&s, a, "lee@partner.example", "", "x", -1) == 202 && sql(q) == 2);
+    snprintf(q, sizeof q, "SELECT group_concat(detail, ',') FROM (SELECT detail FROM audit_log WHERE action='user.email_address' AND actor_id=%llu ORDER BY id);",
+             (unsigned long long)s.bo);
+    CHECK(strcmp(text(q), "on,senders") == 0);                     /* one's own address, audited as its changes */
     close_ws(&s);
 }
 
@@ -379,6 +387,19 @@ static void test_central(void) {
     CHECK(ocd_mailkey_load(path, later, &now, err, sizeof err) == 0 && strcmp(now.id, k.id) != 0 && strcmp(now.old_id, k.id) == 0);
     ocd_mail_central_step(c, later + DAY);
     CHECK(f->seen == 4 && ocd_mailkey_load(path, later, &now, err, sizeof err) == 0 && !now.old_id[0]);
+    /* Rotated on command, as `--rotate-mail-key` does: the daemon sees the file
+     * change and registers the new key at once, the one before named; a second
+     * is refused while that one is kept. */
+    char nid[17], want[64];
+    CHECK(ocd_mailkey_rotate_file(path, later + DAY + 1000, nid, err, sizeof err) == 0 && strcmp(nid, now.id) != 0);
+    fake_http_answer R[] = { { 200, NULL, "{\"previousQueued\":2}" } };
+    fake_http_install(f, R, 1, (fake_http_answer){ 200, NULL, "{}" });
+    ocd_mail_central_step(c, later + DAY + 2000);
+    snprintf(want, sizeof want, "\"previousKeyId\":\"%s\"", now.id);
+    CHECK(f->seen == 1 && strcmp(f->path[0], OCW_CENTRAL_MAIL_KEY) == 0 && strstr(f->body[0], nid) && strstr(f->body[0], want));
+    CHECK(ocd_mailkey_rotate_file(path, later + DAY + 3000, nid, err, sizeof err) == -1 && strstr(err, "still kept"));
+    ocd_mail_central_step(c, later + DAY + 4000);
+    CHECK(f->seen == 1);                                               /* nothing changed: nothing asked */
     ocd_mail_central_stop(c);
     fake_http_remove();
     free(f);

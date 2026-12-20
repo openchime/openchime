@@ -12,6 +12,7 @@
 #include <mbedtls/md.h>
 
 #include "ocd/auth.h"           /* ocd_sha256 */
+#include "oct/json.h"
 
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 static uint8_t g_key[32];
@@ -23,6 +24,20 @@ void ocd_mailaddr_set(const uint8_t key[32], const char *format) {
     if (key) { memcpy(g_key, key, sizeof g_key); g_have_key = 1; }
     if (format) snprintf(g_format, sizeof g_format, "%s", ocd_mailaddr_format_ok(format) ? format : "");
     pthread_mutex_unlock(&g_mu);
+}
+
+int ocd_mailaddr_central_format(const char *ready_json, size_t len, char *out, size_t cap) {
+    oct_json d;
+    char alias[100] = "", domain[160] = "";
+    if (!cap) return -1;
+    out[0] = '\0';
+    if (!ready_json || oct_json_parse(&d, ready_json, len) != 0) return -1;
+    int ok = d.t[0].type == JSMN_OBJECT && oct_json_get_str(&d, 0, "mail_alias", alias, sizeof alias) == 0 &&
+             oct_json_get_str(&d, 0, "mail_domain", domain, sizeof domain) == 0 && alias[0] && domain[0];
+    oct_json_free(&d);
+    int n = ok ? snprintf(out, cap, "%s.{token}@%s", alias, domain) : -1;
+    if (n < 0 || (size_t)n >= cap || !ocd_mailaddr_format_ok(out)) { out[0] = '\0'; return -1; }
+    return 0;
 }
 
 int ocd_mailaddr_format_ok(const char *f) {

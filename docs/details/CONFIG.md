@@ -637,6 +637,7 @@ accepts, and any other stops it with exit status 2.
 | `--import FILE [FINGERPRINT]` | Reads the export FILE into this server's workspace, new or in use ([EXPORT.md](./EXPORT.md) §6). Run it with the daemon stopped: it refuses while one has the database open, and refuses a database this daemon has not yet been started on. FINGERPRINT is the key the export must be signed with; with none given, it must be this server's own. All of it goes in or none. Writes a log beside FILE, with a report at its end. Exits 0 when it is in, 3 when the export is another server's and no FINGERPRINT was given, 1 on any other failure. |
 | `--config-reference` | Prints the settings reference above, as markdown, from the registry. |
 | `--mail-signin` | Signs in to the mail account of `OPENCHIME_MAIL_OAUTH_PROVIDER` ([EMAIL.md](./EMAIL.md) §3). |
+| `--rotate-mail-key` | Rotates the key central encrypts mail to now, rather than at ninety days ([EMAIL.md](./EMAIL.md) §10.5). A running daemon registers the new key with central at once and keeps the one before until central holds nothing for it; refused while that one is still kept. |
 | `--config-env` | Prints the packaged environment file (`tools/packaging/openchimed.env`), from the registry. |
 | `--tts-say VOICE TEXT OUT` | Renders TEXT in VOICE to OUT with the built-in model — a WAV when OUT ends `.wav`, otherwise an MP4 — then exits. Only in a build with read-aloud. |
 | `--tts-manifest DIR` | Writes the manifest for the read-aloud data in DIR, then exits. In every build, with read-aloud or not. |

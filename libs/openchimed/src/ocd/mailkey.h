@@ -23,6 +23,10 @@ typedef struct {
 int  ocd_mailkey_load(const char *path, uint64_t now_ms, ocd_mailkey *k, char *err, size_t cap);
 /* A new one, the one now kept as the old: 0, or -1 with why and `k` as it was. */
 int  ocd_mailkey_rotate(const char *path, uint64_t now_ms, ocd_mailkey *k, char *err, size_t cap);
+/* `openchimed --rotate-mail-key`: the keys in `path` rotated now, the new one's
+ * id in `id`. Refused while the key before is still kept for mail central has
+ * queued under it, which a second rotation would lose. 0, or -1 with why. */
+int  ocd_mailkey_rotate_file(const char *path, uint64_t now_ms, char id[17], char *err, size_t cap);
 /* The old one gone. */
 int  ocd_mailkey_forget_old(const char *path, ocd_mailkey *k, char *err, size_t cap);
 /* The private key `id` names: or NULL. */

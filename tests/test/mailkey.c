@@ -56,6 +56,17 @@ static void test_addresses(void) {
     CHECK(!ocd_mailaddr_find(a, found) && !ocd_mailaddr_find("chime@example.com", found) && !ocd_mailaddr_find("", found) && !ocd_mailaddr_find("acme.aaaaaaaaaaaaaaaaaaaaaaaaa!@x.example", found));
     snprintf(a, sizeof a, "acme.%s@in.openchime.com", t1);
     CHECK(ocd_mailaddr_find(a, found) && strcmp(found, t1) == 0);
+    /* Through central: the address as central assigns it, from its ready. */
+    char cf[300], want[300];
+    static const char READY[] = "{\"type\":\"ready\",\"mail_domain\":\"in.openchime.com\",\"mail_alias\":\"acme\"}";
+    CHECK(ocd_mailaddr_central_format(READY, sizeof READY - 1, cf, sizeof cf) == 0 && !strcmp(cf, "acme.{token}@in.openchime.com"));
+    ocd_mailaddr_set(NULL, cf);
+    snprintf(want, sizeof want, "acme.%s@in.openchime.com", t1);
+    CHECK(ocd_mailaddr_write(t1, a, sizeof a) == 0 && !strcmp(a, want) && ocd_mailaddr_find(a, found) && !strcmp(found, t1));
+    static const char *const NOT[] = { "{\"type\":\"ready\"}", "{\"type\":\"ready\",\"mail_domain\":\"in.openchime.com\",\"mail_alias\":\"\"}",
+                                       "{\"type\":\"ready\",\"mail_domain\":\"x\",\"mail_alias\":\"a@b\"}", "not json" };
+    for (size_t i = 0; i < sizeof NOT / sizeof NOT[0]; i++) CHECK(ocd_mailaddr_central_format(NOT[i], strlen(NOT[i]), cf, sizeof cf) == -1 && !cf[0]);
+    ocd_mailaddr_set(NULL, "chime+{token}@example.com");
     /* Another server's key makes another token of the same nonce. */
     ocd_mailaddr_set(other, NULL);
     CHECK(ocd_mailaddr_token(n1, t3) == 0 && strcmp(t1, t3) != 0);

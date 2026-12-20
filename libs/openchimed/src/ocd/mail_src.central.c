@@ -8,6 +8,7 @@
 #include "ocd/mail_src.h"
 
 #include <pthread.h>
+#include <sys/stat.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -34,6 +35,8 @@ struct ocd_mail_central {
     ocd_mailkey       key;
     int               registered;
     uint64_t          key_due_ms;      /* when the key is next seen to */
+    uint64_t          key_ino;         /* the key file as last read, which every write replaces: */
+    int64_t           key_mtime_ns;    /* a change, `--rotate-mail-key`'s, is seen to at once */
     item              q[IDS];
     int               n;
     pthread_t         thread;
@@ -75,11 +78,34 @@ static int ask(ocd_mail_central *c, const char *path, const char *body, char *re
     return ocd_machine_http_post_read(c->http, path, c->audience, c->privkey, body, &status, resp ? resp : none, resp ? cap : sizeof none) == 0 ? status : 0;
 }
 
+/* The key file's inode and time: each write is a new file put in its place,
+ * so the inode tells two writes apart within the clock's tick. */
+static int key_file_changed(ocd_mail_central *c, int remember) {
+    struct stat st;
+    uint64_t ino = 0;
+    int64_t t = -1;
+    if (stat(c->key_path, &st) == 0) { ino = (uint64_t)st.st_ino; t = (int64_t)st.st_mtim.tv_sec * 1000000000 + st.st_mtim.tv_nsec; }
+    int changed = ino != c->key_ino || t != c->key_mtime_ns;
+    if (remember) { c->key_ino = ino; c->key_mtime_ns = t; }
+    return changed;
+}
+
+/* The key read from its file, made there at first; one changed there since,
+ * rotated by command, is registered afresh. 0, or -1. */
+static int key_read(ocd_mail_central *c, uint64_t now, char *err, size_t cap) {
+    ocd_mailkey f;
+    if (ocd_mailkey_load(c->key_path, now, &f, err, cap) != 0) return -1;
+    if (strcmp(f.id, c->key.id) != 0 || strcmp(f.old_id, c->key.old_id) != 0) c->registered = 0;
+    c->key = f;
+    ocx_e2e_wipe(&f, sizeof f);
+    return 0;
+}
+
 /* The key made, registered, and changed as it ages: when it is next seen to. */
-static uint64_t key_step(ocd_mail_central *c, uint64_t now) {
+static uint64_t key_seen_to(ocd_mail_central *c, uint64_t now) {
     char err[200] = "", body[400], resp[2048], pk[64];
     size_t n = 0;
-    if (!c->key.id[0] && ocd_mailkey_load(c->key_path, now, &c->key, err, sizeof err) != 0) { fprintf(stderr, "openchimed: inbound email: %s\n", err); return now + 3600000; }
+    if (key_read(c, now, err, sizeof err) != 0) { fprintf(stderr, "openchimed: inbound email: %s\n", err); return now + 3600000; }
     if (now > c->key.made_ms + OCD_MAILKEY_ROTATE_MS && !c->key.old_id[0]) {
         if (ocd_mailkey_rotate(c->key_path, now, &c->key, err, sizeof err) != 0) fprintf(stderr, "openchimed: inbound email: %s\n", err);
         else c->registered = 0;
@@ -98,6 +124,11 @@ static uint64_t key_step(ocd_mail_central *c, uint64_t now) {
         oct_json_free(&d);
     }
     return now + 86400000;
+}
+static uint64_t key_step(ocd_mail_central *c, uint64_t now) {
+    uint64_t next = key_seen_to(c, now);
+    key_file_changed(c, 1);
+    return next;
 }
 
 /* Base64 member `name`, decoded, heap. */
@@ -142,7 +173,7 @@ static int fetch(ocd_mail_central *c, const char *id) {
 
 uint64_t ocd_mail_central_step(ocd_mail_central *c, uint64_t now) {
     uint64_t next;
-    if (now >= c->key_due_ms) c->key_due_ms = key_step(c, now);
+    if (now >= c->key_due_ms || key_file_changed(c, 0)) c->key_due_ms = key_step(c, now);
     next = c->key_due_ms;
     for (int went = 1; went; ) {
         char id[65] = "";

@@ -57,8 +57,8 @@ int  ocd_hookfwd_take(ocd_hookfwd *h, ocd_hookfwd_req *out);
 void ocd_hookfwd_req_free(ocd_hookfwd_req *r);
 void ocd_hookfwd_answer(ocd_hookfwd *h, uint64_t seq, int status, const char *ctype, const char *body, size_t len);
 
-/* Messages of another type (an incoming mail's `mail`): `fn` gets each one's JSON on the
- * worker thread. One handler per type; 0, or -1 when the table is full. */
+/* Messages of another type (an incoming mail's `mail`), and each `ready`: `fn` gets each
+ * one's JSON on the worker thread. One handler per type; 0, or -1 when the table is full. */
 typedef void (*ocd_hookfwd_handler)(void *ctx, const char *json, size_t len);
 int ocd_hookfwd_on(const char *type, ocd_hookfwd_handler fn, void *ctx);
 

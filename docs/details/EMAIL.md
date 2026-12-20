@@ -248,8 +248,9 @@ the one way in, whatever brought it.
 
 An address ends its local part with a token of 26 base32 characters, after a
 `+`, `.` or `-`: `chime+<token>@example.com`. It is written as
-`OPENCHIME_MAIL_ADDRESS_FORMAT` says, or, through central, as central assigns
-(`<alias>.<token>@in.openchime.com`). The token is the first 128 bits of an HMAC of
+`OPENCHIME_MAIL_ADDRESS_FORMAT` says, or, through central with no format set, as
+central assigns in its `ready` (`<alias>.<token>@in.openchime.com`, from its
+`mail_alias` and `mail_domain`). The token is the first 128 bits of an HMAC of
 the address's nonce under `mail.key` in the data directory; the database holds the
 nonce and the token's hash. Losing `mail.key` retires every address.
 
@@ -318,6 +319,12 @@ comes down the forwarding connection; the daemon answers with signed requests
   `openchime-mail-v1|<id>|<audience>|<recipient>|<dmarc>`.
 - `/v1/workspace/machine/mail/ack` `{"id","status"}`, the table's answer; central
   deletes the message for anything but 503.
+
+The key is `mail-receive.key` in the data directory, made at first start and
+rotated every ninety days, or at once by `openchimed --rotate-mail-key`; the
+daemon sees the file change and registers the new key. The one before is kept
+until central answers that it holds nothing for it, and the command is refused
+while it is.
 
 ### 10.6 Who the sender is
 

@@ -703,6 +703,7 @@ static int one_connection(ocd_hookfwd *h) {
                 pthread_cond_broadcast(&h->cv);
                 pthread_mutex_unlock(&h->mu);
                 fprintf(stderr, "hooks: forwarding on\n");
+                dispatch_other("ready", msg, mlen);        /* what it says of this box, to whoever wants it */
             } else if (kind == OCD_HOOKFWD_MSG_REQUEST && ready) {
                 if (on_request(h, &c, &m) != 0) { free(msg); ocd_hookfwd_msg_free(&m); broken = 1; break; }
             } else if (kind == OCD_HOOKFWD_MSG_OTHER && ready) {

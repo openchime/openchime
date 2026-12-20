@@ -12,6 +12,7 @@
  */
 
 #include "ocs/clock.h"
+#include "ocd/mailkey.h"
 #include "ocw/central.h"
 #include "ocd/apppkg.h"
 #include "ocd/tts_pack.h"
@@ -432,6 +433,13 @@ static ocd_mail_in *mail_start(void *ctx, ocd_blobstore *blobs) {
     }
     return f->mail_in;
 }
+/* Central's `ready`: with no format of the operator's, addresses are written
+ * as central assigns them (EMAIL.md §10.1). */
+static void central_ready(void *ctx, const char *json, size_t len) {
+    (void)ctx;
+    char format[300];
+    if (ocd_mailaddr_central_format(json, len, format, sizeof format) == 0) ocd_mailaddr_set(NULL, format);
+}
 /* Central's, once it knows this box: the pipeline may come after. */
 static void mail_central_start(services *f) {
     char path[1100];
@@ -440,6 +448,7 @@ static void mail_central_start(services *f) {
     snprintf(path, sizeof path, "%s/mail-receive.key", f->cfg->data_dir);
     f->mail_central = ocd_mail_central_start(f->mail_in, f->cfg->enroll.url, f->audience, f->privkey, path);
     if (f->mail_central) ocd_hookfwd_on("mail", ocd_mail_central_notice, f->mail_central);
+    if (f->mail_central && !f->cfg->mail.format[0]) ocd_hookfwd_on("ready", central_ready, NULL);
     fprintf(stderr, f->mail_central ? "openchimed: inbound email through central on\n" : "openchimed: inbound email through central failed to start\n");
 }
 /* The font PDFs' pages are drawn with where theirs is missing: /usr/share/openchime/pdf,
@@ -787,6 +796,19 @@ static void *sum_bring_up_steps(sum_up *u) {
     return sum_start(u, e, what);
 }
 
+/* `openchimed --rotate-mail-key`: the key central encrypts mail to, rotated
+ * now rather than at ninety days. A running daemon sees the file change and
+ * registers the new key with central at once; the one before is kept until
+ * central holds nothing for it (EMAIL.md §10.5). */
+static int rotate_mail_key_cli(void) {
+    char err[256] = "", path[1100], id[17];
+    if (ocd_config_load(err, sizeof err) != 0) { fprintf(stderr, "openchimed: %s\n", err); return 1; }
+    snprintf(path, sizeof path, "%s/mail-receive.key", ocd_config_get()->data_dir);
+    if (ocd_mailkey_rotate_file(path, ocs_clock_wall_ms(), id, err, sizeof err) != 0) { fprintf(stderr, "openchimed: %s\n", err); return 1; }
+    fprintf(stderr, "openchimed: the mail key is now %s; the daemon registers it with central\n", id);
+    return 0;
+}
+
 /* `openchimed --mail-signin`: the mail account signed in once, with the
  * settings the daemon runs with (mailauth.h). */
 static int mail_signin_cli(void) {
@@ -909,6 +931,7 @@ int main(int argc, char **argv) {
      * read from this configuration's database and file store, beside a running
      * daemon or not, into one signed file. */
     if (argc == 2 && strcmp(argv[1], "--mail-signin") == 0) return mail_signin_cli();
+    if (argc == 2 && strcmp(argv[1], "--rotate-mail-key") == 0) return rotate_mail_key_cli();
     if (argc >= 2 && strcmp(argv[1], "--export") == 0) {
         if (argc != 3) { fprintf(stderr, "usage: openchimed --export FILE.tar.gz\n"); return 2; }
         return ocd_wsexport_cli(argv[2]);
@@ -950,7 +973,7 @@ int main(int argc, char **argv) {
             return 0;
         }
         fprintf(stderr, "openchimed: unknown argument '%s'\n", argv[i]);
-        fprintf(stderr, "usage: openchimed [--version | --check-config [--env-file PATH] | --check-data PATH | --check-app PACKAGE | --sign-app PACKAGE | --export FILE | --check-export FILE [FINGERPRINT] | --import FILE [FINGERPRINT] | --config-reference | --config-env | --mail-signin]\n");
+        fprintf(stderr, "usage: openchimed [--version | --check-config [--env-file PATH] | --check-data PATH | --check-app PACKAGE | --sign-app PACKAGE | --export FILE | --check-export FILE [FINGERPRINT] | --import FILE [FINGERPRINT] | --config-reference | --config-env | --mail-signin | --rotate-mail-key]\n");
         fprintf(stderr, "configuration is read from the environment; see CONFIG.md\n");
         return 2;
     }
@@ -1541,7 +1564,7 @@ int main(int argc, char **argv) {
     ocd_webhooks_out_stop(owh);
     ocd_push_stop(svc.push);
     ocd_email_stop(svc.email);
-    if (svc.mail_central) ocd_hookfwd_on("mail", NULL, NULL);
+    if (svc.mail_central) { ocd_hookfwd_on("mail", NULL, NULL); ocd_hookfwd_on("ready", NULL, NULL); }
     ocd_netloop_mail_stop();
     stop_stage("mail into the workspace");
     ocd_mail_in_stop(svc.mail_in);       /* the loop answers no more: before the threads that wait on it are joined */
