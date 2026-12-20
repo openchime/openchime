@@ -802,6 +802,13 @@ where one exists.
   typing never leaks to non-members; the server keeps no expiry timer.
   The indicator expires **client-side after ~6 seconds**, refreshed by each new
   `TYPING` signal — no "stopped typing" frame is sent.
+- **REQ-425.** A person has been able to **focus**: for 30 minutes, an hour,
+  two hours or until they end it, their notifications have paused and their
+  status has read 🎧 "Focusing", for others to see. Ending it, or its time
+  running out, has resumed notifications and put back the status they had
+  before, unless they changed it meanwhile. It has been the graphical client's,
+  over the pause (REQ-278) and the status (REQ-241), with nothing new on the
+  daemon.
 - **REQ-122.** A user's **do-not-disturb and custom status** (REQ-136/278/241)
   has been surfaced to other users alongside their presence (REQ-120) — a
   distinct indicator on the presence dot plus a status line in the roster — so a
