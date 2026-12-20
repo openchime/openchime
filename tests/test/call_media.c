@@ -6,6 +6,7 @@
 #include "check.h"
 #include "ocm/codec.h"
 #include "occ/jitter.h"
+#include "occ/share.h"
 #include "oca/callsig.h"
 #include "ocui/call.h"
 #include "ocx/hpke.h"
@@ -17,6 +18,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <time.h>
 #include <unistd.h>
 
 /* A network, fixed: frames sent every 20 ms, each on the way `base` ms plus
@@ -257,6 +259,39 @@ static void tc_join(void *c, uint64_t id) {
 }
 static void tc_none(void *c, uint64_t id) { (void)c; (void)id; }
 
+/* The daemon's relay, until `done` says so or packets enough for many seconds
+ * of speech have passed: each packet's token says who sent it; a keep-alive is
+ * answered to its sender. */
+typedef struct { int rs; struct sockaddr_in at[2]; int known[2]; } tc_relay;
+static int tc_heard_both(void) { return g_tc[0].heard >= 3 && g_tc[1].heard >= 3; }
+static uint32_t g_tc_plis;
+static int tc_plis_reach(void) {
+    occ_call_stats st;
+    occ_call_engine_stats(g_tc[TC_TERM].e, &st);
+    return st.share_plis >= g_tc_plis;
+}
+static int64_t tc_ms(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+static void tc_relay_until(tc_relay *r, int (*done)(void)) {
+    int over = 0;
+    for (int n = 0; n < 4000 && !over; n++) {
+        uint8_t in[1600], out[1600]; struct sockaddr_in from; socklen_t fl = sizeof from;
+        ssize_t got = recvfrom(r->rs, in, sizeof in, 0, (struct sockaddr *)&from, &fl);
+        if (got < 19) continue;
+        int k = in[0] == 0x10 ? 0 : 1, to = got == 19 ? k : !k;
+        r->at[k] = from; r->known[k] = 1;
+        for (int i = 0; i < 8; i++) out[i] = (uint8_t)((uint64_t)(TC_USER + k) >> (56 - 8 * i));
+        memcpy(out + 8, in + 16, (size_t)got - 16);    /* seq, stream, ciphertext */
+        if (r->known[to]) sendto(r->rs, out, (size_t)got - 8, 0, (struct sockaddr *)&r->at[to], sizeof r->at[to]);
+        pthread_mutex_lock(&g_tc_mu);
+        over = done();
+        pthread_mutex_unlock(&g_tc_mu);
+    }
+}
+
 static void test_terminal_in_a_call(void) {
     memset(g_tc, 0, sizeof g_tc);
     oca_model_init(&g_tc_model);
@@ -310,27 +345,45 @@ static void test_terminal_in_a_call(void) {
             }
         }
     }
-    /* The relay, until both have heard the other: each packet's token says who
-     * sent it; a keep-alive is answered to its sender. Packets enough for many
-     * seconds of speech, so it ends either way. */
-    struct sockaddr_in at[2]; int known[2] = { 0, 0 }, done = 0;
-    for (int n = 0; n < 4000 && !done; n++) {
-        uint8_t in[1600], out[1600]; struct sockaddr_in from; socklen_t fl = sizeof from;
-        ssize_t got = recvfrom(rs, in, sizeof in, 0, (struct sockaddr *)&from, &fl);
-        if (got < 19) continue;
-        int k = in[0] == 0x10 ? 0 : 1, to = got == 19 ? k : !k;
-        at[k] = from; known[k] = 1;
-        for (int i = 0; i < 8; i++) out[i] = (uint8_t)((uint64_t)(TC_USER + k) >> (56 - 8 * i));
-        memcpy(out + 8, in + 16, (size_t)got - 16);    /* seq, stream, ciphertext */
-        if (known[to]) sendto(rs, out, (size_t)got - 8, 0, (struct sockaddr *)&at[to], sizeof at[to]);
-        pthread_mutex_lock(&g_tc_mu);
-        done = g_tc[0].heard >= 3 && g_tc[1].heard >= 3;
-        pthread_mutex_unlock(&g_tc_mu);
-    }
+    /* The relay, until both have heard the other. */
+    tc_relay relay = { .rs = rs };
+    tc_relay_until(&relay, tc_heard_both);
     CHECK(g_tc[TC_TERM].heard >= 3 && g_tc[TC_OTHER].heard >= 3);
     occ_call_stats st;
     occ_call_engine_stats(g_tc[TC_OTHER].e, &st);
     CHECK(st.n_peers == 1 && st.peers[0].user_id == TC_USER && st.peers[0].keyed);
+
+    /* Another sharer to show: its next keyframe asked for at once, not after a
+     * new viewer's wait for one, and the sharer gets the ask (CALLS.md §6.5). The terminal shares, listed by the
+     * daemon, from a screen it cannot open, so nothing is captured. */
+    const occ_call_media *md = occ_call_engine_media();
+    md->sharing(g_tc[TC_TERM].e, 1);
+    CHECK(occ_call_engine_share_start(g_tc[TC_TERM].e, "no such screen", 0, 0) == 0);
+    int64_t t0 = tc_ms();
+    md->sharer(g_tc[TC_OTHER].e, TC_USER);
+    g_tc_plis = 1;
+    tc_relay_until(&relay, tc_plis_reach);
+    CHECK(tc_ms() - t0 < OCC_SHARE_JOIN_MS);
+    occ_call_engine_stats(g_tc[TC_OTHER].e, &st);
+    CHECK(st.sharer == TC_USER && st.view_plis == 1);
+    occ_call_engine_stats(g_tc[TC_TERM].e, &st);
+    CHECK(st.share_plis == 1);
+    /* The same sharer again asks nothing; nobody sharing asks nothing; the
+     * sharer back again asks once more. */
+    md->sharer(g_tc[TC_OTHER].e, TC_USER);
+    occ_call_engine_stats(g_tc[TC_OTHER].e, &st);
+    CHECK(st.sharer == TC_USER && st.view_plis == 1);
+    md->sharer(g_tc[TC_OTHER].e, 0);
+    occ_call_engine_stats(g_tc[TC_OTHER].e, &st);
+    CHECK(st.sharer == 0 && st.view_plis == 0);                  /* each share's own count */
+    t0 = tc_ms();
+    md->sharer(g_tc[TC_OTHER].e, TC_USER);
+    g_tc_plis = 2;
+    tc_relay_until(&relay, tc_plis_reach);
+    CHECK(tc_ms() - t0 < OCC_SHARE_JOIN_MS);
+    occ_call_engine_stats(g_tc[TC_TERM].e, &st);
+    CHECK(st.share_plis == 2);
+    occ_call_engine_share_stop(g_tc[TC_TERM].e);
     /* Let go of: the terminal's engine is out of its core, which stops it. */
     ocui_call_drop(&term);
     CHECK(g_tc[TC_TERM].cs.media == NULL);
