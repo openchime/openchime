@@ -8298,11 +8298,18 @@ static void api_ts_of(sqlite3 *db, uint64_t mid, char out[OCD_WEBAPI_TS_MAX]) {
 /* The reading methods over the wire: the agent's channels and no others, a
  * channel's history paged by cursor while it changes, a thread found by any
  * of its ts, bounds by ts or time, people, and the workspace. */
+static int api_matches(const char *resp) {
+    int n = 0;
+    for (const char *s = resp; (s = strstr(s, "\"permalink\":")) != NULL; s++) n++;
+    return n;
+}
+
 static void test_api_reads(void) {
+    setenv("OPENCHIME_DEV_SEND_RATE", "0", 1);   /* fifty-five posted at once, for the page's cap */
     daemon_t own;
     CHECK(own_begin(&own, "itest_api_reads.db") == 0);
     ocd_dbwriter *dbw2 = own.dbw;
-    if (!dbw2) return;
+    if (!dbw2) { unsetenv("OPENCHIME_DEV_SEND_RATE"); return; }
     uint64_t alice = ocd_dbwriter_register_local(dbw2, "alice", "pw-alice", OCW_ROLE_OWNER, PW_KIB);
     CHECK(alice != 0);
     static char resp[65536];
@@ -8492,11 +8499,22 @@ static void test_api_reads(void) {
     CHECK(mcp_scalar(db, "SELECT COUNT(*) FROM audit_log WHERE action='api.search.messages' AND detail LIKE '%results=%';") == 8);
     CHECK(mcp_scalar(db, "SELECT COUNT(*) FROM audit_log WHERE action='api.search.messages' AND (detail LIKE '%five%'"
                          " OR detail LIKE '%secret%' OR target LIKE '%five%');") == 0);
+    /* A page is 20 when its size is not given, and never more than 50. */
+    for (int k = 0; k < 55; k++) {
+        char t[32];
+        snprintf(t, sizeof t, "pagefill-%d", k);
+        CHECK(sc_post(&a, OCD_DEFAULT_CHANNEL, t, (uint8_t)(0x70 + k)) != 0);
+    }
+    CHECK(api_call("POST", "search.messages", tok, API_FORM, "query=pagefill", NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"total\":55") && api_matches(resp) == 20);
+    CHECK(api_call("POST", "search.messages", tok, API_FORM, "query=pagefill&count=100", NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"total\":55") && api_matches(resp) == 50);
 
     sqlite3_close(db);
     client_close(&a);
     db_unlink("itest_api_reads.db");
     own_end(&own);
+    unsetenv("OPENCHIME_DEV_SEND_RATE");
 }
 
 static void test_api_off(void) {
@@ -8514,10 +8532,12 @@ static void test_api_wire(void) {
     /* Two reads a minute, refilled at that pace: the budget is spent by count
      * within the test, never earned back by how long it takes. */
     setenv("OPENCHIME_API_READS_PER_MINUTE", "2", 1);
+    setenv("OPENCHIME_API_SEARCHES_PER_MINUTE", "1", 1);
+    setenv("OPENCHIME_DEV_SEND_RATE", "2", 1);     /* two sends in the window, a person's or an agent's */
     daemon_t own;
     CHECK(own_begin(&own, "itest_api.db") == 0);
     ocd_dbwriter *dbw2 = own.dbw;
-    if (!dbw2) { unsetenv("OPENCHIME_API_READS_PER_MINUTE"); return; }
+    if (!dbw2) { unsetenv("OPENCHIME_API_READS_PER_MINUTE"); unsetenv("OPENCHIME_API_SEARCHES_PER_MINUTE"); unsetenv("OPENCHIME_DEV_SEND_RATE"); return; }
     CHECK(ocd_dbwriter_register_local(dbw2, "alice", "pw-alice", OCW_ROLE_OWNER, PW_KIB) != 0);
     static char resp[65536];
     client a;
@@ -8525,11 +8545,12 @@ static void test_api_wire(void) {
     uint64_t ua = 0;
     CHECK(do_auth(&a, "alice", "pw-alice", &ua) == 0);
     uint64_t agent = 0, gone_id = 0;
-    char tok[96], narrow[96], gone[96], pace[96], want[96];
+    char tok[96], narrow[96], gone[96], pace[96], seek[96], want[96];
     api_token(&a, &agent, "Robo", "chat:write channels:history", tok, sizeof tok, NULL);
     api_token(&a, &agent, "narrow", "users:read", narrow, sizeof narrow, NULL);
     api_token(&a, &agent, "gone", "users:read", gone, sizeof gone, &gone_id);
     api_token(&a, &agent, "pace", "users:read", pace, sizeof pace, NULL);
+    api_token(&a, &agent, "seek", "channels:history users:read", seek, sizeof seek, NULL);
 
     /* No token, a token nobody holds, a person's client's, a session's: all
      * invalid_auth, answered 200 as the convention does. */
@@ -8611,8 +8632,26 @@ static void test_api_wire(void) {
                              " OR detail LIKE '%hi%' OR target LIKE '%ocpt_%';") == 0);
         sqlite3_close(db);
     }
+    /* Searches have their own budget: one a minute here, the second refused
+     * while the same token's reads go on. */
+    CHECK(api_call("POST", "search.messages", seek, API_FORM, "query=anything", NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"ok\":true") && strstr(resp, "RateLimit-Limit: 1\r\n"));
+    CHECK(api_call("POST", "search.messages", seek, API_FORM, "query=anything", NULL, resp, sizeof resp) == 429);
+    CHECK(strstr(resp, "\"error\":\"ratelimited\"") != NULL);
+    CHECK(api_call("POST", "users.list", seek, API_FORM, "", NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"ok\":true") && strstr(resp, "RateLimit-Limit: 2\r\n"));
+    /* A post is also one of the agent's sends: within the posts' budget, the
+     * third in the send window waits. */
+    CHECK(api_call("POST", "chat.postMessage", tok, API_FORM, "channel=C1&text=first", NULL, resp, sizeof resp) == 200);
+    CHECK(!strstr(resp, "\"error\":\"ratelimited\""));
+    CHECK(api_call("POST", "chat.postMessage", tok, API_FORM, "channel=C1&text=second", NULL, resp, sizeof resp) == 200);
+    CHECK(!strstr(resp, "\"error\":\"ratelimited\""));
+    CHECK(api_call("POST", "chat.postMessage", tok, API_FORM, "channel=C1&text=third", NULL, resp, sizeof resp) == 429);
+    CHECK(strstr(resp, "Retry-After: ") && strstr(resp, "\"error\":\"ratelimited\"") && strstr(resp, "RateLimit-Limit: 60\r\n"));
     client_close(&a);
     unsetenv("OPENCHIME_API_READS_PER_MINUTE");
+    unsetenv("OPENCHIME_API_SEARCHES_PER_MINUTE");
+    unsetenv("OPENCHIME_DEV_SEND_RATE");
     db_unlink("itest_api.db");
     own_end(&own);
 }
@@ -10378,6 +10417,9 @@ static void test_oauth_wire(void) {
     CHECK(oa_token(form, NULL, NULL) == 400);
     CHECK(oa_connect(&b, client_id, 30, access, refresh) == 0);
     CHECK(strncmp(access, "ocpa_", 5) == 0 && strncmp(refresh, "ocpr_", 5) == 0);   /* contract: the prefixes */
+    /* A person's own AI client's token is not an agent's: the Pulse API refuses it. */
+    CHECK(api_call("POST", "auth.test", access, API_FORM, "", NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"ok\":false") && strstr(resp, "\"error\":\"invalid_auth\""));
 
     /* As bob: his channels and his DM by the other's handle, never the encrypted DM. */
     CHECK(mcp_call("POST", access, "tools/list", NULL, "", resp, sizeof resp) == 200);

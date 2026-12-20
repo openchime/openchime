@@ -63,7 +63,7 @@ int ocd_webapi_id(const char *s, size_t len, char kind, uint64_t *id) {
     if (!s || len < 2 || s[0] != kind) return -1;
     uint64_t v = 0;
     int n = digits(s + 1, len - 1, &v);
-    if (n < 0 || (size_t)n != len - 1) return -1;
+    if (n < 0 || (size_t)n != len - 1 || v == 0) return -1;   /* no row is 0 */
     *id = v;
     return 0;
 }

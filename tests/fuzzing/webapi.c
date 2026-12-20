@@ -40,8 +40,8 @@ int oc_fuzz_webapi(const uint8_t *data, size_t len) {
             (void)ocd_webapi_arg_bool(&a, a.a[i].name, 0);
             (void)ocd_webapi_arg_id(&a, a.a[i].name, 'C', &v);
         }
-        ocd_webapi_args_free(&a);
     }
+    ocd_webapi_args_free(&a);   /* either way, as webapi.h says */
 
     uint64_t sec = 0, frac = 0, id = 0;
     int digits = 0;

@@ -57,7 +57,7 @@ int ocd_webapi_ts_names(uint64_t sec, uint64_t frac, int frac_digits, uint64_t i
 /* An id as the convention writes it, a kind letter and the number: `U42` a
  * person, agent or bot; `C7` a channel, public or private; `S3` a user group;
  * `F9` a file; `T…` the workspace. Read: 0 with *id, or -1 when `s` is not
- * `kind` followed by 1 to 20 digits that fit. */
+ * `kind` followed by 1 to 20 digits that fit, or names 0, which no row is. */
 int ocd_webapi_id(const char *s, size_t len, char kind, uint64_t *id);
 
 /* --- the arguments ---------------------------------------------------------- */

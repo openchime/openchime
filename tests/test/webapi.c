@@ -54,6 +54,7 @@ static void test_ids(void) {
     CHECK(ocd_webapi_id("C7", 2, 'U', &id) == -1);
     CHECK(ocd_webapi_id("U", 1, 'U', &id) == -1);
     CHECK(ocd_webapi_id("U4x", 3, 'U', &id) == -1);
+    CHECK(ocd_webapi_id("S0", 2, 'S', &id) == -1 && ocd_webapi_id("C000", 4, 'C', &id) == -1);   /* no row is 0 */
     CHECK(ocd_webapi_id("42", 2, 'U', &id) == -1);
     CHECK(ocd_webapi_id("U99999999999999999999", 21, 'U', &id) == -1);   /* past 64 bits */
 }
