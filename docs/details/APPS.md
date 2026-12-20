@@ -15,8 +15,7 @@ This is the reference: everything here is built, unless §15 says otherwise.
 
 | Name | What it is |
 |---|---|
-| **OpenChime Foundry** | The developer program: this documentation, the toolkits and the sample apps. |
-| **Clapper** | The toolkit and listener framework apps are written with, hosted elsewhere or run in the workspace. It is kept in its own public repository. |
+| **OpenChime Foundry** | The developer program and its SDK, "Foundry" for short: this documentation, the sample apps, the `foundry` command-line tool, and the framework apps are written with. It serves apps Belfry runs, in JavaScript and WebAssembly, and apps hosted on the developer's own infrastructure, in JavaScript and Python, which reach the workspace through the Pulse API or a WebSocket (Socket Mode, §5.3). The SDK is kept in its own public repository, `openchime/openchime-foundry`. |
 | **OpenChime Pulse API** | The HTTP API at `/api/<method>` that apps, scripts and integrations call ([API.md](./API.md)); "the Pulse API" for short. |
 | **Belfry** | The runtime that runs apps inside the workspace, in JavaScript or WebAssembly (§10). |
 
