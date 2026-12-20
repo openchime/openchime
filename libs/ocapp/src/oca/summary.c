@@ -1,5 +1,6 @@
 /* A channel or DM summary as a client reads it (summary.h). */
 #include "oca/summary.h"
+#include "oct/json.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -186,7 +187,7 @@ int oca_summary_view_parse(const char *json, size_t len, oca_summary_view *out) 
         jsmn_init(&p);
         int n = jsmn_parse(&p, json, len, d.t, cap);
         if (n == JSMN_ERROR_NOMEM && cap < (1u << 20)) { cap *= 4; continue; }
-        if (n <= 0) { free(d.t); return -1; }
+        if (n <= 0 || oct_json_well_formed(d.t, n) != 0) { free(d.t); return -1; }
         d.n = n;
         break;
     }

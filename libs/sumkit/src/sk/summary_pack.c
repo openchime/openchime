@@ -89,6 +89,33 @@ static int pread_all(int fd, void *buf, size_t n, uint64_t off) {
 
 /* ---- JSON ------------------------------------------------------------------------ */
 
+/* The index just past the value at token `i`, or -1 when the tokens do not
+ * form one: jsmn, not built strict, tokenizes text that is not JSON (a key
+ * with no value, a value given a key inside an array), and the counts it
+ * gives then promise tokens that are not there. Every key is a string with
+ * one value; nesting stops at 256. */
+static int well_formed(const jsmntok_t *t, int n, int i, int depth) {
+    if (i < 0 || i >= n || depth > 256) return -1;
+    int j = i + 1;
+    switch (t[i].type) {
+    case JSMN_OBJECT:
+        for (int k = 0; k < t[i].size; k++) {
+            if (j >= n || t[j].type != JSMN_STRING || t[j].size != 1) return -1;
+            if ((j = well_formed(t, n, j + 1, depth + 1)) < 0) return -1;
+        }
+        return j;
+    case JSMN_ARRAY:
+        for (int k = 0; k < t[i].size; k++)
+            if ((j = well_formed(t, n, j, depth + 1)) < 0) return -1;
+        return j;
+    case JSMN_STRING:
+    case JSMN_PRIMITIVE:
+        return t[i].size == 0 ? j : -1;
+    default:
+        return -1;
+    }
+}
+
 /* The whole document tokenized, however large (tokenizer.json is). */
 static int parse_json(sk_json *d, const char *js, size_t len) {
     jsmn_parser p;
@@ -100,7 +127,7 @@ static int parse_json(sk_json *d, const char *js, size_t len) {
     if (!d->t) return -1;
     jsmn_init(&p);
     d->n = jsmn_parse(&p, js, len, d->t, (unsigned)n);
-    if (d->n != n) { sk_json_free(d); return -1; }
+    if (d->n != n || well_formed(d->t, n, 0, 0) != n) { sk_json_free(d); return -1; }
     return 0;
 }
 

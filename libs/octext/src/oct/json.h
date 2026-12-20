@@ -29,6 +29,10 @@ int  oct_json_parse(oct_json *d, const char *js, size_t len);
  * allows 16384): the API's own description, which the daemon writes. */
 int  oct_json_parse_max(oct_json *d, const char *js, size_t len, int max_tokens);
 void oct_json_free(oct_json *d);
+/* 0 when jsmn's `n` tokens at `t` are one JSON value, every count they give
+ * met; -1 otherwise. A caller that tokenizes for itself checks this before
+ * walking the tokens by their counts. */
+int  oct_json_well_formed(const jsmntok_t *t, int n);
 /* The index just past token `i`'s whole subtree. */
 int  oct_json_skip(const oct_json *d, int i);
 /* The value of `key` in the object at token `obj`, or -1. */

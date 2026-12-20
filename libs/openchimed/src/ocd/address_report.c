@@ -4,6 +4,7 @@
  * this file is the rounds, the retries and what the answers mean. */
 
 #include "ocs/clock.h"
+#include "oct/json.h"
 #include "ocd/address_report.h"
 #include "ocd/harness.h"
 #include "ocd/enroll.h"
@@ -57,7 +58,7 @@ int ocd_address_report_recorded(const char *resp, char *out, size_t cap) {
     jsmntok_t t[32];
     jsmn_init(&p);
     int n = jsmn_parse(&p, resp, strlen(resp), t, 32);
-    if (n <= 0 || t[0].type != JSMN_OBJECT) return -1;
+    if (oct_json_well_formed(t, n) != 0 || t[0].type != JSMN_OBJECT) return -1;
     for (int i = 1; i + 1 < n; i++) {
         if (t[i].type == JSMN_STRING && t[i].end - t[i].start == 7 && !memcmp(resp + t[i].start, "address", 7) &&
             t[i + 1].type == JSMN_STRING) {

@@ -2,6 +2,7 @@
  * SHA-256 + ECDSA-P256 signature check against the pinned key. */
 
 #include "ocd/jwt.h"
+#include "oct/json.h"
 
 #define JSMN_HEADER
 #include "jsmn.h"
@@ -94,7 +95,7 @@ static int jdoc_parse(jdoc *d, const char *js, size_t jlen) {
     jsmn_init(&P);
     d->js = js;
     d->ntok = jsmn_parse(&P, js, jlen, d->toks, JWT_MAX_TOKENS);
-    return d->ntok >= 1 && d->toks[0].type == JSMN_OBJECT;
+    return oct_json_well_formed(d->toks, d->ntok) == 0 && d->toks[0].type == JSMN_OBJECT;
 }
 
 static int hex_val(char c) {

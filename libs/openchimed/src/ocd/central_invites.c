@@ -2,6 +2,7 @@
  * the push emitter's (push.h's ocd_push_sign) and the transport https_client.h's;
  * this file is the take, the report, and the waits between them. */
 #include "ocs/clock.h"
+#include "oct/json.h"
 #include "ocd/central_invites.h"
 #include "ocd/harness.h"
 #include "ocw/central.h"
@@ -98,7 +99,7 @@ int ocd_central_invites_parse(const char *body, size_t len,
     jsmntok_t t[512];
     jsmn_init(&p);
     int n = jsmn_parse(&p, body, len, t, (unsigned)(sizeof t / sizeof t[0]));
-    if (n <= 0 || t[0].type != JSMN_OBJECT) return -1;
+    if (n <= 0 || oct_json_well_formed(t, n) != 0 || t[0].type != JSMN_OBJECT) return -1;
     /* Find "invitations", an array of objects. */
     int arr = -1;
     for (int i = 1, k = 0; i < n && k < t[0].size; k++) {

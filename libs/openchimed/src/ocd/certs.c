@@ -1,4 +1,5 @@
 #include "ocs/clock.h"
+#include "oct/json.h"
 #include "ocd/activity.h"
 #include "ocd/certs.h"
 #include "ocd/harness.h"
@@ -106,7 +107,7 @@ static int json_str(const char *js, size_t len, const char *key, char *out, size
     jsmn_parser p; jsmntok_t t[64];
     jsmn_init(&p);
     int n = jsmn_parse(&p, js, len, t, 64);
-    if (n <= 0 || t[0].type != JSMN_OBJECT) return -1;
+    if (oct_json_well_formed(t, n) != 0 || t[0].type != JSMN_OBJECT) return -1;
     size_t kl = strlen(key);
     for (int i = 1; i + 1 < n; i++) {
         if (t[i].type == JSMN_STRING && (size_t)(t[i].end - t[i].start) == kl && !memcmp(js + t[i].start, key, kl) &&

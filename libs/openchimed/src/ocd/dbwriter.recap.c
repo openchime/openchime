@@ -3,6 +3,7 @@
  * Each channel is an ordinary summary request (summary_requests.recap_run);
  * the answers are kept as parts until the last, then posted together. */
 #include "ocd/dbwriter.priv.h"
+#include "oct/json.h"
 #include "ocd/sum_core.h"
 #define JSMN_HEADER
 #include "jsmn.h"
@@ -236,7 +237,7 @@ static void put_summary(ocd_sum_buf *b, const char *json) {
     if (!t) return;
     jsmn_init(&p);
     int n = jsmn_parse(&p, json, len, t, (unsigned)cap);
-    int sum = n > 0 ? field(json, t, 0, n, "summary") : -1;
+    int sum = oct_json_well_formed(t, n) == 0 ? field(json, t, 0, n, "summary") : -1;
     if (sum < 0) { ocd_sum_buf_puts(b, "The summary could not be read.\n"); free(t); return; }
     int ov = field(json, t, field(json, t, sum, n, "overview"), n, "text");
     if (ov >= 0) { put_str(b, json, &t[ov]); ocd_sum_buf_puts(b, "\n"); }

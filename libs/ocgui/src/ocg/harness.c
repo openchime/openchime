@@ -2,6 +2,7 @@
  * itself is the platform's (harness.<platform>.c). */
 #ifdef OC_HARNESS   /* the harness build only (harness.h) */
 #include "ocg/harness.h"
+#include "oct/json.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -28,7 +29,7 @@ ocg_harness_cmd *ocg_harness_cmd_parse(const char *json) {
     jsmn_parser p;
     jsmn_init(&p);
     c->n = jsmn_parse(&p, c->js, strlen(c->js), c->t, 96);
-    if (c->n < 1 || c->t[0].type != JSMN_OBJECT) { ocg_harness_cmd_free(c); return NULL; }
+    if (c->n < 1 || oct_json_well_formed(c->t, c->n) != 0 || c->t[0].type != JSMN_OBJECT) { ocg_harness_cmd_free(c); return NULL; }
     return c;
 }
 

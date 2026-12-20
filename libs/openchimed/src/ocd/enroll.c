@@ -4,6 +4,7 @@
  * parsed with the vendored jsmn (a self-contained static copy in this TU). */
 
 #include "ocd/enroll.h"
+#include "oct/json.h"
 #include "ocw/central.h"
 #include "ocn/tls.h"
 
@@ -113,7 +114,7 @@ static int json_get_str(const char *js, size_t jlen, const char *key, char *dst,
     jsmn_parser p;
     jsmn_init(&p);
     int n = jsmn_parse(&p, js, jlen, toks, ENROLL_MAX_TOKENS);
-    if (n < 0) return 0;
+    if (oct_json_well_formed(toks, n) != 0) return 0;
     int v = find_value(js, toks, n, key);
     if (v < 0 || toks[v].type != JSMN_STRING) return 0;
     size_t len = (size_t)(toks[v].end - toks[v].start);

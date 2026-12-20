@@ -3,6 +3,7 @@
  */
 
 #include "ocd/mailauth.h"
+#include "oct/json.h"
 
 #include <fcntl.h>
 #include <pthread.h>
@@ -70,7 +71,7 @@ static int member(const char *json, const char *name, char *out, size_t cap) {
     jsmn_init(&p);
     int n = jsmn_parse(&p, json, strlen(json), t, 128);
     out[0] = '\0';
-    if (n < 1 || t[0].type != JSMN_OBJECT) return 0;
+    if (oct_json_well_formed(t, n) != 0 || t[0].type != JSMN_OBJECT) return 0;
     for (int i = 1; i + 1 < n; ) {
         int v = i + 1, end = t[v].end;
         if (strlen(name) == (size_t)(t[i].end - t[i].start) && memcmp(json + t[i].start, name, strlen(name)) == 0) {

@@ -167,6 +167,25 @@ static void test_large_document(void) {
     free(js);
 }
 
+/* The reader takes one JSON value and nothing that only looks like one:
+ * jsmn tokenizes these, with counts promising tokens that are not there. */
+static void test_reader_refuses_non_json(void) {
+    static const char *const bad[] = {
+        "{\"a\"}", "{\"a\":1,\"b\"}", "[\"a\":1]", "{a:1}", "{\"a\":{\"b\"}}", "[1] [2]", "1 2", "{\"a\":1}}", "",
+    };
+    oct_json d;
+    for (size_t k = 0; k < sizeof bad / sizeof bad[0]; k++) CHECK(oct_json_parse(&d, bad[k], strlen(bad[k])) == -1);
+    static const char *const good[] = { "{}", "[]", "{\"a\":[1,{\"b\":null}],\"c\":\"d\"}", "[[[]],{}]", "true", "\"s\"" };
+    for (size_t k = 0; k < sizeof good / sizeof good[0]; k++) {
+        CHECK(oct_json_parse(&d, good[k], strlen(good[k])) == 0 && oct_json_well_formed(d.t, d.n) == 0);
+        oct_json_free(&d);
+    }
+    /* Nested deeper than 256: refused, not walked. */
+    char deep[600];
+    memset(deep, '[', 300); memset(deep + 300, ']', 300);
+    CHECK(oct_json_parse(&d, deep, sizeof deep) == -1);
+}
+
 int run_jsonschema_tests(void) {
     test_types();
     test_objects();
@@ -175,5 +194,6 @@ int run_jsonschema_tests(void) {
     test_refs();
     test_supported();
     test_large_document();
+    test_reader_refuses_non_json();
     return failures;
 }

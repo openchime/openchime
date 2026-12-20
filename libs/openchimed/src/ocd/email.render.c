@@ -5,6 +5,7 @@
  */
 
 #include "ocd/email.smtp.h"
+#include "oct/json.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -167,7 +168,7 @@ char *ocd_email_render(const ocd_smtp_opts *s, const ocd_email_msg *m, int64_t n
     jsmn_parser ps;
     jsmn_init(&ps);
     int n = jsmn_parse(&ps, json, fl + 2, NULL, 0);
-    if (n > 0 && (d.t = calloc((size_t)n, sizeof *d.t))) { jsmn_init(&ps); d.n = jsmn_parse(&ps, json, fl + 2, d.t, (unsigned)n); }
+    if (n > 0 && (d.t = calloc((size_t)n, sizeof *d.t))) { jsmn_init(&ps); d.n = jsmn_parse(&ps, json, fl + 2, d.t, (unsigned)n); if (oct_json_well_formed(d.t, d.n) != 0) d.n = 0; }
     d.s = json;
     const char *ws = s->workspace[0] ? s->workspace : "your OpenChime workspace";
     char a[1600], b[1600];

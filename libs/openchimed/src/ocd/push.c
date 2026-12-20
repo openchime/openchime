@@ -5,6 +5,7 @@
  * dedicated read-only connection. */
 
 #include "ocs/clock.h"
+#include "oct/json.h"
 #include "ocd/activity.h"
 #include "ocd/push.h"
 #include "ocd/harness.h"
@@ -107,7 +108,7 @@ static int json_stale_tokens(const char *js, size_t jlen, void (*cb)(void *, con
     jsmn_parser p;
     jsmn_init(&p);
     int n = jsmn_parse(&p, js, jlen, toks, PUSH_MAX_TOKENS);
-    if (n < 0) return 0;
+    if (oct_json_well_formed(toks, n) != 0) return 0;
     int v = find_value(js, toks, n, "staleTokens");
     if (v < 0 || toks[v].type != JSMN_ARRAY) return 0;
     int count = toks[v].size;

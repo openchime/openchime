@@ -32,6 +32,8 @@ static int well_formed(const jsmntok_t *t, int n, int i, int depth) {
     }
 }
 
+int oct_json_well_formed(const jsmntok_t *t, int n) { return n > 0 && well_formed(t, n, 0, 0) == n ? 0 : -1; }
+
 int oct_json_parse(oct_json *d, const char *js, size_t len) { return oct_json_parse_max(d, js, len, 16384); }
 
 int oct_json_parse_max(oct_json *d, const char *js, size_t len, int max_tokens) {
@@ -45,7 +47,7 @@ int oct_json_parse_max(oct_json *d, const char *js, size_t len, int max_tokens) 
         jsmn_init(&p);
         int n = jsmn_parse(&p, js, len, d->t, (unsigned)cap);
         if (n == JSMN_ERROR_NOMEM && cap < max_tokens) { cap = cap > max_tokens / 4 ? max_tokens : cap * 4; continue; }
-        if (n <= 0 || well_formed(d->t, n, 0, 0) != n) { oct_json_free(d); return -1; }
+        if (n <= 0 || oct_json_well_formed(d->t, n) != 0) { oct_json_free(d); return -1; }
         d->n = n;
         return 0;
     }
