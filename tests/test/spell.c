@@ -43,6 +43,9 @@ static void test_scan(void) {
     CHECK(!strcmp(misses("abc123 snake_case x @zorbl #frobz :blorp: `qwzx` ```\nzzyx\n```"), ""));
     CHECK(!strcmp(misses("see https://example.com/qwzxv and [frobq](https://x.example/zzq) now"), "frobq"));
     CHECK(!strcmp(misses("mail qwzx@example.com"), ""));
+    /* Formulas, inline and as a block, are left alone as code is. */
+    CHECK(!strcmp(misses("so $$\\sqrt{qwzx}$$ holds, teh end"), "teh"));
+    CHECK(!strcmp(misses("$$\n\\frac{zzyx}{frobq}\n$$"), ""));
     /* Other scripts are not English's to judge. */
     CHECK(!strcmp(misses("\xD0\xBF\xD1\x80\xD0\xB8\xD0\xB2\xD0\xB5\xD1\x82 \xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E"), ""));
     /* Apostrophes inside a word belong to it; one at its end does not. */

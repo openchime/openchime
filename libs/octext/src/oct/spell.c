@@ -221,7 +221,7 @@ size_t oct_spell_scan(const char *text, size_t len, oct_spell_miss *out, size_t 
     }
     for (size_t k = 0; k < ns; k++)
         if (sp[k].style & (OCT_RT_DELIM | OCT_RT_CODE | OCT_RT_CODEBLOCK |
-                           OCT_RT_LINK | OCT_RT_TIME))
+                           OCT_RT_LINK | OCT_RT_TIME | OCT_RT_MATH | OCT_RT_MATHBLOCK))
             memset(skip + sp[k].start, 1, sp[k].start + sp[k].len <= len ? sp[k].len : len - sp[k].start);
     if (sp != stack) free(sp);
 
