@@ -7082,6 +7082,7 @@ static void sc_page(client *c, uint64_t ch, char *out, size_t cap) {
  * posted; it takes no message, no archive, and no second member when
  * personal; its creator alone changes its query, which says so in it; and a
  * person holds twenty. */
+static int read_frame_or_quiet(client *c, ocw_header *hdr, ocw_rbuf *p);   /* fwd */
 static void test_search_channels(void) {
     daemon_t own;
     CHECK(own_begin(&own, "itest_search.db") == 0);
@@ -7139,6 +7140,31 @@ static void test_search_channels(void) {
         in_mine |= bc.channel_id == mine;
     }
     CHECK(in_pub && in_mine);
+
+    /* An edit and a delete of a match show on the next read of both. */
+    uint64_t m3 = sc_post(&b, ops, "release three draft", 0x37);
+    CHECK(m3 != 0);
+    { uint8_t buf[256]; ocw_wbuf w;
+      ocw_wbuf_init(&w, buf, sizeof buf);
+      ocw_edit e = { ops, m3, ocw_slice_str("release three, revised") };
+      CHECK(ocw_encode_edit(&w, OCW_PROTOCOL_VERSION, &e) == OCW_OK && send_frame(&b, buf, w.len) == 0);
+      CHECK(read_type(&b, OCW_MSG_MSG_EDITED, &hdr, &p) == 0); }
+    while (read_frame_or_quiet(&a, &hdr, &p) == 1) {}
+    sc_page(&a, pub, page, sizeof page);
+    CHECK(strstr(page, "release three, revised\n") && !strstr(page, "release three draft"));
+    sc_page(&a, mine, page, sizeof page);
+    CHECK(strstr(page, "release three, revised\n") && !strstr(page, "release three draft"));
+    { uint8_t buf[64]; ocw_wbuf w;
+      ocw_wbuf_init(&w, buf, sizeof buf);
+      ocw_delete d = { ops, m3 };
+      CHECK(ocw_encode_delete(&w, OCW_PROTOCOL_VERSION, &d) == OCW_OK && send_frame(&b, buf, w.len) == 0);
+      CHECK(read_type(&b, OCW_MSG_MSG_DELETED, &hdr, &p) == 0); }
+    while (read_frame_or_quiet(&a, &hdr, &p) == 1) {}
+    while (read_frame_or_quiet(&b, &hdr, &p) == 1) {}
+    sc_page(&a, pub, page, sizeof page);
+    CHECK(!strstr(page, "release three") && strstr(page, "release two is out\n"));
+    sc_page(&a, mine, page, sizeof page);
+    CHECK(!strstr(page, "release three") && strstr(page, "release two is out\n"));
 
     /* It takes no message, and no archive. */
     CHECK(sc_post(&a, pub, "into the lens", 0x35) == 0);
