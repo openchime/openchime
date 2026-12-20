@@ -61,6 +61,7 @@ typedef struct {
     uint64_t max_bytes;     /* the byte cap on the input                        */
     uint64_t max_pixels;    /* the pixel cap, width x height, from the header   */
     uint64_t max_work;      /* the steps drawing a PDF's page may take          */
+    uint64_t pdf_bytes;     /* the memory drawing a PDF's page may hold; 0: OCD_PREVIEW_PDF_BYTES */
     /* Asked while a PDF's page is drawn: not 0 when nobody wants it any more,
      * and it ends there with OCD_PREVIEW_STOPPED. NULL: never. */
     int      (*stop)(void *ctx);

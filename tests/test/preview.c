@@ -321,7 +321,7 @@ static void test_pdf(void) {
     CHECK(ocd_preview_page(d, n, &lim, UINT32_MAX, &r, &pages) == OCD_PREVIEW_MALFORMED && !r.data);
     CHECK(ocd_preview_page((const uint8_t *)"hello", 5, &lim, 0, &r, &pages) == OCD_PREVIEW_PASSTHROUGH && pages == 0);
 
-    /* The bounds: bytes, pixels and work; and nobody wanting it any more. */
+    /* The bounds: bytes, pixels, work and memory; and nobody wanting it any more. */
     lim.max_bytes = n - 1;
     CHECK(ocd_preview_page(d, n, &lim, 0, &r, &pages) == OCD_PREVIEW_TOO_BIG);
     CHECK(ocd_preview_make(d, n, &lim, &s) == OCD_PREVIEW_TOO_BIG);
@@ -334,6 +334,11 @@ static void test_pdf(void) {
     CHECK(ocd_preview_page(d, n, &lim, 0, &r, &pages) == OCD_PREVIEW_TOO_COMPLEX && !r.data);
     CHECK(ocd_preview_make(d, n, &lim, &s) == OCD_PREVIEW_TOO_COMPLEX && !s.rung[0].data && !s.rung[1].data);
     lim = small_boxes();
+    lim.pdf_bytes = 64 << 10;                  /* a page that needs more than it may hold */
+    CHECK(ocd_preview_page(d, n, &lim, 0, &r, &pages) == OCD_PREVIEW_NO_MEMORY && !r.data);
+    CHECK(ocd_preview_make(d, n, &lim, &s) == OCD_PREVIEW_NO_MEMORY && !s.rung[0].data && !s.rung[1].data);
+    lim = small_boxes();
+    CHECK(lim.pdf_bytes == OCD_PREVIEW_PDF_BYTES);
     lim.stop = unwanted;
     CHECK(ocd_preview_page(d, n, &lim, 0, &r, &pages) == OCD_PREVIEW_STOPPED && !r.data);
     lim = small_boxes();

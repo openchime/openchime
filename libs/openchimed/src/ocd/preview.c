@@ -50,6 +50,7 @@ void ocd_preview_limits_default(ocd_preview_limits *l) {
     l->max_bytes   = OCD_PREVIEW_MAX_BYTES_DEFAULT;
     l->max_pixels  = OCD_PREVIEW_MAX_PIXELS_DEFAULT;
     l->max_work    = OCD_PREVIEW_PDF_WORK;
+    l->pdf_bytes   = OCD_PREVIEW_PDF_BYTES;
     l->stop        = NULL;
     l->stop_ctx    = NULL;
     l->cjk         = NULL;
@@ -355,7 +356,7 @@ static ocd_preview_status pdf_status(pk_err e) {
 static void pdf_close(pdf *f) { pk_drop_document(f->d); if (f->c) pk_drop_context(f->c); f->d = NULL; f->c = NULL; }
 /* Open under the limits. `font` outlives it. */
 static ocd_preview_status pdf_open(pdf *f, const uint8_t *buf, size_t len, const ocd_preview_limits *lim, pk_bundle *font) {
-    pk_limits l = { .max_bytes = OCD_PREVIEW_PDF_BYTES, .max_pixels = (size_t)lim->max_pixels, .max_work = lim->max_work, .stop = lim->stop, .stop_ctx = lim->stop_ctx };
+    pk_limits l = { .max_bytes = lim->pdf_bytes ? (size_t)lim->pdf_bytes : OCD_PREVIEW_PDF_BYTES, .max_pixels = (size_t)lim->max_pixels, .max_work = lim->max_work, .stop = lim->stop, .stop_ctx = lim->stop_ctx };
     pk_err e = PK_OK;
     *f = (pdf){ pk_new_context(&l), NULL };
     if (!f->c) return OCD_PREVIEW_NO_MEMORY;
