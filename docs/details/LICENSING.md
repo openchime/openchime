@@ -36,7 +36,7 @@ GPL-3.0: modify and distribute a client, and the source travels with it.
 ## Third-party code
 
 Other people's work under their own licences, unchanged: committed under
-`build/deps/`, or fetched pinned by `tools/build/`. Each component, its
+`external/`, or fetched pinned by `tools/build/`. Each component, its
 version, its licence and what uses it are [VENDORS.md](./VENDORS.md).
 
 All are compatible with AGPL-3.0-or-later, so none of them
@@ -58,6 +58,15 @@ Two consequences worth stating:
   LGPL-2.1-**or-later**. The "or later" is what makes them compatible here;
   LGPL-2.1-only would not be. glibc reaches the same result by its own system
   library exception.
+
+The fonts in `external/fonts/` (Noto Sans, which a call's recording names people
+in, and Liberation Sans, Serif and Mono and Noto Sans Symbols 2, which a PDF's
+page is drawn with when its own fonts are not in it), like Noto Sans CJK JP
+above, are under the SIL Open Font License 1.1, which governs the fonts
+themselves and puts no terms on the program they are embedded in. Their
+licences are beside them. MuPDF and PDFium are neither vendored nor linked: the
+release-candidate's PDF comparison fetches them, pinned, to draw reference
+pages, and nothing that ships contains them.
 
 ## Contributing
 
