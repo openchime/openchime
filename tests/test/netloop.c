@@ -3104,6 +3104,21 @@ static void test_voice_input_vertical(void) {
     client_close(&b);
 }
 
+/* Four segments may wait at once (REQ-300): with the recognizer not yet run, a
+ * fifth is refused, and the four are answered. */
+static void test_voice_input_waiting(void) {
+    client a;
+    uint64_t ua = 0;
+    char text[256];
+    uint16_t code = 0;
+    CHECK(seam_open(&a) == 0 && do_handshake(&a) == 0);
+    CHECK(do_auth(&a, "carol", "pw", &ua) == 0);
+    for (uint32_t i = 1; i <= 5; i++) stt_send(&a, 200 + i, OCW_STT_MODE_PTT, 0, 0, (uint8_t)(0x80 + i), 1600, 1, (int16_t)i);
+    CHECK(stt_await(&a, 205, NULL, 0, NULL, &code, NULL, 0) == 0 && code == OCW_ERR_STT_UNAVAILABLE);
+    for (uint32_t i = 1; i <= 4; i++) CHECK(stt_await(&a, 200 + i, text, sizeof text, NULL, &code, NULL, 0) == 1);
+    client_close(&a);
+}
+
 /* OCD_STT_SEGS_PER_MIN: segments one connection may send a minute. The window
  * opens at a connection's first segment, so a fresh one sending one more than
  * the limit meets it within the minute whatever the clock says. */
@@ -16964,6 +16979,7 @@ int run_netloop_tests(void) {
         test_read_cursor_at_signin();
         test_adopted_address();
         test_voice_input_rate();
+        test_voice_input_waiting();
         test_upload_restarted();
         test_pdf_pages();
         test_snippet_upload_cap();

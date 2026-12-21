@@ -301,7 +301,6 @@ static void test_free_talk(void) {
  * - Speech sent out of order or past its length is refused with "bad chunk"; incomplete speech with "incomplete segment". (All clients)
  * - Speech segments are at most 30 seconds, heard in windows cut at a quiet moment; the model unloads after 5 idle minutes. (Server)
  * - Speech too long for the model is refused with a reason. (All clients)
- * - At most 4 speech segments may wait per connection. (Server)
  * - Voice segments are limited per connection per minute, and only a few may wait; more get "too many segments". (Server)
  * - Refusals are reported once, with where they were spoken. (All clients)
  */
@@ -334,24 +333,6 @@ static void test_errors(void) {
         CHECK(!strcmp(s.why, "too many segments"));
         CHECK(ui_daemon_clock(r.f.d, 60000) == 0);
         CHECK(segment(&p, OCW_STT_MODE_PTT, 1, 0, 100, &s) == 0);
-        ui_wire_close(&p.w);
-    }
-    /* Four may wait: five sent at once, read in one go, the fifth is refused. */
-    {
-        person p;
-        CHECK(person_in(&p, r.f.d, "dave") == 0);
-        said_t a[5];
-        for (int i = 0; i < 5; i++) CHECK(segment_ex(&p, OCW_STT_MODE_PTT, 0, 0, 100, 0, SEND_OK, 1, &a[i]) == 0);
-        static uint8_t fr[OCW_MAX_FRAME_SIZE];
-        int texts = 0, refused = 0;
-        for (int i = 0; i < 1000 && texts + refused < 5; i++) {
-            ocw_header hd; ocw_rbuf rr;
-            int t = ui_wire_until(&p.w, 0, fr, sizeof fr, &hd, &rr);
-            if (t < 0) break;
-            if (t == OCW_MSG_STT_TEXT) texts++;
-            if (t == OCW_MSG_ERROR) { ocw_error e; if (ocw_decode_error(&rr, &e) == OCW_OK && e.message.len == 17 && !memcmp(e.message.ptr, "too many segments", 17)) refused++; }
-        }
-        CHECK(texts == 4 && refused == 1);
         ui_wire_close(&p.w);
     }
     speech_close(&r, data);

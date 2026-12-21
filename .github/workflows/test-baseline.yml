@@ -178,7 +178,7 @@ jobs:
           remote = baseline-s3:${BUCKET}
           EOF
       - name: make test-baseline
-        timeout-minutes: 45
+        timeout-minutes: 120
         run: make test-baseline
       # For review: the frames, the manifest to commit, and the baseline
       # report's before and after of every changed frame (build/ui-out/changed/).

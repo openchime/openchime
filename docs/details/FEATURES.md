@@ -3897,7 +3897,7 @@ Each behaviour is marked with where it applies:
 
 ### Limits
 
-- At most 4 speech segments may wait per connection. *(Server)* — `voice_input/errors`
+- At most 4 speech segments may wait per connection. *(Server)* — not asserted: The harness recognizer answers in milliseconds, so a fifth may find none waiting; the limit is the `netloop` suite's, its recognizer stepped.
 - Voice segments are limited per connection per minute, and only a few may wait; more get "too many segments". *(Server)* — `voice_input/errors`
 - Closing a connection drops its waiting speech. *(Server)* — not asserted: The harness recognizer answers in milliseconds, so nothing is still waiting when a flow closes a connection; the daemon's dropping of a closed connection's speech is what does it.
 - Speech segments are at most 30 seconds, heard in windows cut at a quiet moment; the model unloads after 5 idle minutes. *(Server)* — `voice_input/errors`

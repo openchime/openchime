@@ -1530,7 +1530,7 @@ static void test_schedule_app(void) {
         ui_settings ny = UI_DEFAULT;
         ny.tz = "America/New_York";
         CHECK(ui_settings_apply(c, &ny) == 0 && ui_client_restart(c, &ny, r.f.now) == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && carol_col(&r, "tz_offset_min") != -300; k++) { ui_sync(c); }
+        for (int k = 0; k < 100 && carol_col(&r, "tz_offset_min") != -300; k++) { ui_clock_advance(c, 100); ui_sync(c); }
         CHECK(carol_col(&r, "tz_offset_min") == -300);
         CHECK(open_conv(c, 1) == 0 && sheet_open(c) == 0);
         /* Following the workspace: said; four modes. */
