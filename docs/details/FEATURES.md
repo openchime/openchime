@@ -5413,6 +5413,14 @@ Each behaviour is marked with where it applies:
 - A module's command is answered, and its bot posts through the Pulse API as a JavaScript app's does. *(Server)* — `admin/apps_app`
 - A module has the same memory, stack and CPU limits as a JavaScript app; a loop that calls nothing is stopped at its CPU deadline. *(Server)* — not asserted: an overrun is invisible to a person until the third quarantines the app; the `apprt` suite asserts each limit
 
+### In-workspace apps in Python
+
+- An in-workspace app may be written in Python, one `.py` file under the same manifest as a JavaScript one. *(Server)* — not asserted: the `appflow` suite installs a signed one and runs it, against the daemon
+- An app whose Python does not compile is refused when its package is uploaded, with the line and the error. *(Server)* — not asserted: the `apppkg` suite, against the daemon
+- Its listeners are decorators, with the kinds, services and Pulse API methods a JavaScript app has, written `def` or `async def`. *(Server)* — not asserted: the `apprt` suite runs one app in both languages and compares every call and answer
+- A Python app has no files, sockets, processes or waiting; importing a module that offers them is an ImportError. *(Server)* — not asserted: the `pykit` suite
+- It has the same memory, stack and CPU limits as a JavaScript app; a loop that calls nothing and a built-in operation that would not end are both stopped, and no `except` or `finally` holds that off. *(Server)* — not asserted: an overrun is invisible to a person until the third quarantines the app; the `pykit` and `apprt` suites assert each limit
+
 ### Block Kit's newer blocks
 
 - A message's newer blocks are drawn: a layout's items side by side, a container with its title, a data table with its caption, header and rows, a carousel's cards, feedback and icon buttons, a plan's tasks and a task card. *(Desktop)* — `apps/newer_blocks_app`

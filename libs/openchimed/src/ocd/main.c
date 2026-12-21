@@ -1520,8 +1520,9 @@ int main(int argc, char **argv) {
         ocd_apprt_limits al;
         ocd_apprt_limits_default(&al, 1);
         al.total_heap = (size_t)ocd_config_get()->apps.heap_mb << 20;
-        ocd_apprt_host ah = { apphost, ocd_apphost_call, ocd_netloop_apprt_quarantined, ocd_netloop_apprt_done, ocd_apprt_prelude() };
-        apprt = ah.prelude ? ocd_apprt_new(&al, &ah) : NULL;
+        ocd_apprt_host ah = { apphost, ocd_apphost_call, ocd_netloop_apprt_quarantined, ocd_netloop_apprt_done, ocd_apprt_prelude(),
+                              ocd_apprt_prelude_python() };
+        apprt = ah.prelude && ah.prelude_python ? ocd_apprt_new(&al, &ah) : NULL;
         if (!apprt) fprintf(stderr, "openchimed: in-workspace apps are off: their runtime did not start\n");
         else ocd_apprt_enable(apprt, ocd_config_get()->apps.runtime);
     }

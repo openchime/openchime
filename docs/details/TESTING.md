@@ -562,8 +562,8 @@ clock at, and, in the nightly folder only, the waits) and `testenv.h`.
   method it has no call for fails it, and the calls are a minute apart on the
   held clock so no posting limit answers one. `tests/test/appflow.c` checks,
   through two test seams, every answer the API gives and everything the app
-  is sent, over HTTP delivery, Socket Mode, in JavaScript and in
-  WebAssembly, against the documents, and each run must have checked some of
+  is sent, over HTTP delivery, Socket Mode, in JavaScript, in Python and
+  in WebAssembly, against the documents, and each run must have checked some of
   both. Requiring a field the daemon does not send was shown to fail the
   `apispec` suite.
 

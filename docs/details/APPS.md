@@ -15,9 +15,9 @@ This is the reference: everything here is built, unless §15 says otherwise.
 
 | Name | What it is |
 |---|---|
-| **OpenChime Foundry** | The developer program and its SDK, "Foundry" for short: this documentation, the sample apps, the `foundry` command-line tool, and the framework apps are written with. It serves apps Belfry runs, in JavaScript and WebAssembly, and apps hosted on the developer's own infrastructure, in JavaScript and Python, which reach the workspace through the Pulse API or a WebSocket (Socket Mode, §5.3). The SDK is kept in its own public repository, `openchime/openchime-foundry`. |
+| **OpenChime Foundry** | The developer program and its SDK, "Foundry" for short: this documentation, the sample apps, the `foundry` command-line tool, and the framework apps are written with. It serves apps Belfry runs, in JavaScript, Python and WebAssembly, and apps hosted on the developer's own infrastructure, in JavaScript and Python, which reach the workspace through the Pulse API or a WebSocket (Socket Mode, §5.3). The SDK is kept in its own public repository, `openchime/openchime-foundry`. |
 | **OpenChime Pulse API** | The HTTP API at `/api/<method>` that apps, scripts and integrations call ([API.md](./API.md)); "the Pulse API" for short. |
-| **Belfry** | The runtime that runs apps inside the workspace, in JavaScript or WebAssembly (§10). |
+| **Belfry** | The runtime that runs apps inside the workspace, in JavaScript, Python or WebAssembly (§10). |
 
 ## 1. Who it is for, and the two app types
 
@@ -33,11 +33,12 @@ There are two types, defined by the same manifest (§3).
   POSTs to the endpoints it declares, or over a connection it opens itself
   (Socket Mode, §5.4). An app written with Bolt runs unchanged, pointed at the
   workspace's address by configuration ([BOLT.md](../plans/BOLT.md) §6).
-- **An in-workspace app** is a manifest plus JavaScript, or a WebAssembly
-  module compiled from another language, that the daemon runs itself (§10).
-  It needs no server of its own. It calls the same Pulse API methods and
-  receives the same events and payloads: in JavaScript through a Bolt-like
-  listener API, in WebAssembly through one host call (§10.5).
+- **An in-workspace app** is a manifest plus JavaScript, Python, or a
+  WebAssembly module compiled from another language, that the daemon runs
+  itself (§10). It needs no server of its own. It calls the same Pulse API
+  methods and receives the same events and payloads: in JavaScript and Python
+  through a Bolt-like listener API (§10.3, §10.6), in WebAssembly through one
+  host call (§10.5).
 
 Both see the same methods, the same events and the same payloads, so an app
 can move from one type to the other without being rewritten.
@@ -107,7 +108,7 @@ refused at install rather than silently narrowed.
 | `delivery` | string | external: yes | `http` or `socket`. |
 | `urls` | object | external, `http`: as needed | `events`, `interactivity`, `commands` (each `https`), and `redirect`, at most 8 OAuth redirect addresses (§9.2). With `socket`, only `redirect`. |
 | `token_rotation` | boolean | no | An OAuth install's bot tokens rotate (§9.2). |
-| `entry` | string | in-workspace: yes | The file the runtime loads (§10): JavaScript ending `.js`, or a WebAssembly module ending `.wasm`. |
+| `entry` | string | in-workspace: yes | The file the runtime loads (§10): JavaScript ending `.js`, Python ending `.py` (one file, §10.6), or a WebAssembly module ending `.wasm`. |
 | `outbound_hosts` | array of strings | no | In-workspace: at most 32 hosts it may call over HTTPS, exact names or `*.` and a domain. |
 | `secrets` | array of objects | no | At most 32, each `{name, description}`: a value an owner or admin sets (§10.4). |
 | `schedules` | array of objects | no | In-workspace: at most 16, each `{name, every}` (seconds) or `{name, cron}`. |
@@ -522,7 +523,7 @@ Belfry runs the apps a workspace runs itself, inside the daemon.
 
 ### 10.1 Where it runs
 
-- **In the daemon's process**, on two hosts behind the same runtime
+- **In the daemon's process**, on three hosts behind the same runtime
   (`libs/openchimed/src/ocd/apprt.c`). One binary and one process (ARCH-28,
   ARCH-36); the protection is the sandbox (§10.2).
   - **JavaScript** on quickjs-ng 0.18.0, vendored in `external/quickjs-ng`;
@@ -532,15 +533,21 @@ Belfry runs the apps a workspace runs itself, inside the daemon.
     ([VENDORS.md](./VENDORS.md)): the fast interpreter only, with no AOT or
     JIT compiler, so no memory is ever made executable; no WASI and no libc of
     its own (`libs/wasmkit`, the one library that links WAMR).
+  - **Python** on MicroPython 1.29.0, vendored in `external/micropython`
+    ([VENDORS.md](./VENDORS.md)): the language and its modules that touch
+    nothing outside it, each app with an interpreter of its own (`libs/pykit`,
+    the one library that links MicroPython).
 - **The entry chooses the host**: an entry ending `.wasm` whose bytes start
-  with WebAssembly's magic and version is a module; anything else is
-  JavaScript. There is no other manifest field, and installing, loading,
-  switching, quarantine and delivery are the same for both.
+  with WebAssembly's magic and version is a module; one ending `.py` is Python;
+  anything else is JavaScript. There is no other manifest field, and
+  installing, loading, switching, quarantine and delivery are the same for all.
 - **One runtime per app**, on a pool of two worker threads, never on the net
   loop or the writer.
-- **JavaScript as source, WebAssembly as a module.** A JavaScript entry is
-  compiled when the app is loaded, and no JavaScript bytecode is ever stored or
-  taken from a package. A WebAssembly entry is the module itself: checked
+- **JavaScript and Python as source, WebAssembly as a module.** A JavaScript
+  or Python entry is compiled when the app is loaded, and no bytecode of either
+  is ever stored or taken from a package. Python is also compiled, and not
+  run, when its package is installed, and one that does not compile is refused
+  there with the line and the error. A WebAssembly entry is the module itself: checked
   when its package is installed, and checked and instantiated again each time
   it is loaded. A module that would be refused (§10.5) is refused at install,
   saying why.
@@ -550,9 +557,11 @@ Belfry runs the apps a workspace runs itself, inside the daemon.
 - **No ambient authority.** A JavaScript app gets a raw context with only base
   objects, Date, eval, RegExp, JSON, Map and Set, Promise, typed arrays,
   BigInt, `atob` and `btoa`, and the host bindings. A WebAssembly app may
-  import only `openchime.call` and `openchime.result` (§10.5). Neither has a
-  file system, environment, sockets, process, timers or `Proxy`, and nothing is
-  shared with another app.
+  import only `openchime.call` and `openchime.result` (§10.5). A Python app has
+  the built-in names and modules of §10.6; `open` and `time.sleep` do not
+  exist, and `import os`, `socket`, `_thread` or `machine` is an ImportError.
+  None has a file system, environment, sockets, process, timers or `Proxy`, and
+  nothing is shared with another app.
 - **Limits per app**: a 16 MB heap, a 256 KB stack, 100 ms of CPU a call (time
   in host calls not counted), and 1 s of CPU a minute (60 one-second slots).
   For a WebAssembly app the heap is its linear memory and everything the
@@ -562,6 +571,13 @@ Belfry runs the apps a workspace runs itself, inside the daemon.
   armed at a run's start for what remains of its deadline and of its minute;
   when it fires the module is stopped at its next branch or call, so a loop
   that calls nothing stops too, and nothing polls or waits.
+  A Python app's heap is its interpreter, its source and every object it has;
+  its CPU is bounded by the same kind of timer, in two steps. At the deadline
+  the interpreter stops at its next branch, and no `except` or `finally` holds
+  it off. One built-in operation, a long search or sort say, reaches no branch,
+  so a run still going 50 ms of CPU later is left where it stands, its
+  interpreter and all its memory are thrown away, and its next run makes it
+  again from its source. Its globals begin again then.
   At a limit the call stops and the daemon goes on. **Three overruns in an
   hour quarantine** the app: `runtime_enabled` off, and the admins are told
   from its bot: "<name> was stopped: it ran over its limits three times in an
@@ -578,7 +594,8 @@ Belfry runs the apps a workspace runs itself, inside the daemon.
 
 The bindings are **written by hand** (ARCH-133), in
 `libs/openchimed/src/ocd/apprt.bindings.c`: a short JavaScript prelude over one
-host call, and the C side that checks and serves it.
+host call, and the C side that checks and serves it. Python's prelude, over the same
+host call, is `apprt.python.c` (§10.6).
 
 ```js
 app.message('hello', async ({ say }) => { await say('Hey there'); });
@@ -647,9 +664,88 @@ long long oc_dispatch(const char *in, int n) {
 }
 ```
 
-The listener API (`app.command` and the rest) is JavaScript's; a WebAssembly
+The listener API (`app.command` and the rest) is JavaScript's and Python's; a WebAssembly
 app reads the run's JSON itself. `tests/nightly/data/poc_wasm.c` is an app in C,
 built with `clang --target=wasm32 -nostdlib`.
+
+### 10.6 The Python interface
+
+```python
+import re
+
+@app.message('hello')
+def hello(message, say):
+    say(f"Hey there <@{message['user']}>")
+
+@app.message(re.compile(r'deploy (\w+)'))
+def deploy(context, say):
+    say('Deploying ' + context['matches'][0])
+
+@app.command('/ticket')
+def ticket(command, ack, client):
+    ack()
+    client.views_open(trigger_id=command['trigger_id'], view=MODAL)
+
+@app.action('approve')
+async def approve(ack, respond, client):
+    await ack()
+    try:
+        await client.chat_postMessage(channel='C1', text='Approved')
+    except ApiError as e:
+        await respond('Not posted: ' + e.response['error'])
+
+@app.schedule('handover')
+def handover(client):
+    n = app.store.get('runs', 0) + 1
+    app.store.set('runs', n)
+
+@app.webhook
+def hook(request):
+    return {'status': 201, 'body': {'ok': True}}
+```
+
+- **Listeners** are §10.3's, as decorators: `message`, `event`, `command`,
+  `action`, `options`, `view`, `shortcut`, `schedule` and `webhook`, each given
+  the same constraint as in JavaScript (a string, a compiled `re`, or a dict of
+  ids) and, all but `webhook`, `middleware=[...]`, functions run first that call
+  `next()` to go on.
+- **A listener is given the arguments it names**, from `ack`, `say`, `respond`,
+  `client`, `context`, `body`, `payload`, `logger`, `next`, and the one of its
+  kind (`message`, `event`, `command`, `action`, `options`, `view`, `shortcut`,
+  `schedule`, `request`). `context` is a dict with `bot_user_id`, `team_id` and,
+  for a pattern, `matches`, its groups.
+- **`def` or `async def`.** Every call answers when it returns; in a listener
+  written `async def` each is awaited instead. Nothing runs meanwhile.
+- **`client`** has every Pulse API method, its dots as underscores
+  (`client.conversations_history(channel=...)`), or by name with
+  `client.api_call('conversations.history', {...})`. An argument that is `None`
+  is not sent. A method that fails raises `ApiError`, its `response` the
+  answer; `app.store` and the other services raise it too.
+- **Services** are §10.4's: `app.store.get(key, default)`, `set`, `delete` and
+  `list`; `app.files.put`, `get(name, binary=True)`, `delete` and `list`;
+  `app.secrets.get`; `app.oauth.connect_url(user=, provider=)` and `token`,
+  which gives `access_token` and `expires_in`; and
+  `app.fetch(url, method=, headers=, body=)`, which gives `status`, `ok`,
+  `headers`, `text` and `json()`.
+- **Modules**: `json`, `re`, `math`, `collections`, `binascii`, `hashlib`
+  (SHA-256) and `struct`; `time` with `time()` and `gmtime()`; `random` with
+  `random()`, `randint()` and `choice()`. `print` writes nowhere.
+
+It is MicroPython's Python, which differs from CPython's:
+
+- An app is one file, of about 200 KB at most: compiling it counts against
+  the 100 ms of CPU its load may use. There is no `pip`, no package from PyPI
+  and no standard library beyond the modules above.
+- The language is Python 3.4's with f-strings, `async`, `:=` and unpacking from
+  later ones. There is no `match`, no `eval`, `exec` or `compile`, and
+  annotations are read and ignored.
+- A `dict` does not keep the order its keys were added in;
+  `collections.OrderedDict` does.
+- `re` has classes, groups, greedy and lazy repeats, and `match`, `search`,
+  `sub` and a compiled pattern's `split`; no named groups, look-ahead or `findall`.
+- Integers are exact at any size and floats are double, as in CPython.
+- Globals last between runs until the app is loaded again or a run is stopped
+  inside a built-in operation (§10.2). Keep in `app.store` what must last.
 
 ## 11. Inbound webhooks
 

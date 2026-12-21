@@ -8,6 +8,7 @@
 #include "wk/wasmkit.h"
 #include "ocd/config.h"
 #include "ocd/dbwriter.h"
+#include "oct/json.h"
 
 #include <pthread.h>
 #include <stdio.h>
@@ -56,16 +57,20 @@ static void host_done(void *ctx, uint64_t install, uint64_t ticket, int rc, cons
     pthread_mutex_unlock(&g_mu);
 }
 
-static ocd_apprt *rt_new(size_t total) {
+static ocd_apprt *rt_new_for(size_t total, uint32_t deadline_ms, uint32_t budget_ms) {
     ocd_apprt_limits l;
     ocd_apprt_limits_default(&l, 1);
-    l.deadline_ms = 30;          /* short, so an overrun costs the suite little */
-    l.budget_ms = 1000;
+    l.deadline_ms = deadline_ms;
+    l.budget_ms = budget_ms;
     l.heap_max = 4u << 20;
     if (total) l.total_heap = total;
-    ocd_apprt_host h = { NULL, host_call, host_quarantined, host_done, NULL };
+    ocd_apprt_host h = { NULL, host_call, host_quarantined, host_done, NULL, NULL };
     return ocd_apprt_new(&l, &h);
 }
+/* A deadline that is short, so an overrun costs the suite little; and one no
+ * run reaches, where another limit is the one looked for. */
+static ocd_apprt *rt_new(size_t total) { return rt_new_for(total, 30, 1000); }
+static ocd_apprt *rt_new_unhurried(size_t total) { return rt_new_for(total, 60000, 600000); }
 
 static int load(ocd_apprt *rt, uint64_t id, const char *src) {
     char err[200];
@@ -217,7 +222,7 @@ static void test_budget(void) {
     ocd_apprt_limits_default(&l, 1);
     l.deadline_ms = 1000;
     l.budget_ms = 100;
-    ocd_apprt_host h = { NULL, host_call, host_quarantined, host_done, NULL };
+    ocd_apprt_host h = { NULL, host_call, host_quarantined, host_done, NULL, NULL };
     ocd_apprt *rt = ocd_apprt_new(&l, &h);
     if (!rt) { CHECK(0); return; }
     /* A run that never ends, under a deadline longer than the minute's budget:
@@ -354,7 +359,7 @@ static void test_listeners(void) {
     CHECK(ocd_apphost_set_app(h, 5, MANIFEST) == 0);
     ocd_apprt_limits l;
     ocd_apprt_limits_default(&l, 1);
-    ocd_apprt_host hh = { h, ocd_apphost_call, host_quarantined, host_done, ocd_apprt_prelude() };
+    ocd_apprt_host hh = { h, ocd_apphost_call, host_quarantined, host_done, ocd_apprt_prelude(), ocd_apprt_prelude_python() };
     ocd_apprt *rt = ocd_apprt_new(&l, &hh);
     CHECK(rt != NULL);
     if (!rt) { ocd_apphost_free(h); return; }
@@ -626,7 +631,7 @@ static void test_wasm_budget(void) {
     ocd_apprt_limits_default(&l, 1);
     l.deadline_ms = 60;
     l.budget_ms = 100;
-    ocd_apprt_host h = { NULL, host_call, host_quarantined, host_done, NULL };
+    ocd_apprt_host h = { NULL, host_call, host_quarantined, host_done, NULL, NULL };
     ocd_apprt *rt = ocd_apprt_new(&l, &h);
     if (!rt) { CHECK(0); return; }
     char err[300];
@@ -691,6 +696,446 @@ static void test_wasm_late_expiry(void) {
     ocd_apprt_free(rt);
 }
 
+/* ---- Python apps ------------------------------------------------------------------------ */
+
+static int load_py(ocd_apprt *rt, uint64_t id, const char *src) {
+    char err[300];
+    int rc = ocd_apprt_load(rt, id, "main.py", src, strlen(src), err, sizeof err);
+    if (rc != 0) printf("    load %llu: %s\n", (unsigned long long)id, err);
+    return rc;
+}
+
+/* A Python app runs as the others do: its answer, the host's answer or
+ * refusal, a load refused with its line; replaced by JavaScript and back; each
+ * limit stops it, and three overruns in the hour quarantine it. */
+static void test_python_runs(void) {
+    ocd_apprt *rt = rt_new_unhurried(0);
+    if (!rt) { CHECK(0); return; }
+    static const char SRC[] =
+        "def down(n):\n"
+        "    return down(n + 1) + 1\n"
+        "def dispatch(s):\n"
+        "    if s == 'spin':\n"
+        "        while True:\n"
+        "            pass\n"
+        "    if s == 'grow':\n"
+        "        a = []\n"
+        "        while True:\n"
+        "            a.append(bytearray(65536))\n"
+        "    if s == 'deep':\n"
+        "        down(0)\n"
+        "    if s == 'raise':\n"
+        "        raise ValueError('no')\n"
+        "    if s:\n"
+        "        try:\n"
+        "            return __host(s, '{}')\n"
+        "        except TypeError as e:\n"
+        "            return str(e)\n"
+        "    return 'py'\n";
+    CHECK(load_py(rt, 1, SRC) == 0 && load_py(rt, 2, SRC) == 0 && load_py(rt, 3, SRC) == 0);
+    CHECK(run_is(rt, 1, "", OCD_APPRT_OK, "py") && run_is(rt, 1, "raise", OCD_APPRT_ERROR, NULL));
+    CHECK(run_is(rt, 1, "chat.postMessage", OCD_APPRT_OK, "{\"ok\":true,\"method\":\"chat.postMessage\"}"));
+    CHECK(run_is(rt, 1, "refused", OCD_APPRT_OK, "missing_scope"));
+    char err[300];
+    static const char BAD[] = "x = 1\ndef dispatch(s)\n    return s\n";
+    CHECK(ocd_apprt_load(rt, 1, "main.py", BAD, sizeof BAD - 1, err, sizeof err) == -1 && strstr(err, "(main.py, line 2)"));
+    CHECK(run_is(rt, 1, "", OCD_APPRT_OK, "py"));                  /* the one it had goes on */
+    CHECK(load(rt, 1, "function dispatch() { return 'js'; }") == 0 && run_is(rt, 1, "", OCD_APPRT_OK, "js"));
+    CHECK(load_py(rt, 1, SRC) == 0 && run_is(rt, 1, "", OCD_APPRT_OK, "py"));
+    CHECK(run_is(rt, 2, "grow", OCD_APPRT_HEAP, NULL) && run_is(rt, 2, "", OCD_APPRT_OK, "py"));
+    CHECK(run_is(rt, 3, "deep", OCD_APPRT_STACK, NULL) && run_is(rt, 3, "", OCD_APPRT_OK, "py"));
+    ocd_apprt_free(rt);
+    rt = rt_new(0);
+    CHECK(rt && load_py(rt, 1, SRC) == 0);
+    if (!rt) return;
+    pthread_mutex_lock(&g_mu);
+    g_quarantined = 0;
+    pthread_mutex_unlock(&g_mu);
+    CHECK(run_is(rt, 1, "spin", OCD_APPRT_DEADLINE, NULL) && run_is(rt, 1, "", OCD_APPRT_OK, "py"));
+    CHECK(run_is(rt, 1, "spin", OCD_APPRT_DEADLINE, NULL) && !ocd_apprt_quarantined(rt, 1));
+    CHECK(run_is(rt, 1, "spin", OCD_APPRT_DEADLINE, NULL) && ocd_apprt_quarantined(rt, 1));
+    pthread_mutex_lock(&g_mu);
+    CHECK(g_quarantined == 1 && g_quarantine_app == 1 && g_quarantine_why == OCD_APPRT_DEADLINE);
+    pthread_mutex_unlock(&g_mu);
+    CHECK(run_is(rt, 1, "", OCD_APPRT_QUARANTINED, NULL));
+    ocd_apprt_app_enable(rt, 1, 0);
+    CHECK(run_is(rt, 1, "", OCD_APPRT_OFF, NULL));
+    ocd_apprt_app_enable(rt, 1, 1);
+    CHECK(run_is(rt, 1, "", OCD_APPRT_OK, "py"));
+    ocd_apprt_free(rt);
+}
+
+/* The host's `meet`: answered once both apps are in it, so both are mid-run. */
+static int g_met;
+static char *meet_call(void *ctx, uint64_t install, const char *method, const char *args, char *err, size_t cap) {
+    (void)ctx; (void)install; (void)method; (void)args; (void)err; (void)cap;
+    pthread_mutex_lock(&g_mu);
+    int round = g_met++ / 2;
+    pthread_cond_broadcast(&g_cv);
+    while (g_met / 2 <= round) pthread_cond_wait(&g_cv, &g_mu);
+    pthread_mutex_unlock(&g_mu);
+    return strdup("met");
+}
+
+/* Two Python apps running at the same time, on the runtime's two threads:
+ * neither sees a name, a module or an object of the other's. */
+static void test_python_two_at_once(void) {
+    ocd_apprt_limits l;
+    ocd_apprt_limits_default(&l, 1);
+    l.deadline_ms = l.budget_ms = 60000;               /* not a test of the limits */
+    ocd_apprt_host h = { NULL, meet_call, host_quarantined, host_done, NULL, NULL };
+    ocd_apprt *rt = ocd_apprt_new(&l, &h);
+    if (!rt) { CHECK(0); return; }
+    static const char SRC[] =
+        "import json, __main__\n"
+        "who = '%s'\n"
+        "json.mark = who\n"
+        "kept = {}\n"
+        "def dispatch(s):\n"
+        "    for turn in range(20):\n"
+        "        __host('meet', '')\n"
+        "        for i in range(50):\n"
+        "            kept[i] = [who * 20 for n in range(20)]\n"
+        "        if not all(v == [who * 20] * 20 for v in kept.values()) or __main__.who != who or json.mark != who:\n"
+        "            raise ValueError('mixed')\n"
+        "    return who\n";
+    char one[1000], two[1000];
+    snprintf(one, sizeof one, SRC, "one");
+    snprintf(two, sizeof two, SRC, "two");
+    CHECK(load_py(rt, 1, one) == 0 && load_py(rt, 2, two) == 0);
+    pthread_mutex_lock(&g_mu);
+    g_met = g_done = 0;
+    pthread_mutex_unlock(&g_mu);
+    uint64_t t = 0;
+    CHECK(ocd_apprt_submit(rt, 1, "", &t) == OCD_APPRT_OK);
+    CHECK(run_is(rt, 2, "", OCD_APPRT_OK, "two"));
+    pthread_mutex_lock(&g_mu);
+    while (!g_done) pthread_cond_wait(&g_cv, &g_mu);
+    CHECK(g_done_ticket == t && g_done_rc == OCD_APPRT_OK && !strcmp(g_done_answer, "one") && g_met == 40);
+    pthread_mutex_unlock(&g_mu);
+    ocd_apprt_free(rt);
+}
+
+/* CPU a minute stops a Python app under a longer deadline, and the next run of
+ * that minute is refused before it starts. */
+static void test_python_budget(void) {
+    ocd_apprt_limits l;
+    ocd_apprt_limits_default(&l, 1);
+    l.deadline_ms = 60000;
+    l.budget_ms = 100;
+    ocd_apprt_host h = { NULL, host_call, host_quarantined, host_done, NULL, NULL };
+    ocd_apprt *rt = ocd_apprt_new(&l, &h);
+    if (!rt) { CHECK(0); return; }
+    CHECK(load_py(rt, 1, "def dispatch(s):\n    while True:\n        pass\n") == 0);
+    CHECK(run_is(rt, 1, "", OCD_APPRT_BUDGET, NULL) && run_is(rt, 1, "", OCD_APPRT_BUDGET, NULL));
+    ocd_apprt_free(rt);
+}
+
+/* One heap for every app of the three kinds: a Python app is stopped at it
+ * under its own cap while the others hold theirs, and all of it comes back. */
+static void test_python_shared_heap(void) {
+    ocd_apprt *rt = rt_new_unhurried(6u << 20);
+    if (!rt) { CHECK(0); return; }
+    char err[300];
+    wm_spec grow = { .pages = 1, .nf = 2, .f = { WM_F("oc_alloc", 0, WM_ALLOC), WM_F("oc_dispatch", 1, WM_GROW_BY) } };
+    CHECK(load_wasm(rt, 1, &grow, err, sizeof err) == 0 && run_is(rt, 1, "pppppppppppppppppppppppppppppppp", OCD_APPRT_OK, ""));   /* 2 MiB */
+    CHECK(load(rt, 2, "let keep = []; function dispatch() { for (let i = 0; i < 24; i++) keep.push(new Uint8Array(64 * 1024)); return 'held'; }") == 0);
+    CHECK(run_is(rt, 2, "", OCD_APPRT_OK, "held"));
+    size_t others = ocd_apprt_heap_used(rt);
+    CHECK(others > (7u << 19));
+    CHECK(load_py(rt, 3, "keep = []\ndef dispatch(s):\n    while s:\n        keep.append(bytearray(65536))\n    del keep[:]\n    return 'ok'\n") == 0);
+    CHECK(run_is(rt, 3, "go", OCD_APPRT_HEAP, NULL) && ocd_apprt_heap_used(rt) <= (6u << 20));
+    CHECK(run_is(rt, 3, "", OCD_APPRT_OK, "ok"));
+    ocd_apprt_unload(rt, 3);
+    CHECK(ocd_apprt_heap_used(rt) == others);
+    ocd_apprt_unload(rt, 2);
+    ocd_apprt_unload(rt, 1);
+    CHECK(ocd_apprt_heap_used(rt) == 0);
+    ocd_apprt_free(rt);
+}
+
+/* Whether token `i` of `a` and `j` of `b` are the same JSON value, an object's keys in any order. */
+static int same_value(const oct_json *a, int i, const oct_json *b, int j) {
+    if (a->t[i].type != b->t[j].type || a->t[i].size != b->t[j].size) return 0;
+    if (a->t[i].type == JSMN_PRIMITIVE) {
+        size_t n = (size_t)(a->t[i].end - a->t[i].start);
+        return n == (size_t)(b->t[j].end - b->t[j].start) && !memcmp(a->js + a->t[i].start, b->js + b->t[j].start, n);
+    }
+    if (a->t[i].type == JSMN_STRING) {
+        char x[1200], y[1200];
+        return oct_json_str(a, i, x, sizeof x) == 0 && oct_json_str(b, j, y, sizeof y) == 0 && !strcmp(x, y);
+    }
+    int n = a->t[i].size, p = i + 1, q = j + 1;
+    for (int k = 0; k < n; k++) {
+        if (a->t[i].type == JSMN_OBJECT) {
+            char key[200];
+            int at;
+            if (oct_json_str(a, p, key, sizeof key) != 0 || (at = oct_json_get(b, j, key)) < 0 || !same_value(a, p + 1, b, at)) return 0;
+            p = oct_json_skip(a, p + 1);
+        } else {
+            if (!same_value(a, p, b, q)) return 0;
+            p = oct_json_skip(a, p);
+            q = oct_json_skip(b, q);
+        }
+    }
+    return 1;
+}
+
+static int same_json(const char *x, const char *y) {
+    if (!strcmp(x, y)) return 1;
+    oct_json a, b;
+    if (oct_json_parse(&a, x, strlen(x)) != 0) return 0;
+    if (oct_json_parse(&b, y, strlen(y)) != 0) { oct_json_free(&a); return 0; }
+    int same = same_value(&a, 0, &b, 0);
+    oct_json_free(&a);
+    oct_json_free(&b);
+    return same;
+}
+
+/* What each app asked its host for, in order: "<method> <json>". */
+typedef struct { int n; char call[64][1100]; } asked;
+static asked g_heard[3];
+
+/* The host both apps have: a call kept, and answered as the daemon answers. */
+static char *twin_call(void *ctx, uint64_t install, const char *method, const char *args, char *err, size_t cap) {
+    (void)ctx;
+    asked *h = &g_heard[install];
+    pthread_mutex_lock(&g_mu);
+    if (h->n < 64) snprintf(h->call[h->n++], sizeof h->call[0], "%s %s", method, args);
+    pthread_mutex_unlock(&g_mu);
+    if (!strcmp(method, "files.put") && strstr(args, "\"huge\"")) { snprintf(err, cap, "too_large"); return NULL; }
+    const char *a = "{\"ok\":true}";
+    if (!strcmp(method, "api")) a = strstr(args, "chat.delete") ? "{\"ok\":false,\"error\":\"cant_delete_message\"}" : "{\"ok\":true,\"channel\":\"C1\",\"ts\":\"1.000002\"}";
+    else if (!strcmp(method, "kv.get")) a = strstr(args, "none") ? "{\"ok\":true,\"value\":null}" : "{\"ok\":true,\"value\":\"{\\\"n\\\":7}\"}";
+    else if (!strcmp(method, "kv.list")) a = "{\"ok\":true,\"keys\":[\"a1\",\"a2\"]}";
+    else if (!strcmp(method, "files.get")) a = strstr(args, "true") ? "{\"ok\":true,\"base64\":\"AAEC/w==\"}" : "{\"ok\":true,\"text\":\"caf\\u00e9 \\ud83d\\ude00\"}";
+    else if (!strcmp(method, "files.list")) a = "{\"ok\":true,\"files\":[{\"name\":\"f\",\"size\":3}]}";
+    else if (!strcmp(method, "secrets.get")) a = strstr(args, "NONE") ? "{\"ok\":false,\"error\":\"not_found\"}" : "{\"ok\":true,\"value\":\"s3\"}";
+    else if (!strcmp(method, "oauth.url")) a = "{\"ok\":true,\"url\":\"https://o.example/go\"}";
+    else if (!strcmp(method, "oauth.token")) a = "{\"ok\":true,\"access_token\":\"tok\",\"expires_in\":60}";
+    else if (!strcmp(method, "fetch")) a = "{\"ok\":true,\"status\":404,\"content_type\":\"application/json\",\"body\":\"{\\\"why\\\":\\\"gone\\\"}\"}";
+    return strdup(a);
+}
+
+/* One app twice: every kind of listener and every service. */
+static const char TWIN_JS[] =
+    "app.message(/deploy (\\w+) (\\d+)/, async ({ say, context }) => { await say(context.matches[1] + ':' + context.matches[2]); });\n"
+    "app.message('hello', async ({ message, say, context }) => { await say({ text: 'hi ' + message.user + ' ' + context.botUserId + ' ' + context.teamId, thread_ts: message.ts }); });\n"
+    "app.message(async ({ event, client }) => { if (event.text === 'all') await client.reactions.add({ channel: event.channel, name: 'eyes', timestamp: event.ts }); });\n"
+    "app.event(/^reaction_/, async ({ event, say }) => { await say(event.type); });\n"
+    "app.event('app_home_opened', async ({ client, event }) => { await client.views.publish({ user_id: event.user, view: { type: 'home', blocks: [] } }); });\n"
+    "app.command('/echo', async ({ next }) => { await next(); }, async ({ command, ack, respond }) => { await ack('got ' + command.text); await ack('late'); await respond({ text: 'more', replace_original: false }); });\n"
+    "app.command('/stop', async ({ ack }) => { await ack('kept'); }, async ({ say }) => { await say('never'); });\n"
+    "app.command('/svc', async ({ ack, command }) => {\n"
+    "  const out = [];\n"
+    "  out.push((await app.store.get('k')).n, (await app.store.get('none')) === undefined, await app.store.list('a'));\n"
+    "  await app.store.set('k', { l: [1, 2.5, null, true, 'x'] });\n"
+    "  await app.store.delete('k');\n"
+    "  await app.files.put('f', 'text');\n"
+    "  await app.files.put('b', new Uint8Array([0, 1, 2, 255]));\n"
+    "  out.push(await app.files.get('f'), Array.from(await app.files.get('b', { binary: true })), await app.files.list());\n"
+    "  await app.files.delete('f');\n"
+    "  out.push(await app.secrets.get('KEY'));\n"
+    "  try { await app.secrets.get('NONE'); } catch (e) { out.push(e.message, e.data.error); }\n"
+    "  out.push(await app.oauth.connectUrl({ user: 'U1', provider: 'p' }), (await app.oauth.token({ user: 'U1', provider: 'p' })).accessToken);\n"
+    "  const r = await app.fetch('https://api.example/x', { method: 'POST', headers: { 'X-A': '1' }, body: '{}' });\n"
+    "  out.push(r.status, r.ok, r.headers['content-type'], (await r.json()).why);\n"
+    "  await ack({ text: JSON.stringify(out), response_type: 'in_channel' });\n"
+    "});\n"
+    "app.command('/fail', async () => { throw new Error('no'); });\n"
+    "app.command('/refused', async () => { await app.files.put('huge', 'x'); });\n"
+    "app.action({ action_id: 'b1', block_id: 'x' }, async ({ ack, action, client, say, respond }) => {\n"
+    "  await ack();\n"
+    "  try { await client.chat.delete({ channel: 'C1', ts: '1' }); } catch (e) { await say(e.message + ' ' + e.data.error); }\n"
+    "  const r = await client.apiCall('chat.update', { channel: 'C1', ts: '1', text: action.value });\n"
+    "  await respond(r.ts);\n"
+    "});\n"
+    "app.action(/^b/, async ({ say, action }) => { await say(action.action_id); });\n"
+    "app.view('modal1', async ({ ack, view }) => { await ack({ response_action: 'errors', errors: { b: view.state.values.b.a.value } }); });\n"
+    "app.view({ callback_id: 'modal1', type: 'view_closed' }, async ({ client, body }) => { await client.chat.postMessage({ channel: 'C1', text: 'closed by ' + body.user.id }); });\n"
+    "app.options('fruit', async ({ ack, options }) => { await ack({ options: [{ text: { type: 'plain_text', text: options.value + '!' }, value: options.value }] }); });\n"
+    "app.options({ action_id: 'veg', block_id: 'b2' }, async ({ ack }) => { await ack({ options: [] }); });\n"
+    "app.shortcut('sc', async ({ ack, shortcut, client }) => { await ack(); await client.views.open({ trigger_id: shortcut.trigger_id, view: { type: 'modal' } }); });\n"
+    "app.shortcut({ callback_id: 'msg', type: 'message_action' }, async ({ ack, say }) => { await ack(); await say('on it'); });\n"
+    "app.schedule('daily', async ({ schedule, client }) => { await client.chat.postMessage({ channel: 'C1', text: schedule.name }); });\n"
+    "app.webhook(async ({ request }) => { if (request.method === 'GET') return undefined; if (request.body === 't') return 'text'; return { status: 201, body: { got: JSON.parse(request.body).x } }; });\n";
+
+static const char TWIN_PY[] =
+    "import re, json\n"
+    "@app.message(re.compile('deploy (\\w+) (\\d+)'))\n"
+    "def deploy(say, context):\n"
+    "    say(context['matches'][0] + ':' + context['matches'][1])\n"
+    "@app.message('hello')\n"
+    "async def hello(message, say, context):\n"
+    "    await say(text='hi ' + message['user'] + ' ' + context['bot_user_id'] + ' ' + context['team_id'], thread_ts=message['ts'])\n"
+    "@app.message\n"
+    "def every(event, client):\n"
+    "    if event['text'] == 'all':\n"
+    "        client.reactions_add(channel=event['channel'], name='eyes', timestamp=event['ts'])\n"
+    "@app.event(re.compile('^reaction_'))\n"
+    "def reacted(event, say):\n"
+    "    say(event['type'])\n"
+    "@app.event('app_home_opened')\n"
+    "def home(client, event):\n"
+    "    client.views_publish(user_id=event['user'], view={'type': 'home', 'blocks': []}, external_id=None)\n"
+    "async def through(next):\n"
+    "    await next()\n"
+    "@app.command('/echo', middleware=[through])\n"
+    "def echo(command, ack, respond):\n"
+    "    ack('got ' + command['text'])\n"
+    "    ack('late')\n"
+    "    respond(text='more', replace_original=False)\n"
+    "def halt(ack):\n"
+    "    ack('kept')\n"
+    "app.command('/stop', middleware=[halt])(lambda say: say('never'))\n"
+    "@app.command('/svc')\n"
+    "async def services(ack, command):\n"
+    "    out = [(await app.store.get('k'))['n'], (await app.store.get('none')) is None, await app.store.list('a')]\n"
+    "    await app.store.set('k', {'l': [1, 2.5, None, True, 'x']})\n"
+    "    await app.store.delete('k')\n"
+    "    await app.files.put('f', 'text')\n"
+    "    await app.files.put('b', bytes([0, 1, 2, 255]))\n"
+    "    out += [await app.files.get('f'), list(await app.files.get('b', binary=True)), await app.files.list()]\n"
+    "    await app.files.delete('f')\n"
+    "    out.append(await app.secrets.get('KEY'))\n"
+    "    try:\n"
+    "        await app.secrets.get('NONE')\n"
+    "    except ApiError as e:\n"
+    "        out += [str(e), e.response['error']]\n"
+    "    out += [await app.oauth.connect_url(user='U1', provider='p'), (await app.oauth.token(user='U1', provider='p'))['access_token']]\n"
+    "    r = await app.fetch('https://api.example/x', method='POST', headers={'X-A': '1'}, body='{}')\n"
+    "    out += [r.status, r.ok, r.headers['content-type'], r.json()['why']]\n"
+    "    await ack(text=json.dumps(out, separators=(',', ':')), response_type='in_channel')\n"
+    "@app.command('/fail')\n"
+    "def fail():\n"
+    "    raise ValueError('no')\n"
+    "@app.command('/refused')\n"
+    "def refused():\n"
+    "    app.files.put('huge', 'x')\n"
+    "@app.action({'action_id': 'b1', 'block_id': 'x'})\n"
+    "def pressed(ack, action, client, say, respond):\n"
+    "    ack()\n"
+    "    try:\n"
+    "        client.chat_delete(channel='C1', ts='1')\n"
+    "    except ApiError as e:\n"
+    "        say(str(e) + ' ' + e.response['error'])\n"
+    "    r = client.api_call('chat.update', json={'channel': 'C1', 'ts': '1', 'text': action['value']})\n"
+    "    respond(r['ts'])\n"
+    "@app.action(re.compile('^b'))\n"
+    "def any_b(say, action):\n"
+    "    say(action['action_id'])\n"
+    "@app.view('modal1')\n"
+    "def modal(ack, view):\n"
+    "    ack(response_action='errors', errors={'b': view['state']['values']['b']['a']['value']})\n"
+    "@app.view({'callback_id': 'modal1', 'type': 'view_closed'})\n"
+    "def closed(client, body):\n"
+    "    client.chat_postMessage(channel='C1', text='closed by ' + body['user']['id'])\n"
+    "@app.options('fruit')\n"
+    "def fruit(ack, payload):\n"
+    "    ack(options=[{'text': {'type': 'plain_text', 'text': payload['value'] + '!'}, 'value': payload['value']}])\n"
+    "@app.options({'action_id': 'veg', 'block_id': 'b2'})\n"
+    "def veg(ack):\n"
+    "    ack({'options': []})\n"
+    "@app.shortcut('sc')\n"
+    "def shortcut(ack, shortcut, client):\n"
+    "    ack()\n"
+    "    client.views_open(trigger_id=shortcut['trigger_id'], view={'type': 'modal'})\n"
+    "@app.shortcut({'callback_id': 'msg', 'type': 'message_action'})\n"
+    "def message_shortcut(ack, say):\n"
+    "    ack()\n"
+    "    say('on it')\n"
+    "@app.schedule('daily')\n"
+    "def daily(schedule, client):\n"
+    "    client.chat_postMessage(channel='C1', text=schedule['name'])\n"
+    "@app.webhook\n"
+    "def hook(request):\n"
+    "    if request['method'] == 'GET':\n"
+    "        return None\n"
+    "    if request['body'] == 't':\n"
+    "        return 'text'\n"
+    "    return {'status': 201, 'body': {'got': json.loads(request['body'])['x']}}\n";
+
+#define EV(e) "{\"type\":\"event\",\"body\":{\"team_id\":\"T1\",\"authorizations\":[{\"user_id\":\"U9\"}],\"event\":" e "}}"
+#define CMD(c, t) "{\"type\":\"slash_commands\",\"body\":{\"command\":\"" c "\",\"text\":\"" t "\",\"channel_id\":\"C4\",\"response_url\":\"https://r.example/1\"}}"
+#define ACT(b) "{\"type\":\"interactive\",\"body\":" b "}"
+/* What reaches the listeners, how many calls each makes, and how its run ends. */
+static const struct { const char *in; int calls, rc; const char *want; } TWIN_IN[] = {
+    { EV("{\"type\":\"message\",\"user\":\"U2\",\"channel\":\"C4\",\"ts\":\"1.2\",\"text\":\"please deploy web 42\"}"), 1, OCD_APPRT_OK, "" },
+    { EV("{\"type\":\"message\",\"user\":\"U2\",\"channel\":\"C4\",\"ts\":\"1.2\",\"text\":\"oh hello you\"}"), 1, OCD_APPRT_OK, "" },
+    { EV("{\"type\":\"message\",\"user\":\"U2\",\"channel\":\"C4\",\"ts\":\"1.2\",\"text\":\"all\"}"), 1, OCD_APPRT_OK, "" },
+    { EV("{\"type\":\"message\",\"user\":\"U9\",\"channel\":\"C4\",\"ts\":\"1.2\",\"text\":\"hello me\"}"), 0, OCD_APPRT_OK, "" },
+    { EV("{\"type\":\"reaction_added\",\"user\":\"U2\",\"item\":{\"channel\":\"C6\"}}"), 1, OCD_APPRT_OK, "" },
+    { EV("{\"type\":\"reaction_added\",\"user\":\"U2\"}"), 0, OCD_APPRT_ERROR, NULL },       /* nowhere to say it */
+    { EV("{\"type\":\"app_home_opened\",\"user\":\"U2\"}"), 1, OCD_APPRT_OK, "" },
+    { CMD("/echo", "caf\\u00e9 \\ud83d\\ude00"), 1, OCD_APPRT_OK, "{\"text\":\"got caf\xc3\xa9 \xf0\x9f\x98\x80\"}" },
+    { CMD("/stop", ""), 0, OCD_APPRT_OK, "{\"text\":\"kept\"}" },
+    { CMD("/svc", ""), 16, OCD_APPRT_OK, NULL },
+    { CMD("/fail", ""), 0, OCD_APPRT_ERROR, NULL },
+    { CMD("/refused", ""), 1, OCD_APPRT_ERROR, NULL },
+    { CMD("/other", ""), 0, OCD_APPRT_OK, "" },
+    { ACT("{\"type\":\"block_actions\",\"channel\":{\"id\":\"C1\"},\"container\":{\"thread_ts\":\"9.1\"},\"response_url\":\"https://r.example/2\","
+          "\"actions\":[{\"action_id\":\"b1\",\"block_id\":\"x\",\"type\":\"button\",\"value\":\"v1\"},{\"action_id\":\"b2\",\"block_id\":\"y\"}]}"), 6, OCD_APPRT_OK, "" },
+    { ACT("{\"type\":\"view_submission\",\"view\":{\"callback_id\":\"modal1\",\"state\":{\"values\":{\"b\":{\"a\":{\"value\":\"too short\"}}}}}}"), 0, OCD_APPRT_OK,
+      "{\"response_action\":\"errors\",\"errors\":{\"b\":\"too short\"}}" },
+    { ACT("{\"type\":\"view_closed\",\"user\":{\"id\":\"U2\"},\"view\":{\"callback_id\":\"modal1\"}}"), 1, OCD_APPRT_OK, "" },
+    { ACT("{\"type\":\"block_suggestion\",\"action_id\":\"fruit\",\"block_id\":\"b1\",\"value\":\"ap\"}"), 0, OCD_APPRT_OK,
+      "{\"options\":[{\"text\":{\"type\":\"plain_text\",\"text\":\"ap!\"},\"value\":\"ap\"}]}" },
+    { ACT("{\"type\":\"block_suggestion\",\"action_id\":\"veg\",\"block_id\":\"b2\",\"value\":\"c\"}"), 0, OCD_APPRT_OK, "{\"options\":[]}" },
+    { ACT("{\"type\":\"block_suggestion\",\"action_id\":\"veg\",\"block_id\":\"no\",\"value\":\"c\"}"), 0, OCD_APPRT_OK, "" },
+    { ACT("{\"type\":\"shortcut\",\"callback_id\":\"sc\",\"trigger_id\":\"t1\"}"), 1, OCD_APPRT_OK, "" },
+    { ACT("{\"type\":\"message_action\",\"callback_id\":\"msg\",\"channel\":{\"id\":\"C1\"}}"), 1, OCD_APPRT_OK, "" },
+    { ACT("{\"type\":\"shortcut\",\"callback_id\":\"msg\"}"), 0, OCD_APPRT_OK, "" },
+    { "{\"type\":\"schedule\",\"body\":{\"name\":\"daily\"}}", 1, OCD_APPRT_OK, "" },
+    { "{\"type\":\"schedule\",\"body\":{\"name\":\"weekly\"}}", 0, OCD_APPRT_OK, "" },
+    { "{\"type\":\"webhook\",\"body\":{\"method\":\"POST\",\"body\":\"{\\\"x\\\":3}\"}}", 0, OCD_APPRT_OK,
+      "{\"status\":201,\"content_type\":\"application/json\",\"body\":\"{\\\"got\\\":3}\"}" },
+    { "{\"type\":\"webhook\",\"body\":{\"method\":\"POST\",\"body\":\"t\"}}", 0, OCD_APPRT_OK, "{\"status\":200,\"content_type\":\"text/plain\",\"body\":\"text\"}" },
+    { "{\"type\":\"webhook\",\"body\":{\"method\":\"GET\",\"body\":\"\"}}", 0, OCD_APPRT_OK, "{\"status\":404,\"content_type\":\"text/plain\",\"body\":\"\"}" },
+};
+
+/* Every listener and service, in Python as in JavaScript: given the same
+ * input, both make the same calls of their host, and answer the same. */
+static void test_python_as_javascript(void) {
+    ocd_apprt_limits l;
+    ocd_apprt_limits_default(&l, 1);
+    l.deadline_ms = l.budget_ms = 60000;               /* not a test of the limits */
+    ocd_apprt_host h = { NULL, twin_call, host_quarantined, host_done, ocd_apprt_prelude(), ocd_apprt_prelude_python() };
+    CHECK(h.prelude && h.prelude_python);
+    ocd_apprt *rt = ocd_apprt_new(&l, &h);
+    if (!rt) { CHECK(0); return; }
+    CHECK(load(rt, 1, TWIN_JS) == 0 && load_py(rt, 2, TWIN_PY) == 0);
+    for (size_t i = 0; i < sizeof TWIN_IN / sizeof *TWIN_IN; i++) {
+        char *a[3] = { NULL, NULL, NULL };
+        int rc[3];
+        for (int k = 1; k <= 2; k++) { g_heard[k].n = 0; rc[k] = ocd_apprt_run(rt, (uint64_t)k, TWIN_IN[i].in, &a[k]); }
+        int ok = rc[1] == TWIN_IN[i].rc && rc[2] == rc[1] && g_heard[1].n == TWIN_IN[i].calls && g_heard[2].n == g_heard[1].n &&
+                 !a[1] == !a[2] && (!a[1] || same_json(a[1], a[2])) && (!TWIN_IN[i].want || (a[1] && same_json(a[1], TWIN_IN[i].want)));
+        for (int c = 0; ok && c < g_heard[1].n; c++) {
+            const char *x = strchr(g_heard[1].call[c], ' '), *y = strchr(g_heard[2].call[c], ' ');
+            ok = x && y && x - g_heard[1].call[c] == y - g_heard[2].call[c] && !memcmp(g_heard[1].call[c], g_heard[2].call[c], (size_t)(x - g_heard[1].call[c])) &&
+                 same_json(x + 1, y + 1);
+        }
+        CHECK(ok);
+        if (!ok) {
+            printf("    %s\n", TWIN_IN[i].in);
+            for (int k = 1; k <= 2; k++) {
+                printf("    %s: rc %s, answer %s\n", k == 1 ? "js" : "py", ocd_apprt_why(rc[k]), a[k] ? a[k] : "(none)");
+                for (int c = 0; c < g_heard[k].n; c++) printf("      %s\n", g_heard[k].call[c]);
+            }
+        }
+        free(a[1]);
+        free(a[2]);
+    }
+    /* A method the API lacks is an AttributeError, before any call; a listener
+     * asking for an argument there is none of is told which. */
+    CHECK(load_py(rt, 2, "@app.command('/x')\ndef x(ack):\n    try:\n        app.client.admin_nothing(a=1)\n    except AttributeError as e:\n        ack(str(e))\n"
+                         "@app.command('/y')\ndef y(ack, wrong):\n    ack('no')\n") == 0);
+    g_heard[2].n = 0;
+    CHECK(run_is(rt, 2, CMD("/x", ""), OCD_APPRT_OK, "{\"text\":\"client has no method admin_nothing\"}") && g_heard[2].n == 0);
+    CHECK(run_is(rt, 2, CMD("/y", ""), OCD_APPRT_ERROR, NULL));
+    ocd_apprt_free(rt);
+}
+
 int run_apprt_tests(void) {
     test_runs();
     test_nothing_ambient();
@@ -700,11 +1145,20 @@ int run_apprt_tests(void) {
     test_switches();
     test_listeners();
     test_fetch_and_tokens();
-    test_wasm_runs();
-    test_wasm_refused();
-    test_wasm_limits();
-    test_wasm_budget();
-    test_wasm_heaps();
-    test_wasm_late_expiry();
+    /* A module's CPU timer runs on a thread the C library starts, which
+     * ThreadSanitizer does not know and stops the process at. */
+    if (!OC_UNDER_TSAN) {
+        test_wasm_runs();
+        test_wasm_refused();
+        test_wasm_limits();
+        test_wasm_budget();
+        test_wasm_heaps();
+        test_wasm_late_expiry();
+        test_python_shared_heap();
+    }
+    test_python_runs();
+    test_python_two_at_once();
+    test_python_budget();
+    test_python_as_javascript();
     return failures;
 }

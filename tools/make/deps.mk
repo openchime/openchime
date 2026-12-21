@@ -163,6 +163,27 @@ WAMR_DEFS := -DBH_PLATFORM_LINUX -DBH_MALLOC=wasm_runtime_malloc -DBH_FREE=wasm_
 # read or write out of bounds, and every other check stay on.
 EXT_FLAGS_wamr      := -std=gnu11 -fno-sanitize=alignment,pointer-overflow -D_GNU_SOURCE $(WAMR_DEFS) $(addprefix -I$(WAMR_CORE)/,iwasm/include iwasm/common iwasm/interpreter \
                        iwasm/libraries/thread-mgr shared/utils shared/mem-alloc shared/platform/linux shared/platform/include .)
-EXTERNALS := sqlite argon2 utf8proc picohttp qrcodegen fvad jsmn termbox2 miniaudio stbiw quickjs wamr
+# MicroPython, the interpreter in-workspace apps in Python run on (APPS.md §10.2):
+# its language and the few modules without an operating system in them, by
+# libs/pykit's configuration (libs/pykit/src/pyk/mpconfigport.h). pykit.priv.h goes
+# before each source, so that the state MicroPython keeps in one global is the
+# running app's; mpstate.c, which would define that global, is left out. Each
+# function calls pykit as it starts (-finstrument-functions), which is what
+# bounds the stack where MicroPython does not look at it.
+MPY := external/micropython
+MPY_GEN := build/gen/micropython
+MPY_HDRS := $(addprefix $(MPY_GEN)/genhdr/,qstrdefs.generated.h moduledefs.h root_pointers.h mpversion.h)
+EXT_SRC_micropython := $(filter-out $(MPY)/py/mpstate.c,$(wildcard $(MPY)/py/*.c)) \
+                       $(addprefix $(MPY)/extmod/,modjson.c modre.c modbinascii.c modhashlib.c)
+MPY_INC := -Ilibs/pykit/src/pyk -I$(MPY) -I$(MPY)/ports/embed -I$(MPY_GEN)
+EXT_FLAGS_micropython := -std=gnu11 -finstrument-functions -Ilibs/pykit/src $(MPY_INC) -include pyk/pykit.priv.h
+EXT_DEPS_micropython := $(MPY_HDRS) $(wildcard libs/pykit/src/pyk/*.h)
+# Its version is the release's, not this repository's, and its date the release's.
+$(MPY_HDRS) &: $(wildcard $(MPY)/py/* $(MPY)/extmod/*) libs/pykit/src/pyk/mpconfigport.h libs/pykit/src/pyk/pykit.priv.h tools/make/micropython.mk
+	@mkdir -p $(MPY_GEN)
+	+MICROPY_GIT_TAG=v1.29.0 MICROPY_GIT_HASH=release SOURCE_DATE_EPOCH=1787529600 \
+	    $(MAKE) --no-print-directory -f tools/make/micropython.mk BUILD=$(MPY_GEN) all
+	@touch $(MPY_HDRS)
+EXTERNALS := sqlite argon2 utf8proc picohttp qrcodegen fvad jsmn termbox2 miniaudio stbiw quickjs wamr micropython
 # The include directories of the header-only and compiled-in ones.
 EXT_INC := $(addprefix -Iexternal/,jsmn utf8proc picohttpparser qrcodegen termbox2 stb miniaudio argon2 sqlite libfvad/include miniz quickjs-ng)

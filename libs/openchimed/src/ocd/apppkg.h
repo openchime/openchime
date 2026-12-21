@@ -3,14 +3,14 @@
  * install, the signature it carries, and the keys the daemon trusts.
  *
  * A package is a .tar.gz (tgz.h) holding `manifest.json` (ocw/manifest.h), the
- * icon it names, and for an in-workspace app its JavaScript; and, once
- * signed, `signer.pem` (the signer's public key) and `signature`. What is
- * signed is the package's listing: a fixed first line, then for each other
- * file, in byte order of their names, its SHA-256 in hex, its size and its
- * name. So a file added, removed, renamed or changed breaks the signature,
- * and the archive's own bytes (its compression, its order) do not matter.
- * The signature is ECDSA on P-256 over SHA-256, as a workspace export's is
- * (exportkey.h).
+ * icon it names, and for an in-workspace app its code: JavaScript, Python, which
+ * must compile, or a WebAssembly module, which must load; and, once signed,
+ * `signer.pem` (the signer's public key) and `signature`. What is signed is the
+ * package's listing: a fixed first line, then for each other file, in byte
+ * order of their names, its SHA-256 in hex, its size and its name. So a file
+ * added, removed, renamed or changed breaks the signature, and the archive's
+ * own bytes (its compression, its order) do not matter. The signature is ECDSA
+ * on P-256 over SHA-256, as a workspace export's is (exportkey.h).
  *
  * The daemon trusts two kinds of key: the workspace's own app-signing key,
  * kept in its identity (`ident.app_key`, made at the writer's first start),

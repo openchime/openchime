@@ -16,6 +16,7 @@
 #include "testsignin.h"
 #include "testpki.h"
 #include "ocs/clock.h"
+#include "ocd/activity.h"
 #include "ocd/apppkg.h"
 #include "ocd/apprt.h"
 #include "ocd/config.h"
@@ -39,8 +40,10 @@
 #include <unistd.h>
 
 #define PW_KIB 64
-enum { MODE_HTTP, MODE_SOCKET, MODE_INWS, MODE_WASM };
-static const char *const MODE_NAME[] = { "HTTP delivery", "Socket Mode", "in-workspace", "in-workspace, WebAssembly" };
+enum { MODE_HTTP, MODE_SOCKET, MODE_INWS, MODE_PYTHON, MODE_WASM };
+static const char *const MODE_NAME[] = { "HTTP delivery", "Socket Mode", "in-workspace", "in-workspace, Python", "in-workspace, WebAssembly" };
+/* The whole flow run by an app of the daemon's own. */
+#define LISTENS_HERE(mode) ((mode) == MODE_INWS || (mode) == MODE_PYTHON)
 
 static char g_dir[512];
 static char g_db[700];
@@ -429,7 +432,11 @@ static int bolt_call(flow *f, const char *method, const char *form, char *resp, 
 
 /* The in-workspace app's workers, until they are idle. */
 static void rt_settle(void) {
-    for (int i = 0; i < 200 && ocd_netloop_seam_apprt_wait(T, 300); i++) { /* while they keep calling */ }
+    ocd_activity_snap a;
+    for (int i = 0; i < 6000; i++) {
+        ocd_activity_snapshot(&a);          /* a run's end is told before its job is over */
+        if (!ocd_netloop_seam_apprt_wait(T, a.busy[OCD_BUSY_APP_JOBS] ? 10 : 0) && !a.busy[OCD_BUSY_APP_JOBS]) return;
+    }
 }
 
 static uint64_t post(cl *c, uint64_t ch, const char *text, uint8_t tag) {
@@ -529,6 +536,74 @@ static const char JS[] =
     "  await client.chat.postMessage({ channel: '%s', text: 'Note: ' + r.type + ' ' + r.rich_text_value.elements[0].elements[0].text });\n"
     "});\n";
 
+/* The same listeners in Python, some written `def` and some `async def`. */
+static const char PY[] =
+    "import json\n"
+    "MODAL = json.loads(r'''%s''')\n"
+    "BUTTON = json.loads(r'''%s''')\n"
+    "PICKER = json.loads(r'''%s''')\n"
+    "FRUIT = json.loads(r'''%s''')\n"
+    "CARDS = json.loads(r'''%s''')\n"
+    "NEWER = json.loads(r'''%s''')\n"
+    "NOTE = json.loads(r'''%s''')\n"
+    "@app.message('hello')\n"
+    "def hello(say):\n"
+    "    say('Hey there')\n"
+    "@app.event('app_mention')\n"
+    "def mention(event, say):\n"
+    "    say(text='On it', thread_ts=event['ts'])\n"
+    "@app.event('reaction_added')\n"
+    "async def reaction(event, client):\n"
+    "    await client.chat_postMessage(channel=event['item']['channel'], text='Noted')\n"
+    "@app.command('/ticket')\n"
+    "def ticket(command, ack, client, say):\n"
+    "    ack()\n"
+    "    client.views_open(trigger_id=command['trigger_id'], view=MODAL)\n"
+    "    say(text='Approve the ticket?', blocks=BUTTON)\n"
+    "@app.action('approve')\n"
+    "async def approve(ack, respond):\n"
+    "    await ack()\n"
+    "    await respond(text='Approved', replace_original=True)\n"
+    "@app.view('ticket_modal')\n"
+    "def filed(ack, view, client):\n"
+    "    t = view['state']['values']['title']['t']['value']\n"
+    "    if len(t) < 5:\n"
+    "        ack(response_action='errors', errors={'title': 'Too short'})\n"
+    "        return\n"
+    "    ack()\n"
+    "    client.chat_postMessage(channel='%s', text='Ticket filed: ' + t)\n"
+    "@app.message('pick a fruit')\n"
+    "def pick(say):\n"
+    "    say(text='Pick one', blocks=PICKER)\n"
+    "@app.options('fruit')\n"
+    "def fruit(options, ack):\n"
+    "    ack(FRUIT if options['value'] == 'gr' else {'options': []})\n"
+    "@app.message('show cards')\n"
+    "def cards(say):\n"
+    "    say(text='Cards', blocks=CARDS)\n"
+    "@app.action('card_go')\n"
+    "def card_go(ack, body, respond):\n"
+    "    ack()\n"
+    "    a = body['actions'][0]\n"
+    "    respond(text='Card ' + a['block_id'] + ' ' + a['value'], replace_original=True)\n"
+    "@app.message('show newer')\n"
+    "def newer(say):\n"
+    "    say(text='Newer', blocks=NEWER)\n"
+    "def pressed(ack, action, say):\n"
+    "    ack()\n"
+    "    say('{type} {action_id} {block_id} {value}'.format(**action))\n"
+    "for name in ('deep_go', 'row_open', 'rate', 'del'):\n"
+    "    app.action(name)(pressed)\n"
+    "@app.command('/note')\n"
+    "def note(command, ack, client):\n"
+    "    ack()\n"
+    "    client.views_open(trigger_id=command['trigger_id'], view=NOTE)\n"
+    "@app.view('note_modal')\n"
+    "def noted(ack, view, client):\n"
+    "    ack()\n"
+    "    r = view['state']['values']['note']['rt']\n"
+    "    client.chat_postMessage(channel='%s', text='Note: ' + r['type'] + ' ' + r['rich_text_value']['elements'][0]['elements'][0]['text'])\n";
+
 static uint8_t *package(const char *mf, const char *entry, const void *code, size_t code_len, size_t *len) {
     int fd = memfd_create("pkg", MFD_CLOEXEC), out = memfd_create("signed", MFD_CLOEXEC);
     ocd_tgz *t = ocd_tgz_create(fd, 0);
@@ -599,8 +674,9 @@ static int install(flow *f) {
              f->mode == MODE_HTTP ? "\"type\":\"external\",\"delivery\":\"http\",\"urls\":{\"events\":\"https://bolt.example/slack/events\","
                                     "\"interactivity\":\"https://bolt.example/slack/events\",\"commands\":\"https://bolt.example/slack/events\"}"
              : f->mode == MODE_SOCKET ? "\"type\":\"external\",\"delivery\":\"socket\""
+             : f->mode == MODE_PYTHON ? "\"type\":\"in-workspace\",\"entry\":\"main.py\""
              : "\"type\":\"in-workspace\",\"entry\":\"main.js\"");
-    snprintf(js, sizeof js, JS, MODAL, BUTTON, PICKER, FRUIT, CARDS, newer, NOTE, chs, chs);
+    snprintf(js, sizeof js, f->mode == MODE_PYTHON ? PY : JS, MODAL, BUTTON, PICKER, FRUIT, CARDS, newer, NOTE, chs, chs);
     size_t len = 0, wn = 0;
     static uint8_t wasm[4096];
     if (f->mode == MODE_WASM) {
@@ -614,7 +690,7 @@ static int install(flow *f) {
         if (!wn) return -1;
     }
     uint8_t *pkg = f->mode == MODE_WASM ? package(mf, "app/main.wasm", wasm, wn, &len)
-                                        : package(mf, "main.js", f->mode == MODE_INWS ? js : NULL, strlen(js), &len);
+                                        : package(mf, f->mode == MODE_PYTHON ? "main.py" : "main.js", LISTENS_HERE(f->mode) ? js : NULL, strlen(js), &len);
     if (!pkg) return -1;
     static uint8_t buf[OCW_MAX_FRAME_SIZE];
     ocw_wbuf w;
@@ -707,6 +783,7 @@ static void run_flow(int mode) {
     flow f;
     memset(&f, 0, sizeof f);
     f.mode = mode;
+    ocd_activity_start(OCD_DEPLOY_MANAGED);     /* rt_settle reads its count of the apps' jobs */
     char cfgerr[160];
     snprintf(g_db, sizeof g_db, "%s/appflow-%d.db", g_dir, mode);
     ocd_apphost *host = NULL;
@@ -715,7 +792,7 @@ static void run_flow(int mode) {
         host = ocd_apphost_new(ocd_netloop_apprt_loop, NULL);
         ocd_apprt_limits l;
         ocd_apprt_limits_default(&l, 1);
-        ocd_apprt_host ah = { host, ocd_apphost_call, ocd_netloop_apprt_quarantined, ocd_netloop_apprt_done, ocd_apprt_prelude() };
+        ocd_apprt_host ah = { host, ocd_apphost_call, ocd_netloop_apprt_quarantined, ocd_netloop_apprt_done, ocd_apprt_prelude(), ocd_apprt_prelude_python() };
         rt = host ? ocd_apprt_new(&l, &ah) : NULL;
         CHECK(rt != NULL);
         if (!rt) { ocd_apphost_free(host); return; }
@@ -811,7 +888,7 @@ static void run_flow(int mode) {
     /* 1. A message: event_callback, as Bolt routes it; `say` posts. */
     const uint64_t m1 = post(&f.a, f.ch, "hello there, bot", 0x41);
     CHECK(m1 != 0);
-    if (mode == MODE_INWS) { pass_ms(1100); rt_settle(); }
+    if (LISTENS_HERE(mode)) { pass_ms(1100); rt_settle(); }
     else {
         CHECK(app_heard(&f, 1, "\"text\":\"hello there, bot\"", got, sizeof got));
         char want[120];
@@ -829,7 +906,7 @@ static void run_flow(int mode) {
     /* 2. A mention: app_mention with the <@U> link; answered in its thread. */
     const uint64_t m2 = post(&f.a, f.ch, "@Ticketer status", 0x42);
     CHECK(m2 != 0);
-    if (mode == MODE_INWS) { pass_ms(1100); rt_settle(); }
+    if (LISTENS_HERE(mode)) { pass_ms(1100); rt_settle(); }
     else {
         char want[80], ts[40];
         snprintf(want, sizeof want, "\"text\":\"<@U%llu> status\"", (unsigned long long)f.bot);
@@ -848,7 +925,7 @@ static void run_flow(int mode) {
         ocw_react r = { f.ch, m1, ocw_slice_str("eyes"), OCW_REACT_ADD };
         CHECK(ocw_encode_react(&w, OCW_PROTOCOL_VERSION, &r) == OCW_OK && send_bytes(&f.a, buf, w.len) == 0);
     }
-    if (mode == MODE_INWS) { pass_ms(1100); rt_settle(); }
+    if (LISTENS_HERE(mode)) { pass_ms(1100); rt_settle(); }
     else {
         char want[80];
         snprintf(want, sizeof want, "\"item\":{\"type\":\"message\",\"channel\":\"C%llu\",\"ts\":\"", (unsigned long long)f.ch);
@@ -861,7 +938,7 @@ static void run_flow(int mode) {
     /* 4. The slash command: its fields as Bolt reads them; acknowledged;
      * views.open with the trigger, the view a JSON form field; a button posted. */
     CHECK(app_run(&f.a, f.ch, "/ticket printer") == 0);
-    if (mode == MODE_INWS) rt_settle();
+    if (LISTENS_HERE(mode)) rt_settle();
     else {
         CHECK(app_heard(&f, 0, "ticket", got, sizeof got));
         char cmd[40], text[40], trig[80], rurl[300], chid[40], uid[40], team[40];
@@ -899,7 +976,7 @@ static void run_flow(int mode) {
     /* 5. The button: block_actions in a `payload` field; respond, a JSON
      * POST to the response_url with no token, replaces the message. */
     CHECK(app_act(&f.a, f.ch, mb, 0, -1) == 0);
-    if (mode == MODE_INWS) rt_settle();
+    if (LISTENS_HERE(mode)) rt_settle();
     else {
         CHECK(app_heard(&f, 0, "block_actions", got, sizeof got));
         CHECK(strstr(got, "\"type\":\"block_actions\"") && strstr(got, "\"action_id\":\"approve\"") && strstr(got, "\"value\":\"t1\"") &&
@@ -911,14 +988,14 @@ static void run_flow(int mode) {
     }
     snprintf(q, sizeof q, "SELECT COUNT(*) FROM messages WHERE id=%llu AND CAST(body AS TEXT)='Approved';", (unsigned long long)mb);
     int replaced = db_int(q);
-    for (int i = 0; mode == MODE_INWS && i < 50 && replaced != 1; i++) { (void)ocd_netloop_seam_apprt_wait(T, 100); replaced = db_int(q); }
+    for (int i = 0; LISTENS_HERE(mode) && i < 50 && replaced != 1; i++) { (void)ocd_netloop_seam_apprt_wait(T, 100); replaced = db_int(q); }
     CHECK(replaced == 1);
 
     /* 6. The modal: view_submission with its state; `errors` shown, then taken
      * and what it was given posted. */
     g_reply = "{\"response_action\":\"errors\",\"errors\":{\"title\":\"Too short\"}}";
     CHECK(app_submit(&f.a, view, "0\x1f" "0\x1f" "pc") == 0);
-    if (mode == MODE_INWS) rt_settle();
+    if (LISTENS_HERE(mode)) rt_settle();
     else {
         CHECK(app_heard(&f, 0, "view_submission", got, sizeof got));
         CHECK(strstr(got, "\"type\":\"view_submission\"") && strstr(got, "\"callback_id\":\"ticket_modal\"") &&
@@ -927,7 +1004,7 @@ static void run_flow(int mode) {
     CHECK(view_got(&f.a, OCW_APP_VIEW_ERRORS, NULL, vt, sizeof vt) && strstr(vt, "\"title\":\"Too short\""));
     g_reply = "";
     CHECK(app_submit(&f.a, view, "0\x1f" "0\x1f" "Printer on fire") == 0);
-    if (mode == MODE_INWS) rt_settle();
+    if (LISTENS_HERE(mode)) rt_settle();
     else {
         CHECK(app_heard(&f, 0, "view_submission", got, sizeof got) && strstr(got, "\"value\":\"Printer on fire\""));
         snprintf(body, sizeof body, "channel=C%llu&text=Ticket%%20filed%%3A%%20Printer%%20on%%20fire", (unsigned long long)f.ch);
@@ -939,7 +1016,7 @@ static void run_flow(int mode) {
     /* 7. An external select: what alice types reaches the app as
      * block_suggestion; the option groups it answers are what she is offered. */
     CHECK(post(&f.a, f.ch, "pick a fruit", 0x47) != 0);
-    if (mode == MODE_INWS) { pass_ms(1100); rt_settle(); }
+    if (LISTENS_HERE(mode)) { pass_ms(1100); rt_settle(); }
     else {
         CHECK(app_heard(&f, 1, "\"text\":\"pick a fruit\"", got, sizeof got));
         urlenc(PICKER, enc, sizeof enc);
@@ -953,7 +1030,7 @@ static void run_flow(int mode) {
     CHECK(mp > 0);
     g_reply = FRUIT;
     CHECK(app_opts(&f.a, 7, f.ch, mp, "gr") == 0);
-    if (mode == MODE_INWS) rt_settle();
+    if (LISTENS_HERE(mode)) rt_settle();
     else {
         CHECK(app_heard(&f, 0, "block_suggestion", got, sizeof got));
         CHECK(strstr(got, "\"type\":\"block_suggestion\"") && strstr(got, "\"action_id\":\"fruit\"") && strstr(got, "\"block_id\":\"pick\"") &&
@@ -969,7 +1046,7 @@ static void run_flow(int mode) {
     /* 8. A card's button inside a carousel: block_actions naming its card;
      * respond replaces the message. */
     CHECK(post(&f.a, f.ch, "show cards", 0x48) != 0);
-    if (mode == MODE_INWS) { pass_ms(1100); rt_settle(); }
+    if (LISTENS_HERE(mode)) { pass_ms(1100); rt_settle(); }
     else {
         CHECK(app_heard(&f, 1, "\"text\":\"show cards\"", got, sizeof got));
         urlenc(CARDS, enc, sizeof enc);
@@ -982,7 +1059,7 @@ static void run_flow(int mode) {
     const uint64_t mc = (uint64_t)db_int(q);
     CHECK(mc > 0);
     CHECK(app_act(&f.a, f.ch, mc, 0, 1) == 0);
-    if (mode == MODE_INWS) rt_settle();
+    if (LISTENS_HERE(mode)) rt_settle();
     else {
         CHECK(app_heard(&f, 0, "block_actions", got, sizeof got));
         CHECK(strstr(got, "\"type\":\"button\",\"action_id\":\"card_go\",\"block_id\":\"card2\",\"value\":\"c2\""));
@@ -993,14 +1070,14 @@ static void run_flow(int mode) {
     }
     snprintf(q, sizeof q, "SELECT COUNT(*) FROM messages WHERE id=%llu AND CAST(body AS TEXT)='Card card2 c2';", (unsigned long long)mc);
     replaced = db_int(q);
-    for (int i = 0; mode == MODE_INWS && i < 50 && replaced != 1; i++) { (void)ocd_netloop_seam_apprt_wait(T, 100); replaced = db_int(q); }
+    for (int i = 0; LISTENS_HERE(mode) && i < 50 && replaced != 1; i++) { (void)ocd_netloop_seam_apprt_wait(T, 100); replaced = db_int(q); }
     CHECK(replaced == 1);
 
     /* 9. The newer blocks: a container's button and a data table's action
      * cell inside a layout, feedback buttons and an icon button, each reaching
      * the app with its type, its action, the block holding it and its value. */
     CHECK(post(&f.a, f.ch, "show newer", 0x49) != 0);
-    if (mode == MODE_INWS) { pass_ms(1100); rt_settle(); }
+    if (LISTENS_HERE(mode)) { pass_ms(1100); rt_settle(); }
     else {
         CHECK(app_heard(&f, 1, "\"text\":\"show newer\"", got, sizeof got));
         char newer[2048];
@@ -1025,7 +1102,7 @@ static void run_flow(int mode) {
         char want[300], says[200];
         snprintf(says, sizeof says, "%s %s %s %s", PRESS[k].type, PRESS[k].action, PRESS[k].block_id, PRESS[k].said_value);
         CHECK(app_act_v(&f.a, f.ch, mn, PRESS[k].block, PRESS[k].el, PRESS[k].value) == 0);
-        if (mode == MODE_INWS) rt_settle();
+        if (LISTENS_HERE(mode)) rt_settle();
         else {
             snprintf(want, sizeof want, "\"type\":\"%s\",\"action_id\":\"%s\",\"block_id\":\"%s\",\"value\":\"%s\"",
                      PRESS[k].type, PRESS[k].action, PRESS[k].block_id, PRESS[k].said_value);
@@ -1041,7 +1118,7 @@ static void run_flow(int mode) {
     /* 10. A modal with an alert and a rich text input: its words reach the
      * app as rich_text_value, as Slack gives them. */
     CHECK(app_run(&f.a, f.ch, "/note") == 0);
-    if (mode == MODE_INWS) rt_settle();
+    if (LISTENS_HERE(mode)) rt_settle();
     else {
         CHECK(app_heard(&f, 0, "note", got, sizeof got));
         char trig[80];
@@ -1054,7 +1131,7 @@ static void run_flow(int mode) {
     uint64_t nv = 0;
     CHECK(view_got(&f.a, OCW_APP_VIEW_OPEN, &nv, vt, sizeof vt) && nv && strstr(vt, "\"type\":\"rich_text_input\"") && strstr(vt, "\"type\":\"alert\""));
     CHECK(app_submit(&f.a, nv, "1\x1f" "0\x1f" "Printer is *jammed*") == 0);
-    if (mode == MODE_INWS) rt_settle();
+    if (LISTENS_HERE(mode)) rt_settle();
     else {
         CHECK(app_heard(&f, 0, "view_submission", got, sizeof got) &&
               strstr(got, "\"state\":{\"values\":{\"note\":{\"rt\":{\"type\":\"rich_text_input\",\"rich_text_value\":{\"type\":\"rich_text\","
@@ -1068,7 +1145,7 @@ static void run_flow(int mode) {
 
     /* Every event delivered, none left to retry. */
     snprintf(q, sizeof q, "SELECT COUNT(*) FROM app_deliveries WHERE install_id=%llu;", (unsigned long long)f.install);
-    if (mode == MODE_INWS) { pass_ms(1100); rt_settle(); }
+    if (LISTENS_HERE(mode)) { pass_ms(1100); rt_settle(); }
     else (void)app_heard(&f, 1, "\"type\":\"event_callback\"", got, sizeof got);   /* the bot's own posts, heard and acknowledged */
     CHECK(db_int(q) == 0);
 
@@ -1095,6 +1172,8 @@ static void test_http_delivery(void) { run_flow(MODE_HTTP); }
 static void test_socket_mode(void) { run_flow(MODE_SOCKET); }
 /* The same listeners in JavaScript, in the daemon's runtime. */
 static void test_in_workspace(void) { run_flow(MODE_INWS); }
+/* And in Python, from a signed package too. */
+static void test_in_workspace_python(void) { run_flow(MODE_PYTHON); }
 /* A command answered by a WebAssembly module from a signed package. */
 static void test_in_workspace_wasm(void) { run_flow(MODE_WASM); }
 
@@ -1201,6 +1280,7 @@ int run_appflow_tests(void) {
     test_socket_mode();
     test_in_workspace();
     test_bolt_install();
+    test_in_workspace_python();
     test_in_workspace_wasm();
     oct_json_free(&g_oa);
     oct_json_free(&g_aa);

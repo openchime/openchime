@@ -29,6 +29,10 @@ LIB_FLAGS_pdfkit := $(KIT_FLAGS)
 LIB_FLAGS_segkit := $(KIT_FLAGS)
 # wasmkit is the one submodule that sees WAMR's headers (external/wamr).
 LIB_FLAGS_wasmkit := -Iexternal/wamr/core/iwasm/include
+# pykit is the one submodule that sees MicroPython's (external/micropython), as
+# the system's: their warnings are not ours to fix.
+LIB_FLAGS_pykit := -std=gnu11 $(subst -I$(MPY),-isystem $(MPY),$(MPY_INC))
+LIB_DEPS_pykit  := $(MPY_HDRS)
 # the clients' calls whose result is not needed (write to a wake pipe), and,
 # in the graphical client, snprintf into a fixed field that may cut a label
 # and an if-chain laid out as a table.
@@ -103,7 +107,8 @@ oc_lib_src = $(call oc_pick,$(filter-out %/main.c,$(sort $(wildcard libs/$(1)/sr
 # --- The rules of a flavour --------------------------------------------------------
 # A flavour F defines F_DIR (its directory under build/), F_CC (the compiler
 # and its flags), F_AR, F_PLAT (its platforms, first preferred), F_DEPS (what
-# its objects wait for), F_LIBS_<name> (extra flags of a submodule),
+# its objects wait for), F_LIBS_<name> (extra flags of a submodule), F_EXT_<name>
+# (of a third-party source),
 # F_GEN_SRC_<name> (generated sources in place of GEN_SRC_<name>) and
 # F_STAMP (its compiler line, as a file).
 #   $(eval $(call oc_flavour,F))
@@ -123,7 +128,7 @@ $$($(1)_DIR)/lib/lib$(2).a: $$($(1)_OBJS_$(2))
 	@mkdir -p $$(@D)
 	@rm -f $$@
 	$$($(1)_AR) rcs $$@ $$^
-$$($(1)_OBJS_$(2)) $$($(1)_MAIN_$(2)): $$($(1)_DIR)/obj/%.o: %.c $$($(1)_STAMP) | $$($(1)_DEPS) $$($(1)_DEPS_$(2))
+$$($(1)_OBJS_$(2)) $$($(1)_MAIN_$(2)): $$($(1)_DIR)/obj/%.o: %.c $$($(1)_STAMP) $$(LIB_DEPS_$(2)) | $$($(1)_DEPS) $$($(1)_DEPS_$(2))
 	@mkdir -p $$(@D)
 	$$($(1)_CC) $$(LIB_FLAGS_$(2)) $$($(1)_LIBS_$(2)) $$(if $$(filter $$<,$$(BUILD_ID_SRC)),$$(BUILD_ID_DEF)) -MMD -MP -c $$< -o $$@
 $$(filter $$(patsubst %.c,$$($(1)_DIR)/obj/%.o,$$(BUILD_ID_SRC)),$$($(1)_OBJS_$(2)) $$($(1)_MAIN_$(2))): $$(BUILD_ID_STAMP)
@@ -139,9 +144,9 @@ $$($(1)_DIR)/lib/libext_$(2).a: $$($(1)_OBJS_ext_$(2))
 	@mkdir -p $$(@D)
 	@rm -f $$@
 	$$($(1)_AR) rcs $$@ $$^
-$$($(1)_OBJS_ext_$(2)): $$($(1)_DIR)/obj/%.o: % $$($(1)_STAMP) | $$($(1)_DEPS)
+$$($(1)_OBJS_ext_$(2)): $$($(1)_DIR)/obj/%.o: % $$($(1)_STAMP) $$(EXT_DEPS_$(2)) | $$($(1)_DEPS)
 	@mkdir -p $$(@D)
-	$$(filter-out -Werror -Wall -Wextra,$$($(1)_CC)) -w $$(EXT_FLAGS_$(2)) -x c -c $$< -o $$@
+	$$(filter-out -Werror -Wall -Wextra,$$($(1)_CC)) -w $$(EXT_FLAGS_$(2)) $$($(1)_EXT_$(2)) -x c -c $$< -o $$@
 
 endef
 
@@ -197,6 +202,10 @@ asan_AR   := $(AR)
 asan_PLAT := $(test_PLAT)
 asan_DEPS := $(test_DEPS)
 $(foreach l,ocgui ocplat ocav sdltext,$(eval asan_LIBS_$(l) = $$(LINUX_PKG_CFLAGS)))
+# MicroPython finds what is in use, and how deep it is, by its real stack, so
+# its variables stay on it and not on AddressSanitizer's stand-in.
+asan_LIBS_pykit      := --param asan-use-after-return=0
+asan_EXT_micropython := $(asan_LIBS_pykit)
 
 # fuzz: the fuzzing harnesses' code under test, instrumented for coverage,
 # AddressSanitizer and UndefinedBehaviorSanitizer.
@@ -207,6 +216,10 @@ fuzz_CC   := $(FUZZ_CC) $(CSTD) $(WARN) $(TEST_SEAMS) -O1 -g -fsanitize=fuzzer-n
 fuzz_AR   := $(AR)
 fuzz_PLAT := $(test_PLAT)
 fuzz_DEPS := $(HOST_DEPS)
+fuzz_LIBS_pykit      := -fsanitize-address-use-after-return=never
+# It keeps functions of every kind under one type and calls each as its own, and
+# adds nothing to a pointer to nothing.
+fuzz_EXT_micropython := $(fuzz_LIBS_pykit) -fno-sanitize=function,pointer-overflow
 
 # harness: the daemon and the graphical client exactly as the host builds them,
 # with the test harness compiled in (OC_HARNESS: the client's driven mode, the

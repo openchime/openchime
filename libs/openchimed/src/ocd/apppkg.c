@@ -4,6 +4,7 @@
 #define _GNU_SOURCE   /* memfd_create */
 #endif
 #include "ocd/apppkg.h"
+#include "pyk/pykit.h"
 #include "wk/wasmkit.h"
 #include "ocd/config.h"
 #include "ocd/migrate.h"
@@ -172,6 +173,8 @@ static int settle(rd *r) {
         char why[300];
         if (nl > 5 && !strcmp(p->m.entry + nl - 5, ".wasm") && wk_check(en->data, en->len, why, sizeof why) != 0)
             return failf(r->err, r->errcap, "its module `%s` is refused: %s", p->m.entry, why);
+        if (pyk_is(p->m.entry) && pyk_check(p->m.entry, (const char *)en->data, en->len, why, sizeof why) != 0)
+            return failf(r->err, r->errcap, "its `%s` does not compile: %s", p->m.entry, why);
     } else {
         for (int i = 0; i < p->n_files; i++)
             if (strcmp(p->files[i].name, OCD_APPPKG_MANIFEST) != 0 && !(p->m.icon && strcmp(p->files[i].name, p->m.icon) == 0))

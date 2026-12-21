@@ -10004,7 +10004,7 @@ static void test_inws_app_wire(void) {
     ocd_apphost *host = ocd_apphost_new(ocd_netloop_apprt_loop, NULL);
     ocd_apprt_limits l;
     ocd_apprt_limits_default(&l, 1);
-    ocd_apprt_host ah = { host, ocd_apphost_call, ocd_netloop_apprt_quarantined, ocd_netloop_apprt_done, ocd_apprt_prelude() };
+    ocd_apprt_host ah = { host, ocd_apphost_call, ocd_netloop_apprt_quarantined, ocd_netloop_apprt_done, ocd_apprt_prelude(), ocd_apprt_prelude_python() };
     ocd_apprt *rt = host ? ocd_apprt_new(&l, &ah) : NULL;
     CHECK(rt != NULL);
     if (!rt) { ocd_apphost_free(host); return; }

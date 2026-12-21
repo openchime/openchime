@@ -1,10 +1,10 @@
-/* The in-workspace apps' bindings (apprt.h): the prelude every app runs
- * first, the listener API and services in JavaScript over the one host
- * function, and on the C side each call an app makes, its arguments checked
- * at the boundary, then answered here (an outbound request) or by the net
- * loop (a Web API method as the app's bot, a service), which applies the
- * same scope and membership checks as the Web API (docs/details/APPS.md §10.2).
- * Written by hand (ARCH-133). */
+/* The in-workspace apps' bindings (apprt.h): the prelude every app in
+ * JavaScript runs first (Python's is apprt.python.c), the listener API and
+ * services over the one host function, and on the C side each call an app
+ * makes, its arguments checked at the boundary, then answered here (an outbound
+ * request) or by the net loop (a Web API method as the app's bot, a service),
+ * which applies the same scope and membership checks as the Web API
+ * (docs/details/APPS.md §10.2). Written by hand (ARCH-133). */
 
 #include "ocd/apprt.h"
 #include "ocd/dbwriter.h"       /* OCD_APPSVC_* */
@@ -193,7 +193,7 @@ static const char PRELUDE[] =
 static pthread_once_t g_prelude_once = PTHREAD_ONCE_INIT;
 static char *g_prelude;
 
-static void prelude_make(void) {
+char *ocd_apprt_with_methods(const char *text) {
     ocd_mcp_buf names = { 0 };
     ocd_mcp_put(&names, "[");
     for (size_t i = 0; ocd_webapi_method_at(i); i++) {
@@ -202,17 +202,20 @@ static void prelude_make(void) {
         ocd_mcp_put_str(&names, n, strlen(n));
     }
     ocd_mcp_put(&names, "]");
-    const char *at = strstr(PRELUDE, "__METHODS__");
-    if (names.failed || !names.p || !at) { ocd_mcp_buf_free(&names); return; }
-    size_t head = (size_t)(at - PRELUDE), tail = strlen(at + 11);
-    g_prelude = malloc(head + names.len + tail + 1);
-    if (g_prelude) {
-        memcpy(g_prelude, PRELUDE, head);
-        memcpy(g_prelude + head, names.p, names.len);
-        memcpy(g_prelude + head + names.len, at + 11, tail + 1);
+    const char *at = strstr(text, "__METHODS__");
+    if (names.failed || !names.p || !at) { ocd_mcp_buf_free(&names); return NULL; }
+    size_t head = (size_t)(at - text), tail = strlen(at + 11);
+    char *out = malloc(head + names.len + tail + 1);
+    if (out) {
+        memcpy(out, text, head);
+        memcpy(out + head, names.p, names.len);
+        memcpy(out + head + names.len, at + 11, tail + 1);
     }
     ocd_mcp_buf_free(&names);
+    return out;
 }
+
+static void prelude_make(void) { g_prelude = ocd_apprt_with_methods(PRELUDE); }
 
 const char *ocd_apprt_prelude(void) {
     pthread_once(&g_prelude_once, prelude_make);

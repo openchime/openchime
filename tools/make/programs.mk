@@ -60,8 +60,9 @@ $(GEN)/callrec_font.c: external/fonts/NotoSans-Regular.ttf tools/build/embed_res
 
 # --- What each program links ----------------------------------------------------------
 # In order, each before what it uses.
-DAEMON_LINK := openchimed ttskit sttkit sumkit pdfkit nnkit wasmkit occall ocmedia occrypt ocnet octext ocwire ocsys \
-               ext_sqlite ext_argon2 ext_utf8proc ext_picohttp ext_qrcodegen ext_jsmn ext_quickjs ext_wamr
+DAEMON_LINK := openchimed ttskit sttkit sumkit pdfkit nnkit wasmkit pykit occall ocmedia occrypt ocnet octext ocwire ocsys \
+               ext_sqlite ext_argon2 ext_utf8proc ext_picohttp ext_qrcodegen ext_jsmn ext_quickjs ext_wamr \
+               ext_micropython
 TUI_LINK    := octui tuikit ocplat ocapp ocav occall segkit nnkit ocvoice occrypt ocnet octext ocwire ocsys ocmedia \
                ext_utf8proc ext_fvad ext_qrcodegen ext_jsmn ext_termbox2 ext_miniaudio
 GUI_LINK    := ocgui ocplat sdltext ocapp ocav occall segkit nnkit ocvoice ocmedia occrypt ocnet octext ocwire ocsys \

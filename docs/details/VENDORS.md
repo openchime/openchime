@@ -54,6 +54,7 @@ CI builds share byte-identical sources with zero transitive dependencies
 | **Mozilla CA roots** | curl's extract, dated (see `tools/gen/ca_roots.sh`) | The roots every outbound HTTPS client verifies against (ARCH-10): S3, central, unfurls, the client's `.well-known` fetch | Daemon + every client (`build/gen/ca_roots.c`, generated from `external/ca-roots/cacert.pem`) | https://curl.se/docs/caextract.html | MPL-2.0 (the certificate data) |
 | **quickjs-ng** | 0.18.0 (the release tarball, SHA-256 `28bcd89aa3683fd2a946537e5ce3f11cc46b5cbf3383c7561aaef3df5ff9f1dd`) | The in-workspace apps' JavaScript engine ([APPS.md](./APPS.md) §10): `quickjs.c`, `libregexp.c`, `libunicode.c`, `dtoa.c` and their headers, as released, compiled with `-D_GNU_SOURCE` (`tools/make/deps.mk`). `quickjs-libc`, its file, process and socket modules, is not vendored | Daemon | https://github.com/quickjs-ng/quickjs | MIT |
 | **WAMR** (WebAssembly Micro Runtime) | 2.4.6 (the release tarball, SHA-256 `6a8de3f74671a72698b4bd61a96c1ce8966db077b2adad7b720757cfd9caff62`) | The in-workspace apps' WebAssembly host ([APPS.md](./APPS.md) §10): the runtime's common code, the fast interpreter and its loader, the thread manager (which is what lets a loop that calls nothing be stopped), the memory allocator and the Linux platform layer, as released, compiled with the definitions in `tools/make/deps.mk`. No AOT or JIT compiler, no WASI, no libc of its own and no SIMD, threads, reference types, exceptions or GC. **No assembly, and no code for one CPU:** the daemon's two imports are WAMR's raw natives, called from C, so none of WAMR's per-CPU call trampolines is vendored (its pure-C one stands in, unused), no target is named, and its one inline instruction (`wrgsbase`) is switched off. UndefinedBehaviorSanitizer's alignment and pointer-overflow checks are off for WAMR's files, for what it does by design (`tools/make/deps.mk`). Its security releases are taken promptly | Daemon | https://github.com/bytecodealliance/wasm-micro-runtime | Apache-2.0 WITH LLVM-exception |
+| **MicroPython** | 1.29.0 (the release tarball, SHA-256 `d925a7c664e79a2bdf3dfcb285ba5e2237041cc35a0bd4ee573b6c5711efeca0`) | The in-workspace apps' Python interpreter ([APPS.md](./APPS.md) §10): its core (`py/`), the modules `json`, `re`, `binascii` and `hashlib` from `extmod/` with the regular-expression and SHA-256 code they use (`lib/re1.5`, `lib/crypto-algorithms`), and its embedding port's common header (`ports/embed`), as released, none of it changed. Built by `libs/pykit`'s configuration, with a header of pykit's included before each source (`tools/make/deps.mk`), which is what gives each app an interpreter state of its own; the one file that would define the shared one, `py/mpstate.c`, is not compiled. No file system, operating system, socket, thread or machine module, no native code emitter, and no code for one CPU. Its generated headers are built into `build/gen/micropython` by its own makefile and Python scripts, with the release's version and date. An update is a new copy of these files | Daemon | https://github.com/micropython/micropython | MIT (`lib/re1.5` BSD-3-Clause, its text, which the release leaves out, in `external/re15`; `lib/crypto-algorithms` public domain) |
 | **SQLite** (amalgamation) | 3.53.4 | The daemon's database (ARCH-2), compiled in with `SQLITE_ENABLE_FTS5`. **Not linked by any client** (ARCH-88) | Daemon + tests (`external/sqlite/sqlite3.c`) | https://sqlite.org | Public Domain |
 | **speexdsp** | 1.2.1 | The acoustic echo canceller (`speex_echo_state`), behind the processor seam ([AUDIO.md](./AUDIO.md) §3.3) | Client media library (`libs/ocav/src/ocv/processor.c`) — voice input (ARCH-112) and the audio client; never the daemon | https://www.speex.org | BSD-3-Clause |
 | **libopus** | 1.6.1 | Opus encode and decode | Client media library — video messages (ARCH-110) and the audio client (ARCH-73); the daemon, to encode read-aloud (ARCH-111) | https://opus-codec.org | BSD-3-Clause |
@@ -202,7 +203,7 @@ daemon provably does not use.
 **Attribution when shipping binaries.** Building from source never triggered the
 vendored licences' notice requirements; distributing packages does. `openchimed`
 links **mbedTLS** (Apache-2.0), **Argon2**, **jsmn**, **picohttpparser**,
-utf8proc, qrcodegen, SecLists' list, SQLite, WAMR and the CA roots, and libopus built
+utf8proc, qrcodegen, SecLists' list, SQLite, WAMR, MicroPython and the CA roots, and libopus built
 with read-aloud,
 beside the models' data; every channel ships their texts in full — `/usr/share/doc/openchimed/copyright` on Debian,
 `/usr/share/licenses/openchimed/copyright` on RHEL, `COPYRIGHT` in the tarball.
@@ -655,8 +656,9 @@ is the upstream's own stability contract for a base OS.
 - **make** — the only build system (no CMake/autotools for OpenChime itself).
 - **bash, curl, tar, bzip2, xz, unzip, git, cmake** — used by the
   `tools/build/*.sh` fetch scripts; cmake by SDL3's own builds too.
-- **python3** — by SDL3's own builds and by Emscripten, which is written in
-  it. Nothing of OpenChime's own is.
+- **python3** — by SDL3's own builds, by Emscripten, which is written in it,
+  and by the scripts that make MicroPython's generated headers. Nothing of
+  OpenChime's own is.
 - **pkg-config** — detects libsecret for the TUI, and finds the Linux GUI's
   packages (§3).
 - **Emscripten, llvm-mingw** — fetched by make, pinned (§2, "Toolchains").
@@ -736,6 +738,7 @@ paths ship; nothing is fetched at runtime.
 |---------|----------|-------|
 | **MIT** | termbox2, utf8proc, qrcodegen, jsmn, picohttpparser, SecLists' common passwords | Vendored, committed |
 | **MIT** | quickjs-ng | Vendored, committed; compiled in, **daemon only** |
+| **MIT** | MicroPython | Vendored, committed; compiled in, **daemon only**. Its regular-expression code is BSD-3-Clause, its SHA-256 code public domain |
 | **Apache-2.0 WITH LLVM-exception** | WAMR | Vendored, committed; compiled in, **daemon only** |
 | **CC0-1.0 or Apache-2.0** | Argon2 (reference) | Vendored, committed |
 | **MIT, Apache-2.0, BSD-3-Clause and 0BSD** | The web widget's packages: React, Cloudscape and what they use | Fetched pinned and bundled; compiled into the daemon as data, for a website to load (ARCH-144). Their notices are served beside it and travel with the daemon |

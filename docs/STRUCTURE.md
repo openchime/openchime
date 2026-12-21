@@ -85,6 +85,7 @@ A submodule holds nothing else.
 | `sumkit` | `sk` | the summary engine |
 | `pdfkit` | `pk` | the PDF renderer |
 | `wasmkit` | `wk` | WebAssembly apps run under limits, on WAMR |
+| `pykit` | `pyk` | Python apps run under limits, on MicroPython |
 | `sdltext` | `st` | text layout for the graphical client |
 | `tuikit` | `tk` | the terminal widget toolkit |
 | **Programs** | | |

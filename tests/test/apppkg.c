@@ -355,10 +355,35 @@ static void test_wasm_entry(void) {
     CHECK(refused(f, 2, "its module `main.wasm` is refused: it is not a WebAssembly module"));
 }
 
+/* A Python entry: a source that compiles is taken, without being run; one that
+ * does not, or is Python's compiled form, is refused at install, its line named. */
+static void test_python_entry(void) {
+    static const char MF[] =
+        "{\"schema\":1,\"id\":\"pinger\",\"name\":\"Pinger\",\"description\":\"Answers.\",\"version\":\"1.0.0\","
+        "\"developer\":{\"name\":\"Me\",\"url\":\"https://me.example\"},\"type\":\"in-workspace\",\"scopes\":[\"chat:write\"],"
+        "\"entry\":\"app/main.py\"}";
+    static const char good[] = "@app.command('/ping')\ndef ping(ack):\n    ack('pong')\nwhile True:\n    pass\n";
+    static const char bad[] = "@app.command('/ping')\ndef ping(ack)\n    ack('pong')\n";
+    static const char compiled[] = "M\x06\x00\x1f\x02\x00\x07main.py";
+    file f[2] = { { "manifest.json", MF, sizeof MF - 1 }, { "app/main.py", good, sizeof good - 1 } };
+    ocd_apppkg p;
+    char err[300] = "";
+    CHECK(read_fd(archive(f, 2), &p, err, sizeof err) == 0);
+    if (!err[0]) {
+        CHECK(ocd_apppkg_find(&p, "app/main.py") && ocd_apppkg_find(&p, "app/main.py")->len == sizeof good - 1);
+        ocd_apppkg_free(&p);
+    } else printf("    %s\n", err);
+    f[1] = (file){ "app/main.py", bad, sizeof bad - 1 };
+    CHECK(refused(f, 2, "its `app/main.py` does not compile: SyntaxError: invalid syntax (app/main.py, line 2)"));
+    f[1] = (file){ "app/main.py", compiled, sizeof compiled - 1 };
+    CHECK(refused(f, 2, "its `app/main.py` does not compile: SyntaxError: invalid syntax (app/main.py, line 1)"));
+}
+
 int run_apppkg_tests(void) {
     test_reads_package();
     test_refuses();
     test_wasm_entry();
+    test_python_entry();
     test_signature();
     test_trust();
     test_key_forms();

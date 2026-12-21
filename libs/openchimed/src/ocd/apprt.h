@@ -1,26 +1,29 @@
 /* The in-workspace apps' runtime (docs/details/APPS.md §10): an app's
- * JavaScript, on quickjs-ng, or its WebAssembly module, on WAMR's interpreter
- * (libs/wasmkit), in the daemon's process. The entry chooses: a name ending
- * .wasm and bytes starting with WebAssembly's magic are a module, anything
- * else JavaScript; everything below is the same for both.
+ * JavaScript, on quickjs-ng, its Python, on MicroPython (libs/pykit), or its
+ * WebAssembly module, on WAMR's interpreter (libs/wasmkit), in the daemon's
+ * process. The entry chooses: a name ending .wasm and bytes starting with
+ * WebAssembly's magic are a module, a name ending .py is Python, anything else
+ * JavaScript; everything below is the same for each.
  *
  * - One QuickJS runtime per JavaScript app, its context made raw and given
  *   only the language's own objects (no file, environment, socket, process or
  *   timer) and one host function, `__host(method, json)`, through which every
- *   call the app makes reaches the daemon (ocd_apprt_host.call). A module may
- *   import only `openchime.call` and `openchime.result`, which reach the same.
+ *   call the app makes reaches the daemon (ocd_apprt_host.call). A Python app
+ *   has an interpreter of its own and the same function. A module may import
+ *   only `openchime.call` and `openchime.result`, which reach the same.
  * - Runs happen on a small pool of worker threads, never on the net loop or
  *   the database writer; one app runs on one thread at a time.
  * - Limits per app: its heap, its stack, a CPU deadline per run (counted only
- *   while its JavaScript runs) and a CPU budget a minute; and one heap budget
+ *   while its own code runs) and a CPU budget a minute; and one heap budget
  *   for every app together. An app past one is stopped, the run fails, and
  *   the daemon goes on; three such overruns in an hour quarantine it until it
  *   is switched on again.
  * - Two switches: the runtime's, for the workspace, and one an app.
  *
  * A JavaScript app defines `dispatch(input)`: given a run's input (a string,
- * JSON), it returns its answer as a string, or a promise of one. A module
- * exports `oc_dispatch(ptr, len)`, which does the same from its memory. */
+ * JSON), it returns its answer as a string, or a promise of one; a Python app
+ * defines the same, answering a string. A module exports
+ * `oc_dispatch(ptr, len)`, which does the same from its memory. */
 #ifndef OCD_APPRT_H
 #define OCD_APPRT_H
 
@@ -78,9 +81,10 @@ typedef struct {
     /* A run submitted with ocd_apprt_submit ended: its ticket, how
      * (OCD_APPRT_*), and the app's answer or NULL. */
     void (*done)(void *ctx, uint64_t install, uint64_t ticket, int rc, const char *answer);
-    /* Run in every app before its own code: the listener API (apprt.bindings.c).
-     * NULL: none, and the app defines dispatch() itself. */
-    const char *prelude;
+    /* Run in every app in JavaScript, and in every app in Python, before its own
+     * code: the listener API (apprt.bindings.c, apprt.python.c). NULL: none, and
+     * the app defines dispatch() itself. */
+    const char *prelude, *prelude_python;
 } ocd_apprt_host;
 
 ocd_apprt *ocd_apprt_new(const ocd_apprt_limits *l, const ocd_apprt_host *host);
@@ -162,8 +166,13 @@ void ocd_apphost_set_sender(ocd_apphost *h, ocd_apphost_send_fn fn, void *ctx);
 /* What install `install` may reach, from its manifest: its hosts. 0, or -1. */
 int  ocd_apphost_set_app(ocd_apphost *h, uint64_t install, const char *manifest);
 void ocd_apphost_drop_app(ocd_apphost *h, uint64_t install);
-/* The prelude every app runs first (ocd_apprt_host.prelude). */
+/* The prelude every app runs first, in JavaScript and in Python
+ * (ocd_apprt_host.prelude, .prelude_python). */
 const char *ocd_apprt_prelude(void);
+const char *ocd_apprt_prelude_python(void);
+
+/* `text` with its `__METHODS__` the Web API's method names, as a JSON array (heap), or NULL. */
+char *ocd_apprt_with_methods(const char *text);
 /* ocd_apprt_host.call, with `ctx` the apphost. */
 char *ocd_apphost_call(void *ctx, uint64_t install, const char *method, const char *args, char *err, size_t cap);
 /* Whether `url` is one install `install` may reach: https, a host its

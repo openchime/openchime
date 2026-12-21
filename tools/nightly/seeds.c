@@ -189,6 +189,15 @@ static void preauth_seeds(void) {
         }
     }
 
+    /* An app in Python: classes, generators, text, long integers and what each limit stops. */
+    seed_str("python", "language", "import json, re\nclass A:\n    def __init__(self, n):\n        self.n = n\n    def __repr__(self):\n        return f'<{self.n:>4}>'\n"
+             "def gen(n):\n    for i in range(n):\n        x = yield i * 2 ** 70\ntry:\n    print(sorted(gen(9), key=lambda v: -v), {**{'a': 1}}, [*'ab'])\n"
+             "except (ValueError, TypeError) as e:\n    raise\nfinally:\n    pass\ndef dispatch(s):\n    d = json.loads(s)\n    m = re.search('(\\w+)', s)\n"
+             "    return json.dumps([d, m.groups(), repr(A(3)), 'a-b'.split('-')[::-1], '%05.2f' % 1.5, b'x\\x00'.hex()])\n");
+    seed_str("python", "async", "async def f(a, *b, c=1, **d):\n    return a\nasync def g():\n    return await f(2, c=3)\ndef dispatch(s):\n    try:\n        g().send(None)\n"
+             "    except StopIteration as e:\n        return __host('ab', str(e.value))\n    with 1 as x:\n        del x\n");
+    seed_str("python", "stopped", "n = 0\ndef dispatch(s):\n    global n\n    n += 1\n    while n == 1:\n        ('a' * 200000).find('a' * 100000 + 'b')\n    a = []\n    for i in range(5000):\n        a = [a, str(i)]\n    return repr(a)\n");
+
     /* An app's manifest, each kind, and Block Kit as an app sends it. */
     seed_str("manifest", "external", "{\"schema\":1,\"id\":\"standup\",\"name\":\"Standup\",\"description\":\"Daily updates.\",\"version\":\"1.0.0\","
              "\"developer\":{\"name\":\"Me\",\"url\":\"https://me.example\"},\"type\":\"external\",\"delivery\":\"http\","
