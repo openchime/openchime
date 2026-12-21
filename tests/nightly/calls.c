@@ -1730,6 +1730,7 @@ static void test_call_settings_app(void) {
         snprintf(q, sizeof q, BLUR, 3);
         for (int k = 0; k < 40 && ui_db_int(r.f.d, q) != 1; k++) { ui_sync(c); ui_clock_advance(c, 1); }
         CHECK(ui_db_int(r.f.d, q) == 1);
+        CHECK(ui_click_id(c, "strip.call") == 0 && ui_sync(c) == 0);   /* back to the call, left for Preferences */
         if (!ui_tree_has(c, "call.blur", NULL, 0)) CHECK(ui_click_id(c, "call.settings") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_tree_has(c, "call.blur", nm, sizeof nm) && !strcmp(nm, "Blur background: Medium"));
         /* The microphone menu: the current one ticked. */

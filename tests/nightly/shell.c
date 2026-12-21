@@ -928,7 +928,9 @@ static void test_prefs_app(void) {
             }
         }
         /* Reset: every default, on Save. */
-        CHECK(ui_key(c, ",", 1, 0) == 0 && ui_sync(c) == 0 && ui_click_id(c, "prefs.cat.system") == 0 && ui_click_id(c, "prefs.reset.0") == 0 && ui_sync(c) == 0);
+        CHECK(ui_key(c, ",", 1, 0) == 0 && ui_sync(c) == 0 && ui_click_id(c, "prefs.cat.system") == 0 && ui_sync(c) == 0);
+        for (int k = 0; k < 12 && !ui_tree_has(c, "prefs.reset.0", NULL, 0); k++) { ui_wheel(c, 560, 420, -3); ui_sync(c); }   /* the last row, below the fold */
+        CHECK(ui_click_id(c, "prefs.reset.0") == 0 && ui_sync(c) == 0);
         if (ui_tree_has(c, "modal.button.reset", NULL, 0)) CHECK(ui_click_id(c, "modal.button.reset") == 0 && ui_sync(c) == 0);
         CHECK(ui_click_id(c, "prefs.cat.appearance") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, selected(c, "prefs.scheme.0") && selected(c, "prefs.font.0"));

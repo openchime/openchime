@@ -90,10 +90,12 @@ enum { OCG_CC_MUTE = 2100, OCG_CC_LEAVE, OCG_CC_END, OCG_CC_JOIN, OCG_CC_DECLINE
        /* A call's transcript (REQ-306): start or stop it; allow or refuse your own speech. */
        OCG_CC_TRANSCRIBE = 2547, OCG_CC_TRANSCRIBE_ME,
        OCG_CC_CAPTIONS,   /* its lines shown as they are heard, for this viewer */
-       OCG_CC_BLUR,       /* this device's camera: its background's blur, the next strength (CALLS.md §7.9) */
-       OCG_CC_LAST = 2551 };
+       OCG_CC_LAST = OCG_CC_CAPTIONS,
+       /* This device's camera: its background's blur, the next strength (CALLS.md §7.9). */
+       OCG_CC_BLUR = 2519 };
 /* The share picker's sources are numbered from OCG_CC_SRC0 up to the cameras. */
-_Static_assert((int)OCG_CC_SHAREPICK_LAST < (int)OCG_CC_SRC0, "a call command has a share source's number");
+_Static_assert((int)OCG_CC_SHAREPICK_LAST < (int)OCG_CC_BLUR && (int)OCG_CC_BLUR < (int)OCG_CC_SRC0,
+               "a call command has a share source's number");
 /* Signals in a call (CALLS.md §5.8): Raise hand, the React menu, Be right back,
  * and the six reactions; routed to the call view as its other commands are. */
 enum { OCG_CC_HAND = 2900, OCG_CC_REACT, OCG_CC_BRB, OCG_CC_REACT0, OCG_CC_SIG_LAST = OCG_CC_REACT0 + 5 };

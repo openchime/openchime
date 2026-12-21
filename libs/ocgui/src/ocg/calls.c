@@ -23,6 +23,8 @@
 
 #define CC_MAX_CONV  40
 
+_Static_assert((int)OCG_CC_LAST < OCG_PD_FIRST, "a call command has a private conversation's number");
+
 #define PD_TRUST   2552
 
 #define PD_FORGET  2555
