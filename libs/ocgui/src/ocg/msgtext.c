@@ -1213,7 +1213,7 @@ static void mlay_drop(ocg_mlay_ent *e) {
 }
 
 /* Free a grid. A body layout borrowing it lets go and is made stale rather
- * than dropped: a list measured this frame may still hold it, and its text
+ * than dropped: the row being drawn may still hold it, and its text
  * stays good to draw until the next lookup lays it out again. */
 static void tgrid_drop(tgrid_ent *g) {
     for (int i = 0; g->tab && i < MLAY_CACHE; i++)
@@ -2072,12 +2072,10 @@ static void poll_footer(const oca_poll_view *p, char *out, size_t cap) {
 }
 
 float ocg_msgtext_msg_height(const oca_msg *msg, float content_w, int grouped,
-                        int next_grouped,
-                        ocg_mlay_ent **out_body) {
+                        int next_grouped) {
     ocg_mlay_ent *layout = ocg_msgtext_body_layout(msg, content_w);
     float body_h = layout ? layout->mh : 18.0f;
     if (!ocg_msgtext_msg_has_body(msg)) body_h = 0.0f;   /* see ocg_msgtext_msg_has_body */
-    *out_body = layout;
 
     int extra = 0;
     float thumbs = 0;
@@ -3399,7 +3397,6 @@ void ocg_msgtext_draw_msglist(ocg_gfx *rt, const oca_model *m,
      * hold far more than this, and only the newest CAP are laid out. Raised from
      * 600 so several pages stay reachable by scrolling without re-requesting. */
     enum { CAP = 2000 };
-    static ocg_mlay_ent *layouts[CAP];
     static float heights[CAP];
     static uint8_t grouped[CAP];
     static uint8_t sep[CAP];       /* a date divider precedes this message */
@@ -3420,10 +3417,8 @@ void ocg_msgtext_draw_msglist(ocg_gfx *rt, const oca_model *m,
                            groups_with(&msgs[first + i], &msgs[first + i + 1]);
         if (msgs[first + i].kind == OCW_MSG_KIND_CALL) {
             heights[i] = msgs[first + i].call_id ? CALL_CARD_H : CALL_EVENT_H;   /* a card; or one centred line */
-            layouts[i] = NULL;
         } else {
-            heights[i] = ocg_msgtext_msg_height(&msgs[first + i], content_w, grouped[i], next_grouped,
-                                    &layouts[i]);
+            heights[i] = ocg_msgtext_msg_height(&msgs[first + i], content_w, grouped[i], next_grouped);
         }
         total += (sep[i] ? SEP_H : 0);
         if (capture && g_unread_from && g_unread_chan == ocg_ui_sel() &&
@@ -3558,6 +3553,10 @@ void ocg_msgtext_draw_msglist(ocg_gfx *rt, const oca_model *m,
         if (y + heights[i] >= reg.top && y <= reg.bottom) {
             float bx = x0 + OCG_AVA + 12;
             float by = y + MSG_PIN(&msgs[first + i]) + MSG_BODY_DY(grouped[i]);
+            /* Looked up as the row is drawn, never kept from the measuring
+             * above: a long conversation has more messages than the cache
+             * holds, and by now an entry may be a later message's. */
+            ocg_mlay_ent *lay = ocg_msgtext_body_layout(&msgs[first + i], content_w);
             /* Hover highlight behind the whole row (main transcript only). */
             int row_hot = capture && !g_selecting && g_hover_mid == msgs[first + i].message_id;
             /* Where the keyboard is, lit the same way: the pointer is not the
@@ -3664,30 +3663,30 @@ void ocg_msgtext_draw_msglist(ocg_gfx *rt, const oca_model *m,
                 }
             }
             /* Selection highlight — drawn under the text so it stays readable. */
-            if (sel_lo >= 0 && (long)i >= sel_lo && (long)i <= sel_hi && layouts[i]) {
+            if (sel_lo >= 0 && (long)i >= sel_lo && (long)i <= sel_hi && lay) {
                 size_t sb = ((long)i == sel_lo) ? sel_lo_pos : 0;
-                size_t eb = ((long)i == sel_hi) ? sel_hi_pos : layouts[i]->blen;
+                size_t eb = ((long)i == sel_hi) ? sel_hi_pos : lay->blen;
                 if (eb > sb) {
                     st_rect hm[64];
-                    int got = st_hit_range(layouts[i]->lay, sb, eb - sb, hm, 64);
+                    int got = st_hit_range(lay->lay, sb, eb - sb, hm, 64);
                     if (got > 64) got = 64;
                     for (int r = 0; r < got; r++) {
                         /* Below a table, where the text is drawn; over a
                          * table's band, nothing -- the grid is lit whole. */
                         float hy = hm[r].y, hc = hy + hm[r].h / 2;
                         int in_band = 0;
-                        for (int k = 0; k < layouts[i]->ntab; k++)
-                            if (hc >= layouts[i]->tab[k].band0 && hc < layouts[i]->tab[k].band1) in_band = 1;
+                        for (int k = 0; k < lay->ntab; k++)
+                            if (hc >= lay->tab[k].band0 && hc < lay->tab[k].band1) in_band = 1;
                         if (in_band) continue;
-                        hy = mtab_down(layouts[i], hy);
+                        hy = mtab_down(lay, hy);
                         ocg_rectf hr = ocg_draw_rf(bx + hm[r].x, by + hy,
                                       bx + hm[r].x + hm[r].w, by + hy + hm[r].h);
                         ocg_gfx_fill(rt, ocg_draw_gr(hr), OCG_COL_ACCENT, 0.32f);
                     }
                     /* A table is one unit of a selection (MARKDOWN.md §1a):
                      * covered whole, or not at all. */
-                    for (int k = 0; k < layouts[i]->ntab; k++) {
-                        const ocg_mtab *t = &layouts[i]->tab[k];
+                    for (int k = 0; k < lay->ntab; k++) {
+                        const ocg_mtab *t = &lay->tab[k];
                         if (sb > t->rt.start || eb < t->rt.start + t->rt.len) continue;
                         float vw = t->w < content_w ? t->w : content_w;
                         ocg_rectf hr = ocg_draw_rf(bx, by + t->top + OCG_TAB_GAP, bx + vw, by + t->top + OCG_TAB_GAP + t->h);
@@ -3696,7 +3695,7 @@ void ocg_msgtext_draw_msglist(ocg_gfx *rt, const oca_model *m,
                 }
             }
             g_tab_clip = reg; g_tab_thr = !capture;
-            ocg_msgtext_draw_message(rt, m, &msgs[first + i], layouts[i], x0, y, content_w, grouped[i]);
+            ocg_msgtext_draw_message(rt, m, &msgs[first + i], lay, x0, y, content_w, grouped[i]);
             if (hits) {
                 int *n = capture ? ocg_history_n_msgrows_ref() : &g_n_thrrows;
                 int cap = capture ? OCG_HISTORY_MSGROWS_MAX
@@ -3712,7 +3711,6 @@ void ocg_msgtext_draw_msglist(ocg_gfx *rt, const oca_model *m,
             }
         }
         y += heights[i];
-        layouts[i] = NULL;      /* cache-owned; nothing to release */
     }
 
     /* At the top of what we hold, pull the previous page. Guarded by a

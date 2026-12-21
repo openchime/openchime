@@ -808,8 +808,7 @@ void ocg_thread_draw_thread(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
     if (parent) {
         float pad = 20.0f, x0 = body.left + pad;
         float cw = (body.right - pad) - (x0 + OCG_AVA + 12); if (cw < 80) cw = 80;
-        ocg_mlay_ent *pl = NULL;
-        float ph = ocg_msgtext_msg_height(parent, cw, 0, 0, &pl);   /* a thread parent stands alone */
+        float ph = ocg_msgtext_msg_height(parent, cw, 0, 0);   /* a thread parent stands alone */
         if (ph > 120) ph = 120;
         ocg_rectf pband = ocg_draw_rf(body.left, top, body.right, top + ph);
         ocg_gfx_clip_push(rt, ocg_draw_gr(pband));
@@ -817,7 +816,7 @@ void ocg_thread_draw_thread(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
         float lit = ocg_msgtext_thr_root_land(parent->message_id);
         if (lit > 0) ocg_gfx_fill(rt, ocg_draw_gr(pband), OCG_COL_NOTICE, lit * 0.30f);
         ocg_msgtext_tab_clip_set(pband); ocg_msgtext_tab_thr_set(1);
-        ocg_msgtext_draw_message(rt, m, parent, pl, x0, top, cw, 0);
+        ocg_msgtext_draw_message(rt, m, parent, ocg_msgtext_body_layout(parent, cw), x0, top, cw, 0);
         ocg_gfx_clip_pop(rt);
         top += ph + 4;
     }

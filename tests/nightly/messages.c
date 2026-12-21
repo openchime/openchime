@@ -1096,6 +1096,22 @@ static int follow(ui_client *c, const char *url) {
     return 0;
 }
 
+/* Whether message `mid`'s row is one colour from `dx` in from its left edge to
+ * just short of the scrollbar: no text is drawn there. */
+static int row_bare_past(ui_client *c, uint64_t mid, int dx) {
+    char id[48];
+    int l = 0, t = 0, r = 0, b = 0, w = 0, h = 0;
+    snprintf(id, sizeof id, "message.%llu", (unsigned long long)mid);
+    if (!item_rect(c, id, &l, &t, &r, &b)) return 0;
+    uint8_t *px = ui_shot(c, &w, &h);
+    int x0 = l + dx, x1 = r - 24, bare = px && x0 < x1 && x1 <= w && t + 2 < b - 2 && b <= h;
+    const uint8_t *ref = bare ? px + ((size_t)(t + 2) * (size_t)w + (size_t)x0) * 4 : NULL;
+    for (int y = t + 2; bare && y < b - 2; y++)
+        for (int x = x0; bare && x < x1; x++) bare = !memcmp(px + ((size_t)y * (size_t)w + (size_t)x) * 4, ref, 4);
+    free(px);
+    return bare;
+}
+
 /* permalinks_app:
  * - A permalink opens the message with context on both sides. (All clients)
  * - A copied link openchime://<host>/c/<channel>/m/<message> opens a conversation or a message. (All clients)
@@ -1124,7 +1140,11 @@ static void test_permalinks_app(void) {
     if (!r.f.d) { stub_central_stop(cen); return; }
     CHECK(stub_central_enroll(cen, r.f.d, NULL) == 0 && room_back(&r) == 0);
     static uint64_t line[400];
-    for (int i = 0; i < 400; i++) { char t[24]; snprintf(t, sizeof t, "line %03d", i); line[i] = post(&r.bob, 1, t); }
+    for (int i = 0; i < 400; i++) {   /* the newest, the last measured, much longer than line 50 */
+        char t[64];
+        snprintf(t, sizeof t, "line %03d%s", i, i < 300 ? "" : ", and more words than an old line has");
+        line[i] = post(&r.bob, 1, t);
+    }
     uint64_t root = line[200];
     CHECK(chan_reply(&r.bob, 1, root, 0, "a reply deep in it") == 0);
     uint64_t reply = newest_in(r.f.d, 1);
@@ -1145,6 +1165,8 @@ static void test_permalinks_app(void) {
         CHECK(follow(c, url) == 0 && ui_clock_advance(c, 4100) == 0);         /* not loaded: after its wait, fetched around */
         CHECK_SCREEN(c, lands_soon(c, line[50], 60) && ui_tree_has(c, "composer", nm, sizeof nm) && !strcmp(nm, "Message #general") &&
                         on_screen(c, line[49]) && on_screen(c, line[51]));
+        /* Drawn with its own text, not a longer message's: past it, the row is bare. */
+        CHECK_SCREEN(c, row_bare_past(c, line[50], 160));
         CHECK(ui_check(c, "messages", "permalink_landed", &UI_DEFAULT) == 0);
         /* Nothing by that number: said so. */
         snprintf(url, sizeof url, "openchime://%s/c/1/m/%llu", host, (unsigned long long)line[399] + 9999);

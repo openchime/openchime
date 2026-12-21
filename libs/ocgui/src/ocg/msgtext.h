@@ -542,11 +542,11 @@ int ocg_msgtext_poll_closed(const oca_poll_view *p);
 /* Whether "Create a poll" is offered: the daemon stores polls, and the open
  * conversation is one that can carry one -- an encrypted DM carries text only. */
 int ocg_msgtext_poll_offered(const oca_model *m);
-/* A message's rendered height for a given content width (creates + returns the
- * body layout so the draw pass can reuse it; *wlen gets its UTF-16 length). */
+/* A message's rendered height for a given content width. Its body's layout is
+ * the cache's, and measuring another message may drop it: whoever draws the
+ * message looks it up again, as it draws (ocg_msgtext_body_layout). */
 float ocg_msgtext_msg_height(const oca_msg *msg, float content_w, int grouped,
-                        int next_grouped,
-                        ocg_mlay_ent **out_body);
+                        int next_grouped);
 float *ocg_msgtext_tscroll_ref(uint64_t mid, int idx, int make);
 /* Table `k` of `e` as a grid, its segment's top at `y`: a rounded frame of the
  * transcript's own border colour, the header row (when there is one) bold on a
