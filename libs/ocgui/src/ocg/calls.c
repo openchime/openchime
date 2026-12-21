@@ -2048,7 +2048,7 @@ void ocg_calls_draw_call_view(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
         /* A call's transcript (REQ-306), where the daemon can hear speech:
          * start or stop it, and allow or refuse your own while it runs. */
         int tr_rows = oca_model_stt_available(m) ? (m->call.tr_on ? 3 : 1) : 0;
-        float pw = OCG_UIS(360), ph = bh * (4 + tr_rows) + OCG_UIS(10) * (3 + tr_rows) + OCG_UIS(52);
+        float pw = OCG_UIS(360), ph = bh * (5 + tr_rows) + OCG_UIS(10) * (4 + tr_rows) + OCG_UIS(52);
         float px = setb.left;
         if (px + pw > body.right - 24) px = body.right - 24 - pw;
         if (px < body.left + 24) px = body.left + 24;
@@ -2078,6 +2078,12 @@ void ocg_calls_draw_call_view(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
         ocg_msgtext_call_button(rt, b, OCP_ICON_VIDEO, cam, 0, 0);
         snprintf(mn, sizeof mn, "Camera: %s", cam);
         ocg_msgtext_call_btn_add(b, OCG_CC_CAMMENU, "call.camera.picker", mn);
+        /* The camera's background (REQ-428, CALLS.md §7.9): blurred here, before it is sent. */
+        const char *bll = ocg_prefs_call_blur() ? "Blur background: on" : "Blur background: off";
+        yy += bh + OCG_UIS(10);
+        b = ocg_draw_rf(panel.left + OCG_UIS(14), yy, panel.left + OCG_UIS(14) + ocg_msgtext_call_button_w(bll, -1), yy + bh);
+        ocg_msgtext_call_button(rt, b, -1, bll, ocg_prefs_call_blur(), 0);
+        ocg_msgtext_call_btn_add(b, OCG_CC_BLUR, "call.blur", bll);
         yy += bh + OCG_UIS(10);
         b = ocg_draw_rf(panel.left + OCG_UIS(14), yy, panel.left + OCG_UIS(14) + ocg_msgtext_call_button_w(nsl, -1), yy + bh);
         ocg_msgtext_call_button(rt, b, -1, nsl, ocg_prefs_call_ns(), 0);
@@ -2639,6 +2645,7 @@ static void call_engine_ensure(void) {
     g_dev_open_h[1] = o.mic_id ? ocg_ui_hash32(o.mic_id) : g_call_nmics ? ocg_ui_hash32(g_call_mics[0].id) : 0;
     g_dev_open_h[0] = o.speaker_id ? ocg_ui_hash32(o.speaker_id) : g_call_nspks ? ocg_ui_hash32(g_call_spks[0].id) : 0;
     g_call_engine = occ_call_engine_new(&o);
+    if (g_call_engine) occ_call_engine_camera_blur(g_call_engine, ocg_prefs_call_blur());
 }
 
 /* The engine serves one client at a time -- there is one microphone. Joining
@@ -3017,6 +3024,9 @@ static void auto_status_tick(const oca_model *m) {
 
 void ocg_calls_call_tick(ocg_window *hwnd) {
     auto_status_tick(ocg_ui_model());
+    /* Blur background, however it was last chosen: the call's settings,
+     * Preferences, or Preferences cancelled. */
+    if (g_call_engine) occ_call_engine_camera_blur(g_call_engine, ocg_prefs_call_blur());
     const oca_model *m = ocg_ui_model();
     if (m && ocg_ui_call_here(m) && !ocg_ui_modal_open()) dev_poll(hwnd);   /* */
     if (g_call_start_pending && m && m->chanmem_channel == g_call_start_pending && !m->chanmem_loading)
@@ -3688,6 +3698,12 @@ void ocg_calls_call_cmd(ocg_window *hwnd, int cmd) {
     case OCG_CC_CAPTIONS:
         ocg_prefs_call_captions_set(!ocg_prefs_call_captions());
         ocg_prefs_save();
+        break;
+    case OCG_CC_BLUR:
+        ocg_prefs_call_blur_set(!ocg_prefs_call_blur());
+        if (g_call_engine) occ_call_engine_camera_blur(g_call_engine, ocg_prefs_call_blur());
+        ocg_a11y_announce(ocg_prefs_call_blur() ? "Background blurred" : "Background not blurred");
+        call_prefs_changed();
         break;
     case OCG_CC_NS:
         ocg_prefs_call_ns_set(!ocg_prefs_call_ns());

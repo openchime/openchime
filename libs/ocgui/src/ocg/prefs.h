@@ -159,6 +159,11 @@ int  ocg_prefs_call_captions(void);
 void ocg_prefs_call_captions_set(int v);
 int  ocg_prefs_call_ns(void);
 void ocg_prefs_call_ns_set(int v);
+/* Blur the background of this device's camera in calls (REQ-428, CALLS.md §7.9), off by
+ * default; kept with the preferences (B:). The call's engine follows it
+ * (ocg_calls_call_tick). */
+int  ocg_prefs_call_blur(void);
+void ocg_prefs_call_blur_set(int v);
 uint32_t ocg_prefs_call_mic_h(void);
 void     ocg_prefs_call_mic_h_set(uint32_t hash);
 uint32_t ocg_prefs_call_spk_h(void);

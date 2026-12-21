@@ -14,6 +14,7 @@
 #include "ocv/processor.h"
 #include "occ/share.h"
 #include "ocs/thread.h"
+#include "sg/segkit.h"
 
 #include <speex/speex_preprocess.h>
 
@@ -127,6 +128,13 @@ typedef struct {
     uint32_t    seq;
     int         width, height;
 } cam_pic;
+
+/* What the camera thread makes of a captured frame before it is encoded: the
+ * frame at the size it is sent, and the background blur's state. */
+typedef struct {
+    ocm_frame out;
+    sg_blur  *blur;
+} cam_out_st;
 
 typedef struct {
     int              used;
@@ -248,6 +256,8 @@ struct occ_call_engine {
     int         cam_thread;        /* th_cam was started and not yet joined */
     atomic_int  cam_stop;
     ocs_thread th_cam;
+    atomic_int  cam_blur;          /* blur the background (occ_call_engine_camera_blur) */
+    cam_out_st  cam_out;           /* the camera thread's: what goes out */
     occ_share_tx ctx;               /* this device's camera, sent */
     int         cam_w, cam_h, cam_fps, cam_fps_now, cam_step;
     /* Everyone else's, and whose this device takes (occ_call_engine_camera_subscribe). */
@@ -979,6 +989,48 @@ static void self_view_set(occ_call_engine *e, const ocm_frame *f) {
     ocs_mutex_unlock(&e->view_mu);
 }
 
+static void cam_out_free(cam_out_st *st) {
+    ocv_frame_free(&st->out);
+    memset(&st->out, 0, sizeof st->out);
+    sg_blur_free(st->blur);
+    st->blur = NULL;
+}
+
+/* A captured frame as it goes out at w x h: fitted to that size and, with the
+ * blur on, a copy of it with the background blurred (REQ-428, CALLS.md §7.9), which is
+ * then the preview too; the frame itself when it is that size and the blur is
+ * off. The capture's frame is never written. NULL when memory ran out. Only
+ * the camera thread (or, with none running, a test) calls this. */
+static const ocm_frame *cam_frame_out(occ_call_engine *e, const ocm_frame *f, int w, int h) {
+    cam_out_st *st = &e->cam_out;
+    int blur = atomic_load(&e->cam_blur);
+    if (!blur && st->blur) {
+        sg_blur_free(st->blur);                   /* its model's memory, back while it is off */
+        st->blur = NULL;
+    }
+    if (!blur && w == f->width && h == f->height) return f;
+    if (st->out.width != w || st->out.height != h) {
+        ocv_frame_free(&st->out);
+        if (ocv_frame_alloc(&st->out, w, h) != 0) {
+            memset(&st->out, 0, sizeof st->out);
+            return NULL;
+        }
+    }
+    if (w != f->width || h != f->height) ocv_i420_fit(f, &st->out);
+    else ocv_frame_copy(&st->out, f);
+    st->out.pts_us = f->pts_us;
+    if (blur) {
+        if (!st->blur) st->blur = sg_blur_new(sg_model_builtin());
+        /* without the model the frame goes out as it is, never unblurred by
+         * surprise in the preview: the preview is what goes out */
+        if (st->blur)
+            sg_blur_i420(st->blur, st->out.plane[0], st->out.stride[0], st->out.plane[1], st->out.stride[1],
+                         st->out.plane[2], st->out.stride[2], w, h, NULL);
+        self_view_set(e, &st->out);
+    }
+    return &st->out;
+}
+
 static void *cam_main(void *arg) {
     occ_call_engine *e = arg;
     ocs_mutex_lock(&e->share_mu);
@@ -997,7 +1049,6 @@ static void *cam_main(void *arg) {
         return NULL;
     }
     ocm_vp9enc *enc = NULL;
-    ocm_frame scaled = { 0 };
     cam_ctx cc = { e, 0, 0, 0, NULL, 0 };
     occ_cam_ladder ladder;
     occ_cam_ladder_init(&ladder, now_ms());
@@ -1021,15 +1072,21 @@ static void *cam_main(void *arg) {
             sec_at = t;
         }
         if (rc == 0) continue;
-        self_view_set(e, &f);                         /* the preview, whatever goes out */
+        int blur = atomic_load(&e->cam_blur);
+        if (!blur) self_view_set(e, &f);              /* the preview, whatever goes out */
         ocs_mutex_lock(&e->share_mu);
         int confirmed = e->cam_confirmed;
         if (confirmed && !was_confirmed) { occ_share_tx_restart(&e->ctx, t); occ_cam_ladder_init(&ladder, t); }
         int want_key = confirmed && occ_share_tx_want_keyframe(&e->ctx, t);
         int kbps = confirmed ? occ_share_tx_kbps(&e->ctx, t) : OCC_CAM_KBPS_START;
         ocs_mutex_unlock(&e->share_mu);
-        if (!confirmed) { was_confirmed = 0; continue; }   /* the roster does not mark it on yet */
-        if (atomic_load(&e->rec_gate)) { was_confirmed = 0; continue; }   /* not acknowledged: nothing out */
+        if (!confirmed || atomic_load(&e->rec_gate)) {
+            /* the roster does not mark it on yet, or the recording is not
+             * acknowledged: nothing out, but the preview, blurred as it would go */
+            if (blur) cam_frame_out(e, &f, f.width, f.height);
+            was_confirmed = 0;
+            continue;
+        }
         int w, h, fps;
         int step = occ_cam_ladder_pick(&ladder, kbps, t, f.width, f.height, mw, mh, mfps, &w, &h, &fps);
         /* The step's frame rate: a frame no sooner than its interval allows,
@@ -1037,9 +1094,8 @@ static void *cam_main(void *arg) {
         if (was_confirmed && !want_key && t - last_sent < 1000 / fps - 5) continue;
         if (!enc || w != cc.w || h != cc.h) {
             ocm_vp9enc_close(enc);
-            ocv_frame_free(&scaled);
             enc = ocm_vp9enc_open_camera(w, h, 30, (unsigned)kbps);
-            if (!enc || ((w != f.width || h != f.height) && ocv_frame_alloc(&scaled, w, h) != 0)) {
+            if (!enc) {
                 ocm_vp9enc_close(enc);
                 enc = NULL;
                 ocs_mutex_lock(&e->share_mu);
@@ -1053,11 +1109,12 @@ static void *cam_main(void *arg) {
         ocs_mutex_lock(&e->share_mu);
         e->cam_w = w; e->cam_h = h; e->cam_fps = fps; e->cam_step = step;
         ocs_mutex_unlock(&e->share_mu);
-        const ocm_frame *in = &f;
-        if (w != f.width || h != f.height) {
-            ocv_i420_fit(&f, &scaled);
-            scaled.pts_us = f.pts_us;
-            in = &scaled;
+        const ocm_frame *in = cam_frame_out(e, &f, w, h);
+        if (!in) {
+            ocs_mutex_lock(&e->share_mu);
+            e->cam_error = OCV_CAP_FAILED;
+            ocs_mutex_unlock(&e->share_mu);
+            break;
         }
         cc.aframe = aframe_at(e, f.pts_us);
         ocm_vp9enc_set_bitrate(enc, (unsigned)kbps);
@@ -1067,7 +1124,7 @@ static void *cam_main(void *arg) {
         sent_in_sec++;
     }
     ocm_vp9enc_close(enc);
-    ocv_frame_free(&scaled);
+    cam_out_free(&e->cam_out);
     free(cc.buf);
     ocv_capture_close(cap);                            /* the camera is released at once */
     self_view_set(e, NULL);
@@ -1743,6 +1800,7 @@ void occ_call_engine_free(occ_call_engine *e) {
     m_stop(e);
     share_join(e);
     cam_join(e);
+    cam_out_free(&e->cam_out);
     occ_share_tx_free(&e->stx);
     occ_share_tx_free(&e->ctx);
     occ_share_rx_free(&e->srx);
@@ -1835,6 +1893,26 @@ void occ_call_engine_camera_stop(occ_call_engine *e) {
     ocs_mutex_unlock(&e->share_mu);
     self_view_set(e, NULL);
 }
+
+void occ_call_engine_camera_blur(occ_call_engine *e, int on) { atomic_store(&e->cam_blur, on ? 1 : 0); }
+
+#ifdef OC_TEST_SEAMS
+int occ_call_engine_camera_seam_frame(occ_call_engine *e, const ocm_frame *f, int w, int h, ocm_frame *out) {
+    ocs_mutex_lock(&e->share_mu);
+    int running = e->cam_thread;
+    ocs_mutex_unlock(&e->share_mu);
+    if (running) return -1;
+    if (!atomic_load(&e->cam_blur)) self_view_set(e, f);
+    const ocm_frame *o = cam_frame_out(e, f, w, h);
+    if (!o) return -1;
+    if (out->width != w || out->height != h) {
+        ocv_frame_free(out);
+        if (ocv_frame_alloc(out, w, h) != 0) return -1;
+    }
+    ocv_frame_copy(out, o);
+    return 0;
+}
+#endif
 
 void occ_call_engine_camera_subscribe(occ_call_engine *e, int all, const uint64_t *users, int n) {
     ocs_mutex_lock(&e->share_mu);

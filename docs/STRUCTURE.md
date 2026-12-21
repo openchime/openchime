@@ -81,6 +81,7 @@ A submodule holds nothing else.
 | `nnkit` | `nn` | neural-network kernels |
 | `ttskit` | `tts` | read-aloud's pronunciation and voice |
 | `sttkit` | `stt` | voice input's recognizer |
+| `segkit` | `sg` | the person in a camera's picture, told from the room, and the background blur |
 | `sumkit` | `sk` | the summary engine |
 | `pdfkit` | `pk` | the PDF renderer |
 | `wasmkit` | `wk` | WebAssembly apps run under limits, on WAMR |

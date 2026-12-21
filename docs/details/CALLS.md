@@ -911,7 +911,37 @@ Each camera is at most 600 kbit/s, so the relay's egress for cameras is at most
 `0.6 Mbit/s × N × (N−1)` with everyone taking everyone — 54 Mbit/s for ten people — and
 less as views take fewer: a speaker layout of the speaker and a strip of four takes five.
 
-### 7.9 Tests
+### 7.9 Background blur
+
+A person may have **the background of their camera blurred** (REQ-428, ARCH-145): Blur
+background, in the call's settings and in Preferences' System, one choice kept with the
+desktop client's other settings (`B:` in its preferences) and off until chosen. It is done
+on the sender's machine, before the frame is encoded, so it costs the relay and the
+receivers nothing, and the daemon never sees a picture to do it with (§7.4).
+
+- **The mask.** segkit (`libs/segkit/`) tells the person from the room with Google's
+  MediaPipe Selfie Segmentation, its landscape model, run in plain C on nnkit's kernels:
+  the frame shrunk to **256×144** RGB, the model's 55 convolutions, and a mask of how
+  likely each of its pixels is to be the person. Its weights, converted once into
+  `libs/segkit/data/segment.bin` (213,258 bytes, [VENDORS.md](./VENDORS.md)), are compiled into the
+  client; nothing is fetched or loaded from disk.
+- **Its cost, bounded by counting.** One mask is **36,052,864 multiply-adds**, the model's
+  count at that size. A mask is made on every **third** frame (`SG_MASK_EVERY`) and kept
+  for the two between, and again at once whenever the frame's size changes, so at the
+  ladder's 30 frames a second it is ten masks a second, and fewer as the ladder lowers
+  the rate (§7.1). The blur and the blend do **18 operations a pixel** of each plane
+  (`SG_BLUR_OPS_PER_PX`), whatever the picture.
+- **The blur** (`sg_blur_i420`) is on the frame **at the size it is sent**, after the
+  ladder has fitted it: two box blurs each way of every plane, a radius of a
+  80th of the width for the luma and half that for the chroma; then each pixel is
+  `mask × frame + (1 − mask) × blurred`, the mask resized to the plane, so where the
+  mask is sure of the person, the frame is left as it was.
+- **The self-view** shows the frame that is sent while blur is on, so a person sees what
+  the others see; off, it is the captured picture, as before.
+- Turning it on or off takes effect on the next frame (`occ_call_engine_camera_blur`);
+  the encoder is not reopened.
+
+### 7.10 Tests
 
 - `tests/test/share_media.c`: a camera's stream over the simulated network at 5% loss;
   its packets and control kept apart from a share's; its rate's bounds; the ladder down
@@ -931,6 +961,16 @@ less as views take fewer: a speaker layout of the speaker and a strip of four ta
   camera on and the other decodes both; one taking nobody's camera stops getting it but
   still hears, and no longer reports on it; a packet relabelled with another stream on
   the way does not open; a camera turned off stops its packets and its picture.
+- `tests/test/camera_blur.c`: a picture with a hand-masked person, captured at twice
+  the size sent, through the camera loop's own step: off, what is encoded is the frame
+  fitted and the preview the frame captured; on, the person is unchanged and the room
+  around them is not, and the preview is what is encoded.
+- `libs/segkit/tests/test/segkit.c`: the converter, its pinned output and refusals; the
+  mask against Google's own runtime on five pictures (at most 0.02 apart, 0.005 on
+  average) and against hand-made masks (an overlap of at least 0.90 on each); the counts
+  of §7.9; the person left unchanged by the blur.
+- The nightly's `calls/call_settings_app`: Blur background in the call's settings and in
+  Preferences, one remembered choice.
 
 ---
 

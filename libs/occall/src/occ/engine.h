@@ -134,6 +134,19 @@ int   occ_call_engine_camera_start(occ_call_engine *e, const char *device_id, in
 /* Stop sending it and release the camera at once; the frontend also sends
  * oca_client_call_camera(c, channel, 0). */
 void  occ_call_engine_camera_stop(occ_call_engine *e);
+/* Blur the background of this device's camera (REQ-428, CALLS.md §7.9), from its next
+ * frame: each frame, at the size it is sent, has everything but the person
+ * blurred before it is encoded (segkit), and the preview is that same frame.
+ * Off, frames go out as captured and the preview is the camera as captured.
+ * Off at the start; kept across camera_start and camera_stop. */
+void  occ_call_engine_camera_blur(occ_call_engine *e, int on);
+#ifdef OC_TEST_SEAMS
+/* The camera loop's step for one captured frame `f` sent at w x h, with no
+ * camera running: what the encoder would be given, copied into `out`
+ * (allocated or resized here; ocv_frame_free it), and the preview set as the
+ * loop sets it. 0, or -1 while the camera runs or memory ran out. */
+int   occ_call_engine_camera_seam_frame(occ_call_engine *e, const ocm_frame *f, int w, int h, ocm_frame *out);
+#endif
 /* Whose cameras this device takes: every one, or the `n` named -- what the view
  * shows. The frontend also sends oca_client_call_video_sub with the same, which
  * is what stops the relay sending the rest; this stops the engine asking for

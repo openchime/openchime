@@ -26,6 +26,7 @@ LIB_FLAGS_ttskit := $(KIT_FLAGS)
 LIB_FLAGS_sttkit := $(KIT_FLAGS)
 LIB_FLAGS_sumkit := $(KIT_FLAGS)
 LIB_FLAGS_pdfkit := $(KIT_FLAGS)
+LIB_FLAGS_segkit := $(KIT_FLAGS)
 # wasmkit is the one submodule that sees WAMR's headers (external/wamr).
 LIB_FLAGS_wasmkit := -Iexternal/wamr/core/iwasm/include
 # the clients' calls whose result is not needed (write to a wake pipe), and,
@@ -58,6 +59,7 @@ GEN_SRC_ocnet      := $(GEN)/ca_roots.c
 GEN_SRC_ocapp      := $(GEN)/eff_words.c
 GEN_SRC_ocgui      := $(GEN)/help_table.c
 GEN_SRC_octext     := $(GEN)/spell_words.c
+GEN_SRC_segkit     := $(GEN)/segment_res.c
 GEN_SRC_pdfkit     := $(patsubst %,$(GEN)/pdf_%.c,$(basename $(notdir $(PDF_RES))))
 # The test builds (F_GEN_SRC_openchimed) embed a stand-in for the web client's
 # loader and for the widget, so a test build never waits on Emscripten or a download: the suites serve the page
@@ -66,6 +68,11 @@ TEST_GEN_SRC_openchimed := $(GEN)/webapp_res_test.c $(GEN)/widget_res_test.c $(G
 $(GEN)/ca_roots.c: external/ca-roots/cacert.pem tools/build/embed_res.sh tools/make/libs.mk
 	@mkdir -p $(@D)
 	tools/build/embed_res.sh $@ ocn_ca_roots_pem=external/ca-roots/cacert.pem
+# The person-segmentation model the clients blur a camera's background with
+# (segkit.h), compiled in.
+$(GEN)/segment_res.c: libs/segkit/data/segment.bin tools/build/embed_res.sh
+	@mkdir -p $(@D)
+	tools/build/embed_res.sh $@ sg_segment_bin=libs/segkit/data/segment.bin
 # The words spellcheck knows (oct/spell.h): SCOWL's English, American and
 # British lists to size 60, as published (external/scowl/), derived by
 # tools/build/spell_words.sh and compiled in.
@@ -170,7 +177,7 @@ test_AR   := $(AR)
 test_PLAT := none linux native
 test_DEPS := $(HOST_DEPS) $(LINUX_DEPS)
 $(foreach l,ocgui ocplat ocav sdltext,$(eval test_LIBS_$(l) = $$(LINUX_PKG_CFLAGS)))
-$(foreach l,nnkit ttskit sttkit sumkit pdfkit,$(eval test_LIBS_$(l) := -O2))
+$(foreach l,nnkit ttskit sttkit sumkit pdfkit segkit,$(eval test_LIBS_$(l) := -O2))
 
 # tsan: the test suites under ThreadSanitizer.
 tsan_DIR  := build/tsan

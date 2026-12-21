@@ -1687,6 +1687,7 @@ static void test_call_errors_app(void) {
  * - Device menus tick the current one, or the system default; "No camera was found". (Desktop)
  * - Opening settings refreshes devices. (Desktop)
  * - Noise suppression and automatic gain can be switched on and off. (All clients)
+ * - Blur background, in settings and in Preferences' System, is one choice, remembered. (Desktop)
  */
 static void test_call_settings_app(void) {
     room r;
@@ -1706,6 +1707,25 @@ static void test_call_settings_app(void) {
         int was_on = strstr(nm, ": on") != NULL;
         CHECK(ui_click_id(c, "call.noise") == 0 && ui_sync(c) == 0 && ui_tree_has(c, "call.noise", nm, sizeof nm) && (strstr(nm, ": on") != NULL) != was_on);
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM client_settings WHERE key LIKE '%noise%' OR key LIKE '%call.ns%'") >= 0);
+        /* Blur background: off at first, on here, remembered; off again from
+         * Preferences, and the call's settings say so. */
+        static const char BLUR[] = "SELECT COUNT(*) FROM client_settings s JOIN users u ON u.id=s.user_id "
+                                   "WHERE u.subject='local:carol' AND s.key='prefs' AND s.value LIKE '%%;B:%d%%'";
+        char q[256];
+        CHECK_SCREEN(c, ui_tree_has(c, "call.blur", nm, sizeof nm) && !strcmp(nm, "Blur background: off"));
+        CHECK(ui_click_id(c, "call.blur") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_tree_has(c, "call.blur", nm, sizeof nm) && !strcmp(nm, "Blur background: on"));
+        snprintf(q, sizeof q, BLUR, 1);
+        for (int k = 0; k < 40 && ui_db_int(r.f.d, q) != 1; k++) { ui_sync(c); ui_clock_advance(c, 1); }
+        CHECK(ui_db_int(r.f.d, q) == 1);
+        CHECK(ui_check(c, "calls", "settings_blur_on", &UI_DEFAULT) == 0);
+        CHECK(ui_key(c, ",", 1, 0) == 0 && ui_sync(c) == 0 && ui_click_id(c, "prefs.cat.system") == 0 &&
+              ui_click_id(c, "prefs.callblur.0") == 0 && ui_click_id(c, "modal.button.save") == 0 && ui_sync(c) == 0);
+        snprintf(q, sizeof q, BLUR, 0);
+        for (int k = 0; k < 40 && ui_db_int(r.f.d, q) != 1; k++) { ui_sync(c); ui_clock_advance(c, 1); }
+        CHECK(ui_db_int(r.f.d, q) == 1);
+        if (!ui_tree_has(c, "call.blur", NULL, 0)) CHECK(ui_click_id(c, "call.settings") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_tree_has(c, "call.blur", nm, sizeof nm) && !strcmp(nm, "Blur background: off"));
         /* The microphone menu: the current one ticked. */
         CHECK(ui_click_id(c, "call.mic") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_shows(c, "\xE2\x9C\x93"));

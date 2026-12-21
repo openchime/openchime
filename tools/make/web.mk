@@ -10,7 +10,7 @@ web_DEPS := $(EMCC) $(WEB_DEPS)
 $(eval $(call oc_flavour,web))
 
 WEB_JS   := build/web/openchime.js
-WEB_LINK := ocgui ocplat sdltext ocapp ocav occall ocvoice ocmedia occrypt ocnet octext ocwire ocsys \
+WEB_LINK := ocgui ocplat sdltext ocapp ocav occall segkit nnkit ocvoice ocmedia occrypt ocnet octext ocwire ocsys \
             ext_utf8proc ext_fvad ext_jsmn ext_stbiw
 WEB_MAIN := $(web_DIR)/obj/libs/ocgui/src/ocg/main.o
 $(WEB_JS): $(WEB_MAIN) $(call oc_archives,web,$(WEB_LINK)) $(WEB_LIBS) libs/ocgui/data/openchime.html

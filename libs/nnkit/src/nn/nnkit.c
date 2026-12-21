@@ -1822,3 +1822,113 @@ void nn_attend_q8(const float *q, const nn_q8_0 *k, const nn_q8_0 *v, size_t ld,
         }
     }
 }
+
+/* ---- 2-D kernels (nnkit.h) ----------------------------------------------------- */
+
+static void count(uint64_t *macs, uint64_t n) {
+    if (macs) *macs += n;
+}
+
+size_t nn_conv2d_scratch(int oh, int ow, int kh, int kw, int cin, int stride) {
+    if (kh == 1 && kw == 1 && stride == 1) return 0;
+    return (size_t)oh * (size_t)ow * (size_t)kh * (size_t)kw * (size_t)cin;
+}
+
+void nn_conv2d(const float *x, int h, int w, int cin, int kh, int kw, int stride, int pad_t, int pad_l,
+               const float *wt, const float *bias, int cout, float *y, int oh, int ow, float *col,
+               uint64_t *macs) {
+    size_t k = (size_t)kh * (size_t)kw * (size_t)cin;
+    const float *rows = x;
+    if (!(kh == 1 && kw == 1 && stride == 1)) {
+        for (int oy = 0; oy < oh; oy++)
+            for (int ox = 0; ox < ow; ox++) {
+                float *r = col + ((size_t)oy * (size_t)ow + (size_t)ox) * k;
+                for (int i = 0; i < kh; i++) {
+                    int iy = oy * stride - pad_t + i;
+                    for (int j = 0; j < kw; j++, r += cin) {
+                        int ix = ox * stride - pad_l + j;
+                        if (iy < 0 || iy >= h || ix < 0 || ix >= w) memset(r, 0, (size_t)cin * sizeof *r);
+                        else memcpy(r, x + ((size_t)iy * (size_t)w + (size_t)ix) * (size_t)cin,
+                                    (size_t)cin * sizeof *r);
+                    }
+                }
+            }
+        rows = col;
+    }
+    nn_matmul_f(rows, k, oh * ow, (int)k, wt, cout, bias, y, (size_t)cout);
+    count(macs, (uint64_t)oh * (uint64_t)ow * (uint64_t)cout * k);
+}
+
+void nn_dwconv2d(const float *x, int h, int w, int c, int k, int stride, int pad_t, int pad_l,
+                 const float *wt, const float *bias, float *y, int oh, int ow, uint64_t *macs) {
+    for (int oy = 0; oy < oh; oy++)
+        for (int ox = 0; ox < ow; ox++) {
+            float *o = y + ((size_t)oy * (size_t)ow + (size_t)ox) * (size_t)c;
+            for (int ch = 0; ch < c; ch++) o[ch] = 0.0f;
+            for (int i = 0; i < k; i++) {
+                int iy = oy * stride - pad_t + i;
+                if (iy < 0 || iy >= h) continue;
+                for (int j = 0; j < k; j++) {
+                    int ix = ox * stride - pad_l + j;
+                    if (ix < 0 || ix >= w) continue;
+                    const float *in = x + ((size_t)iy * (size_t)w + (size_t)ix) * (size_t)c;
+                    const float *wv = wt + ((size_t)i * (size_t)k + (size_t)j) * (size_t)c;
+                    for (int ch = 0; ch < c; ch++) o[ch] += in[ch] * wv[ch];
+                }
+            }
+            if (bias)
+                for (int ch = 0; ch < c; ch++) o[ch] += bias[ch];
+        }
+    count(macs, (uint64_t)oh * (uint64_t)ow * (uint64_t)c * (uint64_t)k * (uint64_t)k);
+}
+
+void nn_hard_swish(float *x, size_t n, uint64_t *macs) {
+    for (size_t i = 0; i < n; i++) {
+        float v = x[i], r = v + 3.0f;
+        r = r < 0.0f ? 0.0f : r > 6.0f ? 6.0f : r;
+        x[i] = v * r / 6.0f;
+    }
+    count(macs, n);
+}
+
+void nn_avgpool2d(const float *x, int h, int w, int c, float *y, uint64_t *macs) {
+    size_t px = (size_t)h * (size_t)w;
+    for (int ch = 0; ch < c; ch++) y[ch] = 0.0f;
+    for (size_t p = 0; p < px; p++) {
+        const float *in = x + p * (size_t)c;
+        for (int ch = 0; ch < c; ch++) y[ch] += in[ch];
+    }
+    for (int ch = 0; ch < c; ch++) y[ch] /= (float)px;
+    count(macs, px * (size_t)c);
+}
+
+/* One axis of nn_resize_bilinear: the two source indices and the weight of the second. */
+static void bilinear_axis(int o, int in, int out, int *i0, int *i1, float *d) {
+    float s = ((float)o + 0.5f) * ((float)in / (float)out) - 0.5f;
+    float f = floorf(s);
+    *d = s - f;
+    *i0 = f < 0.0f ? 0 : (int)f;
+    int c = (int)ceilf(s);
+    *i1 = c > in - 1 ? in - 1 : c < 0 ? 0 : c;
+}
+
+void nn_resize_bilinear(const float *x, int h, int w, int c, float *y, int oh, int ow, uint64_t *macs) {
+    for (int oy = 0; oy < oh; oy++) {
+        int y0, y1;
+        float dy;
+        bilinear_axis(oy, h, oh, &y0, &y1, &dy);
+        for (int ox = 0; ox < ow; ox++) {
+            int x0, x1;
+            float dx;
+            bilinear_axis(ox, w, ow, &x0, &x1, &dx);
+            const float *a = x + ((size_t)y0 * (size_t)w + (size_t)x0) * (size_t)c;
+            const float *b = x + ((size_t)y1 * (size_t)w + (size_t)x0) * (size_t)c;
+            const float *e = x + ((size_t)y0 * (size_t)w + (size_t)x1) * (size_t)c;
+            const float *f = x + ((size_t)y1 * (size_t)w + (size_t)x1) * (size_t)c;
+            float *o = y + ((size_t)oy * (size_t)ow + (size_t)ox) * (size_t)c;
+            float w00 = (1.0f - dy) * (1.0f - dx), w10 = dy * (1.0f - dx), w01 = (1.0f - dy) * dx, w11 = dy * dx;
+            for (int ch = 0; ch < c; ch++) o[ch] = a[ch] * w00 + b[ch] * w10 + e[ch] * w01 + f[ch] * w11;
+        }
+    }
+    count(macs, 4u * (uint64_t)oh * (uint64_t)ow * (uint64_t)c);
+}

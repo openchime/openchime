@@ -22,7 +22,7 @@ nightly_AR   := $(AR)
 nightly_PLAT := linux native
 nightly_DEPS := $(test_DEPS)
 $(foreach l,ocgui ocplat ocav sdltext,$(eval nightly_LIBS_$(l) = $$(LINUX_PKG_CFLAGS)))
-$(foreach l,nnkit ttskit sttkit sumkit pdfkit,$(eval nightly_LIBS_$(l) := -O2))
+$(foreach l,nnkit ttskit sttkit sumkit pdfkit segkit,$(eval nightly_LIBS_$(l) := -O2))
 $(eval $(call oc_flavour,nightly))
 
 comma := ,

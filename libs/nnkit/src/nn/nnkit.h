@@ -1,6 +1,7 @@
 /*
  * OpenChime — nnkit: the plain-C neural network kernels shared by ttskit
- * (read-aloud's voice model) and sttkit (voice input's recognizer).
+ * (read-aloud's voice model), sttkit (voice input's recognizer) and segkit
+ * (the camera's background blur, its person mask: docs/details/CALLS.md §7.9).
  *
  * No dependencies, no intrinsics, no threads: ordinary loops the compiler's
  * auto-vectoriser turns into vector code, compiled with -ffp-contract=off so
@@ -334,5 +335,42 @@ void nn_q8_0_quantize(const float *restrict x, int n, nn_q8_0 *restrict out);
  * the softmax in float with expf. scratch: n floats. */
 void nn_attend_q8(const float *q, const nn_q8_0 *k, const nn_q8_0 *v, size_t ld, int n, int dh, float scale,
                   float *out, float *scratch);
+
+/* ---- 2-D kernels: an image network (segkit's person mask, docs/details/CALLS.md §7.9) ----
+ * Images are HWC: h rows of w pixels of c channels, pixel (y, x) channel ch at
+ * (y * w + x) * c + ch. Weights, as segment.bin's loader lays them out:
+ *   convolution  f32 [kh][kw][cin][round8(cout)]: tap (i, j), input channel ci,
+ *                output channel co at ((i * kw + j) * cin + ci) * round8(cout) + co,
+ *                padding 0 (an im2col row times this is nn_matmul_f's product).
+ *   depthwise    f32 [kh][kw][c]: tap (i, j), channel ch at (i * kw + j) * c + ch.
+ * A window's first tap is `pad_t` rows above and `pad_l` columns left of its
+ * output's position times the stride (TensorFlow's SAME pads half the excess
+ * there, the rest after); taps outside the image read 0.
+ * Each adds the multiply-adds it does to *macs (NULL: not counted): one per
+ * product summed, per value scaled, or per value added into a sum. */
+/* im2col scratch of nn_conv2d, in floats: 0 for a 1x1 convolution of stride 1,
+ * which reads its input as it is. */
+size_t nn_conv2d_scratch(int oh, int ow, int kh, int kw, int cin, int stride);
+/* y[oy][ox][co] = bias[co] + sum over taps (i, j) and ci of
+ * x[oy * stride - pad_t + i][ox * stride - pad_l + j][ci] * w[i][j][ci][co]:
+ * the windows copied into rows (im2col, into `col`) and multiplied by w with
+ * nn_matmul_f. bias may be NULL. */
+void nn_conv2d(const float *x, int h, int w, int cin, int kh, int kw, int stride, int pad_t, int pad_l,
+               const float *wt, const float *bias, int cout, float *y, int oh, int ow, float *col,
+               uint64_t *macs);
+/* Depthwise: y[oy][ox][ch] = bias[ch] + sum over taps (i, j), in tap order, of
+ * x[oy * stride - pad_t + i][ox * stride - pad_l + j][ch] * w[i][j][ch]. */
+void nn_dwconv2d(const float *x, int h, int w, int c, int k, int stride, int pad_t, int pad_l,
+                 const float *wt, const float *bias, float *y, int oh, int ow, uint64_t *macs);
+/* Hard-swish, in place: x * min(max(x + 3, 0), 6) / 6. */
+void nn_hard_swish(float *x, size_t n, uint64_t *macs);
+/* Average pool over the whole image: y[ch] = the mean of x's h * w values of ch
+ * (summed in pixel order). */
+void nn_avgpool2d(const float *x, int h, int w, int c, float *y, uint64_t *macs);
+/* Bilinear resize to oh x ow with half-pixel centres (TensorFlow's
+ * half_pixel_centers, align_corners off): source position (o + 0.5) * in / out
+ * - 0.5 on each axis, its floor clamped at 0 and the next pixel at the edge,
+ * the four neighbours weighted (1 - dy)(1 - dx), dy(1 - dx), (1 - dy)dx, dy dx. */
+void nn_resize_bilinear(const float *x, int h, int w, int c, float *y, int oh, int ow, uint64_t *macs);
 
 #endif

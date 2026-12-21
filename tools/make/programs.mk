@@ -62,9 +62,9 @@ $(GEN)/callrec_font.c: external/fonts/NotoSans-Regular.ttf tools/build/embed_res
 # In order, each before what it uses.
 DAEMON_LINK := openchimed ttskit sttkit sumkit pdfkit nnkit wasmkit occall ocmedia occrypt ocnet octext ocwire ocsys \
                ext_sqlite ext_argon2 ext_utf8proc ext_picohttp ext_qrcodegen ext_jsmn ext_quickjs ext_wamr
-TUI_LINK    := octui tuikit ocplat ocapp ocav occall ocvoice occrypt ocnet octext ocwire ocsys ocmedia \
+TUI_LINK    := octui tuikit ocplat ocapp ocav occall segkit nnkit ocvoice occrypt ocnet octext ocwire ocsys ocmedia \
                ext_utf8proc ext_fvad ext_qrcodegen ext_jsmn ext_termbox2 ext_miniaudio
-GUI_LINK    := ocgui ocplat sdltext ocapp ocav occall ocvoice ocmedia occrypt ocnet octext ocwire ocsys \
+GUI_LINK    := ocgui ocplat sdltext ocapp ocav occall segkit nnkit ocvoice ocmedia occrypt ocnet octext ocwire ocsys \
                ext_utf8proc ext_fvad ext_jsmn ext_miniaudio ext_stbiw
 LINUX_SYS   := -lresolv -lpthread -ldl -lm
 
@@ -123,12 +123,17 @@ build/manual/%: tools/manual/%.c $(call oc_archives,host,$(DAEMON_LINK)) $(HOST_
 
 # call_load plays call participants as the clients do (TESTING.md §5): the client
 # core and the media engine, not the daemon.
-CALL_LOAD_LINK := ocplat ocapp ocav occall ocvoice ocmedia occrypt ocnet octext ocwire ocsys \
+CALL_LOAD_LINK := ocplat ocapp ocav occall segkit nnkit ocvoice ocmedia occrypt ocnet octext ocwire ocsys \
                   ext_utf8proc ext_fvad ext_jsmn ext_miniaudio
 build/manual/call_load: tools/manual/call_load.c $(call oc_archives,host,$(CALL_LOAD_LINK)) $(HOST_LIBS)
 	@mkdir -p $(@D)
 	$(CC) $(CSTD) $(WARN) -O2 -g $(COMMON_INC) $(HOST_INC) $< -Wl,--start-group $(call oc_archives,host,$(CALL_LOAD_LINK)) \
 	    -Wl,--end-group $(HOST_LIBS) $(LINUX_PKG_LIBS) $(LINUX_SYS) -o $@
+
+# seg_pack writes segment.bin from the published segmentation model (segkit.h).
+build/manual/seg_pack: tools/manual/seg_pack.c $(call oc_archives,host,segkit nnkit) $(HOST_LIBS)
+	@mkdir -p $(@D)
+	$(CC) $(CSTD) $(WARN) -O2 -g $(COMMON_INC) $(HOST_INC) $< $(call oc_archives,host,segkit nnkit) -lm -o $@
 
 # apispec writes the Pulse API's description (API.md §12) from the method
 # table and the schemas the daemon is built with, so it links the daemon's

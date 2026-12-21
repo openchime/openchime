@@ -1,0 +1,10 @@
+# segkit's test pictures, made by tools/manual/seg_refs.sh: each a photograph
+# from Open Images' validation set (CC BY 2.0, its author named below) with the
+# person mask Open Images' annotators made for it (CC BY 4.0, Google LLC).
+# <name> <Open Images image> <its person mask> <the 16:9 band's offset>
+# wheel sha256 1d1b1ef3be8037627342b19cfb8b16e482a406850d8c3f8439664b59774b6223
+profile  08f80f26c1d57ba1 08f80f26c1d57ba1_m05r655_d88eecdf.png 18    # "Untitled", sunshinecity, flickr.com/photos/sunshinecity/3491361364
+portrait 09a31536cef18a72 09a31536cef18a72_m03bt1vf_a2929ecb.png 2     # "Bhavana", Pyngodan, flickr.com/photos/pyngodan/4129875463
+gesture  4288701eb6e6628c 4288701eb6e6628c_m04yx4_d20d3555.png 0       # Atletica Live, flickr.com/photos/124366864@N05/14716683745
+camera   8157a28a69989c71 8157a28a69989c71_m05r655_15d0c3d0.png 192    # "Gill", stephen boisvert, flickr.com/photos/srboisvert/80057778
+speaker  fe6a2debc2901252 fe6a2debc2901252_m04yx4_4e96a39a.png 155     # Affiliate Summit, flickr.com/photos/affsum/12093559936

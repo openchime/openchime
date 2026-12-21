@@ -334,6 +334,7 @@ one cache each (`test.yml`).
 | **Qwen3.5 2B** (Qwen) | commit `15852e8c` | The summary model: its configuration, tokenizer, licence and weights, **fetched by the daemon on first start** at the pinned commit, each checked against a pinned SHA-256, converted by `openchimed --summary-pack` into `summary.bin` (its SHA-256 pinned too) and run by sumkit in plain C. Never shipped; not fetched at build. The pinned files and the commands that recreate it are below | Daemon (summaries, ARCH-116) | https://huggingface.co/Qwen/Qwen3.5-2B | Apache-2.0 |
 | **Kitten TTS mini** (KittenML) | 0.8 | The read-aloud voice model: `kitten_tts_mini_v0_8.onnx` and `voices.npz`, converted by `openchimed --voice-pack` and **committed** as `libs/ttskit/data/voice.bin` (its licence `libs/ttskit/data/voice_license`), run by ttskit in plain C and **shipped beside the daemon** as data. Not fetched at build; the pinned files and the commands that recreate it are below | Daemon (read-aloud, ARCH-111) | https://huggingface.co/KittenML/kitten-tts-mini-0.8 | Apache-2.0 |
 | **Moonshine Tiny Streaming (English)** (Moonshine AI) | CDN directory `quantized_26_08_21` | The voice-input recognizer: its six published int8 graphs, `tokenizer.bin` and `streaming_config.json`, converted by `openchimed --recognizer-pack` and **committed** as `libs/sttkit/data/recognizer.bin` (its licence `libs/sttkit/data/recognizer_license`), run by sttkit in plain C and **shipped beside the daemon** as data in `stt/`. Not fetched at build; the pinned files and the commands that recreate it are below | Daemon (voice input, ARCH-112) | https://github.com/moonshine-ai/moonshine | MIT (English models; the legacy non-streaming models for other languages are under a non-commercial licence and are not used) |
+| **MediaPipe Selfie Segmentation, landscape** (Google) | `float16/latest`, SHA-256 `490e9ea7…` | The camera's background blur: `selfie_segmenter_landscape.tflite`, converted by `tools/manual/seg_pack.c` and **committed** as `libs/segkit/data/segment.bin` (its licence `libs/segkit/data/segment_license`), run by segkit in plain C and **compiled into the clients**. Not fetched at build; the pinned file and the commands that recreate it are below | Clients (background blur, ARCH-145) | https://ai.google.dev/edge/mediapipe/solutions/vision/image_segmenter | Apache-2.0 |
 | **Phonetisaurus** (+ OpenFst, MITLM in its wheel) | 0.3.0 | Trains ttskit's guesser. **Build tool for maintainers only**: never linked, never shipped, not needed to build OpenChime | `tools/build/ttskit_data.sh` | https://github.com/AdolfVonKleist/Phonetisaurus | BSD-3-Clause (OpenFst Apache-2.0, MITLM MIT) |
 | **CMUdict** | commit `74790861` | Source of ttskit's pronunciation data, which is generated from it and **committed** (`libs/ttskit/data/en-US/`, its notice in `libs/ttskit/data/cmudict_license`) | Daemon (read-aloud) | https://github.com/cmusphinx/cmudict | BSD-style (two clauses) |
 
@@ -397,6 +398,44 @@ model or revision is a change to OpenChime ([TTSKIT.md](./TTSKIT.md) §8), not a
 **The reference renderings** the C forward pass is tested against (`tests/test/data/voice/`)
 were made once from the files above, before the engine they were made with was withdrawn.
 They cannot be made again; the committed files are the reference ([TTSKIT.md](./TTSKIT.md) §9).
+
+**The camera's background blur** (ARCH-145) runs Google's **MediaPipe Selfie Segmentation**,
+its landscape model (256×144), published under Apache-2.0. segkit runs it in plain C on nnkit
+([CALLS.md](./CALLS.md) §7.9); nothing of MediaPipe's code is used or linked, only the model's
+weights. They are converted once into segkit's own format and **committed**:
+`libs/segkit/data/segment.bin` (213,258 bytes, SHA-256
+`6e62a1b1c5ca3a5bb73191c840dee9f79252a10b88d16de920cc7bd8425dd5b3`), with the model's
+licence beside it as `libs/segkit/data/segment_license`. The build compiles it into the
+clients (`tools/build/embed_res.sh`); the daemon has none of it.
+
+| File | SHA-256 |
+|---|---|
+| [`selfie_segmenter_landscape.tflite`](https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_segmenter_landscape/float16/latest/selfie_segmenter_landscape.tflite) (the model, float16) | `490e9ea734313e0de10fa0cd9e3c6133e36ea4db2b7a49bde9ef019f72796b8e` |
+| `segment.bin`, converted | `6e62a1b1c5ca3a5bb73191c840dee9f79252a10b88d16de920cc7bd8425dd5b3` |
+
+The model is also committed as segkit's test data
+(`libs/segkit/tests/test/data/selfie_segmenter_landscape.tflite`), so the converter's test
+converts it and compares the result with the committed pack. To recreate `segment.bin`:
+
+    make build/manual/seg_pack
+    build/manual/seg_pack libs/segkit/tests/test/data/selfie_segmenter_landscape.tflite build/segment.bin
+    cmp build/segment.bin libs/segkit/data/segment.bin
+
+The converter (`libs/segkit/src/sg/segkit.pack.c`) reads the `.tflite` file (FlatBuffers) with
+no library, and refuses a model whose operators, options or tensor shapes are not the ones
+segkit runs. A different model or revision is a change to OpenChime, not a rebuild.
+
+**Its test pictures and references** (`libs/segkit/tests/test/data/`, with
+`tests/test/data/camera_blur.rgb` and `.hand` a copy of one) are five photographs from
+**Open Images V7**'s validation set, each **CC BY 2.0** by its Flickr author, named with its
+source in `libs/segkit/tests/test/data/manifest`, with the person mask Open Images'
+annotators drew for it (**CC BY 4.0**, Google LLC); each is cropped to 16:9 and resized to
+256×144. Beside each is the mask **Google's own runtime** computes for it: MediaPipe 1.5.0's
+image segmenter, through its C library (`tools/manual/seg_refs.c`), run in a throwaway
+`ubuntu:24.04` container. `tools/manual/seg_refs.sh OUT_DIR` makes all three files a
+picture again, from the pinned photographs, masks, model and MediaPipe package (its SHA-256
+in the manifest), and its output matches the committed files byte for byte. It is run by
+hand; no test or build runs it, and none of it ships.
 
 **Voice input's recognizer** (ARCH-112) is **Moonshine Tiny Streaming (English)**, published
 by Moonshine AI under MIT. sttkit runs it in plain C ([STTKIT.md](./STTKIT.md) §3–§4); nothing of it is
@@ -715,6 +754,8 @@ paths ship; nothing is fetched at runtime.
 | **BSD-3-Clause** | speexdsp, libfvad | Voice input in the graphical clients, Win32 and web (ARCH-112): speexdsp committed and static-linked, libfvad vendored and compiled in; **client only** |
 | **BSD-2-style** | CMUdict (ttskit's pronunciation data) | Generated data, committed with its notice; daemon only |
 | **Apache-2.0** | Kitten TTS mini (data) | Converted and committed (`libs/ttskit/data/voice.bin`, its licence `libs/ttskit/data/voice_license`), shipped beside the daemon |
+| **Apache-2.0** | MediaPipe Selfie Segmentation (data) | Converted and committed (`libs/segkit/data/segment.bin`, its licence `libs/segkit/data/segment_license`), compiled into the clients; **client only** (ARCH-145) |
+| **CC BY 2.0** and **CC BY 4.0** | Open Images photographs and their person masks | Committed, segkit's test data, each author named in its manifest; never shipped |
 | **zlib** | SDL3 | Vendored, committed; static-linked; graphical clients only (Windows, Linux and web) |
 | **IJG, BSD-3-Clause and zlib** | libjpeg-turbo | Committed and static-linked: the daemon's image previews (ARCH-137) and the Linux GUI's image decoding. Its notices travel with the daemon |
 | **BSD-2-Clause** | libspng | Committed and static-linked: the daemon's image previews (ARCH-137) and the Linux GUI's image decoding |

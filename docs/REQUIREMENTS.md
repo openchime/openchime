@@ -1544,6 +1544,19 @@ where one exists.
   message. *Camera video in calls was first excluded (ARCH-86), when screenshare
   alone was admitted for its cheaper content profile; that exclusion is
   reversed.*
+- **REQ-428.** A participant in a call has been able to **blur the background
+  of their camera**: everything behind them blurred and they themselves left
+  sharp, in what the others see and in their own self-view. It has been done on
+  their own machine, before the picture is encoded and encrypted, so the relay
+  and the others have carried and decoded an ordinary picture, and the server
+  has never seen one to blur. The person has been told from the room by a small
+  segmentation model shipped inside the client, with nothing fetched and no
+  inference library, its cost bounded by a fixed count of operations for each
+  mask and each pixel, and a new mask taken on every third frame only. Blur
+  background has been one choice in the desktop client, in a call's settings
+  and in Preferences, kept with the person's other settings and off until
+  chosen ([CALLS.md](./details/CALLS.md) §7.9, ARCH-145). Replacing the
+  background with a picture has been out of scope.
 - **REQ-161.** A participant in a call has been able to **share a screen or
   window** to the other participants, to watch and to draw on, never to
   control. **Up to four have shared at

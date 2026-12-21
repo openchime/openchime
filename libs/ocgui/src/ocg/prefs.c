@@ -39,6 +39,8 @@
 
 /* System's "Preferred microphone" and "Preferred speaker". */
 enum { PREF_ROW_PREF_MIC = 190, PREF_ROW_PREF_SPK = 191 };
+/* System's "Blur my background" in calls (REQ-428, CALLS.md §7.9). */
+enum { PREF_ROW_CALL_BLUR = 192 };
 static uint32_t g_pref_dev_h[2];          /* [1] microphone, [0] speaker; 0 = none */
 static char     g_pref_dev_name[2][256];
 static ocv_audio_device g_pref_devs[2][4];   /* the rows' choices, as last drawn */
@@ -190,6 +192,7 @@ typedef struct {
     int  contrast;
     oca_rail_opts rail;       /* the Navigation group (rail_opts_*) */
     int  snd[OCG_OCSND_COUNT];   /* the sound per event (REQ-138) */
+    int  call_blur;
 } prefs_snap;
 
 static void scheme_set(int scheme);
@@ -258,6 +261,7 @@ static int g_selfview;
 
 static int             g_call_captions;     /* a transcribed call's captions shown (prefs T:) */
 static int             g_call_ns = 1;       /* noise suppression and gain (prefs z:) */
+static int             g_call_blur;         /* the camera's background blurred (prefs B:) */
 
 static uint32_t        g_call_mic_h;   /* the chosen devices, by id hash (prefs o:/p:) */
 
@@ -369,6 +373,7 @@ static const pref_row_aids g_pref_row_aids[] = {
     { PREF_ROW_FLASH, "flash" },         { PREF_ROW_NOTIFY + 100, "levels" },
     { PREF_ROW_CLOSE, "close" },         { PREF_ROW_MINTRAY, "mintray" },
     { PREF_ROW_STARTUP, "startup" },     { PREF_ROW_RESET, "reset" },
+    { PREF_ROW_CALL_BLUR, "callblur" },
     { PREF_ROW_SAY_SENDER, "say.sender" },       { PREF_ROW_SAY_TIME, "say.time" },
     { PREF_ROW_SAY_REACTIONS, "say.reactions" }, { PREF_ROW_SAY_REPLIES, "say.replies" },
     { PREF_ROW_SAY_ORDER, "say.order" },         { PREF_ROW_ANNOUNCE_NEW, "announcenew" },
@@ -430,6 +435,9 @@ void ocg_prefs_pref_choose(ocg_window *hwnd, int row, int v) {
         break;
     case PREF_ROW_CLOSE:   g_pref_close = v; break;
     case PREF_ROW_MINTRAY: g_pref_min_tray = v; break;
+    /* Applied at once, as the call view's own switch is (the call's tick tells
+     * its engine); Cancel puts it back. */
+    case PREF_ROW_CALL_BLUR: ocg_prefs_call_blur_set(v); break;
     /* Applied immediately, not on Save: it is a registry fact rather
      * than a value in the settings bucket, and a checkbox that lies
      * until you press Save is worse than no checkbox. */
@@ -870,6 +878,9 @@ void ocg_prefs_save(void) {
         /* ...and whether a transcribed call's captions show. */
         at = strlen(enc);
         snprintf(enc + at, sizeof enc - at, ";T:%d", g_call_captions);
+        /* ...and whether the camera's background is blurred. */
+        at = strlen(enc);
+        snprintf(enc + at, sizeof enc - at, ";B:%d", g_call_blur);
         /* ...and what Enter does in the composer. */
         at = strlen(enc);
         snprintf(enc + at, sizeof enc - at, ";N:%d", ocg_composer_pref_enter_newline());
@@ -1037,6 +1048,7 @@ void ocg_prefs_load(const oca_model *m) {
             else if (k == 'i') g_pref_min_tray = val ? 1 : 0;
             else if (k == 'z') g_call_ns = val ? 1 : 0;
             else if (k == 'T') g_call_captions = val ? 1 : 0;
+            else if (k == 'B') g_call_blur = val ? 1 : 0;
             else if (k == 'e') g_pref_toastpos = (val < 0 || val > 2) ? OCG_TOASTPOS_BOTTOM_CENTRE : val;
             else if (k == 'o') g_call_mic_h = (uint32_t)strtoul(p + 2, NULL, 10);
             else if (k == 'p') g_call_spk_h = (uint32_t)strtoul(p + 2, NULL, 10);
@@ -1129,6 +1141,7 @@ void ocg_prefs_snapshot(void) {
     snprintf(g_prefs_snap.quick, sizeof g_prefs_snap.quick, "%s", ocg_reactions_quick_names());
     g_prefs_snap.rail = (*ocg_ui_rail());
     for (int i = 0; i < OCG_OCSND_COUNT; i++) g_prefs_snap.snd[i] = ocg_prefs_snd_choice()[i];
+    g_prefs_snap.call_blur = g_call_blur;
 }
 
 void ocg_prefs_restore(void) {
@@ -1171,6 +1184,7 @@ void ocg_prefs_restore(void) {
     ocg_reactions_quick_rebuild();
     (*ocg_ui_rail()) = g_prefs_snap.rail;
     for (int i = 0; i < OCG_OCSND_COUNT; i++) ocg_prefs_snd_choice()[i] = g_prefs_snap.snd[i];
+    g_call_blur = g_prefs_snap.call_blur;
     /* Text size, zoom and DPI each cost a font-table rebuild, so restore them
      * through the one path that knows that — and only when they actually moved. */
     if (ocg_ui_dpi() != g_prefs_snap.dpi) ocg_prefs_dpi_set(ocg_bars_main(), g_prefs_snap.dpi);
@@ -2367,6 +2381,10 @@ void ocg_prefs_draw_prefs(ocg_gfx *rt, ocg_rectf reg) {
                          "Asked about before a call or voice input when it is missing or not in use. Kept for this kind of device.",
                          opts[cap], k, cur);
         }
+        y = pref_row(rt, body, y, PREF_ROW_CALL_BLUR, "Blur my background",
+                     "In calls, everything behind you on your camera is blurred, on this computer, before it is sent. "
+                     "Also in the call's settings.",
+                     ONOFF2, 2, g_call_blur ? 1 : 0);
         static const char *RESET1[1] = { "Reset" };
         y = pref_row(rt, body, y, PREF_ROW_RESET, "Reset preferences",
                      "Back to the defaults; applied on Save.", RESET1, 1, -1);
@@ -2448,6 +2466,8 @@ int  ocg_prefs_selfview(void) { return g_selfview; }
 void ocg_prefs_selfview_set(int v) { g_selfview = v; }
 int  ocg_prefs_call_captions(void) { return g_call_captions; }
 void ocg_prefs_call_captions_set(int v) { g_call_captions = v; }
+int  ocg_prefs_call_blur(void) { return g_call_blur; }
+void ocg_prefs_call_blur_set(int v) { g_call_blur = v ? 1 : 0; }
 int  ocg_prefs_call_ns(void) { return g_call_ns; }
 void ocg_prefs_call_ns_set(int v) { g_call_ns = v; }
 int  ocg_prefs_call_layout(void) { return g_call_layout; }
