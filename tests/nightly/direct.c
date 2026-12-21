@@ -508,7 +508,7 @@ static uint64_t user_of_kind(room *r, const char *name, const char *kind) {
  * - DMs cannot be renamed, given a topic, or archived. (All clients)
  * - A DM is defined by its people, so it survives membership damage. (Server)
  * - A person can open a DM with themselves as a notes space. (All clients)
- * - Opening a DM with an unknown person, a visitor, an agent or a bot is refused without saying why. (All clients)
+ * - Opening a DM with an unknown person, a visitor or an agent is refused without saying why; an app's bot can be sent one. (All clients)
  * - Opening a DM with someone who blocked you is refused. (All clients)
  * - An existing DM with a removed member still opens; a new one is refused. (All clients)
  * - The workspace's own sender cannot be messaged. (All clients)
@@ -534,7 +534,7 @@ static void test_direct_messages(void) {
     ocw_channel_info notes;
     CHECK(dm_with(&r.carol, r.carol.id, &notes) == 0 && notes.kind == OCW_CHANNEL_KIND_DM && notes.channel_id != dm.channel_id);
     CHECK(chan_post(&r.carol, notes.channel_id, "a note to myself") == 0);
-    /* Refused without a reason: nobody, an agent, a bot, a visitor, the workspace's sender. */
+    /* Refused without a reason: nobody, an agent, a visitor, the workspace's sender. An app's bot is not. */
     CHECK_RC(dm_with(&r.carol, 999999, NULL), OCW_ERR_FORBIDDEN);
     {
         uint8_t buf[256]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
@@ -548,7 +548,8 @@ static void test_direct_messages(void) {
     CHECK_RC(dm_with(&r.carol, sender, NULL), OCW_ERR_FORBIDDEN);
     uint64_t bot = user_of_kind(&r, "botty", "bot"), visitor = user_of_kind(&r, "visiting", "visitor");
     CHECK(bot && visitor);
-    CHECK_RC(dm_with(&r.carol, bot, NULL), OCW_ERR_FORBIDDEN);
+    ocw_channel_info with_bot;
+    CHECK(dm_with(&r.carol, bot, &with_bot) == 0 && with_bot.kind == OCW_CHANNEL_KIND_DM);
     CHECK_RC(dm_with(&r.carol, visitor, NULL), OCW_ERR_FORBIDDEN);
     /* Membership damaged under it: the same two people, the same DM. */
     {

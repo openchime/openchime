@@ -869,7 +869,7 @@ static int agent_tokens(person *p, uint64_t agent) {
  * - An agent token can be revoked. (All clients)
  * - Revoking a token is audited. (Server)
  * - Agents join only joined channels, never DMs. (All clients)
- * - Visitors, agents and bots are never in a DM, group message or user group. (Server)
+ * - Visitors and agents are never in a DM, group message or user group; a bot is never in a user group. (Server)
  * - An agent reads only channels it was added to; never DMs, group messages, encrypted conversations or unjoined public channels. (Server)
  * - An admin can remove an agent. (All clients)
  * - Removing an agent revokes its tokens and channels; its messages stay under its name; it is audited. (All clients)

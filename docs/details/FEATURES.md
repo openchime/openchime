@@ -1107,7 +1107,7 @@ Each behaviour is marked with where it applies:
 - DMs cannot be renamed, given a topic, or archived. *(All clients)* — `direct/direct_messages`
 - A DM is named by the other person. *(All clients)* — `direct/direct_messages`
 - Opening a DM with someone you already have one with returns the existing DM. *(All clients)* — `direct/direct_messages`
-- Opening a DM with an unknown person, a visitor, an agent or a bot is refused without saying why. *(All clients)* — `direct/direct_messages`
+- Opening a DM with an unknown person, a visitor or an agent is refused without saying why; an app's bot can be sent one. *(All clients)* — `direct/direct_messages`
 - Opening a DM with someone who blocked you is refused. *(All clients)* — `direct/direct_messages`
 - An existing DM with a removed member still opens; a new one is refused. *(All clients)* — `direct/direct_messages`
 - A new DM appears to the other person at once. *(All clients)* — `direct/direct_messages`, `direct/dms_view`
@@ -5356,7 +5356,7 @@ Each behaviour is marked with where it applies:
 ### Agents
 
 - An agent holds at most 10 tokens. *(Server)* — `integrations/agents`
-- Visitors, agents and bots are never in a DM, group message or user group. *(Server)* — `integrations/agents`
+- Visitors and agents are never in a DM, group message or user group; a bot is never in a user group. *(Server)* — `integrations/agents`
 - An agent reads only channels it was added to; never DMs, group messages, encrypted conversations or unjoined public channels. *(Server)* — `integrations/agents`
 - Creating an agent with its first token, default name "first", succeeds or fails as a whole; it is audited. *(Server)* — `integrations/agents`
 - Token scopes must be from the catalog; an agent's token count is capped; tokens are stored only hashed; minting is audited. *(Server)* — `integrations/agents`
