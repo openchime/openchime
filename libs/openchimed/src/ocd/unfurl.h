@@ -31,6 +31,11 @@ typedef struct ocd_unfurler ocd_unfurler;
  * fetch connects to is checked public first (ocd_unfurl_addr_public).
  * Returns NULL on failure. */
 ocd_unfurler *ocd_unfurler_start(struct ocd_dbwriter *dbw);
+/* The same without its thread: ocd_unfurler_step fetches what is queued, on
+ * the caller's thread, and says how many; on a started one it does nothing.
+ * A test's (WRITING-TESTS.md §3). */
+ocd_unfurler *ocd_unfurler_new(struct ocd_dbwriter *dbw);
+int ocd_unfurler_step(ocd_unfurler *u);
 
 /* Queue one URL of one message for fetching. Non-blocking; drops silently when
  * the queue is full (an unfurl is best-effort, a message is not). `url` need

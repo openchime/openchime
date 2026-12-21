@@ -80,7 +80,6 @@
 #include <math.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
-#include <pthread.h>
 #include <sys/time.h>
 #include <time.h>
 #include <stdlib.h>
@@ -16282,59 +16281,16 @@ static void test_mcp_dlp(void) {
 }
 
 /* Every way someone's words are stored, each allowed, replaced and blocked. */
-/* A page server for link previews: each request's path kept, a page titled for it. */
-typedef struct { int fd, port, n; char paths[4][64]; pthread_t th; pthread_mutex_t mu; } pagesrv;
-static void *pagesrv_main(void *arg) {
-    pagesrv *ps = arg;
-    for (;;) {
-        int c = accept(ps->fd, NULL, NULL);
-        if (c < 0) return NULL;
-        char req[2048], path[64] = "";
-        ssize_t got = recv(c, req, sizeof req - 1, 0);
-        if (got > 0) { req[got] = '\0'; sscanf(req, "GET %63s", path); }
-        pthread_mutex_lock(&ps->mu);
-        if (ps->n < 4) snprintf(ps->paths[ps->n++], sizeof ps->paths[0], "%s", path);
-        pthread_mutex_unlock(&ps->mu);
-        char page[256], resp[512];
-        int pn = snprintf(page, sizeof page, "<html><head><title>Page %s</title></head><body>x</body></html>", path);
-        int rn = snprintf(resp, sizeof resp, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", pn, page);
-        if (send(c, resp, (size_t)rn, MSG_NOSIGNAL) < 0) { /* the fetcher went */ }
-        close(c);
-    }
-}
-static int pagesrv_start(pagesrv *ps) {
-    memset(ps, 0, sizeof *ps);
-    pthread_mutex_init(&ps->mu, NULL);
-    struct sockaddr_in a; memset(&a, 0, sizeof a);
-    a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    socklen_t al = sizeof a;
-    ps->fd = socket(AF_INET, SOCK_STREAM, 0);
-    if (ps->fd < 0 || bind(ps->fd, (struct sockaddr *)&a, sizeof a) != 0 || listen(ps->fd, 8) != 0 ||
-        getsockname(ps->fd, (struct sockaddr *)&a, &al) != 0) return -1;
-    ps->port = ntohs(a.sin_port);
-    return pthread_create(&ps->th, NULL, pagesrv_main, ps) == 0 ? 0 : -1;
-}
-static void pagesrv_stop(pagesrv *ps) {
-    shutdown(ps->fd, SHUT_RDWR);
-    pthread_join(ps->th, NULL);
-    close(ps->fd);
-    pthread_mutex_destroy(&ps->mu);
-}
-
 /* A replaced text's links are what is previewed: the replacement's page is
  * fetched, stored and sent on, and the original's is never asked for. A push
  * carries nothing of a message (it is contentless, AUTH.md §3.6), so what
  * it takes from one is whom it notifies: the mentions, which test_dlp_paths
- * shows come from the replacement. */
+ * shows come from the replacement. The unfurler is stepped here, its fetch
+ * answered by the outgoing-request hook once the endpoint has spoken. */
 static void test_dlp_unfurl(void) {
-    pagesrv ps;
-    if (pagesrv_start(&ps) != 0) { CHECK(0); return; }
-    char map[200];
-    snprintf(map, sizeof map, "kept.test=driver:127.0.0.1:%d,original.test=driver:127.0.0.1:%d", ps.port, ps.port);
-    setenv("OPENCHIME_DEV_HARNESS_RESOLVE", map, 1);
     daemon_t own;
-    if (dlp_up(&own, "itest_dlp_unfurl.db", "closed", "allow", 2000) != 0) { CHECK(0); unsetenv("OPENCHIME_DEV_HARNESS_RESOLVE"); pagesrv_stop(&ps); return; }
-    ocd_unfurler *u = ocd_unfurler_start(g_d->dbw);
+    if (dlp_up(&own, "itest_dlp_unfurl.db", "closed", "allow", 2000) != 0) { CHECK(0); return; }
+    ocd_unfurler *u = ocd_unfurler_new(g_d->dbw);
     CHECK(u != NULL);
     ocd_netloop_set_unfurler(u);
     client a, b;
@@ -16348,25 +16304,24 @@ static void test_dlp_unfurl(void) {
     CHECK(dlp_send(&a, ch, 0, "the plan: http://original.test/secret", 0x51) == 0);
     uint64_t m = dlp_answer(&a, &code, NULL, 0, NULL, NULL);
     CHECK(m != 0 && dlp_heard(&b, heard, sizeof heard) == m && !strcmp(heard, "the plan: http://kept.test/kept"));
-    snprintf(q, sizeof q, "SELECT COUNT(*) FROM unfurls WHERE message_id=%llu;", (unsigned long long)m);
-    for (int i = 0; i < 500 && main_db_int(q) < 1; i++) { seam_work(g_d); usleep(10000); }
+    static fake_http web;
+    fake_http_answer page = { 200, "Content-Type: text/html\r\n", "<html><head><title>The kept page</title></head><body>x</body></html>" };
+    fake_http_install(&web, &page, 1, (fake_http_answer){ 0, NULL, NULL });
+    CHECK(ocd_unfurler_step(u) == 1);
+    fake_http_remove();
     seam_work(g_d);
-    snprintf(q, sizeof q, "SELECT COUNT(*) FROM unfurls WHERE message_id=%llu AND url='http://kept.test/kept' AND title='Page /kept';",
+    CHECK(web.seen == 1 && !strcmp(web.url[0], "http://kept.test/kept"));
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM unfurls WHERE message_id=%llu AND url='http://kept.test/kept' AND title='The kept page';",
              (unsigned long long)m);
     CHECK(main_db_int(q) == 1 && main_db_int("SELECT COUNT(*) FROM unfurls WHERE url LIKE '%original%';") == 0);
     ocw_header hdr; ocw_rbuf p; ocw_unfurl uf;
     CHECK(read_type(&b, OCW_MSG_UNFURL, &hdr, &p) == 0 && ocw_decode_unfurl(&p, &uf) == OCW_OK && uf.message_id == m &&
           uf.url.len == 21 && !memcmp(uf.url.ptr, "http://kept.test/kept", 21));
-    pthread_mutex_lock(&ps.mu);
-    CHECK(ps.n == 1 && !strcmp(ps.paths[0], "/kept"));
-    pthread_mutex_unlock(&ps.mu);
     client_close(&a);
     client_close(&b);
     ocd_netloop_set_unfurler(NULL);
     ocd_unfurler_stop(u);
     dlp_down(&own);
-    unsetenv("OPENCHIME_DEV_HARNESS_RESOLVE");
-    pagesrv_stop(&ps);
 }
 
 static void test_dlp_paths(void) {

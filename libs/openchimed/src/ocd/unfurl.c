@@ -9,6 +9,7 @@
 #include "ocd/unfurl.h"
 #include "ocd/harness.h"
 #include "ocd/dbwriter.h"
+#include "ocd/https_client.h"   /* the test hook a fetch asks first */
 
 #include <netdb.h>
 #include <netinet/in.h>
@@ -639,6 +640,25 @@ void ocd_public_resp_free(ocd_public_resp *r) {
  * of it, the cap being the page. Its body in *out (heap). */
 static int uf_get(ocd_unfurler *u, const char *url, size_t url_len,
                   char **out, size_t *out_len) {
+#ifdef OC_TEST_SEAMS
+    {   /* A test's hook answers it in place of the network, as every outgoing request's. */
+        char cur[UF_MAX_URL], head[UF_MAX_URL + 64], err[128];
+        if (url_len >= sizeof cur) return -1;
+        memcpy(cur, url, url_len); cur[url_len] = '\0';
+        snprintf(head, sizeof head, "GET %s HTTP/1.1\r\nAccept: text/html\r\n\r\n", cur);
+        ocd_https_req rq = { "GET", cur, head, NULL, 0 };
+        ocd_https_resp hr;
+        memset(&hr, 0, sizeof hr);
+        int a = ocd_https_seam_ask(&rq, &hr, err, sizeof err);
+        if (a != 1) {
+            int ok = a == 0 && hr.status == 200 && hr.head && hr.body && hr.body_len <= UF_MAX_BODY &&
+                     ci_find(hr.head, strlen(hr.head), 0, "text/html") != (size_t)-1;
+            if (ok) { *out = hr.body; *out_len = hr.body_len; hr.body = NULL; }
+            ocd_https_resp_free(&hr);
+            return ok ? 0 : -1;
+        }
+    }
+#endif
     ocd_public_resp r;
     if (pub_request(&u->tls, u->tls_ok, "openchimed-unfurl", "GET", url, url_len, "text/html", NULL, NULL, NULL, 0, UF_MAX_BODY,
                     uf_now_ms() + UF_DEADLINE_MS, &r) != 0) return -1;
@@ -701,7 +721,7 @@ static void *uf_worker(void *arg) {
     }
 }
 
-ocd_unfurler *ocd_unfurler_start(ocd_dbwriter *dbw) {
+ocd_unfurler *ocd_unfurler_new(ocd_dbwriter *dbw) {
     if (!dbw) return NULL;
     ocd_unfurler *u = calloc(1, sizeof *u);
     if (!u) return NULL;
@@ -712,15 +732,39 @@ ocd_unfurler *ocd_unfurler_start(ocd_dbwriter *dbw) {
         fprintf(stderr, "unfurl: TLS client could not be set up; https targets disabled\n");
     pthread_mutex_init(&u->mu, NULL);
     pthread_cond_init(&u->cv, NULL);
+    return u;
+}
+
+ocd_unfurler *ocd_unfurler_start(ocd_dbwriter *dbw) {
+    ocd_unfurler *u = ocd_unfurler_new(dbw);
+    if (!u) return NULL;
     if (pthread_create(&u->th, NULL, uf_worker, u) != 0) {
-        if (u->tls_ok) ocn_tls_client_free(&u->tls);
-        pthread_mutex_destroy(&u->mu);
-        pthread_cond_destroy(&u->cv);
-        free(u);
+        ocd_unfurler_stop(u);
         return NULL;
     }
     u->started = 1;
     return u;
+}
+
+int ocd_unfurler_step(ocd_unfurler *u) {
+    if (!u || u->started) return 0;
+    int n = 0;
+    for (;;) {
+        pthread_mutex_lock(&u->mu);
+        struct uf_job *job = u->head;
+        if (job) {
+            u->head = job->next;
+            if (!u->head) u->tail = NULL;
+            u->depth--;
+        }
+        pthread_mutex_unlock(&u->mu);
+        if (!job) return n;
+        uf_do(u, job);
+        free(job->url);
+        free(job);
+        OCD_HARNESS_WORK_END();
+        n++;
+    }
 }
 
 void ocd_unfurler_fetch(ocd_unfurler *u, uint64_t channel_id, uint64_t message_id,

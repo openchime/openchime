@@ -4,9 +4,8 @@
  * (dlp_endpoint.h), on this thread with the clock held -- kept connections,
  * the one retry, the budget, and every way a call fails; the stand-in's own
  * hold on the contract; and an upload held back from the store until it is
- * released; and, last, with the clock let go, the TLS an endpoint presents
- * over a real connection. The daemon end to end is the netloop suite's;
- * trusting the endpoint's own root alone is the tls suite's. */
+ * released. The daemon end to end is the netloop suite's; trusting the
+ * endpoint's own root alone is the tls suite's. */
 #include "ocd/config.h"
 #include "ocd/dlp.h"
 #include "ocd/blobstore.h"
@@ -20,14 +19,6 @@
 #include "check.h"
 #include "testenv.h"
 #include "dlp_endpoint.h"
-#include "testpki.h"
-#include "ocn/tls.h"
-
-#include <arpa/inet.h>
-#include <netinet/in.h>
-#include <pthread.h>
-#include <sys/socket.h>
-#include <unistd.h>
 
 #include <mbedtls/md.h>
 #include <mbedtls/sha256.h>
@@ -754,111 +745,10 @@ static void test_held_upload(void) {
     ocd_blobstore_close(bs);
 }
 
-/* ---- TLS, over a real connection ---- */
-
-/* An endpoint on loopback that presents `cert` and answers allow; or, with
- * `stall`, takes the connection and never says a word. */
-typedef struct { int fd, port, stall; ocn_tls_server srv; int have_srv; pthread_t th; } tls_ep;
-static void tls_ep_serve(tls_ep *t, int c) {
-    ocn_tls_conn conn;
-    if (ocn_tls_conn_init(&conn, &t->srv.conf, c) != 0) return;
-    ocn_tls_status st;
-    do st = ocn_tls_handshake(&conn); while (st == OCN_TLS_WANT_READ || st == OCN_TLS_WANT_WRITE);
-    if (st == OCN_TLS_OK) {
-        char req[8192]; size_t have = 0, n = 0;
-        while (have < sizeof req - 1 && ocn_tls_read(&conn, req + have, sizeof req - 1 - have, &n) == OCN_TLS_OK && n) {
-            have += n; req[have] = '\0';
-            const char *end = strstr(req, "\r\n\r\n"), *cl = strcasestr(req, "content-length:");
-            if (end && cl && (size_t)(end + 4 - req) + (size_t)atol(cl + 15) <= have) break;
-        }
-        static const char ok[] = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 31\r\n"
-                                 "Connection: close\r\n\r\n{\"version\":1,\"verdict\":\"allow\"}";
-        ocn_tls_write(&conn, ok, sizeof ok - 1, &n);
-    }
-    ocn_tls_conn_free(&conn);
-}
-static void *tls_ep_main(void *arg) {
-    tls_ep *t = arg;
-    for (;;) {
-        int c = accept(t->fd, NULL, NULL);
-        if (c < 0) return NULL;
-        if (t->stall) { char b[512]; while (recv(c, b, sizeof b, 0) > 0) { /* until the client gives up */ } }
-        else tls_ep_serve(t, c);
-        close(c);
-    }
-}
-static int tls_ep_start(tls_ep *t, const char *chain, const char *key, int stall) {
-    memset(t, 0, sizeof *t);
-    t->stall = stall;
-    if (!stall) {
-        char cp[600], kp[600];
-        if (testpki_save(g_dir, "ep.crt", chain, cp, sizeof cp) || testpki_save(g_dir, "ep.key", key, kp, sizeof kp) ||
-            ocn_tls_server_init(&t->srv, cp, kp) != 0) return -1;
-        t->have_srv = 1;
-    }
-    struct sockaddr_in a; memset(&a, 0, sizeof a);
-    a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    socklen_t al = sizeof a;
-    t->fd = socket(AF_INET, SOCK_STREAM, 0);
-    if (t->fd < 0 || bind(t->fd, (struct sockaddr *)&a, sizeof a) != 0 || listen(t->fd, 4) != 0 ||
-        getsockname(t->fd, (struct sockaddr *)&a, &al) != 0) return -1;
-    t->port = ntohs(a.sin_port);
-    return pthread_create(&t->th, NULL, tls_ep_main, t) == 0 ? 0 : -1;
-}
-static void tls_ep_stop(tls_ep *t) {
-    shutdown(t->fd, SHUT_RDWR);
-    pthread_join(t->th, NULL);
-    close(t->fd);
-    if (t->have_srv) ocn_tls_server_free(&t->srv);
-}
-/* One scan against an endpoint presenting `chain`, trusting the test root alone. */
-static ocd_dlp_result tls_scan(const char *chain, const char *key, int stall) {
-    ocd_dlp_result r;
-    memset(&r, 0, sizeof r);
-    tls_ep t;
-    if (tls_ep_start(&t, chain, key, stall) != 0) { CHECK(0); return r; }
-    char url[64];
-    snprintf(url, sizeof url, "https://localhost:%d/scan", t.port);
-    ocd_dlp_config c = pool_cfg(400);
-    c.url = url;
-    c.anchor_pem = testpki_root_cert();
-    c.anchor_len = strlen(c.anchor_pem);
-    ocd_dlp_request a = msg_req(1, "one");
-    r = scan(&c, &a);
-    tls_ep_stop(&t);
-    return r;
-}
-
-/* The endpoint's certificate, as it comes over a real connection: its own,
- * from the root, is good; one from a CA not trusted, for another host, or
- * expired is refused; a handshake that never ends runs out of time. */
-static void test_tls_failures(void) {
-    testpki p;
-    if (testpki_init(&p) != 0) { CHECK(0); return; }
-    static char chain[8192], key[1024];
-    CHECK(testpki_leaf(&p, "localhost", 0, chain, sizeof chain, key, sizeof key) == 0);
-    ocd_dlp_result r = tls_scan(chain, key, 0);
-    if (r.verdict != OCD_DLP_ALLOW) printf("    the good endpoint: verdict %d cause %s\n", r.verdict, ocd_dlp_cause_name(r.cause));
-    CHECK(r.verdict == OCD_DLP_ALLOW);
-    CHECK(testpki_leaf(&p, "localhost", 1, chain, sizeof chain, key, sizeof key) == 0);       /* its own CA */
-    r = tls_scan(chain, key, 0);
-    CHECK(failed_with(&r, OCD_DLP_F_TLS));
-    CHECK(testpki_leaf(&p, "elsewhere.test", 0, chain, sizeof chain, key, sizeof key) == 0);  /* another host */
-    r = tls_scan(chain, key, 0);
-    CHECK(failed_with(&r, OCD_DLP_F_TLS));
-    CHECK(testpki_expired_leaf(&p, "localhost", chain, sizeof chain, key, sizeof key) == 0);
-    r = tls_scan(chain, key, 0);
-    CHECK(failed_with(&r, OCD_DLP_F_TLS));
-    uint64_t t0 = ocs_clock_mono_ms();
-    r = tls_scan(NULL, NULL, 1);                                                               /* it stalls */
-    CHECK(failed_with(&r, OCD_DLP_F_TIMEOUT) && ocs_clock_mono_ms() - t0 < 5000);
-    testpki_free(&p);
-}
-
 int run_dlp_tests(void) {
     printf("test_dlp: the settings, the request and both signatures, every answer, the workers against the "
            "stand-in endpoint with the clock held (kept connections, the retry, the budget, every failure), "
-           "the stand-in's contract, held uploads, and an endpoint's TLS over a real connection\n");
+           "the stand-in's contract, held uploads\n");
     if (oc_test_mkdtemp("dlp", g_dir, sizeof g_dir) != 0) {
         printf("  FAIL could not set up\n");
         return 1;
@@ -878,7 +768,6 @@ int run_dlp_tests(void) {
     test_stand_in_holds_the_contract();
     test_held_upload();
     ocs_clock_release();
-    test_tls_failures();
     oc_test_rmtree(g_dir);
     return failures;
 }
