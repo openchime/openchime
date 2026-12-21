@@ -273,6 +273,12 @@ static int tc_plis_reach(void) {
 /* The engines' clock, the media clock, in ms: held, it moves only as the relay
  * moves it, 10 ms a packet. */
 static int64_t tc_ms(void) { return ocv_media_clock_us() / 1000; }
+static int64_t g_tc_until;
+static int tc_time_up(void) { return tc_ms() >= g_tc_until; }
+static int tc_other_strokes(void) {
+    occ_stroke sk[8]; uint64_t now;
+    return occ_call_engine_strokes(g_tc[TC_OTHER].e, sk, 8, &now) > 0;
+}
 static void tc_relay_until(tc_relay *r, int (*done)(void)) {
     int over = 0;
     for (int n = 0; n < 4000 && !over && !(r->held && r->until_ms && tc_ms() >= r->until_ms); n++) {
@@ -387,6 +393,30 @@ static void test_terminal_in_a_call(void) {
     occ_call_engine_stats(g_tc[TC_TERM].e, &st);
     CHECK(st.share_plis == 2);
     occ_call_engine_share_stop(g_tc[TC_TERM].e);
+
+    /* Drawing on a share: a stroke is drawn on the share it was drawn for, and
+     * on no other (CALLS.md §6.10). The terminal watches a third's share and
+     * draws on it; the other watches a fourth's, and draws none of it. */
+    enum { TC_THIRD = 999, TC_FOURTH = 888 };
+    static const uint16_t sx[2] = { 100, 900 }, sy[2] = { 100, 900 };
+    occ_stroke sk[8]; uint64_t sk_now;
+    md->sharer(g_tc[TC_TERM].e, TC_THIRD);
+    md->sharer(g_tc[TC_OTHER].e, TC_FOURTH);
+    CHECK(occ_call_engine_stroke_send(g_tc[TC_TERM].e, 1, 2, sx, sy, 2) == 0);
+    CHECK(occ_call_engine_strokes(g_tc[TC_TERM].e, sk, 8, &sk_now) == 1);     /* kept where it was drawn */
+    g_tc_until = tc_ms() + 300;                    /* 30 packets' worth of the held clock */
+    relay.until_ms = g_tc_until + 2000;
+    tc_relay_until(&relay, tc_time_up);
+    CHECK(occ_call_engine_strokes(g_tc[TC_OTHER].e, sk, 8, &sk_now) == 0);
+    /* Watching that share, the next stroke on it is drawn. */
+    md->sharer(g_tc[TC_OTHER].e, TC_THIRD);
+    CHECK(occ_call_engine_stroke_send(g_tc[TC_TERM].e, 2, 2, sx, sy, 2) == 0);
+    relay.until_ms = tc_ms() + 2000;
+    tc_relay_until(&relay, tc_other_strokes);
+    CHECK(occ_call_engine_strokes(g_tc[TC_OTHER].e, sk, 8, &sk_now) == 1 && sk[0].user == TC_USER);
+    /* Another share again: what was drawn on that one is gone from view. */
+    md->sharer(g_tc[TC_OTHER].e, TC_FOURTH);
+    CHECK(occ_call_engine_strokes(g_tc[TC_OTHER].e, sk, 8, &sk_now) == 0);
     /* Let go of: the terminal's engine is out of its core, which stops it. */
     ocui_call_drop(&term);
     CHECK(g_tc[TC_TERM].cs.media == NULL);
