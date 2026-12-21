@@ -9,6 +9,7 @@
 #include "occ/share.h"
 #include "oca/callsig.h"
 #include "ocui/call.h"
+#include "ocv/media.h"
 #include "ocx/hpke.h"
 
 #include <arpa/inet.h>
@@ -18,7 +19,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
-#include <time.h>
 #include <unistd.h>
 
 /* A network, fixed: frames sent every 20 ms, each on the way `base` ms plus
@@ -262,7 +262,7 @@ static void tc_none(void *c, uint64_t id) { (void)c; (void)id; }
 /* The daemon's relay, until `done` says so or packets enough for many seconds
  * of speech have passed: each packet's token says who sent it; a keep-alive is
  * answered to its sender. */
-typedef struct { int rs; struct sockaddr_in at[2]; int known[2]; } tc_relay;
+typedef struct { int rs; struct sockaddr_in at[2]; int known[2]; int held; int64_t until_ms; } tc_relay;
 static int tc_heard_both(void) { return g_tc[0].heard >= 3 && g_tc[1].heard >= 3; }
 static uint32_t g_tc_plis;
 static int tc_plis_reach(void) {
@@ -270,14 +270,12 @@ static int tc_plis_reach(void) {
     occ_call_engine_stats(g_tc[TC_TERM].e, &st);
     return st.share_plis >= g_tc_plis;
 }
-static int64_t tc_ms(void) {
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
-}
+/* The engines' clock, the media clock, in ms: held, it moves only as the relay
+ * moves it, 10 ms a packet. */
+static int64_t tc_ms(void) { return ocv_media_clock_us() / 1000; }
 static void tc_relay_until(tc_relay *r, int (*done)(void)) {
     int over = 0;
-    for (int n = 0; n < 4000 && !over; n++) {
+    for (int n = 0; n < 4000 && !over && !(r->held && r->until_ms && tc_ms() >= r->until_ms); n++) {
         uint8_t in[1600], out[1600]; struct sockaddr_in from; socklen_t fl = sizeof from;
         ssize_t got = recvfrom(r->rs, in, sizeof in, 0, (struct sockaddr *)&from, &fl);
         if (got < 19) continue;
@@ -286,6 +284,7 @@ static void tc_relay_until(tc_relay *r, int (*done)(void)) {
         for (int i = 0; i < 8; i++) out[i] = (uint8_t)((uint64_t)(TC_USER + k) >> (56 - 8 * i));
         memcpy(out + 8, in + 16, (size_t)got - 16);    /* seq, stream, ciphertext */
         if (r->known[to]) sendto(r->rs, out, (size_t)got - 8, 0, (struct sockaddr *)&r->at[to], sizeof r->at[to]);
+        if (r->held) ocv_media_clock_advance_us(10000);   /* held, time passes a step a packet */
         pthread_mutex_lock(&g_tc_mu);
         over = done();
         pthread_mutex_unlock(&g_tc_mu);
@@ -357,9 +356,12 @@ static void test_terminal_in_a_call(void) {
      * new viewer's wait for one, and the sharer gets the ask (CALLS.md §6.5). The terminal shares, listed by the
      * daemon, from a screen it cannot open, so nothing is captured. */
     const occ_call_media *md = occ_call_engine_media();
+    ocv_media_clock_hold();                      /* from here the engines' time is the test's */
+    relay.held = 1;
     md->sharing(g_tc[TC_TERM].e, 1);
     CHECK(occ_call_engine_share_start(g_tc[TC_TERM].e, "no such screen", 0, 0) == 0);
     int64_t t0 = tc_ms();
+    relay.until_ms = t0 + 2000;                  /* past a viewer's own wait, so a missing ask shows */
     md->sharer(g_tc[TC_OTHER].e, TC_USER);
     g_tc_plis = 1;
     tc_relay_until(&relay, tc_plis_reach);
@@ -377,6 +379,7 @@ static void test_terminal_in_a_call(void) {
     occ_call_engine_stats(g_tc[TC_OTHER].e, &st);
     CHECK(st.sharer == 0 && st.view_plis == 0);                  /* each share's own count */
     t0 = tc_ms();
+    relay.until_ms = t0 + 2000;
     md->sharer(g_tc[TC_OTHER].e, TC_USER);
     g_tc_plis = 2;
     tc_relay_until(&relay, tc_plis_reach);
@@ -389,6 +392,7 @@ static void test_terminal_in_a_call(void) {
     CHECK(g_tc[TC_TERM].cs.media == NULL);
     oca_callsig_set_media(&g_tc[TC_OTHER].cs, NULL, NULL);
     occ_call_engine_free(g_tc[TC_OTHER].e);
+    ocv_media_clock_advance_us(0);               /* the system's clock again: nothing reads it now */
     for (int k = 0; k < 2; k++) {
         oca_ev *e;
         while ((e = oca_queue_try_pop(&g_tc[k].q)) != NULL) oca_ev_free(e);
