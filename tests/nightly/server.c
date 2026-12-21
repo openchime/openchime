@@ -1033,7 +1033,7 @@ static void test_central_address(void) {
         for (int n = 0; n < 20 && !ui_daemon_logged(d, "central recorded"); n++) ui_daemon_clock(d, 1000);
         CHECK(reports >= 1 && ui_daemon_logged(d, "openchimed: central recorded this workspace's address (127.0.0.1:"));
         ui_daemon_clock(d, 2ull * 3600000ull);
-        for (int n = 0; n < 20 && stub_central_count(cen, OCW_CENTRAL_ADDRESS) == reports; n++) ui_daemon_clock(d, 1000);
+        for (int n = 0; n < 600 && stub_central_count(cen, OCW_CENTRAL_ADDRESS) == reports; n++) ui_daemon_clock(d, 1000);   /* its thread's turn: an advance does not wait for it */
         CHECK(stub_central_count(cen, OCW_CENTRAL_ADDRESS) == reports + 1);
         /* The proof by hand: a signature; a bad nonce 400; five a minute. */
         CHECK(proof(d, NONCE43) == 200 && has(g_resp, "\"signature\":"));

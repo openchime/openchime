@@ -1207,6 +1207,11 @@ static inline int ui_client_spawn(ui_client *c, const ui_settings *s, uint64_t w
     char e_wall[64];
     snprintf(e_wall, sizeof e_wall, "OPENCHIME_DEV_HARNESS_WALL_MS=%llu", (unsigned long long)wall_ms);
     envp[ne++] = e_wall;
+    /* Its time zone too, never the machine's own: what it says of itself on
+     * connecting can be sent before the first `settings` arrives. */
+    char e_tz[64];
+    snprintf(e_tz, sizeof e_tz, "TZ=%s", s && s->tz ? s->tz : "UTC");
+    envp[ne++] = e_tz;
     for (int i = 0; i < c->nenv && ne < 31; i++) envp[ne++] = c->env[i];
     envp[ne] = NULL;
     if (posix_spawn(&c->pid, argv[0], NULL, NULL, argv, envp) != 0) { c->pid = 0; return -1; }

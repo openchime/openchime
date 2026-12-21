@@ -4866,7 +4866,6 @@ static int conn_auth(oca_net *n, net_conn *k, int reconnecting,
             signin_answer(n, OCA_LOOPBACK_REFUSED, why);   /* the browser hears it too */
             rc = RC_FATAL; goto out;
         }
-        signin_answer(n, OCA_LOOPBACK_SIGNED_IN, NULL);
         ocw_auth_ok ok;
         ocw_decode_auth_ok(&p, &ok);
         if (ok.session_token.len == OCW_SESSION_TOKEN_LEN) {   /* fresh token (first auth) */
@@ -4880,6 +4879,7 @@ static int conn_auth(oca_net *n, net_conn *k, int reconnecting,
         }
         push_simple(n->to_ui, OCA_EV_CONNECTED, ok.user_id);
         push_simple(n->to_ui, OCA_EV_AUTH_OK, ok.user_id);
+        signin_answer(n, OCA_LOOPBACK_SIGNED_IN, NULL);   /* the browser hears it once the app has it */
         n->pp.me = ok.user_id;
         oca_callsig_authed(&n->calls, oca_model_now_ms());   /* a call to get back into is rejoined */
         oca_pdm_authed(&n->pdm, ok.user_id, cs ? cs->store : NULL, cs ? cs->workspace : NULL);
