@@ -131,9 +131,9 @@ enum { RUNS_MAX = 64 };
 static pthread_mutex_t g_runs_mu = PTHREAD_MUTEX_INITIALIZER;
 static struct { int id; wasm_module_inst_t inst; int fired; } g_runs[RUNS_MAX];
 static int g_next_run;
-static __thread int t_run;     /* this thread's run in progress, 0 for none */
+static __thread int g_run_now;     /* this thread's run in progress, 0 for none */
 
-int wk_run_now(void) { return t_run; }
+int wk_run_now(void) { return g_run_now; }
 
 void wk_expire(int run) {
     pthread_mutex_lock(&g_runs_mu);
@@ -181,7 +181,7 @@ static int timer_begin(wk_app *w, uint32_t ms) {
     if (!ms) its.it_value.tv_nsec = 1;
     timer_settime(w->timer, 0, &its, NULL);
     w->timed = 1;
-    t_run = w->run_id;
+    g_run_now = w->run_id;
     return 0;
 }
 
@@ -195,7 +195,7 @@ static int timer_end(wk_app *w) {
     pthread_mutex_unlock(&g_runs_mu);
     timer_delete(w->timer);
     w->timed = 0;
-    t_run = 0;
+    g_run_now = 0;
     return fired;
 }
 
