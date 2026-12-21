@@ -371,7 +371,7 @@ jobs:
         with:
           path: *wasm-speexdsp-path
           key: *wasm-speexdsp-key
-      # The baseline's remote, as tools/nightly/baseline.sh reads it: the bucket,
+      # The baseline's remote, as tools/nightly/baseline.sh reads it: its own bucket,
       # through a read-only key.
       - name: Configure the baseline's remote
         timeout-minutes: 5
@@ -380,11 +380,11 @@ jobs:
           SECRET: ${{ secrets.BASELINE_S3_SECRET_KEY }}
           ENDPOINT: ${{ vars.DIST_S3_ENDPOINT }}
           REGION: ${{ vars.DIST_S3_REGION || 'auto' }}
-          BUCKET: ${{ vars.DIST_MIRROR_BUCKET }}
+          BUCKET: ${{ vars.BASELINE_BUCKET }}
         run: |
           set -euo pipefail
           for v in ACCESS SECRET ENDPOINT BUCKET; do
-            [ -n "${!v}" ] || { echo "::error::the baseline's remote needs ${v} (BASELINE_S3_ACCESS_KEY, BASELINE_S3_SECRET_KEY, DIST_S3_ENDPOINT, DIST_MIRROR_BUCKET)"; exit 1; }
+            [ -n "${!v}" ] || { echo "::error::the baseline's remote needs ${v} (BASELINE_S3_ACCESS_KEY, BASELINE_S3_SECRET_KEY, DIST_S3_ENDPOINT, BASELINE_BUCKET)"; exit 1; }
           done
           mkdir -p ~/.config/rclone
           cat > ~/.config/rclone/rclone.conf <<EOF

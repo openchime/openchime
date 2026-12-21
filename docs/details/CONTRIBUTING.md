@@ -310,8 +310,9 @@ restoring the last night's corpus and history from the repository's Actions
 artifacts and uploading them again, kept 90 days. The release-candidate
 replays the corpora it grows (`make test-rc`). It gates nothing and runs only
 there (`github.repository`), not in the private repository. The end-to-end
-proof's baseline frames are kept in the bucket by their manifest's hash
-([TESTING.md](./TESTING.md) §2.2c). They are captured only by `test-baseline.yml`,
+proof's baseline frames are kept by their manifest's hash in a bucket of their
+own, which the `BASELINE_BUCKET` variable names, apart from the release's
+buckets ([TESTING.md](./TESTING.md) §2.2c). They are captured only by `test-baseline.yml`,
 started by hand on `staging` for its tip, named as its `commit` input, which
 runs `make test-baseline` on the runner with `BASELINE_S3_WRITE_ACCESS_KEY` and
 `BASELINE_S3_WRITE_SECRET_KEY`, the one key that may write the bucket's
