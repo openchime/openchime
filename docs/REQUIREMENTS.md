@@ -1552,8 +1552,10 @@ where one exists.
   has never seen one to blur. The person has been told from the room by a small
   segmentation model shipped inside the client, with nothing fetched and no
   inference library, its cost bounded by a fixed count of operations for each
-  mask and each pixel, and a new mask taken on every third frame only. Blur
-  background has been one choice in the desktop client, in a call's settings
+  mask and each pixel, and a new mask taken on every third frame only. It has
+  had **three strengths, Light, Medium and Heavy**, from a softened room to
+  one left as a wash of colour, each costing the same. Blur background has
+  been one choice in the desktop client, Off or a strength, in a call's settings
   and in Preferences, kept with the person's other settings and off until
   chosen ([CALLS.md](./details/CALLS.md) §7.9, ARCH-145). Replacing the
   background with a picture has been out of scope.

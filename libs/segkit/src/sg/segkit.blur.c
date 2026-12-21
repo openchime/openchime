@@ -131,8 +131,9 @@ static void plane(sg_blur *b, uint8_t *p, int s, int w, int h, int r, const int3
 }
 
 int sg_blur_i420(sg_blur *b, uint8_t *y, int ys, uint8_t *u, int us, uint8_t *v, int vs, int w, int h,
-                 sg_counts *c) {
-    if (w < 2 || h < 2) return -1;
+                 int strength, sg_counts *c) {
+    static const int share[] = { [SG_BLUR_LIGHT] = 80, [SG_BLUR_MEDIUM] = 40, [SG_BLUR_HEAVY] = 20 };
+    if (w < 2 || h < 2 || strength < SG_BLUR_LIGHT || strength > SG_BLUR_HEAVY) return -1;
     int cw = (w + 1) / 2, ch = (h + 1) / 2;
     if (w != b->w || h != b->h) {
         uint8_t *tmp = malloc((size_t)w * h), *line = malloc((size_t)(w > h ? w : h));
@@ -163,7 +164,7 @@ int sg_blur_i420(sg_blur *b, uint8_t *y, int ys, uint8_t *u, int us, uint8_t *v,
         b->since = 0;
         if (c) c->masks++;
     }
-    int r = w / 80 > 1 ? w / 80 : 1, rc = r / 2 > 1 ? r / 2 : 1;
+    int r = w / share[strength] > 1 ? w / share[strength] : 1, rc = r / 2 > 1 ? r / 2 : 1;
     plane(b, y, ys, w, h, r, b->tab);
     plane(b, u, us, cw, ch, rc, b->tab + 3 * (w + h));
     plane(b, v, vs, cw, ch, rc, b->tab + 3 * (w + h));

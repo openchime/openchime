@@ -261,7 +261,7 @@ static int g_selfview;
 
 static int             g_call_captions;     /* a transcribed call's captions shown (prefs T:) */
 static int             g_call_ns = 1;       /* noise suppression and gain (prefs z:) */
-static int             g_call_blur;         /* the camera's background blurred (prefs B:) */
+static int             g_call_blur;         /* the camera's background blur, an OCC_BLUR_* (prefs B:) */
 
 static uint32_t        g_call_mic_h;   /* the chosen devices, by id hash (prefs o:/p:) */
 
@@ -878,9 +878,10 @@ void ocg_prefs_save(void) {
         /* ...and whether a transcribed call's captions show. */
         at = strlen(enc);
         snprintf(enc + at, sizeof enc - at, ";T:%d", g_call_captions);
-        /* ...and whether the camera's background is blurred. */
+        /* ...and the camera's background blur: 0 off, else 2 light, 3 medium,
+         * 4 heavy. 1 is what "on" was saved as before there were strengths. */
         at = strlen(enc);
-        snprintf(enc + at, sizeof enc - at, ";B:%d", g_call_blur);
+        snprintf(enc + at, sizeof enc - at, ";B:%d", g_call_blur ? g_call_blur + 1 : 0);
         /* ...and what Enter does in the composer. */
         at = strlen(enc);
         snprintf(enc + at, sizeof enc - at, ";N:%d", ocg_composer_pref_enter_newline());
@@ -1048,7 +1049,7 @@ void ocg_prefs_load(const oca_model *m) {
             else if (k == 'i') g_pref_min_tray = val ? 1 : 0;
             else if (k == 'z') g_call_ns = val ? 1 : 0;
             else if (k == 'T') g_call_captions = val ? 1 : 0;
-            else if (k == 'B') g_call_blur = val ? 1 : 0;
+            else if (k == 'B') ocg_prefs_call_blur_set(val == 1 ? OCC_BLUR_MEDIUM : val - 1);
             else if (k == 'e') g_pref_toastpos = (val < 0 || val > 2) ? OCG_TOASTPOS_BOTTOM_CENTRE : val;
             else if (k == 'o') g_call_mic_h = (uint32_t)strtoul(p + 2, NULL, 10);
             else if (k == 'p') g_call_spk_h = (uint32_t)strtoul(p + 2, NULL, 10);
@@ -2384,7 +2385,7 @@ void ocg_prefs_draw_prefs(ocg_gfx *rt, ocg_rectf reg) {
         y = pref_row(rt, body, y, PREF_ROW_CALL_BLUR, "Blur my background",
                      "In calls, everything behind you on your camera is blurred, on this computer, before it is sent. "
                      "Also in the call's settings.",
-                     ONOFF2, 2, g_call_blur ? 1 : 0);
+                     ocg_prefs_blur_name, OCC_BLUR_COUNT, g_call_blur);
         static const char *RESET1[1] = { "Reset" };
         y = pref_row(rt, body, y, PREF_ROW_RESET, "Reset preferences",
                      "Back to the defaults; applied on Save.", RESET1, 1, -1);
@@ -2467,7 +2468,8 @@ void ocg_prefs_selfview_set(int v) { g_selfview = v; }
 int  ocg_prefs_call_captions(void) { return g_call_captions; }
 void ocg_prefs_call_captions_set(int v) { g_call_captions = v; }
 int  ocg_prefs_call_blur(void) { return g_call_blur; }
-void ocg_prefs_call_blur_set(int v) { g_call_blur = v ? 1 : 0; }
+void ocg_prefs_call_blur_set(int v) { g_call_blur = v > OCC_BLUR_OFF && v < OCC_BLUR_COUNT ? v : OCC_BLUR_OFF; }
+const char *const ocg_prefs_blur_name[OCC_BLUR_COUNT] = { "Off", "Light", "Medium", "Heavy" };
 int  ocg_prefs_call_ns(void) { return g_call_ns; }
 void ocg_prefs_call_ns_set(int v) { g_call_ns = v; }
 int  ocg_prefs_call_layout(void) { return g_call_layout; }

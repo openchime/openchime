@@ -134,12 +134,15 @@ int   occ_call_engine_camera_start(occ_call_engine *e, const char *device_id, in
 /* Stop sending it and release the camera at once; the frontend also sends
  * oca_client_call_camera(c, channel, 0). */
 void  occ_call_engine_camera_stop(occ_call_engine *e);
-/* Blur the background of this device's camera (REQ-428, CALLS.md §7.9), from its next
- * frame: each frame, at the size it is sent, has everything but the person
- * blurred before it is encoded (segkit), and the preview is that same frame.
+/* How strongly the camera's background is blurred, weakest first. */
+enum { OCC_BLUR_OFF = 0, OCC_BLUR_LIGHT, OCC_BLUR_MEDIUM, OCC_BLUR_HEAVY, OCC_BLUR_COUNT };
+/* Blur the background of this device's camera (REQ-428, CALLS.md §7.9) at `strength`,
+ * an OCC_BLUR_* (anything else is off), from its next frame: each frame, at the
+ * size it is sent, has everything but the person blurred before it is encoded
+ * (segkit), and the preview is that same frame.
  * Off, frames go out as captured and the preview is the camera as captured.
  * Off at the start; kept across camera_start and camera_stop. */
-void  occ_call_engine_camera_blur(occ_call_engine *e, int on);
+void  occ_call_engine_camera_blur(occ_call_engine *e, int strength);
 #ifdef OC_TEST_SEAMS
 /* The camera loop's step for one captured frame `f` sent at w x h, with no
  * camera running: what the encoder would be given, copied into `out`

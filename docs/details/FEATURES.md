@@ -3583,8 +3583,8 @@ Each behaviour is marked with where it applies:
 - Your microphone, speaker and noise-suppression choices are remembered. *(Desktop)* — `calls/call_settings_app`
 - Device menus tick the current one, or the system default; "No camera was found". *(Desktop)* — `calls/call_settings_app`
 - Opening settings refreshes devices. *(Desktop)* — `calls/call_settings_app`
-- Blur background, in settings and in Preferences' System, is one choice, remembered. *(Desktop)* — `calls/call_settings_app`
-- With Blur background on, everything behind you on your camera is blurred on your computer before it is sent, you stay sharp, and your self-view shows what is sent. *(Desktop)* — not asserted: Inside the call engine's camera path, which the nightly sees only as a picture arriving; the `camera_blur` suite puts a picture with a known person through it and asserts the person unchanged and the room around them blurred.
+- Blur background, Off, Light, Medium or Heavy, in settings and in Preferences' System, is one choice, remembered. *(Desktop)* — `calls/call_settings_app`
+- With Blur background on, everything behind you on your camera is blurred on your computer before it is sent, you stay sharp, and your self-view shows what is sent. *(Desktop)* — not asserted: Inside the call engine's camera path, which the nightly sees only as a picture arriving; the `camera_blur` suite puts a picture with a known person through it and asserts the person unchanged and the room around them blurred, more at each strength.
 - Browser devices refresh when plugged; unnamed ones read "Camera n", "Microphone n", "Speaker n". *(Web)* — not tested: the browser client is not in the nightly yet
 
 ### New call

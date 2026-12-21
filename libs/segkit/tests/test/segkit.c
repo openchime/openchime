@@ -195,53 +195,65 @@ static void test_cost(void) {
     sg_mask_rgb(net, rgb, mask, &macs);
     CHECK(macs == MODEL_MACS);
     sg_net_free(net);
-    /* seven frames of 320 x 180: masks on the first, the fourth and the seventh */
+    /* seven frames of 320 x 180, the strength changing at each: masks on the
+     * first, the fourth and the seventh, and the same work a pixel whatever it is */
     sg_blur *b = sg_blur_new(sg_model_builtin());
     int w = 320, h = 180, cw = 160, ch = 90;
     uint8_t *y = calloc((size_t)w * h, 1), *u = calloc((size_t)cw * ch, 1), *v = calloc((size_t)cw * ch, 1);
     sg_counts c = { 0 };
     CHECK(b && SG_MASK_EVERY == 3);
-    for (int f = 0; b && f < 7; f++) CHECK(sg_blur_i420(b, y, w, u, cw, v, cw, w, h, &c) == 0);
+    for (int f = 0; b && f < 7; f++) CHECK(sg_blur_i420(b, y, w, u, cw, v, cw, w, h, SG_BLUR_LIGHT + f % 3, &c) == 0);
     CHECK(c.masks == 3);
     CHECK(c.macs == 3 * MODEL_MACS);
     CHECK(c.px_ops == 7ull * SG_BLUR_OPS_PER_PX * ((uint64_t)w * h + 2ull * cw * ch));
     /* a new size makes a new mask at once */
-    CHECK(b && sg_blur_i420(b, y, 160, u, 80, v, 80, 160, 90, &c) == 0 && c.masks == 4);
-    CHECK(b && sg_blur_i420(b, y, 1, u, 1, v, 1, 1, 1, &c) == -1);
+    CHECK(b && sg_blur_i420(b, y, 160, u, 80, v, 80, 160, 90, SG_BLUR_LIGHT, &c) == 0 && c.masks == 4);
+    CHECK(b && sg_blur_i420(b, y, 1, u, 1, v, 1, 1, 1, SG_BLUR_LIGHT, &c) == -1);
+    CHECK(b && sg_blur_i420(b, y, 160, u, 80, v, 80, 160, 90, 0, &c) == -1);
+    CHECK(b && sg_blur_i420(b, y, 160, u, 80, v, 80, 160, 90, SG_BLUR_HEAVY + 1, &c) == -1);
     sg_blur_free(b);
     free(y);
     free(u);
     free(v);
 }
 
-static void test_blur_keeps_person(void) {
-    static uint8_t y[SG_W * SG_H], u[SG_W * SG_H / 4], v[SG_W * SG_H / 4], y0[SG_W * SG_H];
-    CHECK(i420_of("camera", y, u, v) == 0);
-    memcpy(y0, y, sizeof y);
+/* At each strength: at the model's own size the mask lies on luma pixel for
+ * pixel, so wholly person is the pixel as it was, and wholly room is the
+ * blur's. What is left of the room's sharpness, the squared difference between
+ * one pixel and the next (squared, since an edge smeared over more pixels adds
+ * up to the same), falls by a quarter or more at every step up. */
+static void test_blur_strengths(void) {
+    static uint8_t y0[SG_W * SG_H], u0[SG_W * SG_H / 4], v0[SG_W * SG_H / 4];
+    static uint8_t y[SG_W * SG_H], u[SG_W * SG_H / 4], v[SG_W * SG_H / 4];
+    CHECK(i420_of("camera", y0, u0, v0) == 0);
     sg_blur *b = sg_blur_new(sg_model_builtin());
-    CHECK(b && sg_blur_i420(b, y, SG_W, u, SG_W / 2, v, SG_W / 2, SG_W, SG_H, NULL) == 0);
-    const float *m = sg_blur_mask(b);
-    CHECK(m != NULL);
-    if (!m) {
-        sg_blur_free(b);
-        return;
-    }
-    /* At the model's own size the mask lies on luma pixel for pixel: wholly
-     * person, the pixel as it was; wholly room, the blur's. */
-    long person = 0, kept = 0, room = 0;
-    double moved = 0;
-    for (int p = 0; p < SG_W * SG_H; p++) {
-        int a = (int)(m[p] * 255.0f + 0.5f);
-        if (a == 255) {
-            person++;
-            kept += y[p] == y0[p];
-        } else if (a == 0) {
-            room++;
-            moved += abs(y[p] - y0[p]);
+    CHECK(b != NULL);
+    double before = 0;
+    for (int s = 0; b && s <= SG_BLUR_HEAVY; s++) {
+        memcpy(y, y0, sizeof y);
+        memcpy(u, u0, sizeof u);
+        memcpy(v, v0, sizeof v);
+        CHECK(sg_blur_i420(b, y, SG_W, u, SG_W / 2, v, SG_W / 2, SG_W, SG_H, s ? s : SG_BLUR_LIGHT, NULL) == 0);
+        const uint8_t *p = s ? y : y0;      /* first the picture itself */
+        const float *m = sg_blur_mask(b);
+        long person = 0, kept = 0, room = 0;
+        double moved = 0, detail = 0;
+        for (int i = 0; m && i < SG_W * SG_H; i++) {
+            int a = (int)(m[i] * 255.0f + 0.5f);
+            if (a == 255) {
+                person++;
+                kept += p[i] == y0[i];
+            } else if (a == 0 && i % SG_W && (int)(m[i - 1] * 255.0f + 0.5f) == 0) {
+                room++;
+                moved += abs(p[i] - y0[i]);
+                detail += (p[i] - p[i - 1]) * (p[i] - p[i - 1]);
+            }
         }
+        CHECK(person > 1000 && kept == person);
+        CHECK(room > 1000);
+        if (s) CHECK(moved / room >= 2.0 && detail <= 0.75 * before);
+        before = detail;
     }
-    CHECK(person > 1000 && kept == person);
-    CHECK(room > 1000 && moved / room >= 2.0);
     sg_blur_free(b);
 }
 
@@ -251,6 +263,6 @@ int run_segkit_tests(void) {
     test_reference();
     test_hand_masks();
     test_cost();
-    test_blur_keeps_person();
+    test_blur_strengths();
     return failures;
 }

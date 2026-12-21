@@ -89,17 +89,24 @@ typedef struct {
  * and a scale, then the mask's four products and the mix's two. */
 #define SG_BLUR_OPS_PER_PX (4 * 3 + 4 + 2)
 
+/* How strong the blur is: the box's radius on luma, a share of the frame's
+ * width (at least 1; half as much on chroma). */
+enum { SG_BLUR_LIGHT = 1,    /* 1/80: softened */
+       SG_BLUR_MEDIUM = 2,   /* 1/40: shapes and colours */
+       SG_BLUR_HEAVY = 3 };  /* 1/20: a wash of colour */
+
 typedef struct sg_blur sg_blur;
 /* NULL when the model is NULL or memory ran out. */
 sg_blur *sg_blur_new(const sg_model *m);
 void     sg_blur_free(sg_blur *b);
-/* Blur the background of one frame in place. A new mask is computed on the
+/* Blur the background of one frame in place, at `strength`, an SG_BLUR_* (it may
+ * change from one frame to the next). A new mask is computed on the
  * first frame, on every SG_MASK_EVERY-th after it and whenever the frame's size
  * changes; the last one is used in between. Adds what it did to *c (may be
- * NULL). 0, or -1 when a plane is too small (w or h under 2) or memory ran out,
- * the frame then left as it was. */
+ * NULL). 0, or -1 when a plane is too small (w or h under 2), the strength is
+ * none of them or memory ran out, the frame then left as it was. */
 int sg_blur_i420(sg_blur *b, uint8_t *y, int ys, uint8_t *u, int us, uint8_t *v, int vs, int w, int h,
-                 sg_counts *c);
+                 int strength, sg_counts *c);
 /* The mask the last frame used (SG_W * SG_H floats), or NULL before the first. */
 const float *sg_blur_mask(const sg_blur *b);
 

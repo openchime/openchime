@@ -256,7 +256,7 @@ struct occ_call_engine {
     int         cam_thread;        /* th_cam was started and not yet joined */
     atomic_int  cam_stop;
     ocs_thread th_cam;
-    atomic_int  cam_blur;          /* blur the background (occ_call_engine_camera_blur) */
+    atomic_int  cam_blur;          /* the background's blur, an OCC_BLUR_* (occ_call_engine_camera_blur) */
     cam_out_st  cam_out;           /* the camera thread's: what goes out */
     occ_share_tx ctx;               /* this device's camera, sent */
     int         cam_w, cam_h, cam_fps, cam_fps_now, cam_step;
@@ -1025,7 +1025,7 @@ static const ocm_frame *cam_frame_out(occ_call_engine *e, const ocm_frame *f, in
          * surprise in the preview: the preview is what goes out */
         if (st->blur)
             sg_blur_i420(st->blur, st->out.plane[0], st->out.stride[0], st->out.plane[1], st->out.stride[1],
-                         st->out.plane[2], st->out.stride[2], w, h, NULL);
+                         st->out.plane[2], st->out.stride[2], w, h, blur, NULL);
         self_view_set(e, &st->out);
     }
     return &st->out;
@@ -1894,7 +1894,11 @@ void occ_call_engine_camera_stop(occ_call_engine *e) {
     self_view_set(e, NULL);
 }
 
-void occ_call_engine_camera_blur(occ_call_engine *e, int on) { atomic_store(&e->cam_blur, on ? 1 : 0); }
+_Static_assert((int)OCC_BLUR_LIGHT == (int)SG_BLUR_LIGHT && (int)OCC_BLUR_MEDIUM == (int)SG_BLUR_MEDIUM &&
+               (int)OCC_BLUR_HEAVY == (int)SG_BLUR_HEAVY, "the engine hands its strength to segkit as it is");
+void occ_call_engine_camera_blur(occ_call_engine *e, int strength) {
+    atomic_store(&e->cam_blur, strength > OCC_BLUR_OFF && strength < OCC_BLUR_COUNT ? strength : OCC_BLUR_OFF);
+}
 
 #ifdef OC_TEST_SEAMS
 int occ_call_engine_camera_seam_frame(occ_call_engine *e, const ocm_frame *f, int w, int h, ocm_frame *out) {

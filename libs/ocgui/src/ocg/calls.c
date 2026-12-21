@@ -2079,10 +2079,11 @@ void ocg_calls_draw_call_view(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
         snprintf(mn, sizeof mn, "Camera: %s", cam);
         ocg_msgtext_call_btn_add(b, OCG_CC_CAMMENU, "call.camera.picker", mn);
         /* The camera's background (REQ-428, CALLS.md §7.9): blurred here, before it is sent. */
-        const char *bll = ocg_prefs_call_blur() ? "Blur background: on" : "Blur background: off";
+        char bll[48];
+        snprintf(bll, sizeof bll, "Blur background: %s", ocg_prefs_blur_name[ocg_prefs_call_blur()]);
         yy += bh + OCG_UIS(10);
         b = ocg_draw_rf(panel.left + OCG_UIS(14), yy, panel.left + OCG_UIS(14) + ocg_msgtext_call_button_w(bll, -1), yy + bh);
-        ocg_msgtext_call_button(rt, b, -1, bll, ocg_prefs_call_blur(), 0);
+        ocg_msgtext_call_button(rt, b, -1, bll, ocg_prefs_call_blur() != OCC_BLUR_OFF, 0);
         ocg_msgtext_call_btn_add(b, OCG_CC_BLUR, "call.blur", bll);
         yy += bh + OCG_UIS(10);
         b = ocg_draw_rf(panel.left + OCG_UIS(14), yy, panel.left + OCG_UIS(14) + ocg_msgtext_call_button_w(nsl, -1), yy + bh);
@@ -3699,12 +3700,14 @@ void ocg_calls_call_cmd(ocg_window *hwnd, int cmd) {
         ocg_prefs_call_captions_set(!ocg_prefs_call_captions());
         ocg_prefs_save();
         break;
-    case OCG_CC_BLUR:
-        ocg_prefs_call_blur_set(!ocg_prefs_call_blur());
+    case OCG_CC_BLUR: {   /* off, light, medium, heavy, and round again */
+        char say[48];
+        ocg_prefs_call_blur_set((ocg_prefs_call_blur() + 1) % OCC_BLUR_COUNT);
         if (g_call_engine) occ_call_engine_camera_blur(g_call_engine, ocg_prefs_call_blur());
-        ocg_a11y_announce(ocg_prefs_call_blur() ? "Background blurred" : "Background not blurred");
+        snprintf(say, sizeof say, "Blur background: %s", ocg_prefs_blur_name[ocg_prefs_call_blur()]);
+        ocg_a11y_announce(say);
         call_prefs_changed();
-        break;
+        break; }
     case OCG_CC_NS:
         ocg_prefs_call_ns_set(!ocg_prefs_call_ns());
         if (g_call_engine) occ_call_engine_set_noise_suppression(g_call_engine, ocg_prefs_call_ns());

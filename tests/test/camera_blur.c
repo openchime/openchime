@@ -4,7 +4,7 @@
  * camera_blur.hand) captured at twice the size it is sent, through the camera
  * loop's own step for a frame (occ_call_engine_camera_seam_frame). Off: what
  * the encoder is given is the frame fitted to the size sent, and the preview
- * the frame as captured, as before. On: the room behind the person changes and
+ * the frame as captured, as before. On, at each strength: the room behind the person changes and
  * the person does not, at the size sent, and the preview is that frame. */
 #include "check.h"
 #include "testenv.h"
@@ -99,30 +99,39 @@ static void test_camera_blur(void) {
     CHECK(same_frame(&out, &fit));
     CHECK(occ_call_engine_camera_frame(e, 0, &view, &seq) == 1 && same_frame(&view, &f));
 
-    /* On: the room changes, the person does not; the preview is what is sent. */
-    occ_call_engine_camera_blur(e, 1);
-    CHECK(occ_call_engine_camera_seam_frame(e, &f, W, H, &out) == 0);
-    CHECK(occ_call_engine_camera_frame(e, 0, &view, &seq) == 1 && same_frame(&view, &out));
+    /* On, at each strength in turn, from the next frame: the room changes, more
+     * at each step up, the person does not; the preview is what is sent. */
     static int8_t where[W * H];
     eroded(hand, 4, where);
-    long person = 0, kept = 0, room = 0, moved = 0;
-    for (int y = 0; y < H; y++)
-        for (int x = 0; x < W; x++) {
-            int a = out.plane[0][y * out.stride[0] + x], b = fit.plane[0][y * fit.stride[0] + x];
-            if (where[y * W + x] == 1) {
-                person++;
-                kept += a == b;
-            } else if (where[y * W + x] == 0) {
-                room++;
-                moved += abs(a - b);
+    long last = 0;
+    for (int s = OCC_BLUR_LIGHT; s <= OCC_BLUR_HEAVY; s++) {
+        occ_call_engine_camera_blur(e, s);
+        CHECK(occ_call_engine_camera_seam_frame(e, &f, W, H, &out) == 0);
+        CHECK(occ_call_engine_camera_frame(e, 0, &view, &seq) == 1 && same_frame(&view, &out));
+        long person = 0, kept = 0, room = 0, moved = 0;
+        for (int y = 0; y < H; y++)
+            for (int x = 0; x < W; x++) {
+                int a = out.plane[0][y * out.stride[0] + x], b = fit.plane[0][y * fit.stride[0] + x];
+                if (where[y * W + x] == 1) {
+                    person++;
+                    kept += a == b;
+                } else if (where[y * W + x] == 0) {
+                    room++;
+                    moved += abs(a - b);
+                }
             }
-        }
-    if (person && kept * 100 < person * 99) printf("    person: %ld of %ld kept\n", kept, person);
-    CHECK(person > 2000 && kept * 100 >= person * 99);
-    CHECK(room > 2000 && moved >= 2 * room);
+        if (person && kept * 100 < person * 99) printf("    strength %d: %ld of %ld of the person kept\n", s, kept, person);
+        CHECK(person > 2000 && kept * 100 >= person * 99);
+        CHECK(room > 2000 && moved >= 2 * room && moved > last);
+        last = moved;
+    }
+
+    /* A strength there is not: off. */
+    occ_call_engine_camera_blur(e, OCC_BLUR_COUNT);
+    CHECK(occ_call_engine_camera_seam_frame(e, &f, W, H, &out) == 0 && same_frame(&out, &fit));
 
     /* Off again: as before. */
-    occ_call_engine_camera_blur(e, 0);
+    occ_call_engine_camera_blur(e, OCC_BLUR_OFF);
     CHECK(occ_call_engine_camera_seam_frame(e, &f, W, H, &out) == 0);
     CHECK(same_frame(&out, &fit));
 done:
@@ -135,7 +144,7 @@ done:
 }
 
 int run_camera_blur_tests(void) {
-    printf("test_camera_blur: a camera frame through the engine's step, blur off and on\n");
+    printf("test_camera_blur: a camera frame through the engine's step, blur off and at each strength\n");
     test_camera_blur();
     return failures;
 }
