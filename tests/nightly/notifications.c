@@ -1869,6 +1869,9 @@ static void test_mail_in_app(void) {
         uint64_t cid = (uint64_t)ui_db_int(r.f.d, "SELECT MAX(channel_id) FROM external_conversations");
         CHECK(cid && chan_post(&r.alice, cid, "Shall we meet?") == 0);
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM email_outbox WHERE kind='external_message' AND recipient='lee@partner.example'") == 1);
+        /* Sent on the outbox's own thread, as the daemon runs it, by the `null` provider. */
+        for (int k = 0; k < 40 && ui_db_int(r.f.d, "SELECT state FROM email_outbox WHERE kind='external_message'") != 1; k++) ui_daemon_clock(r.f.d, 1000);
+        CHECK(ui_db_int(r.f.d, "SELECT state FROM email_outbox WHERE kind='external_message'") == 1);
         snprintf(q, sizeof q, "SELECT fields FROM email_outbox WHERE kind='external_message'");
         char fields[1200] = "";
         CHECK(ui_db(r.f.d, q, fields, sizeof fields) >= 1);

@@ -444,19 +444,6 @@ static void test_outbox(void) {
     pj->maint_grace_ms = 3600000;
     pj->maint_batch = 100;
     CHECK(done(s.w, pj, OCD_RES_STORAGE_MAINT, NULL) && sql("SELECT COUNT(*) FROM email_outbox;") == 0);
-    /* On its own thread, as the daemon runs it: woken, it sends what is owed,
-     * and stops when told. */
-    t = (taker){ OCD_EMAIL_SENT, 0, "", "", 0 };
-    uint64_t later = (uint64_t)refused_at + 8 * DAY - T0;
-    ocs_clock_set_wall(T0 + later);
-    CHECK(say(&s, s.ana, 1, "@bo on its own") != 0 && tick(&s, later + 30 * MIN) == 1);
-    e = ocd_email_start(g_path, s.w, &p, NULL);
-    CHECK(e != NULL);
-    ocd_email_wake(e);
-    for (int i = 0; i < 500 && __atomic_load_n(&t.n, __ATOMIC_ACQUIRE) < 1; i++) usleep(10000);
-    ocd_email_stop(e);
-    ocd_dbwriter_seam_run(s.w);
-    CHECK(t.n == 1 && !strcmp(t.kind, "mention") && sql("SELECT state FROM email_outbox;") == OCD_EMAIL_STATE_SENT);
     /* `null` takes it, and counts. */
     ocd_email_msg m = { "mention", "0", "x@example.com", "" };
     uint64_t before = ocd_email_null_count();
