@@ -1675,6 +1675,7 @@ static void test_emoji_size_app(void) {
         CHECK(ui_click_id(c, "rail.you") == 0 && ui_click_id(c, "menu.70") == 0 && ui_click_id(c, "prefs.cat.appearance") == 0 && ui_sync(c) == 0);
         for (int k = 0; k < 20 && !ui_tree_has(c, "prefs.emojitext.1", NULL, 0); k++) { ui_wheel(c, 640, 420, -3); ui_sync(c); }
         CHECK(ui_click_id(c, "prefs.emojitext.1") == 0 && ui_click_id(c, "modal.button.save") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, shows_soon(c, ":tada::tada:", 40) && ui_shows(c, ":tada: done"));
         CHECK(ui_check(c, "messages", "emoji_as_text", &UI_DEFAULT) == 0);
         char v[16] = "";
         ui_db(r.f.d, "SELECT value FROM client_settings WHERE key='emoji_text'", v, sizeof v);

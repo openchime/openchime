@@ -22,6 +22,7 @@
 #include "ocg/menu.h"
 #include "ocg/modal.h"
 #include "ocg/msgtext.h"
+#include "oca/complete.h"
 #include "ocg/notify.h"
 #include "ocg/prefs.h"
 #include "ocg/reactions.h"
@@ -269,6 +270,11 @@ void ocg_access_a11y_publish_scene(const oca_model *m) {
         /* Read the way the person chose (Preferences > Accessibility). */
         char said[1024] = "";   /* an action is read as "<name> <text>" (REQ-058) */
         if (!msg->deleted) oca_model_msg_preview(m, msg, said, sizeof said);
+        if (!msg->deleted && ocg_msgtext_pref_emoji_text()) {   /* as it is shown: emoji by their names */
+            char named[sizeof said];
+            oca_emoji_text(said, strlen(said), named, sizeof named);
+            memcpy(said, named, sizeof said);
+        }
         if (ocg_msgtext_muted_fold(m, msg)) snprintf(said, sizeof said, "Message from a muted person");
         oca_spoken_msg(ocg_prefs_pref_spoken(), who, when, said, msg->reactions, msg->n_reactions,
                       msg->reply_count, msg->deleted, it->name, sizeof it->name);
@@ -293,6 +299,11 @@ void ocg_access_a11y_publish_scene(const oca_model *m) {
         char when[24]; ocg_ui_rel_time(msg->server_time, when, sizeof when);
         char said[1024] = "";
         if (!msg->deleted) oca_model_msg_preview(m, msg, said, sizeof said);
+        if (!msg->deleted && ocg_msgtext_pref_emoji_text()) {   /* as it is shown: emoji by their names */
+            char named[sizeof said];
+            oca_emoji_text(said, strlen(said), named, sizeof named);
+            memcpy(said, named, sizeof said);
+        }
         if (ocg_msgtext_muted_fold(m, msg)) snprintf(said, sizeof said, "Message from a muted person");
         oca_spoken_msg(ocg_prefs_pref_spoken(), who, when, said, msg->reactions, msg->n_reactions,
                       msg->reply_count, msg->deleted, it->name, sizeof it->name);
@@ -316,6 +327,11 @@ void ocg_access_a11y_publish_scene(const oca_model *m) {
         char when[24]; ocg_ui_rel_time(msg->server_time, when, sizeof when);
         char said[1024] = "";
         if (!msg->deleted) oca_model_msg_preview(m, msg, said, sizeof said);
+        if (!msg->deleted && ocg_msgtext_pref_emoji_text()) {   /* as it is shown: emoji by their names */
+            char named[sizeof said];
+            oca_emoji_text(said, strlen(said), named, sizeof named);
+            memcpy(said, named, sizeof said);
+        }
         if (ocg_msgtext_muted_fold(m, msg)) snprintf(said, sizeof said, "Message from a muted person");
         oca_spoken_msg(ocg_prefs_pref_spoken(), who, when, said, msg->reactions, msg->n_reactions,
                       msg->reply_count, msg->deleted, it->name, sizeof it->name);
