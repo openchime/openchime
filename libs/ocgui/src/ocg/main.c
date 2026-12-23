@@ -2100,7 +2100,7 @@ static int on_tick(ocg_window *hwnd) {
                 ocg_msgtext_unread_hold() != ocg_ui_sel() && !ocg_dispatch_read_holding(ocg_ui_sel()) && ocg_dispatch_win_front(hwnd)) {
                 const oca_model *vm = ocg_ui_model();
                 const oca_channel *vc = vm && vm->authed ? oca_model_channel((oca_model *)vm, ocg_ui_sel()) : NULL;
-                if (vc && vc->unread > 0 && vc->high_water > vc->read_marker)
+                if (vc && vc->unread > 0)   /* the server's count too, when it comes after what it counts was read */
                     oca_client_mark_read(ocg_ui_client(), ocg_ui_sel());
             }
             ocg_composer_ftray_tick(hwnd);        /* uploads in the composer's tray */

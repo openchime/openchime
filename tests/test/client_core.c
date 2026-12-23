@@ -430,6 +430,27 @@ static void test_tidy_candidates(void) {
     oca_model_free(&m);
 }
 
+/* The server's unread count, come after the newest message was read, is the
+ * badge; marking the conversation read clears it, the read marker where it was. */
+static void test_mark_read_server_count(void) {
+    oca_model m; oca_model_init(&m);
+    tidy_ch(&m, 1, OCW_CHANNEL_KIND, 1, 1, 0, 0);
+    oca_channel *c = oca_model_channel(&m, 1);
+    CHECK(c != NULL);
+    if (!c) { oca_model_free(&m); return; }
+    c->high_water = c->read_marker = 5;                  /* the newest, read here */
+    oca_ev e; memset(&e, 0, sizeof e);
+    e.type = OCA_EV_CHANNEL; e.channel_id = 1; e.op = OCW_CHANNEL_KIND; e.status = 1; e.is_public = 1; e.count = 2;
+    e.body = strdup("c");
+    oca_model_apply(&m, &e);                             /* the server's count, sent before */
+    free(e.body); free(e.topic);
+    c = oca_model_channel(&m, 1);
+    CHECK(c->unread == 2 && c->high_water == c->read_marker);
+    oca_model_mark_read(&m, 1);
+    CHECK(c->unread == 0 && c->read_marker == 5);
+    oca_model_free(&m);
+}
+
 static void test_emoji_aliases(void) {
     oca_model m; oca_model_init(&m);
     oca_ev b; memset(&b, 0, sizeof b); b.type = OCA_EV_EMOJI_BEGIN; oca_model_apply(&m, &b);
@@ -11545,6 +11566,7 @@ int run_client_core_tests(void) {
     test_device_client();
     test_word_diff();
     test_tidy_candidates();
+    test_mark_read_server_count();
     test_email_prefs_line();
     test_apps_model();
     oc_test_rmtree(g_dir);
