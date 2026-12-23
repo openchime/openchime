@@ -3258,7 +3258,14 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
             c->n_peers = e->n_peers > 9 ? 9 : e->n_peers;
             for (uint16_t k = 0; k < c->n_peers; k++) c->peers[k] = e->peers[k];
             if (e->server_time) c->last_message_at = e->server_time;
-            if (e->visit_known) { c->last_visit = e->last_visit; c->may_leave = e->may_leave; m->visits_known = 1; }
+            /* A visit only moves forward: one made here since the list was sent
+             * (the conversation opened at sign-in) is kept, or the channel on
+             * screen could be offered for tidying as unvisited. */
+            if (e->visit_known) {
+                if (e->last_visit > c->last_visit) c->last_visit = e->last_visit;
+                c->may_leave = e->may_leave;
+                m->visits_known = 1;
+            }
             if (e->count) {
                 c->srv_unread = e->count;
                 /* Before any backfill the server's count is all we know, so let

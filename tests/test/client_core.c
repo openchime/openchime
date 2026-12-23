@@ -451,6 +451,20 @@ static void test_mark_read_server_count(void) {
     oca_model_free(&m);
 }
 
+/* A visit made here before the server's list arrives is kept: the list's
+ * older time does not offer the channel on screen for tidying. */
+static void test_tidy_visit_kept(void) {
+    oca_model m; oca_model_init(&m);
+    const uint64_t day = 24ull * 3600 * 1000, now = 100 * day;
+    tidy_ch(&m, 1, OCW_CHANNEL_KIND, 1, 1, 0, now - 31 * day);
+    oca_model_channel(&m, 1)->last_visit = now;                 /* opened here */
+    tidy_ch(&m, 1, OCW_CHANNEL_KIND, 1, 1, 0, now - 31 * day);  /* the list, sent before */
+    CHECK(oca_model_channel(&m, 1)->last_visit == now && oca_model_tidy_candidates(&m, now, NULL, 0) == 0);
+    tidy_ch(&m, 1, OCW_CHANNEL_KIND, 1, 1, 0, now + day);        /* a later visit elsewhere */
+    CHECK(oca_model_channel(&m, 1)->last_visit == now + day);
+    oca_model_free(&m);
+}
+
 static void test_emoji_aliases(void) {
     oca_model m; oca_model_init(&m);
     oca_ev b; memset(&b, 0, sizeof b); b.type = OCA_EV_EMOJI_BEGIN; oca_model_apply(&m, &b);
@@ -11588,6 +11602,7 @@ int run_client_core_tests(void) {
     test_device_client();
     test_word_diff();
     test_tidy_candidates();
+    test_tidy_visit_kept();
     test_mark_read_server_count();
     test_email_prefs_line();
     test_apps_model();
