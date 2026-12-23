@@ -484,6 +484,22 @@ static void test_emoji_aliases(void) {
     oca_model_free(&m);
 }
 
+/* Signed in again, nobody else is present until the new session says so: the
+ * presence from before the line dropped is not shown as current. */
+static void test_presence_after_reconnect(void) {
+    oca_model m; oca_model_init(&m);
+    oca_ev a; memset(&a, 0, sizeof a); a.type = OCA_EV_AUTH_OK; a.user_id = 1;
+    oca_model_apply(&m, &a);
+    oca_ev p; memset(&p, 0, sizeof p); p.type = OCA_EV_PRESENCE; p.user_id = 2; p.status = OCW_PRESENCE_ONLINE;
+    oca_model_apply(&m, &p);
+    CHECK(oca_model_presence_of(&m, 2) == OCW_PRESENCE_ONLINE);
+    oca_model_apply(&m, &a);                                    /* back after a drop */
+    CHECK(oca_model_presence_of(&m, 2) == OCW_PRESENCE_OFFLINE && oca_model_presence_of(&m, 1) == OCW_PRESENCE_ONLINE);
+    oca_model_apply(&m, &p);                                    /* and said again */
+    CHECK(oca_model_presence_of(&m, 2) == OCW_PRESENCE_ONLINE);
+    oca_model_free(&m);
+}
+
 /* The settings bucket is synced once its snapshot is whole: read between the
  * BEGIN and its entries, a stored value would look missing. An empty snapshot
  * is whole at its BEGIN. */
@@ -11490,6 +11506,7 @@ int run_client_core_tests(void) {
     test_capabilities();
     test_emoji_aliases();
     test_settings_snapshot_whole();
+    test_presence_after_reconnect();
     test_server_build();
     test_deployment_name();
     test_invitation_text();

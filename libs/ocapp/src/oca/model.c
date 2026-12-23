@@ -3204,6 +3204,9 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
         /* Self: the server won't tell us. A pause survives a reconnect, and the
          * SNOOZE frame that follows AUTH_OK is what sets it — this only seeds
          * the row. */
+        /* Everyone else's presence is what the line said before it dropped:
+         * nobody reads as present again until this session says so. */
+        m->n_presence = 0;
         presence_set(m, e->user_id, OCW_PRESENCE_ONLINE, m->snooze_until_ms != 0);
         set_status(m, "authenticated");
         /* The net thread asks for this user's drafts on every (re)connect, so
