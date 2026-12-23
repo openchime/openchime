@@ -10104,7 +10104,10 @@ static void test_inws_app_wire(void) {
     for (int i = 0; i < 20 && main_db_int(q) != 1; i++) { pass_ms(1000); rt_settle(); }
     CHECK(main_db_int(q) == 1);
     snprintf(q, sizeof q, "SELECT COUNT(*) FROM app_deliveries WHERE install_id=%llu;", (unsigned long long)install);
-    CHECK(rt_until(q, 0));
+    /* Done once its outcome is written, which may want a step of the clock as
+     * the reply above did: stepped, never waited out on the machine's. */
+    for (int i = 0; i < 20 && main_db_int(q) != 0; i++) { rt_settle(); if (main_db_int(q) != 0) pass_ms(1000); }
+    CHECK(main_db_int(q) == 0);
 
     /* Its inbound webhook: made over the wire, shown once; a post to it is
      * the app's to answer; a wrong address is nobody's. */
