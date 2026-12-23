@@ -1000,9 +1000,11 @@ static void test_drafts_app(void) {
         CHECK(open_conv(c, 1) == 0 && ui_click_id(c, "composer") == 0 && ui_key(c, "Up", 0, 0) == 0 && ui_text(c, "!") == 0 && flow_advance(&r.f, 3000, 500) == 0 && ui_sync(c) == 0);
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM drafts WHERE channel_id=1") == 0);
         CHECK(ui_key(c, "Escape", 0, 0) == 0);
-        /* Named drafts (REQ-223): set aside from the send button's menu under a
-         * name, the box emptied; loaded back with other text in the box, which is
-         * kept as "Earlier"; the Drafts view says the name. */
+        /* Named drafts (REQ-223): two set aside from the send button's menu
+         * under their names, the box emptied each time, and both listed there
+         * and in Drafts; one loaded into the empty box and sent, which leaves
+         * the other; that one loaded with other text in the box, which is kept
+         * as "Earlier"; the Drafts view says the name. */
         CHECK(open_conv(c, 1) == 0 && ui_click_id(c, "composer") == 0 && ui_text(c, "the friday plan") == 0 &&
               ui_click_id(c, "composer.schedule") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_shows(c, "DRAFTS HERE") && ui_tree_has(c, "menu.310", NULL, 0));
@@ -1010,23 +1012,45 @@ static void test_drafts_app(void) {
               ui_click_id(c, "modal.button.ok") == 0 && synced_soon(c, 20));
         CHECK_SCREEN(c, shows_soon(c, "Saved as a named draft.", 20) && !ui_composer_has(c, "friday plan"));
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM drafts WHERE channel_id=1 AND name='Friday' AND body='the friday plan'") == 1);
+        CHECK(ui_click_id(c, "composer") == 0 && ui_text(c, "the monday plan") == 0 &&
+              ui_click_id(c, "composer.schedule") == 0 && ui_sync(c) == 0 && ui_click_id(c, "menu.310") == 0 && ui_sync(c) == 0 &&
+              ui_text(c, "Monday") == 0 && ui_click_id(c, "modal.button.ok") == 0 && synced_soon(c, 20));
+        CHECK_SCREEN(c, !ui_composer_has(c, "monday plan"));
+        CHECK(db_count_soon(r.f.d, c, "SELECT COUNT(*) FROM drafts WHERE channel_id=1 AND name='Monday' AND body='the monday plan'", 1));
+        CHECK(ui_click_id(c, "composer.schedule") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_shows(c, "DRAFTS HERE") && ui_shows(c, "Friday") && ui_shows(c, "Monday"));
+        CHECK(ui_check(c, "keep", "named_drafts", &UI_DEFAULT) == 0);
+        CHECK(ui_key(c, "Escape", 0, 0) == 0 && ui_sync(c) == 0);
+        CHECK(ui_click_id(c, "shelf.drafts") == 0 && ui_click_id(c, "drafts.tab.drafts") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, shows_soon(c, "Named draft: Friday", 20) && ui_shows(c, "Named draft: Monday"));
+        {
+            char fri[32] = "";
+            CHECK(open_conv(c, 1) == 0 && ui_click_id(c, "composer.schedule") == 0 && ui_sync(c) == 0 &&
+                  menu_id_named(c, "Friday", fri, sizeof fri) && ui_click_id(c, fri) == 0 && synced_soon(c, 20));
+        }
+        CHECK_BOX(c, ui_composer_has(c, "the friday plan"));
+        CHECK(ui_click_id(c, "composer") == 0 && ui_key(c, "Return", 0, 0) == 0 && synced_soon(c, 20));
+        CHECK(said(r.f.d, 1, "the friday plan") == 1);
+        CHECK(db_count_soon(r.f.d, c, "SELECT COUNT(*) FROM drafts WHERE channel_id=1 AND name<>''", 1));
+        CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM drafts WHERE channel_id=1 AND name='Friday'") == 0 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM drafts WHERE channel_id=1 AND name='Monday'") == 1);
         CHECK(ui_click_id(c, "composer") == 0 && ui_text(c, "something else") == 0 &&
               ui_click_id(c, "composer.schedule") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, ui_shows(c, "Friday"));
-        CHECK(ui_check(c, "keep", "named_drafts", &UI_DEFAULT) == 0);
-        CHECK(ui_click_id(c, "menu.320") == 0 && synced_soon(c, 20));
-        CHECK_BOX(c, ui_composer_has(c, "the friday plan") && !ui_composer_has(c, "something else"));
-        CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM drafts WHERE channel_id=1 AND name='Friday'") == 0);
+        {
+            char mon[32] = "";
+            CHECK(menu_id_named(c, "Monday", mon, sizeof mon) && ui_click_id(c, mon) == 0 && synced_soon(c, 20));
+        }
+        CHECK_BOX(c, ui_composer_has(c, "the monday plan") && !ui_composer_has(c, "something else"));
+        CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM drafts WHERE channel_id=1 AND name='Monday'") == 0);
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM drafts WHERE channel_id=1 AND name='Earlier' AND body='something else'") == 1);
         CHECK(ui_click_id(c, "shelf.drafts") == 0 && ui_click_id(c, "drafts.tab.drafts") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, shows_soon(c, "Named draft: Earlier", 20));
         /* Deleted from its row, by its own id: the composer's draft stays. */
         CHECK(click_draft_delete(c, "named draft Earlier") == 0);
         CHECK(db_count_soon(r.f.d, c, "SELECT COUNT(*) FROM drafts WHERE channel_id=1 AND name<>''", 0));
-        CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM drafts WHERE channel_id=1 AND name='' AND body='the friday plan'") == 1);
+        CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM drafts WHERE channel_id=1 AND name='' AND body='the monday plan'") == 1);
         CHECK(click_draft_delete(c, "Delete draft in # general") == 0);
         CHECK(db_count_soon(r.f.d, c, "SELECT COUNT(*) FROM drafts WHERE channel_id=1", 0));
-        for (int k = 0; k < 6; k++) {   /* the toasts dismissed, so the flow goes on as before */
+        for (int k = 0; k < 10; k++) {   /* the toasts dismissed, so the flow goes on as before */
             char *tr = ui_tree(c); const char *t = tr ? strstr(tr, "\"id\":\"toast.") : NULL; char tid[48] = "";
             while (t && !tid[0]) {
                 const char *b = t + 6, *e = strchr(b, '"');
