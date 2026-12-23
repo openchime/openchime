@@ -1833,6 +1833,14 @@ static void test_pdf_app(void) {
         CHECK_SCREEN(c, shows_soon(c, "Open to view", 60) && ui_shows(c, "four.pdf") && ui_shows(c, "broken.pdf"));
         CHECK(ui_check(c, "files", "pdf_message", &UI_DEFAULT) == 0);
         snprintf(id, sizeof id, "message.%llu.image.%llu", (unsigned long long)m, (unsigned long long)a);
+        {   /* its first page, tagged PDF, and its name below it */
+            char nm[200], nid[96];
+            int il, it, ir, ib, nl, nt, nr, nb;
+            snprintf(nid, sizeof nid, "%s.name", id);
+            CHECK_SCREEN(c, ui_tree_has(c, id, nm, sizeof nm) && !strcmp(nm, "PDF, four.pdf") &&
+                            ui_tree_has(c, nid, nm, sizeof nm) && !strcmp(nm, "four.pdf") &&
+                            item_rect(c, id, &il, &it, &ir, &ib) && item_rect(c, nid, &nl, &nt, &nr, &nb) && nt >= ib && nl == il);
+        }
         CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
         PAGE(1);
         CHECK_SCREEN(c, ui_shows(c, "four.pdf") && !ui_tree_has(c, "lightbox.prev", NULL, 0) && ui_tree_has(c, "lightbox.next", NULL, 0) && ui_tree_has(c, "lightbox.save", NULL, 0));

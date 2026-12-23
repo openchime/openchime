@@ -2089,7 +2089,7 @@ float ocg_msgtext_msg_height(const oca_msg *msg, float content_w, int grouped,
         else if (is_clip(&msg->attach[i]))
             thumbs += CLIP_CARD_H + 6.0f;         /* its player (REQ-273) */
         else if (!msg->attach[i].reclaimed && (ocg_draw_mime_is_image(msg->attach[i].mime) || ocg_draw_mime_is_pdf(msg->attach[i].mime) || ocg_msgtext_is_video_msg(&msg->attach[i]))) {
-            thumbs += THUMB_H + 6.0f + OCG_LINE_H;   /* + the filename line above it */
+            thumbs += THUMB_H + 6.0f + OCG_LINE_H;   /* + the filename's line, above or below it */
             /* A video message's transcript: its row, and its lines when open. */
             if (ocg_msgtext_is_video_msg(&msg->attach[i]) && msg->attach[i].transcript_id)
                 thumbs += OCG_LINE_H * (float)(1 + ts_lines_shown(&msg->attach[i]));
@@ -2997,12 +2997,16 @@ void ocg_msgtext_draw_message(ocg_gfx *rt, const oca_model *m, const oca_msg *ms
         }
         const int is_pdf = ocg_draw_mime_is_pdf(at->mime);
         if (!at->reclaimed && (is_pdf || ocg_draw_mime_is_image(at->mime))) {
-            /* Filename above the image, as Slack does: the thumbnail alone does
-             * not tell you what the file is called or whether it is the one you
-             * were sent. */
-            ocg_draw_text(rt, at->filename, ocg_draw_meta(),
-                      ocg_draw_rf(tx, by, x0 + content_w + OCG_AVA + 12, by + OCG_LINE_H), OCG_COL_MUTED);
-            by += OCG_LINE_H;
+            /* Filename above an image, as Slack does, and below a PDF's first
+             * page, under its "PDF" tag: the thumbnail alone does not tell you
+             * what the file is called or whether it is the one you were sent.
+             * Either way the row holds one line for it. */
+            const float top = by;
+            if (!is_pdf) {
+                ocg_draw_text(rt, at->filename, ocg_draw_meta(),
+                          ocg_draw_rf(tx, by, x0 + content_w + OCG_AVA + 12, by + OCG_LINE_H), OCG_COL_MUTED);
+                by += OCG_LINE_H;
+            }
             unsigned iw = 0, ih = 0;
             uint64_t key = ocg_draw_img_key(at->id, at->mime, OCW_PREVIEW_RUNG_INLINE_WIRE);
             ocg_gfx_tex *bmp = ocg_draw_thumb_get(rt, key, &iw, &ih);
@@ -3025,7 +3029,7 @@ void ocg_msgtext_draw_message(ocg_gfx *rt, const oca_model *m, const oca_msg *ms
                 ocg_rectf ph = ocg_draw_rf(tx, by + 3, tx + bw, by + 3 + bh);
                 ocg_draw_fill_round(rt, ph, OCG_R_CONTROL, OCG_COL_INPUT);
                 ocg_draw_stroke_round(rt, ph, OCG_R_CONTROL, OCG_COL_BORDER, 1.0f);
-                /* The filename is on the line above; this only says why there is
+                /* The filename is on its own line; this only says why there is
                  * no picture yet. */
                 ocg_draw_meta()->align = ST_ALIGN_CENTER;
                 if (is_pdf && ocg_draw_thumb_failed(key)) {           /* one from before there were previews, say: it may open still */
@@ -3090,7 +3094,15 @@ void ocg_msgtext_draw_message(ocg_gfx *rt, const oca_model *m, const oca_msg *ms
                 snprintf(aid, sizeof aid, "message.%llu.image.%llu.more", (unsigned long long)msg->message_id, (unsigned long long)at->id);
                 ocg_draw_control(aid, "More actions", kb);
             }
-            by += THUMB_H + 6.0f;
+            if (is_pdf) {   /* its name just below the page, in the line the row holds for it */
+                float ny = by + 3 + bh + 3;
+                ocg_rectf nr = ocg_draw_rf(tx, ny, x0 + content_w + OCG_AVA + 12, ny + OCG_LINE_H);
+                ocg_draw_text(rt, at->filename, ocg_draw_meta(), nr, OCG_COL_MUTED);
+                char nid[80];
+                snprintf(nid, sizeof nid, "message.%llu.image.%llu.name", (unsigned long long)msg->message_id, (unsigned long long)at->id);
+                ocg_draw_control(nid, at->filename, nr);
+            }
+            by = top + OCG_LINE_H + THUMB_H + 6.0f;
             continue;
         }
         char line[200];
