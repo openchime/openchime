@@ -21,13 +21,14 @@ static const char *const STEP_SAID[OCG_CHECKLIST_STEPS] = {
 
 static ocg_rectf g_close;
 
-/* What the setting holds: "d" put away; else "s:<bits>", the steps seen. */
+/* 1 when it was put away for good (OCG_CHECKLIST_DONE_KEY "1"); `bits`, the
+ * steps seen (OCG_CHECKLIST_KEY "s:<bits>"). */
 static int kept_of(const oca_model *m, unsigned *bits) {
+    const char *d = m ? oca_model_setting(m, OCG_CHECKLIST_DONE_KEY) : NULL;
     const char *v = m ? oca_model_setting(m, OCG_CHECKLIST_KEY) : NULL;
     *bits = 0;
-    if (!v) return 0;
-    if (!strcmp(v, "d")) return 1;
-    if (!strncmp(v, "s:", 2)) *bits = (unsigned)strtoul(v + 2, NULL, 10);
+    if (d && !strcmp(d, "1")) return 1;
+    if (v && !strncmp(v, "s:", 2)) *bits = (unsigned)strtoul(v + 2, NULL, 10);
     return 0;
 }
 
@@ -95,7 +96,7 @@ void ocg_checklist_draw(ocg_gfx *rt, const oca_model *m, ocg_rectf r) {
 
 int ocg_checklist_click(float x, float y) {
     if (!ocg_draw_in_rect(g_close, x, y)) return 0;
-    if (ocg_ui_client()) oca_client_set_setting(ocg_ui_client(), OCG_CHECKLIST_KEY, "d");
+    if (ocg_ui_client()) oca_client_set_setting(ocg_ui_client(), OCG_CHECKLIST_DONE_KEY, "1");
     g_close = ocg_draw_rf(0, 0, 0, 0);
     ocg_ui_invalidate();
     return 1;

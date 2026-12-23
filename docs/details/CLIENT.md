@@ -2103,8 +2103,9 @@ client already knows (`libs/ocapp/src/oca/onboarding.c`,
   themselves -- create a channel, invite someone (someone else is here), post a
   message, set your profile picture, turn on notifications on this device --
   and how many are done ("3 of 5"). A step once ticked stays ticked; × puts the
-  checklist away for good; it goes when all five are done. Both are kept in the
-  workspace's client setting `ws_checklist`, so every device agrees.
+  checklist away for good; it goes when all five are done. The ticks are kept in
+  the workspace's client setting `ws_checklist` and its putting away in
+  `ws_checklist_done`, so every device agrees.
 - **A channel from a template.** Create a channel offers "Start from a template"
   (`libs/ocapp/src/oca/templates.c`): Blank, or one of six that set the channel
   up for its purpose. Choosing one fills the topic and description, which stay

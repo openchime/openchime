@@ -654,6 +654,8 @@ static void test_getting_started_app(void) {
         CHECK(ui_click_id(a, "checklist.dismiss") == 0 && ui_sync(a) == 0);
         for (int k = 0; k < 40 && ui_tree_has(a, "checklist", NULL, 0); k++) { ui_clock_advance(a, 100); ui_sync(a); }
         CHECK_SCREEN(a, !ui_tree_has(a, "checklist", NULL, 0));
+        for (int k = 0; k < 40 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM client_settings WHERE key='ws_checklist_done' AND value='1'") != 1; k++) ui_sync(a);
+        CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM client_settings WHERE key='ws_checklist_done' AND value='1'") == 1);
     }
     if (a) CHECK(ui_check(a, "admin", "getting_started_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
