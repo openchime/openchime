@@ -1,10 +1,14 @@
 /*
  * An app's manifest (docs/details/APPS.md §3): the one definition of an app,
- * JSON in OpenChime's own schema. One validator, here because every program
- * reads it: the daemon at install and update, `openchimed --check-app` for a
- * developer, and the clients when they show what an app asks for. It refuses a
- * field it does not know rather than ignore it, and every refusal names the
- * field at fault in words a developer can act on.
+ * JSON in OpenChime's own schema, whose master is
+ * docs/details/app-manifest.schema.json. This is the daemon's validator of it,
+ * here because every program of ours reads a manifest: the daemon at install
+ * and update, `openchimed --check-app` for a developer, and the clients when
+ * they show what an app asks for. It refuses a field it does not know rather
+ * than ignore it, and every refusal names the field at fault in words a
+ * developer can act on. A change to a rule changes the schema, the cases every
+ * validator is held to (tests/test/data/app_manifest_cases.json) and this,
+ * together.
  *
  * The event catalog lives here too, with the scope each event needs, so the
  * validator and the daemon's delivery filter (APPS.md §5) read one table.
@@ -109,9 +113,16 @@ typedef struct {
     int              token_rotation;     /* external: its OAuth bot tokens expire and are refreshed */
 } ocw_manifest;
 
-/* Parse and check `len` bytes of manifest JSON into `m`. 0, or -1 with the
+/* Check `len` bytes of manifest JSON being brought in (an upload, --check-app,
+ * --sign-app) against the schema, and read them into `m`. 0, or -1 with the
  * reason in `err` (naming the field, as "`commands[1].scope` must be ..."),
  * and `m` left empty. On success `m` owns its strings: ocw_manifest_free. */
+int  ocw_manifest_check(const char *js, size_t len, ocw_manifest *m, char *err, size_t errcap);
+/* The same, of a manifest already stored (an install's, an upload's that is
+ * waiting). Three rules came after some of those were taken, and it does not
+ * hold them to these, so an app in place goes on working: the text is JSON to
+ * the comma, an address has a host name or an IP address, and an email a
+ * whole domain. All that ocw_manifest_check takes, this takes. */
 int  ocw_manifest_parse(const char *js, size_t len, ocw_manifest *m, char *err, size_t errcap);
 void ocw_manifest_free(ocw_manifest *m);
 

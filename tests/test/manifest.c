@@ -1,13 +1,15 @@
 /* An app's manifest (libs/ocwire/src/ocw/manifest.c, docs/details/APPS.md §3):
- * what the one validator accepts and reads, what it refuses and the field its
- * message names; the event catalog's scopes; calendar expressions; and
- * `openchimed --check-app` on a file. */
+ * what the daemon's validator accepts and reads, what it refuses and the field
+ * its message names; the cases it shares with every other validator; the event
+ * catalog's scopes; calendar expressions; and `openchimed --check-app` on a
+ * file. */
 
 #include "ocw/manifest.h"
 #include "ocd/apppkg.h"
 #include "check.h"
 #include "testenv.h"
 
+#include <sqlite3.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -282,6 +284,92 @@ static void test_types(void) {
                        "\"token_url\":\"ftp://p.example/t\"}]"), "`auth_providers[0].token_url` must be an https address"));
 }
 
+/* The field a refusal is about: the path it names, an unknown field's after
+ * the object holding it; "" for one about the whole text. */
+static void field_of(const char *err, char *out, size_t cap) {
+    static const char TOP[] = "the schema does not know the field `", IN[] = "` has a field the schema does not know: `";
+    out[0] = '\0';
+    const char *p = strncmp(err, TOP, sizeof TOP - 1) == 0 ? err + sizeof TOP - 1 : err[0] == '`' ? err + 1 : NULL;
+    if (!p) return;
+    size_t n = strcspn(p, "`");
+    const char *key = strncmp(p + n, IN, sizeof IN - 1) == 0 ? p + n + sizeof IN - 1 : NULL;
+    snprintf(out, cap, "%.*s%s%.*s", (int)n, p, key ? "." : "", key ? (int)strcspn(key, "`") : 0, key ? key : "");
+}
+
+/* The tree's file `rel` whole, heap, NUL after it; NULL when it is not there. */
+static char *slurp(const char *rel) {
+    char path[4200];
+    FILE *f = fopen(oc_test_tree_path(rel, path, sizeof path), "rb");
+    if (!f) return NULL;
+    fseek(f, 0, SEEK_END);
+    long n = ftell(f);
+    rewind(f);
+    char *b = malloc((size_t)n + 1);
+    if (b) b[fread(b, 1, (size_t)n, f)] = '\0';
+    fclose(f);
+    return b;
+}
+
+/* The cases every validator of a manifest is held to (APPS.md §3): each
+ * accepted or refused as it says, and a refusal about the field it says. */
+static void test_shared_cases(void) {
+    char *cases = slurp("tests/test/data/app_manifest_cases.json");
+    sqlite3 *db = NULL;
+    sqlite3_stmt *st = NULL;
+    CHECK(cases != NULL && sqlite3_open(":memory:", &db) == SQLITE_OK);
+    CHECK(sqlite3_prepare_v2(db, "SELECT json_extract(value,'$.name'), json_extract(value,'$.accepted'), json_extract(value,'$.field'),"
+                                 " COALESCE(json_extract(value,'$.text'), json_extract(value,'$.manifest')),"
+                                 " COALESCE(json_extract(value,'$.padTo'), 0) FROM json_each(?1);", -1, &st, NULL) == SQLITE_OK);
+    sqlite3_bind_text(st, 1, cases ? cases : "", -1, SQLITE_STATIC);
+    int n = 0, rc;
+    while ((rc = sqlite3_step(st)) == SQLITE_ROW) {
+        const char *name = (const char *)sqlite3_column_text(st, 0), *want = (const char *)sqlite3_column_text(st, 2);
+        const char *text = (const char *)sqlite3_column_text(st, 3);
+        size_t len = (size_t)sqlite3_column_bytes(st, 3), pad = (size_t)sqlite3_column_int(st, 4);
+        size_t all = pad > len ? pad : len;
+        char *js = malloc(all + 1), err[OCW_MANIFEST_ERR_MAX] = "", field[OCW_MANIFEST_ERR_MAX] = "";
+        memcpy(js, text, len);
+        memset(js + len, ' ', all - len);   /* padded with white space, for a size */
+        ocw_manifest m;
+        int ok = ocw_manifest_check(js, all, &m, err, sizeof err) == 0;
+        if (ok) ocw_manifest_free(&m); else field_of(err, field, sizeof field);
+        int as_said = ok == sqlite3_column_int(st, 1) && (ok || (want && strcmp(field, want) == 0));
+        if (!as_said) printf("    %s: %s, expected %s%s\n", name, ok ? "accepted" : err, want ? "a refusal of " : "accepted", want ? want : "");
+        CHECK(as_said);
+        free(js);
+        n++;
+    }
+    CHECK(rc == SQLITE_DONE && n > 0);
+    sqlite3_finalize(st);
+    sqlite3_close(db);
+    free(cases);
+}
+
+/* What was taken once and is not brought in now: an email that ends at its
+ * dot, an address with no host name, a comma after a list's last entry. */
+#define BEFORE(developer, scopes) \
+    "{\"schema\":1,\"id\":\"before\",\"name\":\"Before\",\"description\":\"d\",\"version\":\"1.0.0\"," \
+    "\"developer\":{\"name\":\"Me\"," developer "},\"type\":\"in-workspace\",\"scopes\":" scopes ",\"entry\":\"main.js\"}"
+static const struct { const char *js, *why; } TAKEN_BEFORE[] = {
+    { BEFORE("\"email\":\"me@example.\"", "[\"chat:write\"]"), "`developer.email` must be an email address" },
+    { BEFORE("\"url\":\"https://:443/\"", "[\"chat:write\"]"), "`developer.url` must be an https address" },
+    { BEFORE("\"email\":\"me@example.org\"", "[\"chat:write\",]"), "the manifest is not JSON" },
+};
+
+/* A manifest being brought in is refused for each; one already stored is read
+ * as it was, so the app it defines goes on working. */
+static void test_reads_what_is_stored(void) {
+    for (size_t i = 0; i < sizeof TAKEN_BEFORE / sizeof *TAKEN_BEFORE; i++) {
+        const char *js = TAKEN_BEFORE[i].js;
+        ocw_manifest m;
+        char err[OCW_MANIFEST_ERR_MAX];
+        CHECK(ocw_manifest_check(js, strlen(js), &m, err, sizeof err) == -1 && strcmp(err, TAKEN_BEFORE[i].why) == 0 && !m.id);
+        CHECK(ocw_manifest_parse(js, strlen(js), &m, err, sizeof err) == 0 && strcmp(m.id, "before") == 0 &&
+              strcmp(m.scopes, "chat:write") == 0);
+        ocw_manifest_free(&m);
+    }
+}
+
 /* The catalog's scopes, by the kind of conversation an event comes from. */
 static void test_event_scopes(void) {
     CHECK(ocw_app_event_count() == 25 && ocw_app_event_known("file_shared") && ocw_app_event_known("subteam_self_removed") && ocw_app_event_known("app_home_opened") && ocw_app_event_known("team_join") &&
@@ -346,13 +434,36 @@ static void test_check_cli(void) {
     oc_test_rmtree(dir);
 }
 
+/* And one that is not brought in, though it was once: refused, saying why. */
+static void test_check_cli_taken_before(void) {
+    char dir[256], path[300], errp[300], got[512];
+    CHECK(oc_test_mkdtemp("manifest", dir, sizeof dir) == 0);
+    oc_test_path(path, sizeof path, dir, "manifest.json");
+    oc_test_path(errp, sizeof errp, dir, "err");
+    for (size_t i = 0; i < sizeof TAKEN_BEFORE / sizeof *TAKEN_BEFORE; i++) {
+        FILE *f = fopen(path, "wb");
+        fputs(TAKEN_BEFORE[i].js, f);
+        fclose(f);
+        FILE *err = fopen(errp, "w+");
+        CHECK(ocd_apppkg_check_cli(path, err, err) == 1);
+        rewind(err);
+        got[fread(got, 1, sizeof got - 1, err)] = '\0';
+        fclose(err);
+        CHECK(strstr(got, "refused: ") && strstr(got, TAKEN_BEFORE[i].why));
+    }
+    oc_test_rmtree(dir);
+}
+
 int run_manifest_tests(void) {
     test_reads_examples();
     test_refuses_unknown_fields();
     test_refuses_bad_values();
     test_types();
+    test_shared_cases();
+    test_reads_what_is_stored();
     test_event_scopes();
     test_cron();
     test_check_cli();
+    test_check_cli_taken_before();
     return failures;
 }

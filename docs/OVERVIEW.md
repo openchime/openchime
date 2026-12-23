@@ -86,6 +86,7 @@ the map behind it.
 | [API.md](./details/API.md) | The OpenChime Pulse API, the HTTP API for scripts, integrations and apps: requests, tokens, answers, `ts`, paging, limits, audit and every method. | ARCH-123, 131; REQ-176, 350–354 |
 | [MCP.md](./details/MCP.md) | The Model Context Protocol surface for agents and people's AI clients: the endpoint, its tools, paging, agent tokens and audit. | ARCH-120; REQ-320–325 |
 | [WEBHOOKS.md](./details/WEBHOOKS.md) | Outgoing webhooks: managing them, the events and the envelope, signing, delivery and retries. | ARCH-131; REQ-173 |
+| [app-manifest.schema.json](./details/app-manifest.schema.json) | What an app's manifest may hold, as a JSON Schema: the master every validator of a manifest follows. | ARCH-130; REQ-376 |
 | [WEB-WIDGET.md](./details/WEB-WIDGET.md) | The web widget: a chat a website embeds, its visitors and their sessions, where a chat lands, the endpoint, its WebSocket, the surface's security, and the chat a site embeds. | ARCH-129, ARCH-144; REQ-375, REQ-417, REQ-418, REQ-419 |
 | [EMAIL.md](./details/EMAIL.md) | Notification email and invitations: the three levels, providers, the outbox. | ARCH-125, 126; REQ-280, 365–370 |
 | [EXPORT.md](./details/EXPORT.md) | The export format, version 1. | ARCH-124; REQ-360 |

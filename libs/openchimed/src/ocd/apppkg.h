@@ -67,8 +67,12 @@ enum { OCD_APPPKG_UNTRUSTED = 0, OCD_APPPKG_OWN = 1, OCD_APPPKG_DELEGATE = 2 };
  * signed, a signature its own signer's key verifies. 0, or -1 with why in
  * `err` and `p` empty. Whether its signer is trusted is ocd_apppkg_trusted's. */
 int  ocd_apppkg_read(int fd, ocd_apppkg *p, char *err, size_t errcap);
-/* The same, of `len` bytes in memory (an upload). */
+/* The same, of `len` bytes in memory: a package taken already (an upload that
+ * is waiting), its manifest read as one stored (ocw_manifest_parse). */
 int  ocd_apppkg_read_mem(const void *bytes, size_t len, ocd_apppkg *p, char *err, size_t errcap);
+/* The same, of a package being brought in (an upload, --check-app,
+ * --sign-app): its manifest is held to the whole schema (ocw_manifest_check). */
+int  ocd_apppkg_read_upload(const void *bytes, size_t len, ocd_apppkg *p, char *err, size_t errcap);
 void ocd_apppkg_free(ocd_apppkg *p);
 const ocd_apppkg_file *ocd_apppkg_find(const ocd_apppkg *p, const char *name);
 

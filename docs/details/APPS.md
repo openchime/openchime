@@ -79,15 +79,37 @@ inside `<@ID>` mentions ([MARKDOWN.md](./MARKDOWN.md)).
 
 ## 3. The manifest
 
-The manifest is **OpenChime's own schema**, as JSON, read with the vendored
-jsmn. It is the **only definition of an app**: nothing keeps a separate copy
-that could drift from it.
+The manifest is **OpenChime's own schema**, as JSON. It is the **only
+definition of an app**: nothing keeps a separate copy that could drift from it.
 
-One validator (`libs/ocwire/src/ocw/manifest.c`) checks it for the daemon at
-upload and for `openchimed --check-app <package>` (REQ-376), with the same
-plain-language messages in both. A field the schema does not know is refused
-and named: a manifest that says something the platform cannot honour is
-refused at install rather than silently narrowed.
+- **The schema is the master**:
+  [app-manifest.schema.json](./app-manifest.schema.json), a JSON Schema
+  (2020-12) of every field, limit, scope and event. A rule JSON Schema cannot
+  state is in the field's description, after "Also:", or in the schema's own.
+  An editor or a build system can check a manifest against it.
+- **There may be more than one validator.** Each accepts what the schema
+  accepts, refuses what it refuses and names the same field; its wording, and
+  how many faults it reports at once, are its own. The daemon's
+  (`libs/ocwire/src/ocw/manifest.c`, over the vendored jsmn) checks an upload,
+  and a file for `openchimed --check-app` and `--sign-app` (REQ-376), with the
+  same plain-language messages in each. It does not read the schema.
+- **An unknown field is refused** and named: a manifest that says something the
+  platform cannot honour is refused at install rather than silently narrowed.
+- **The cases** every validator is held to are
+  `tests/test/data/app_manifest_cases.json`: each a `manifest`, whether it is
+  `accepted`, and the `field` a refusal names, an unknown one after the object
+  holding it (`commands[0].alias`) and `""` for a fault of the whole file.
+  `text` stands for a manifest that cannot be written as a JSON object there,
+  `padTo` fills it with spaces to that many bytes, and `"schemaCatches": false`
+  marks a rule JSON Schema alone does not catch. The suite `manifest` runs them
+  against the daemon's; another program copies them by hand.
+- **A change to what a manifest may hold** changes the schema, the cases and
+  the daemon's validator together.
+- **An app in place goes on working.** A manifest being brought in is held to
+  the whole schema (`ocw_manifest_check`). One already stored, an install's or
+  a waiting upload's, is read by the rules it was taken under
+  (`ocw_manifest_parse`): its commas, the host names in its addresses and its
+  email's domain are not refused, and meet the schema at the app's next upload.
 
 ### 3.1 Fields
 
@@ -107,7 +129,8 @@ refused at install rather than silently narrowed.
 | `events` | array of strings | no | At most 32 event names (§5.1), each needing the scope §4 names for it. |
 | `delivery` | string | external: yes | `http` or `socket`. |
 | `urls` | object | external, `http`: as needed | `events`, `interactivity`, `commands` (each `https`), and `redirect`, at most 8 OAuth redirect addresses (§9.2). With `socket`, only `redirect`. |
-| `token_rotation` | boolean | no | An OAuth install's bot tokens rotate (§9.2). |
+| `token_rotation` | boolean | no | External: an OAuth install's bot tokens rotate (§9.2). |
+| `oauth_config` | object | no | External: `{"scopes": {"user": [...]}}`, the scopes the app asks of a person who lets it act as them (§4, §9.2). |
 | `entry` | string | in-workspace: yes | The file the runtime loads (§10): JavaScript ending `.js`, Python ending `.py` (one file, §10.6), or a WebAssembly module ending `.wasm`. |
 | `outbound_hosts` | array of strings | no | In-workspace: at most 32 hosts it may call over HTTPS, exact names or `*.` and a domain. |
 | `secrets` | array of objects | no | At most 32, each `{name, description}`: a value an owner or admin sets (§10.4). |

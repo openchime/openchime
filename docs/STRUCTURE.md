@@ -286,8 +286,11 @@ docs/
 
 `docs/` holds these and nothing else.
 
-- Markdown only, one subject per document.
-- Names are `UPPERCASE.md`, words joined by `-` ([`IMAGE-PREVIEWS.md`](./details/IMAGE-PREVIEWS.md)).
+- Markdown, one subject per document, with one exception: a format's JSON
+  Schema, where the schema is the format's definition, is in `details/` as
+  `<format>.schema.json`
+  ([app-manifest.schema.json](./details/app-manifest.schema.json)).
+- A document's name is `UPPERCASE.md`, words joined by `-` ([`IMAGE-PREVIEWS.md`](./details/IMAGE-PREVIEWS.md)).
 - Every document is listed in [`OVERVIEW.md`](./OVERVIEW.md).
 - A document cites requirements and decisions by number and other documents by
   relative link, except in [CONFIG.md](./details/CONFIG.md)'s settings

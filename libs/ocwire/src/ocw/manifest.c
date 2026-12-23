@@ -128,6 +128,7 @@ typedef struct {
     int         n;
     char       *err;
     size_t      errcap;
+    int         strict;   /* 1: brought in, by ocw_manifest_check; 0: stored already */
 } rd;
 
 static int fail(rd *r, const char *fmt, ...) {
@@ -294,16 +295,129 @@ static int all_of(const char *s, const char *set) {
 
 #define LOWER_DIGITS_DASH "abcdefghijklmnopqrstuvwxyz0123456789-"
 
+/* ---- A manifest being brought in --------------------------------------- */
+
+/* Whether text is JSON (RFC 8259), asked before its tokens are read: jsmn, not
+ * built strict, takes some that is not (a comma missing, doubled or left
+ * over). Each reads what starts at `p`, before `e`, and gives the place just
+ * past it, or NULL when it is not there. */
+static const char *json_space(const char *p, const char *e) {
+    while (p < e && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')) p++;
+    return p;
+}
+
+static const char *json_string(const char *p, const char *e) {
+    if (p == e || *p++ != '"') return NULL;
+    while (p < e && *p != '"') {
+        unsigned u;
+        if ((unsigned char)*p < 0x20) return NULL;
+        if (*p++ != '\\') continue;
+        if (p == e || !strchr("\"\\/bfnrtu", *p)) return NULL;
+        if (*p++ != 'u') continue;
+        if (e - p < 4 || !hex4(p, &u)) return NULL;
+        p += 4;
+    }
+    return p < e ? p + 1 : NULL;
+}
+
+static const char *json_digits(const char *p, const char *e) {
+    const char *s = p;
+    while (p < e && *p >= '0' && *p <= '9') p++;
+    return p > s ? p : NULL;
+}
+
+static const char *json_number(const char *p, const char *e) {
+    if (p < e && *p == '-') p++;
+    if (p < e && *p == '0') p++;
+    else if (!(p = json_digits(p, e))) return NULL;
+    if (p < e && *p == '.' && !(p = json_digits(p + 1, e))) return NULL;
+    if (p < e && (*p == 'e' || *p == 'E')) {
+        p++;
+        if (p < e && (*p == '+' || *p == '-')) p++;
+        p = json_digits(p, e);
+    }
+    return p;
+}
+
+static const char *json_word(const char *p, const char *e, const char *w) {
+    size_t n = strlen(w);
+    return (size_t)(e - p) >= n && memcmp(p, w, n) == 0 ? p + n : NULL;
+}
+
+/* A value and the white space before it, nested as deep as well_formed reads. */
+static const char *json_value(const char *p, const char *e, int depth) {
+    p = json_space(p, e);
+    if (p == e || depth > 256) return NULL;
+    if (*p == '"') return json_string(p, e);
+    if (*p == 't') return json_word(p, e, "true");
+    if (*p == 'f') return json_word(p, e, "false");
+    if (*p == 'n') return json_word(p, e, "null");
+    if (*p != '{' && *p != '[') return json_number(p, e);
+    char close = *p == '{' ? '}' : ']';
+    p = json_space(p + 1, e);
+    if (p < e && *p == close) return p + 1;
+    for (;;) {
+        if (close == '}') {
+            if (!(p = json_string(json_space(p, e), e))) return NULL;
+            p = json_space(p, e);
+            if (p == e || *p++ != ':') return NULL;
+        }
+        if (!(p = json_value(p, e, depth + 1))) return NULL;
+        p = json_space(p, e);
+        if (p == e) return NULL;
+        if (*p == close) return p + 1;
+        if (*p++ != ',') return NULL;
+    }
+}
+
+static int is_json(const char *js, size_t len) {
+    const char *e = js + len, *p = json_value(js, e, 0);
+    return p && json_space(p, e) == e;
+}
+
+static int letter_digit(char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
+}
+
+/* Whether `h`..`e`, an address between `https://` and its path, is a host name
+ * in ASCII or an IP address (version 6 in brackets), then at most a port of
+ * one to five digits. */
+static int host_and_port(const char *h, const char *e) {
+    const char *p = h;
+    if (*p == '[') {
+        for (p++; p < e && (hexv(*p) >= 0 || *p == ':' || *p == '.'); p++) {}
+        if (p == h + 1 || p == e || *p++ != ']') return 0;
+    } else {
+        while (p < e && (letter_digit(*p) || *p == '-' || *p == '.')) p++;
+        if (p == h || !letter_digit(h[0]) || !letter_digit(p[-1])) return 0;
+    }
+    if (p == e) return 1;
+    return *p == ':' && e - p <= 6 && json_digits(p + 1, e) == e;
+}
+
+/* Whether `d` is an email's domain: two labels or more of ASCII letters,
+ * digits and `-`, none of them empty or with `-` at an end. */
+static int email_domain(const char *d) {
+    for (int labels = 1;; labels++) {
+        size_t n = strcspn(d, ".");
+        if (n == 0 || !letter_digit(d[0]) || !letter_digit(d[n - 1])) return 0;
+        for (size_t i = 0; i < n; i++) if (!letter_digit(d[i]) && d[i] != '-') return 0;
+        if (!d[n]) return labels >= 2;
+        d += n + 1;
+    }
+}
+
 /* An https URL with a host and nothing a manifest should carry (no
- * credentials, no fragment, no space). */
-static int https_url(const char *u) {
+ * credentials, no fragment, no space); read strictly, the host is a name or
+ * an IP address. */
+static int https_url(const rd *r, const char *u) {
     if (strncmp(u, "https://", 8) != 0) return 0;
     const char *h = u + 8, *e = h;
     while (*e && *e != '/' && *e != '?' && *e != '#') e++;
     if (e == h) return 0;
     for (const char *p = h; p < e; p++) if (*p == '@') return 0;
     for (const char *p = u; *p; p++) if (*p == '#' || *p == ' ' || (unsigned char)*p < 0x21) return 0;
-    return 1;
+    return !r->strict || host_and_port(h, e);
 }
 
 /* A DNS name: labels of letters, digits and `-`, lowercase, at least two. */
@@ -422,13 +536,13 @@ static int read_developer(rd *r, int at, ocw_manifest *m) {
     if (f[1] < 0 && f[2] < 0) return fail(r, "`developer` needs a `url` or an `email`");
     if (f[1] >= 0) {
         if (get_text(r, f[1], "developer.url", 200, 0, &m->dev_url)) return -1;
-        if (!https_url(m->dev_url)) return fail(r, "`developer.url` must be an https address");
+        if (!https_url(r, m->dev_url)) return fail(r, "`developer.url` must be an https address");
     }
     if (f[2] >= 0) {
         if (get_text(r, f[2], "developer.email", 254, 0, &m->dev_email)) return -1;
         const char *at_sign = strchr(m->dev_email, '@');
         if (!at_sign || at_sign == m->dev_email || strchr(at_sign + 1, '@') || strchr(m->dev_email, ' ') ||
-            !strchr(at_sign + 1, '.'))
+            !strchr(at_sign + 1, '.') || (r->strict && !email_domain(at_sign + 1)))
             return fail(r, "`developer.email` must be an email address");
     }
     return 0;
@@ -564,7 +678,7 @@ static int read_urls(rd *r, int at, ocw_manifest *m) {
         if (f[k] < 0) continue;
         snprintf(path, sizeof path, "urls.%s", K[k]);
         if (get_text(r, f[k], path, 500, 0, one[k])) return -1;
-        if (!https_url(*one[k])) return fail(r, "`%s` must be an https address", path);
+        if (!https_url(r, *one[k])) return fail(r, "`%s` must be an https address", path);
     }
     if (f[3] >= 0) {
         int e = 0;
@@ -574,7 +688,7 @@ static int read_urls(rd *r, int at, ocw_manifest *m) {
             char *u = NULL;
             if (get_text(r, e, path, 500, 0, &u)) return -1;
             m->redirects[m->n_redirects++] = u;
-            if (!https_url(u) || strchr(u, '?')) return fail(r, "`%s` must be an https address without a query", path);
+            if (!https_url(r, u) || strchr(u, '?')) return fail(r, "`%s` must be an https address without a query", path);
         }
     }
     return 0;
@@ -670,10 +784,10 @@ static int read_providers(rd *r, int at, ocw_manifest *m) {
         if (need(r, f[1], path) || get_text(r, f[1], path, 64, 0, &p->name)) return -1;
         snprintf(path, sizeof path, "auth_providers[%d].authorize_url", k);
         if (need(r, f[2], path) || get_text(r, f[2], path, 500, 0, &p->authorize_url)) return -1;
-        if (!https_url(p->authorize_url)) return fail(r, "`%s` must be an https address", path);
+        if (!https_url(r, p->authorize_url)) return fail(r, "`%s` must be an https address", path);
         snprintf(path, sizeof path, "auth_providers[%d].token_url", k);
         if (need(r, f[3], path) || get_text(r, f[3], path, 500, 0, &p->token_url)) return -1;
-        if (!https_url(p->token_url)) return fail(r, "`%s` must be an https address", path);
+        if (!https_url(r, p->token_url)) return fail(r, "`%s` must be an https address", path);
         char list[512] = "";
         size_t used = 0;
         if (f[4] >= 0) {
@@ -815,14 +929,14 @@ static int read_all(rd *r, ocw_manifest *m) {
     return 0;
 }
 
-int ocw_manifest_parse(const char *js, size_t len, ocw_manifest *m, char *err, size_t errcap) {
+static int read_manifest(const char *js, size_t len, int strict, ocw_manifest *m, char *err, size_t errcap) {
     static char scratch[OCW_MANIFEST_ERR_MAX];
     memset(m, 0, sizeof *m);
-    rd r = { js, NULL, 0, err ? err : scratch, err ? errcap : sizeof scratch };
+    rd r = { js, NULL, 0, err ? err : scratch, err ? errcap : sizeof scratch, strict };
     if (r.errcap) r.err[0] = '\0';
     if (!js || len == 0) return fail(&r, "the manifest is empty");
     if (len > OCW_MANIFEST_MAX_BYTES) return fail(&r, "the manifest is larger than %u KiB", OCW_MANIFEST_MAX_BYTES / 1024);
-    if (memchr(js, 0, len)) return fail(&r, "the manifest is not JSON");
+    if (memchr(js, 0, len) || (strict && !is_json(js, len))) return fail(&r, "the manifest is not JSON");
     unsigned cap = 512;
     jsmn_parser p;
     int n;
@@ -844,6 +958,14 @@ int ocw_manifest_parse(const char *js, size_t len, ocw_manifest *m, char *err, s
     free(r.t);
     if (rc != 0) ocw_manifest_free(m);
     return rc;
+}
+
+int ocw_manifest_check(const char *js, size_t len, ocw_manifest *m, char *err, size_t errcap) {
+    return read_manifest(js, len, 1, m, err, errcap);
+}
+
+int ocw_manifest_parse(const char *js, size_t len, ocw_manifest *m, char *err, size_t errcap) {
+    return read_manifest(js, len, 0, m, err, errcap);
 }
 
 void ocw_manifest_free(ocw_manifest *m) {

@@ -198,6 +198,15 @@ static void test_signature(void) {
     ocd_apppkg_free(&p);
 }
 
+/* The bytes of the archive in `fd` (closed): how many. */
+static size_t bytes_of(int fd, uint8_t *out, size_t cap) {
+    size_t n = 0;
+    ssize_t k;
+    while (n < cap && (k = read(fd, out + n, cap - n)) > 0) n += (size_t)k;
+    close(fd);
+    return n;
+}
+
 /* An identity in memory, attached as `ident` to an in-memory database, with
  * the app key's tables; its own app key `own` (a committed key) or none. */
 static sqlite3 *identity(const char *own) {
@@ -329,6 +338,50 @@ static void test_cli(void) {
     oc_test_rmtree(dir);
 }
 
+/* A package whose manifest has what was taken once and is not brought in now
+ * (an email ending at its dot, an address with no host name, a comma after a
+ * list's last entry): refused as an upload, by --check-app and by --sign-app,
+ * which leaves the file as it was; and read still, as one taken before. */
+static void test_brought_in(void) {
+#define BEFORE(developer, scopes) \
+    "{\"schema\":1,\"id\":\"before\",\"name\":\"Before\",\"description\":\"d\",\"version\":\"1.0.0\"," \
+    "\"developer\":{\"name\":\"Me\"," developer "},\"type\":\"external\",\"delivery\":\"socket\",\"scopes\":" scopes "}"
+    static const struct { const char *mf, *why; } M[] = {
+        { BEFORE("\"email\":\"me@example.\"", "[\"chat:write\"]"), "its manifest is refused: `developer.email` must be an email address" },
+        { BEFORE("\"url\":\"https://:443/\"", "[\"chat:write\"]"), "its manifest is refused: `developer.url` must be an https address" },
+        { BEFORE("\"email\":\"me@example.org\"", "[\"chat:write\",]"), "its manifest is refused: the manifest is not JSON" },
+    };
+#undef BEFORE
+    char dir[256], path[300], errp[300], got[1024], err[300];
+    static uint8_t b[4096], after[4096];
+    CHECK(oc_test_mkdtemp("apppkg", dir, sizeof dir) == 0);
+    oc_test_path(path, sizeof path, dir, "before.tgz");
+    oc_test_path(errp, sizeof errp, dir, "err");
+    sqlite3 *db = identity(testpki_leaf_key(0));
+    ocd_apppkg p;
+    for (size_t i = 0; i < sizeof M / sizeof *M; i++) {
+        file f = { "manifest.json", M[i].mf, strlen(M[i].mf) };
+        size_t n = bytes_of(archive(&f, 1), b, sizeof b);
+        CHECK(ocd_apppkg_read_upload(b, n, &p, err, sizeof err) == -1 && strcmp(err, M[i].why) == 0 && p.n_files == 0);
+        CHECK(ocd_apppkg_read_mem(b, n, &p, err, sizeof err) == 0 && strcmp(p.m.id, "before") == 0);
+        ocd_apppkg_free(&p);
+        FILE *w = fopen(path, "wb");
+        CHECK(fwrite(b, 1, n, w) == n);
+        fclose(w);
+        for (int sign = 0; sign < 2; sign++) {
+            FILE *e = fopen(errp, "w+");
+            CHECK((sign ? ocd_apppkg_sign(path, db, 9, e, e) : ocd_apppkg_check(path, db, e, e)) == 1);
+            rewind(e);
+            got[fread(got, 1, sizeof got - 1, e)] = '\0';
+            fclose(e);
+            CHECK(strstr(got, M[i].why) != NULL);
+        }
+        CHECK(bytes_of(open(path, O_RDONLY), after, sizeof after) == n && memcmp(after, b, n) == 0);
+    }
+    sqlite3_close(db);
+    oc_test_rmtree(dir);
+}
+
 /* A WebAssembly entry: a module that would load is taken; one that imports
  * what no app is offered, or is no module, is refused at install, saying why. */
 static void test_wasm_entry(void) {
@@ -389,5 +442,6 @@ int run_apppkg_tests(void) {
     test_key_forms();
     test_app_key();
     test_cli();
+    test_brought_in();
     return failures;
 }

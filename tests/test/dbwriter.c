@@ -19294,6 +19294,117 @@ static void test_app_oauth_client_secret(void) {
     oc_test_rmtree(dir);
 }
 
+/* An app whose manifest was taken once and is not brought in now: an email
+ * ending at its dot, an address with no host name, a comma after a list's last
+ * entry. Uploaded now, it is refused. One that an earlier version took goes on
+ * as it was: waiting, it is listed and approved, or installed by OAuth and
+ * given its token; installed, it is listed, run, and its schedules come due. */
+#define TAKEN_BEFORE_DEV "\"developer\":{\"name\":\"Ops\",\"url\":\"https://:443/\",\"email\":\"ops@example.\"}"
+
+/* The row an upload of `mf` left, as an earlier version wrote it. */
+static void uploaded_before(const char *db, const char *app_key, const char *mf) {
+    size_t n = 0;
+    uint8_t *b = app_package(mf, testpki_leaf_key(0), &n);
+    ocd_apppkg p;
+    CHECK(b && ocd_apppkg_read_mem(b, n, &p, NULL, 0) == 0);
+    if (!b) return;
+    sqlite3 *h = NULL;
+    sqlite3_stmt *st = NULL;
+    CHECK(raw_open(db, &h) == SQLITE_OK);
+    CHECK(sqlite3_prepare_v2(h, "INSERT INTO app_pending(app_key, version, package, digest, signer, uploaded_by, uploaded_at_ms)"
+                                " VALUES(?1,'1.0.0',?2,?3,?4,1,1);", -1, &st, NULL) == SQLITE_OK);
+    sqlite3_bind_text(st, 1, app_key, -1, SQLITE_STATIC);
+    sqlite3_bind_blob(st, 2, b, (int)n, SQLITE_STATIC);
+    sqlite3_bind_blob(st, 3, p.digest, sizeof p.digest, SQLITE_STATIC);
+    sqlite3_bind_text(st, 4, p.fingerprint, -1, SQLITE_STATIC);
+    CHECK(sqlite3_step(st) == SQLITE_DONE);
+    sqlite3_finalize(st);
+    sqlite3_close(h);
+    ocd_apppkg_free(&p);
+    free(b);
+}
+
+static void test_app_taken_before(void) {
+    char dir[512], db[600], ident[600], mf[1024];
+    CHECK(oc_test_mkdtemp("appbefore", dir, sizeof dir) == 0);
+    snprintf(db, sizeof db, "%s/a.db", dir);
+    snprintf(ident, sizeof ident, "%s/a-identity.db", dir);
+    ocd_dbwriter_boot b = { .identity_path = ident, .inline_mode = 1 };
+    from_template(db);
+    ocd_dbwriter *w = ocd_dbwriter_start_boot(db, &b);
+    if (!w) { CHECK(0); return; }
+    ocd_dbwriter_seam_set_pw_mem(w, TEST_PW_MEM);
+    uint64_t alice = ocd_dbwriter_register_local(w, "alice", "pw-alice", OCW_ROLE_OWNER, TEST_PW_MEM);
+    char pub[OCD_EXPORTKEY_PEM];
+    CHECK(ocd_exportkey_public(testpki_leaf_key(0), pub) == 0);
+    ocd_dbres_free(app_job(w, OCD_JOB_APP_DELEGATE_ADD, alice, NULL, 0, 0, pub));
+    ocd_dbwriter_stop(w);
+    w = ocd_dbwriter_start_boot(db, &b);
+    if (!w) { CHECK(0); return; }
+
+    /* Uploaded now: each refused, saying why, and nothing waits. */
+    static const struct { const char *dev, *scopes, *why; } NOW[] = {
+        { "\"email\":\"ops@example.\"", "[\"chat:write\"]", "`developer.email` must be an email address" },
+        { "\"url\":\"https://:443/\"", "[\"chat:write\"]", "`developer.url` must be an https address" },
+        { "\"email\":\"ops@example.org\"", "[\"chat:write\",]", "the manifest is not JSON" },
+    };
+    ocd_dbres *r;
+    for (size_t i = 0; i < sizeof NOW / sizeof *NOW; i++) {
+        snprintf(mf, sizeof mf, "{\"schema\":1,\"id\":\"standup\",\"name\":\"Standup\",\"description\":\"d\",\"version\":\"1.0.0\","
+                                "\"developer\":{\"name\":\"Me\",%s},\"type\":\"external\",\"delivery\":\"socket\",\"scopes\":%s}",
+                 NOW[i].dev, NOW[i].scopes);
+        r = upload(w, alice, mf);
+        CHECK(r && r->type == OCD_RES_APP_ERR && r->err_code == OCW_ERR_APP_REFUSED && r->app_err && strstr(r->app_err, NOW[i].why));
+        ocd_dbres_free(r);
+    }
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM app_pending WHERE ?1=?1;", 0) == 0);
+
+    /* Waiting since before: listed by its name with its manifest, and approved. */
+    uploaded_before(db, "pager", "{\"schema\":1,\"id\":\"pager\",\"name\":\"Pager\",\"description\":\"Pages.\",\"version\":\"1.0.0\","
+                                 TAKEN_BEFORE_DEV ",\"type\":\"in-workspace\",\"scopes\":[\"chat:write\",],\"entry\":\"main.js\","
+                                 "\"schedules\":[{\"name\":\"tick\",\"every\":300}]}");
+    r = app_job(w, OCD_JOB_APP_LIST, alice, NULL, 0, 0, NULL);
+    CHECK(r && r->type == OCD_RES_APPS && r->n_apps == 1 && r->apps[0].pending && strcmp(r->apps[0].name, "Pager") == 0 &&
+          strstr(r->apps[0].manifest, "ops@example."));
+    uint64_t pending = r && r->n_apps ? r->apps[0].id : 0;
+    ocd_dbres_free(r);
+    r = app_job(w, OCD_JOB_APP_APPROVE, alice, NULL, 0, pending, NULL);
+    CHECK(r && r->type == OCD_RES_APPS && r->app_install_id && r->n_apps == 1 && !r->apps[0].pending &&
+          strcmp(r->apps[0].name, "Pager") == 0 && strstr(r->apps[0].manifest, "ops@example."));
+    uint64_t app = r ? r->app_install_id : 0;
+    ocd_dbres_free(r);
+
+    /* Installed: its code is the runtime's to run, with its bot's token, and
+     * its schedule is first seen, then due. */
+    r = svc(w, OCD_APPSVC_RT_LIST, 0, 0, NULL, NULL);
+    CHECK(r && r->n_rt_rows == 1 && r->rt_rows[0].install == app && r->rt_rows[0].token_id && r->rt_rows[0].entry &&
+          strcmp(r->rt_rows[0].entry, "main.js") == 0 && r->rt_rows[0].source_len == 2);
+    ocd_dbres_free(r);
+    CHECK(svc_is(w, OCD_APPSVC_SCHED_DUE, 0, 0, NULL, NULL, "[]"));
+    ret_sql(db, "UPDATE app_schedules SET last_run_ms = last_run_ms - 301000 WHERE name='tick';");
+    CHECK(svc_is(w, OCD_APPSVC_SCHED_DUE, 0, 0, NULL, NULL, "\"name\":\"tick\""));
+
+    /* An external one, waiting since before: installed by OAuth, and given
+     * its bot's token then and, installed, again. */
+    uploaded_before(db, "standup", "{\"schema\":1,\"id\":\"standup\",\"name\":\"Standup\",\"description\":\"d\",\"version\":\"1.0.0\","
+                                   TAKEN_BEFORE_DEV ",\"type\":\"external\",\"delivery\":\"socket\",\"scopes\":[\"chat:write\",],"
+                                   "\"urls\":{\"redirect\":[\"" APP_REDIRECT "\"]}}");
+    for (int again = 0; again < 2; again++) {
+        char code[96], access[128];
+        app_round(w, alice, 1, code, sizeof code);
+        CHECK(ret_count(db, "SELECT COUNT(*) FROM app_installs WHERE app_key='standup' AND uninstalled_at_ms=0 AND ?1=?1;", 0) == 1);
+        r = app_access(w, "standup", code, OA_VER, APP_REDIRECT, NULL);
+        json_str(r ? r->app_json : NULL, "access_token", access, sizeof access);
+        CHECK(r && r->type == OCD_RES_APP_OAUTH && strncmp(access, "ocpt_", 5) == 0);
+        ocd_dbres_free(r);
+        r = token_lookup(w, access);
+        CHECK(r && r->type == OCD_RES_TOKEN_PRINCIPAL && strcmp(r->tok_scopes, "chat:write") == 0);
+        ocd_dbres_free(r);
+    }
+    ocd_dbwriter_stop(w);
+    oc_test_rmtree(dir);
+}
+
 /* One flow up to the code the person types: its page handle and code. */
 static int oa_start(ocd_dbwriter *w, const char *client, char *request, char *code) {
     ocd_dbres *r = oa_begin(w, client, "http://127.0.0.1:4000/cb");
@@ -19869,6 +19980,7 @@ int run_dbwriter_tests(void) {
     test_app_services();
     test_app_oauth();
     test_app_oauth_client_secret();
+    test_app_taken_before();
     test_app_bot_api();
     test_connections();
     test_outgoing_webhooks_cap();

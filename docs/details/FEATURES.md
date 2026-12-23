@@ -5393,6 +5393,12 @@ Each behaviour is marked with where it applies:
 
 - An external app's client secret is shown once, at its first upload, before approval. *(Desktop)* — `admin/apps_app`
 
+### App manifests
+
+- A manifest that breaks the schema is refused when its package is uploaded, naming the field and what it must be; `openchimed --check-app` and `--sign-app` say the same of a file. *(Server)* — not asserted: the `manifest`, `apppkg` and `dbwriter` suites
+- An address in a manifest needs a host name or an IP address, an email a whole domain, and the text must be JSON to the comma. *(Server)* — not asserted: the `manifest` suite
+- An app installed, or an upload waiting, before a rule was added goes on working, and meets the rule at its next upload. *(Server)* — not asserted: the `dbwriter` and `apprt` suites, against the daemon
+
 ### Apps acting as a person
 
 - An app's manifest asks for the scopes a person grants (reminders, to-dos, presence, profile) under oauth_config.scopes.user; asked for as a bot's, they are refused at upload, saying where they go. *(Server)* — not asserted: the `manifest` suite

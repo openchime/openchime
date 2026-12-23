@@ -1893,8 +1893,13 @@ where one exists.
   schema, kept in the developer's repository: its identity, scopes, commands,
   event subscriptions, endpoints or code, outbound hosts, secrets, schedules and
   providers. No console, catalog or daemon has kept a separate copy of an app's
-  definition, and one validator has checked a manifest for both the daemon and
-  the developer's tools, with the same plain-language messages
+  definition. What a manifest may hold has been one JSON Schema, the master
+  ([app-manifest.schema.json](./details/app-manifest.schema.json)): there may
+  have been more than one validator of a manifest, and each has accepted what
+  the schema accepts, refused what it refuses, and named the same field. The
+  daemon's has checked a manifest at upload and for the developer's tools, with
+  the same plain-language messages. A rule added since an app was installed has
+  been met at the app's next upload, and has stopped no app in place
   ([details/APPS.md](./details/APPS.md) §3, ARCH-130).
 - **REQ-377.** **Nothing has loaded unsigned**, in any deployment model. An app
   has been installed only when its package's signature verified against a key

@@ -262,14 +262,15 @@ for d in $(printf '%s\n' "$files" | sed -n 's|^\(libs/[^/]*/src/[^/]*\)/.*|\1|p'
     fi
 done
 
-# §9: docs/ holds Markdown only, where §9 puts it.
-while read -r f; do [ -z "$f" ] || no "$f: docs/ holds OVERVIEW, REQUIREMENTS, ARCHITECTURE, STRUCTURE and MAKE, and details/ and plans/, in Markdown named UPPERCASE.md (docs/STRUCTURE.md §9)"; done \
+# §9: docs/ holds Markdown, where §9 puts it, and in details/ a format's JSON
+# Schema.
+while read -r f; do [ -z "$f" ] || no "$f: docs/ holds OVERVIEW, REQUIREMENTS, ARCHITECTURE, STRUCTURE and MAKE, and details/ and plans/, in Markdown named UPPERCASE.md, and a format's details/<format>.schema.json (docs/STRUCTURE.md §9)"; done \
     < <(printf '%s\n' "$files" | grep '^docs/' |
-        grep -vE '^docs/(OVERVIEW|REQUIREMENTS|ARCHITECTURE|STRUCTURE|MAKE)\.md$|^docs/(details|plans)/[A-Z0-9]+(-[A-Z0-9]+)*\.md$')
+        grep -vE '^docs/(OVERVIEW|REQUIREMENTS|ARCHITECTURE|STRUCTURE|MAKE)\.md$|^docs/(details|plans)/[A-Z0-9]+(-[A-Z0-9]+)*\.md$|^docs/details/[a-z0-9]+(-[a-z0-9]+)*\.schema\.json$')
 # §9: every document is listed in OVERVIEW.md; a document cites another by
 # relative link, outside its code blocks and the generated settings reference
 # (between the config-reference markers), and cites no issue.
-docs=$(printf '%s\n' "$files" | grep -E '^docs/([^/]+/)?[^/]+\.md$')
+docs=$(printf '%s\n' "$files" | grep -E '^docs/([^/]+/)?[^/]+\.(md|schema\.json)$')
 doc_names=$(printf '%s\n' "$docs" | sed 's|.*/||')
 for f in $docs; do
     [ "$f" = docs/OVERVIEW.md ] || grep -qF "(./${f#docs/})" docs/OVERVIEW.md || no "$f is not listed in docs/OVERVIEW.md (docs/STRUCTURE.md §9)"

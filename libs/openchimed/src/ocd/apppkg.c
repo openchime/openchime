@@ -44,6 +44,7 @@ typedef struct {
     uint8_t    *signer, *sig;
     size_t      signer_n, sig_n, signer_at, sig_at;
     int         where;        /* 0 a file, 1 the signer, 2 the signature */
+    int         upload;       /* 1: being brought in, its manifest held to the whole schema */
 } rd;
 
 /* A name a package may hold: relative, no `..` or hidden part, no `\`, the
@@ -155,7 +156,7 @@ static int settle(rd *r) {
     const ocd_apppkg_file *mf = ocd_apppkg_find(p, OCD_APPPKG_MANIFEST);
     if (!mf) return failf(r->err, r->errcap, "it holds no `%s`", OCD_APPPKG_MANIFEST);
     char why[OCW_MANIFEST_ERR_MAX];
-    if (ocw_manifest_parse((const char *)mf->data, mf->len, &p->m, why, sizeof why) != 0)
+    if ((r->upload ? ocw_manifest_check : ocw_manifest_parse)((const char *)mf->data, mf->len, &p->m, why, sizeof why) != 0)
         return failf(r->err, r->errcap, "its manifest is refused: %s", why);
     if (p->m.icon) {
         const ocd_apppkg_file *ic = ocd_apppkg_find(p, p->m.icon);
@@ -200,9 +201,9 @@ static int settle(rd *r) {
     return rc;
 }
 
-static int read_common(int fd, ocd_apppkg *p, char *err, size_t errcap) {
+static int read_common(int fd, int upload, ocd_apppkg *p, char *err, size_t errcap) {
     memset(p, 0, sizeof *p);
-    rd r = { .p = p, .cur = -1, .err = err, .errcap = errcap };
+    rd r = { .p = p, .cur = -1, .err = err, .errcap = errcap, .upload = upload };
     if (err && errcap) err[0] = '\0';
     ocd_tgz_reader cb = { on_file, on_data, on_whole };
     char terr[200];
@@ -215,9 +216,9 @@ static int read_common(int fd, ocd_apppkg *p, char *err, size_t errcap) {
     return rc;
 }
 
-int ocd_apppkg_read(int fd, ocd_apppkg *p, char *err, size_t errcap) { return read_common(fd, p, err, errcap); }
+int ocd_apppkg_read(int fd, ocd_apppkg *p, char *err, size_t errcap) { return read_common(fd, 0, p, err, errcap); }
 
-int ocd_apppkg_read_mem(const void *bytes, size_t len, ocd_apppkg *p, char *err, size_t errcap) {
+static int read_bytes(const void *bytes, size_t len, int upload, ocd_apppkg *p, char *err, size_t errcap) {
     memset(p, 0, sizeof *p);
     int fd = memfd_create("app-package", MFD_CLOEXEC);
     if (fd < 0) return failf(err, errcap, "out of memory");
@@ -229,9 +230,17 @@ int ocd_apppkg_read_mem(const void *bytes, size_t len, ocd_apppkg *p, char *err,
         at += (size_t)k;
     }
     lseek(fd, 0, SEEK_SET);
-    int rc = read_common(fd, p, err, errcap);
+    int rc = read_common(fd, upload, p, err, errcap);
     close(fd);
     return rc;
+}
+
+int ocd_apppkg_read_mem(const void *bytes, size_t len, ocd_apppkg *p, char *err, size_t errcap) {
+    return read_bytes(bytes, len, 0, p, err, errcap);
+}
+
+int ocd_apppkg_read_upload(const void *bytes, size_t len, ocd_apppkg *p, char *err, size_t errcap) {
+    return read_bytes(bytes, len, 1, p, err, errcap);
 }
 
 void ocd_apppkg_free(ocd_apppkg *p) {
@@ -413,7 +422,7 @@ int ocd_apppkg_check(const char *path, sqlite3 *db, FILE *out, FILE *err) {
     if (len < 2 || (uint8_t)bytes[0] != 0x1F || (uint8_t)bytes[1] != 0x8B) {
         ocw_manifest m;
         int rc = len > OCW_MANIFEST_MAX_BYTES ? (snprintf(why, sizeof why, "the manifest is larger than %u KiB", OCW_MANIFEST_MAX_BYTES / 1024), -1)
-                                              : ocw_manifest_parse(bytes, len, &m, why, sizeof why);
+                                              : ocw_manifest_check(bytes, len, &m, why, sizeof why);
         free(bytes);
         if (rc != 0) { fprintf(err, "openchimed: %s: refused: %s\n", path, why); return 1; }
         describe(out, path, &m);
@@ -421,7 +430,7 @@ int ocd_apppkg_check(const char *path, sqlite3 *db, FILE *out, FILE *err) {
         return 0;
     }
     ocd_apppkg p;
-    int rc = ocd_apppkg_read_mem(bytes, len, &p, why, sizeof why);
+    int rc = ocd_apppkg_read_upload(bytes, len, &p, why, sizeof why);
     free(bytes);
     if (rc != 0) { fprintf(err, "openchimed: %s: refused: %s\n", path, why); return 1; }
     describe(out, path, &p.m);
@@ -445,7 +454,7 @@ int ocd_apppkg_sign(const char *path, sqlite3 *db, uint64_t now_ms, FILE *out, F
     if (!bytes) { fprintf(err, "openchimed: %s: cannot be read, or is larger than %u MiB\n", path, OCD_APPPKG_MAX_BYTES >> 20); return 1; }
     ocd_apppkg p;
     char why[OCW_MANIFEST_ERR_MAX + 64], pem[OCD_EXPORTKEY_PEM], tmp[4200];
-    int rc = ocd_apppkg_read_mem(bytes, len, &p, why, sizeof why);
+    int rc = ocd_apppkg_read_upload(bytes, len, &p, why, sizeof why);
     free(bytes);
     if (rc != 0) { fprintf(err, "openchimed: %s: refused: %s\n", path, why); return 1; }
     if (ocd_appkey_load(db, 1, now_ms, pem) != 0) {

@@ -361,7 +361,7 @@ int ocd_dbw_app_has_client_secret(sqlite3 *db, const char *app_key) { return app
 static ocd_dbres *app_upload(sqlite3 *db, const ocd_job *j) {
     ocd_apppkg p;
     char why[OCW_MANIFEST_ERR_MAX + 96], detail[200];
-    if (!j->app_pkg || ocd_apppkg_read_mem(j->app_pkg, j->app_pkg_len, &p, why, sizeof why) != 0) {
+    if (!j->app_pkg || ocd_apppkg_read_upload(j->app_pkg, j->app_pkg_len, &p, why, sizeof why) != 0) {
         ocd_dbw_audit_actor(db, OCD_AUDIT_ADMIN, "app.upload", j->user_id, 0, NULL, 0, "refused=invalid");
         return app_refuse(j, OCW_ERR_APP_REFUSED, why);
     }

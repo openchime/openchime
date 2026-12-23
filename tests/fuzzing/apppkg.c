@@ -1,4 +1,4 @@
-/* Harness: an app's package as uploaded (ocd_apppkg_read_mem): the tar.gz,
+/* Harness: an app's package in memory (ocd_apppkg_read_mem): the tar.gz,
  * its listing, its manifest and icon, its signature. None crashes; one read is
  * within its limits and has its manifest among its files; one refused says
  * why. Nothing it reads is ever trusted: no key is. */

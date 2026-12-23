@@ -329,6 +329,14 @@ static const char MANIFEST[] =
     "\"auth_providers\":[{\"id\":\"pager\",\"name\":\"Pager\",\"authorize_url\":\"https://pager.example/auth\","
     "\"token_url\":\"https://pager.example/token\",\"scopes\":[\"read\"]}]}";
 
+/* One an earlier version took, which would not be brought in now: an address
+ * with no host name, an email ending at its dot, a comma after a list's last
+ * entry. */
+static const char TAKEN_BEFORE[] =
+    "{\"schema\":1,\"id\":\"before\",\"name\":\"Before\",\"description\":\"d\",\"version\":\"1.0.0\","
+    "\"developer\":{\"name\":\"Ops\",\"url\":\"https://:443/\",\"email\":\"ops@example.\"},\"type\":\"in-workspace\","
+    "\"scopes\":[\"chat:write\",],\"entry\":\"main.js\",\"outbound_hosts\":[\"api.pager.example\",]}";
+
 static const char APP[] =
     "app.message(/hello (\\w+)/, async ({ say, context }) => { await say('hi ' + context.matches[1]); });\n"
     "app.event('reaction_added', async ({ event, say }) => { await say('reacted ' + event.reaction); });\n"
@@ -483,6 +491,15 @@ static void test_fetch_and_tokens(void) {
     /* A person named any other way is nobody. */
     a = ocd_apphost_call(h, 5, "oauth.token", "{\"user\":\"3\",\"provider\":\"pager\"}", err, sizeof err);
     CHECK(a && strstr(a, "user_not_found"));
+    free(a);
+    /* An app installed before its manifest would be refused: the hosts it
+     * names, and no other. */
+    CHECK(ocd_apphost_set_app(h, 6, TAKEN_BEFORE) == 0);
+    a = ocd_apphost_call(h, 6, "fetch", "{\"url\":\"https://api.pager.example/x\",\"method\":\"GET\",\"headers\":{},\"body\":\"\"}", err, sizeof err);
+    CHECK(a && strstr(a, "\"status\":200") && g_nsent == 3);
+    free(a);
+    a = ocd_apphost_call(h, 6, "fetch", "{\"url\":\"https://other.example/x\",\"method\":\"GET\",\"headers\":{},\"body\":\"\"}", err, sizeof err);
+    CHECK(a && strstr(a, "host_not_allowed") && g_nsent == 3);
     free(a);
     ocd_apphost_free(h);
     unsetenv("OPENCHIME_DEV_HARNESS_RESOLVE");
