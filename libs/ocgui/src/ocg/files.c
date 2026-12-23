@@ -567,10 +567,10 @@ static void draw_file_rows(ocg_gfx *rt, const oca_model *m, ocg_rectf body,
         if (details) {
             if (m->file_access_id != f->id) snprintf(sub, sizeof sub, "Loading\u2026");
             else if (m->file_access_kind == OCW_CHANNEL_KIND_DM)
-                snprintf(sub, sizeof sub, "Shared in a direct message \u00B7 %u %s can see it",
+                snprintf(sub, sizeof sub, "Shared in a direct message \u00B7 Visible to %u %s in conversations you can see",
                          (unsigned)m->file_access_members, m->file_access_members == 1 ? "person" : "people");
             else
-                snprintf(sub, sizeof sub, "Shared in #%s \u00B7 %u %s can see it", m->file_access_name,
+                snprintf(sub, sizeof sub, "Shared in #%s \u00B7 Visible to %u %s in conversations you can see", m->file_access_name,
                          (unsigned)m->file_access_members, m->file_access_members == 1 ? "person" : "people");
         }
         ocg_rectf subr = ocg_draw_rf(row.left + 52, y + 24, text_r, y + 42);

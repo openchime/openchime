@@ -1571,7 +1571,7 @@ static void test_file_access_app(void) {
         snprintf(id, sizeof id, "file.row.%llu.access", (unsigned long long)pdf);
         for (int k = 0; k < 40 && !(ui_tree_has(c, id, nm, sizeof nm) && strstr(nm, "Shared in")); k++) { ui_clock_advance(c, 100); ui_sync(c); }
         char want[120];
-        snprintf(want, sizeof want, "Shared in #general · %lld %s can see it", members, members == 1 ? "person" : "people");
+        snprintf(want, sizeof want, "Shared in #general · Visible to %lld %s in conversations you can see", members, members == 1 ? "person" : "people");
         CHECK_SCREEN(c, ui_tree_has(c, id, nm, sizeof nm) && !strcmp(nm, want));
         CHECK(ui_check(c, "files", "file_access_details", &UI_DEFAULT) == 0);
         /* Hidden again: the uploader, size and date. */
