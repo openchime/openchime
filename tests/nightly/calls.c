@@ -2578,7 +2578,7 @@ static void test_recordings_resumed(void) {
 }
 
 /* call_policy_app:
- * - A channel's managers, admins and owners choose who can start calls from it: everyone, its managers and admins, or nobody. (REQ-301)
+ * - A channel's managers, admins and owners choose who can start calls from it: everyone, its managers and admins, or nobody. (Server)
  * - Someone the channel does not let start one has no call button in its header. (Desktop)
  * - The About tab says who can start calls, with a button for those who may change it. (Desktop)
  */

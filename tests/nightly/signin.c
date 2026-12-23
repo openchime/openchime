@@ -2252,7 +2252,6 @@ static int relay_flow(flow *f, stub_central *cen, stub_idp *idp, const char *joi
  * - An enrolled server fetches the relay's keys at start and daily, beside any pinned OPENCHIME_MANAGED_RELAY_KEY. (Operator)
  * - Problems fetching the relay's keys are logged with the address. (Operator)
  * - Relay sign-in, enabled in OPENCHIME_AUTH, needs enrollment; without it the server refuses to start. (Operator)
- * - Relay sign-in tokens are checked against pinned keys plus the relay's latest published keys; pinned keys are never removed. (Server)
  * - Several pinned keys allow key rotation. (Server)
  * - Over-long or malformed claims are refused, never cut short. (Server)
  * - A key rotation published a day ahead reaches every enrolled server. (Server)

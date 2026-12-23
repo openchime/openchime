@@ -1476,7 +1476,7 @@ static void test_starred_recent_app(void) {
 }
 
 /* file_folders_app:
- * - A person keeps files in folders of their own, up to 50 of 500 files each, which nobody else sees. (REQ-143)
+ * - A person keeps files in folders of their own, up to 50 of 500 files each, which nobody else sees. (Server)
  * - The Files view's column has "My folders" above the channels, with New folder: "Keep files together in folders only you see." (Desktop)
  * - A file's "Add to folder" lists the folders and New folder; in a folder, "Remove" takes it out. (Desktop)
  * - A folder shows its files as a channel does, with Rename and Delete folder; empty, "Nothing in this folder yet." (Desktop)

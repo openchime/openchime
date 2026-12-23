@@ -14,7 +14,7 @@ Each behaviour is marked with where it applies:
 | Operator | running and installing the server |
 | Build | building, testing, packaging and releasing |
 
-**What tests it.** The nightly suite ([TESTING.md](./TESTING.md) §2.2c) drives the server and the desktop client on Linux. After each behaviour marked Server, All clients, Desktop or Operator is the nightly flow that asserts it, as `<suite>/<flow>` (the function `<flow>` in `tests/nightly/<suite>.c`), or why none does. A behaviour marked Web or Terminal names its flow, or says the browser or terminal client is not in the nightly yet, as most do; one marked Build, and the last two areas, are checked by the build, `make dist` and the release, not by the nightly.
+**What tests it.** The nightly suite ([TESTING.md](./TESTING.md) §2.2c) drives the server and the desktop client on Linux. After each behaviour marked Server, All clients, Desktop or Operator is the nightly flow that asserts it, as `<suite>/<flow>` (the function `<flow>` in `tests/nightly/<suite>.c`), or why none does. A behaviour should have both a fast-suite test and a nightly flow; one that has the fast-suite test and no flow yet is an exception, and says so: "exception: no flow yet", then the fast-suite test that asserts it (`<suite>` `<test>`, in `tests/test/<suite>.c`). A behaviour marked Web or Terminal names its flow, or says the browser or terminal client is not in the nightly yet, as most do; one marked Build, and the last two areas, are checked by the build, `make dist` and the release, not by the nightly.
 
 ## Areas
 
@@ -852,7 +852,7 @@ Each behaviour is marked with where it applies:
 - When joined channels have not been visited for 30 days, a prompt offers to tidy them up, at most once a session. *(Desktop)* — `channels/tidy_app`
 - Tidy up lists them with their last visit, all ticked, and leaves or mutes the ticked ones. *(Desktop)* — `channels/tidy_app`
 - Later hides the prompt for 30 days, on every device. *(Desktop)* — `channels/tidy_app`
-- The daemon keeps when each member last opened each channel, at most once an hour. *(Server)* — `dbwriter` `test_channel_visits`
+- The daemon keeps when each member last opened each channel, at most once an hour. *(Server)* — exception: no flow yet; `dbwriter` `test_channel_visits`
 - Tidy up channels in the action menu lists them: leave or mute all, or leave one. *(Terminal)* — not tested: the terminal client is not in the nightly yet; its list is `client_core` `test_tidy_candidates`
 
 ### Channel managers
@@ -1266,7 +1266,7 @@ Each behaviour is marked with where it applies:
 - Each earlier version shows the words the next edit took out and put in. *(Desktop)* — `messages/edit_history_app`
 - An edited message stays marked edited after a reload. *(All clients)* — `messages/edit_history_app`
 - Earlier versions are not searched, and are kept only while the message is. *(All clients)* — not asserted: no flow searches an earlier version's words or deletes an edited message
-- Earlier versions are kept, served only to readers, not searched, and gone once the message is deleted for good. *(Server)* — `dbwriter` `test_message_versions`
+- Earlier versions are kept, served only to readers, not searched, and gone once the message is deleted for good. *(Server)* — exception: no flow yet; `dbwriter` `test_message_versions`
 - "Earlier versions" in a message's menu lists them. *(Terminal)* — not tested: the terminal client is not in the nightly yet
 - Editing loads the message into the composer, tables as cards; deleted messages cannot be edited. *(Desktop)* — `messages/edit_delete_app`
 - An edited message shows a faint "(edited)". *(Desktop)* — `messages/edit_delete_app`
@@ -1300,7 +1300,7 @@ Each behaviour is marked with where it applies:
 - Undo restores a deleted message. *(Desktop)* — `messages/edit_delete_app`
 - Admin, Linkifiers: owners and admins add, edit, reorder and delete patterns that turn text into links, and try them on a sample. *(Desktop)* — `messages/linkifiers_app`
 - A message's text a linkifier matches is a link to its address, shown before it opens; code is left alone. *(Desktop)* — `messages/linkifiers_app`
-- Linkifier patterns match in linear time; a pattern or address that cannot work is refused when saved. *(All clients)* — `re`, `richtext`, `dbwriter` `test_linkifiers`
+- Linkifier patterns match in linear time; a pattern or address that cannot work is refused when saved. *(All clients)* — exception: no flow yet; `re`, `richtext`, `dbwriter` `test_linkifiers`
 - A linkified match is followed by its address. *(Terminal)* — not tested in the nightly: the terminal client is not in it yet; `richtext` tests the text it shows
 - Deleted messages show "[message deleted]". *(Terminal)* — not tested: the terminal client is not in the nightly yet
 
@@ -2285,7 +2285,7 @@ Each behaviour is marked with where it applies:
 - Later lists my reminders, soonest first, with New reminder, Edit and Delete. *(Desktop)* — `keep/reminders_app`
 - A reminder is for me, another person or a channel, at a time, once, daily, on weekdays, weekly or monthly. *(Desktop)* — `keep/reminders_app`
 - "Remind someone…" on a message starts one with its text. *(Desktop)* — not tested: the message menu's other entries are tested elsewhere
-- A reminder for someone else or a channel is posted by the workspace's sender; repeats follow the creator's time zone; one whose target left is removed and its creator told. *(Server)* — `dbwriter` `test_reminders_for_others`
+- A reminder for someone else or a channel is posted by the workspace's sender; repeats follow the creator's time zone; one whose target left is removed and its creator told. *(Server)* — exception: no flow yet; `dbwriter` `test_reminders_for_others`
 
 ## Unread and read state
 
@@ -2841,7 +2841,7 @@ Each behaviour is marked with where it applies:
 - Profile fields can be text, a link, a date or a person, each optionally under a section. *(Desktop)* — `people/profile_fields_app`
 - Edit profile asks a date as YYYY-MM-DD and offers a person field the workspace's people. *(Desktop)* — `people/profile_fields_app`
 - A profile card groups fields under their sections, a date in the reader's format, a person by name, opening their profile. *(Desktop)* — `people/profile_fields_app`
-- A date must be a real day and a person someone in the workspace; anything else is refused. *(Server)* — `dbwriter` `test_profile_field_kinds`
+- A date must be a real day and a person someone in the workspace; anything else is refused. *(Server)* — exception: no flow yet; `dbwriter` `test_profile_field_kinds`
 
 ### Groups
 
@@ -3128,7 +3128,7 @@ Each behaviour is marked with where it applies:
 - The daemon makes previews of a PDF's first page, and draws any page when it is asked for. *(Server)* — `files/pdf_app`
 - Files has Recently deleted: the files a deleted message carried, while they are kept, with Restore. *(Desktop)* — `files/recently_deleted_app`
 - Restore posts the file again in its channel, by whoever restores it. *(Desktop)* — `files/recently_deleted_app`
-- A deleted message's files are kept OPENCHIME_FILE_RECOVERY_DAYS for their uploader, whoever deleted them, and owners and admins, then reclaimed. *(Server)* — `dbwriter` `test_file_recovery`
+- A deleted message's files are kept OPENCHIME_FILE_RECOVERY_DAYS for their uploader, whoever deleted them, and owners and admins, then reclaimed. *(Server)* — exception: no flow yet; `dbwriter` `test_file_recovery`
 - The hint reads "Enter or click to play · ← → to move · Esc to close". *(Desktop)* — `video_messages/player_app`
 
 ### Upload tray
@@ -4167,7 +4167,7 @@ Each behaviour is marked with where it applies:
 - Hovering a citation shows its author, channel or thread, up to four lines and when. *(Desktop)* — not asserted: The pane over a two-line summary has none of the longer parts or a hover the harness can hold; its topic toggle, citation and footer are asserted in summaries/summary_app, its frame the baseline frame summary_app_end.
 - A summary pane closes when you leave its conversation. *(Desktop)* — `summaries/summary_app`
 - A thread pane offers Summarize thread where summaries are on; the summary opens in the summary pane, titled as the thread's. *(Desktop)* — `summaries/thread_app`
-- A thread is summarized from its root and replies alone, from the store until a new reply comes. *(Server)* — `netloop` `test_summaries`
+- A thread is summarized from its root and replies alone, from the store until a new reply comes. *(Server)* — exception: no flow yet; `netloop` `test_summaries`
 - The summarize menu offers "This thread" while a thread is open. *(Terminal)* — not tested: the terminal client is not in the nightly yet
 - Summaries show dates, counts, overview, topics and details with citations. *(Terminal)* — not tested: the terminal client is not in the nightly yet
 - Selecting a detail shows each cited message under it. *(Terminal)* — not tested: the terminal client is not in the nightly yet
