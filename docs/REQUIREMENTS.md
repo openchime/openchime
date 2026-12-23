@@ -1948,14 +1948,21 @@ where one exists.
   parameter. A change that could break a working integration has been a new
   method beside the old one, never a silent change to it.
 - **REQ-351.** The Pulse API has been **authenticated by tokens the daemon
-  minted for a non-human principal**, and by nothing else: an **agent** or an
-  app's **bot** (REQ-172) — an account distinct from any person, created and
-  revoked by an owner/admin — its token stored only as its hash, as a session
-  token is (ARCH-58). A token has carried **scopes** from the app platform's
-  catalog, and the principal's **channel memberships have narrowed them**: it
-  has read, searched and posted only where a scope allows it and only in the
-  channels it was added to, whatever the role of the person who created it. A
-  person's session token or browser sign-in has not opened the API (ARCH-123).
+  minted for a non-human principal**, and by nothing else but the one
+  exception below: an **agent** or an app's **bot** (REQ-172) — an account
+  distinct from any person, created and revoked by an owner/admin — its token
+  stored only as its hash, as a session token is (ARCH-58). A token has carried
+  **scopes** from the app platform's catalog, and the principal's **channel
+  memberships have narrowed them**: it has read, searched and posted only where
+  a scope allows it and only in the channels it was added to, whatever the role
+  of the person who created it. A person's session token or browser sign-in has
+  not opened the API (ARCH-123). The exception has been an app's **user
+  token**, a person's own: a member who approved an installed app for
+  themself has let it act as them, with their permissions narrowed to the
+  scopes they granted, on the methods that act for a person. It has been one
+  per person per install, stored only as its hash, refused once the person
+  revoked it, the app was uninstalled or the person was deactivated, and each
+  mint and revocation has been audited.
 - **REQ-352.** Every Pulse API request has been checked by **the same membership
   checks as the wire handlers** that do the same thing — reading history,
   searching, posting, replying in a thread — run against the agent's current
