@@ -592,6 +592,12 @@ static void encode_end(ocv_recorder *r) {
 static void *encode_main(void *arg) {
     ocv_recorder *r = arg;
     for (;;) {
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+        /* A turn at a time, so a step of the held clock can wait for it. */
+        int t = encode_turn(r);
+        if (t == ENC_END) break;
+        if (t != ENC_AGAIN) { ocv_media_idle_harness(); sleep_ms(1); }
+#else
         ocs_mutex_lock(&r->mu);
         while (!r->quit && r->state != OCV_REC_RECORDING && r->state != OCV_REC_FINISHING)
             ocs_cond_wait(&r->cv, &r->mu);
@@ -599,6 +605,7 @@ static void *encode_main(void *arg) {
         int t = encode_turn(r);
         if (t == ENC_END) break;
         if (t == ENC_WAIT) sleep_ms(5);
+#endif
     }
     encode_end(r);
     return NULL;
@@ -639,7 +646,7 @@ static ocv_recorder *recorder_open(const ocv_recorder_opts *opts, int *err, int 
         r->has_audio = 1;
         r->state = OCV_REC_PREVIEW;
         if (stepped) { r->stepped = 1; r->cap_done = 1; *err = OCV_REC_OK; return r; }
-        if (ocs_thread_create(&r->enc_thread, encode_main, r) != 0) { *err = OCV_REC_FAILED; ocv_recorder_close(r); return NULL; }
+        if (ocv_media_thread_create(&r->enc_thread, encode_main, r) != 0) { *err = OCV_REC_FAILED; ocv_recorder_close(r); return NULL; }
         r->audio_thread_only = 1;
         *err = OCV_REC_OK;
         return r;
@@ -721,11 +728,11 @@ static ocv_recorder *recorder_open(const ocv_recorder_opts *opts, int *err, int 
         return r;
     }
     if (r->inset) {
-        if (ocs_thread_create(&r->inset_thread, inset_main, r) != 0) { *err = OCV_REC_FAILED; ocv_recorder_close(r); return NULL; }
+        if (ocv_media_thread_create(&r->inset_thread, inset_main, r) != 0) { *err = OCV_REC_FAILED; ocv_recorder_close(r); return NULL; }
         r->inset_started = 1;
     }
-    if (ocs_thread_create(&r->cap_thread, capture_main, r) != 0) { *err = OCV_REC_FAILED; ocv_recorder_close(r); return NULL; }
-    if (ocs_thread_create(&r->enc_thread, encode_main, r) != 0) {
+    if (ocv_media_thread_create(&r->cap_thread, capture_main, r) != 0) { *err = OCV_REC_FAILED; ocv_recorder_close(r); return NULL; }
+    if (ocv_media_thread_create(&r->enc_thread, encode_main, r) != 0) {
         ocs_mutex_lock(&r->mu); r->quit = 1; ocs_mutex_unlock(&r->mu);
         ocs_thread_join(r->cap_thread);
         *err = OCV_REC_FAILED;

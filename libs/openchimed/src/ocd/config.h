@@ -281,6 +281,7 @@ typedef struct {
         int         loopback;           /* OPENCHIME_DEV_LOOPBACK: listen on 127.0.0.1 only */
         int         test_hooks;         /* OPENCHIME_DEV_TEST_HOOKS (harness and test builds): answer SYNC */
         uint64_t    harness_wall_ms;    /* OPENCHIME_HARNESS_WALL_MS (harness build): the wall clock held there */
+        const char *harness_seed;       /* OPENCHIME_HARNESS_SEED (harness build): what its random bytes are made from */
     } dev;
     /* The harness's stand-ins (harness and test builds, TESTING.md §2.2c):
      * OPENCHIME_DEV_HARNESS_*. Zero and NULL in every other build. */

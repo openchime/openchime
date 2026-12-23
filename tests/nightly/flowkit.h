@@ -374,7 +374,7 @@ static inline int other_version_start_at(other_version *o, int port, int mode, c
     setsockopt(o->lfd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
     struct sockaddr_in a; memset(&a, 0, sizeof a);
     a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    a.sin_port = htons((uint16_t)port);
+    a.sin_port = port ? htons((uint16_t)port) : oc_test_port_for(o->lfd);
     socklen_t al = sizeof a;
     if (bind(o->lfd, (struct sockaddr *)&a, sizeof a) != 0 || listen(o->lfd, 4) != 0 ||
         getsockname(o->lfd, (struct sockaddr *)&a, &al) != 0) return -1;
@@ -736,7 +736,7 @@ static inline int proxy_start_at(wsproxy *x, const ui_daemon *d, int v6) {
     if (v6) {
         x->lfd = socket(AF_INET6, SOCK_STREAM | SOCK_CLOEXEC, 0);
         struct sockaddr_in6 a6; memset(&a6, 0, sizeof a6);
-        a6.sin6_family = AF_INET6; a6.sin6_addr = in6addr_loopback;
+        a6.sin6_family = AF_INET6; a6.sin6_addr = in6addr_loopback; a6.sin6_port = oc_test_port_for(x->lfd);
         socklen_t al = sizeof a6;
         if (x->lfd < 0 || bind(x->lfd, (struct sockaddr *)&a6, sizeof a6) != 0 || listen(x->lfd, 4) != 0 ||
             getsockname(x->lfd, (struct sockaddr *)&a6, &al) != 0) return -1;
@@ -745,7 +745,7 @@ static inline int proxy_start_at(wsproxy *x, const ui_daemon *d, int v6) {
     }
     x->lfd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
     struct sockaddr_in a; memset(&a, 0, sizeof a);
-    a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(INADDR_LOOPBACK); a.sin_port = oc_test_port_for(x->lfd);
     socklen_t al = sizeof a;
     if (bind(x->lfd, (struct sockaddr *)&a, sizeof a) != 0 || listen(x->lfd, 4) != 0 ||
         getsockname(x->lfd, (struct sockaddr *)&a, &al) != 0) return -1;
@@ -798,7 +798,7 @@ static inline int shows_soon(ui_client *c, const char *text, int tries) {
     for (int i = 0; i < tries; i++) {
         if (ui_shows(c, text)) return 1;
         ui_sync(c);
-        ui_clock_advance(c, 1);
+        ui_clock_advance(c, 0);
     }
     return ui_shows(c, text);
 }
@@ -809,8 +809,8 @@ static inline int shows_soon_with(ui_client *c, ui_client *also, const char *tex
     for (int i = 0; i < tries; i++) {
         if (ui_shows(c, text)) return 1;
         ui_sync(also);
-        ui_clock_advance(also, 1);
-        ui_clock_advance(c, 1);
+        ui_clock_advance(also, 0);
+        ui_clock_advance(c, 0);
     }
     return ui_shows(c, text);
 }
@@ -820,7 +820,7 @@ static inline int gone_soon(ui_client *c, const char *text, int tries) {
     for (int i = 0; i < tries; i++) {
         if (!ui_shows(c, text)) return 1;
         ui_sync(c);
-        ui_clock_advance(c, 1);
+        ui_clock_advance(c, 0);
     }
     return !ui_shows(c, text);
 }
@@ -830,7 +830,7 @@ static inline int synced_soon(ui_client *c, int tries) {
     for (int i = 0; i < tries; i++) {
         if (ui_sync(c) == 0 && ui_tree_has(c, "composer", NULL, 0) && !ui_tree_has(c, "banner.action", NULL, 0)) return 1;
         ui_sync(c);
-        ui_clock_advance(c, 1);
+        ui_clock_advance(c, 0);
     }
     return 0;
 }

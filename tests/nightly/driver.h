@@ -144,6 +144,10 @@ static inline int ui_settings_apply(ui_client *c, const ui_settings *s);
 static inline int ui_signin(ui_client *c, ui_daemon *d, const char *user, const char *pass);
 static inline int ui_sync(ui_client *c);
 static inline int ui_clock_advance(ui_client *c, uint64_t ms);
+/* Its clock moved on to `ms` past its start, however far waits have moved it: a
+ * screenshot after a wait of no fixed length is then of the same moment on every
+ * run. -1 when it is past that already. */
+static inline int ui_clock_upto(ui_client *c, uint64_t ms);
 static inline int ui_click_id(ui_client *c, const char *id);
 /* A click at a point of control `id`, `fx` and `fy` its fractions across and
  * down: the mouse at that point, not an invoke. */
@@ -341,7 +345,7 @@ static inline int ui_daemon_launch(ui_daemon *d) {
         fprintf(stderr, "ui: no %s (make build builds it)\n", UI_DAEMON_BIN);
         return -1;
     }
-    char data[400], notify[400], log[400], port_s[16], hport_s[16], wall_s[32];
+    char data[400], notify[400], log[400], port_s[16], hport_s[16], wall_s[32], seed[32];
     snprintf(data, sizeof data, "%s/data", d->dir);
     snprintf(notify, sizeof notify, "%s/notify", d->dir);
     snprintf(log, sizeof log, "%s/daemon.log", d->dir);
@@ -352,6 +356,7 @@ static inline int ui_daemon_launch(ui_daemon *d) {
     snprintf(port_s, sizeof port_s, "%d", d->port);
     snprintf(hport_s, sizeof hport_s, "%d", d->hport);
     snprintf(wall_s, sizeof wall_s, "%llu", (unsigned long long)d->wall_ms);
+    snprintf(seed, sizeof seed, "daemon %d", ++oc_test_starts);   /* each start its own: nothing stored is drawn again */
     int nfd = ui_notify_socket(notify);
     if (nfd < 0) return -1;
     d->served = 0;
@@ -368,6 +373,7 @@ static inline int ui_daemon_launch(ui_daemon *d) {
             setenv("NOTIFY_SOCKET", notify, 1);
             if (!ui_env_has(d->env, d->nenv, "OPENCHIME_DATA_DIR")) setenv("OPENCHIME_DATA_DIR", data, 1);
             if (!ui_env_has(d->env, d->nenv, "OPENCHIME_HARNESS_WALL_MS")) setenv("OPENCHIME_HARNESS_WALL_MS", wall_s, 1);
+            setenv("OPENCHIME_HARNESS_SEED", seed, 1);
         } else {
             setenv("NOTIFY_SOCKET", notify, 1);
             setenv("OPENCHIME_DATA_DIR", data, 1);
@@ -378,6 +384,8 @@ static inline int ui_daemon_launch(ui_daemon *d) {
             if (d->users[0]) setenv("OPENCHIME_DEV_USERS", d->users, 1);
             setenv("OPENCHIME_DEV_TEST_HOOKS", "on", 1);             /* SYNC and CLOCK_ADVANCE */
             setenv("OPENCHIME_HARNESS_WALL_MS", wall_s, 1);
+            setenv("OPENCHIME_HARNESS_SEED", seed, 1);
+            setenv("OPENCHIME_HEAVY_MEMORY_MB", "4096", 1);          /* not a share of this machine's */
             /* Named, so the screen does not show the address the run meets on. */
             setenv("OPENCHIME_WORKSPACE_NAME", "Harness", 1);
         }
@@ -1118,6 +1126,7 @@ struct ui_client {
     char     token[40];
     char    *env[16];      /* the flow's settings for it, "NAME=VALUE" */
     int      nenv;
+    uint64_t moved_ms;     /* how far its clock was moved since it started */
     const char *shot_of;   /* the window ui_shot is of, by its name in the tree; NULL the main one */
 };
 
@@ -1174,12 +1183,14 @@ static inline void client_reap(ui_client *c) {
 static inline int ui_client_spawn(ui_client *c, const ui_settings *s, uint64_t wall_ms, const char *present, const char *expect) {
     c->fd = c->lfd = c->pidfd = -1;
     c->gone = 0;
+    c->moved_ms = 0;
     c->rlen = 0;
     c->lfd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
     struct sockaddr_in a;
     memset(&a, 0, sizeof a);
     a.sin_family = AF_INET;
     if (inet_pton(AF_INET, ui_host(), &a.sin_addr) != 1) return -1;
+    a.sin_port = oc_test_port_for(c->lfd);
     socklen_t al = sizeof a;
     if (c->lfd < 0 || bind(c->lfd, (struct sockaddr *)&a, sizeof a) != 0 || listen(c->lfd, 1) != 0 ||
         getsockname(c->lfd, (struct sockaddr *)&a, &al) != 0) return -1;
@@ -1212,6 +1223,12 @@ static inline int ui_client_spawn(ui_client *c, const ui_settings *s, uint64_t w
     char e_tz[64];
     snprintf(e_tz, sizeof e_tz, "TZ=%s", s && s->tz ? s->tz : "UTC");
     envp[ne++] = e_tz;
+    /* What it draws at random, and the port its browser sign-in listens on. */
+    char e_seed[64], e_port[64];
+    snprintf(e_seed, sizeof e_seed, "OPENCHIME_DEV_HARNESS_SEED=client %d", ++oc_test_starts);
+    snprintf(e_port, sizeof e_port, "OPENCHIME_DEV_HARNESS_SIGNIN_PORT=%d", oc_test_free_port());
+    envp[ne++] = e_seed;
+    envp[ne++] = e_port;
     for (int i = 0; i < c->nenv && ne < 31; i++) envp[ne++] = c->env[i];
     envp[ne] = NULL;
     if (posix_spawn(&c->pid, argv[0], NULL, NULL, argv, envp) != 0) { c->pid = 0; return -1; }
@@ -1363,7 +1380,17 @@ static inline int ui_sync(ui_client *c) { return ui_cmd(c, "{\"cmd\":\"sync\"}",
 static inline int ui_clock_advance(ui_client *c, uint64_t ms) {
     char cmd[64];
     snprintf(cmd, sizeof cmd, "{\"cmd\":\"clock\",\"advance_ms\":%llu}", (unsigned long long)ms);
+    if (c) c->moved_ms += ms;
     return ui_cmd(c, cmd, NULL, 0);
+}
+
+static inline int ui_clock_upto(ui_client *c, uint64_t ms) {
+    if (c->moved_ms > ms) { fprintf(stderr, "ui: the clock is at %llu ms already, past %llu\n", (unsigned long long)c->moved_ms, (unsigned long long)ms); return -1; }
+    while (c->moved_ms < ms) {
+        uint64_t left = ms - c->moved_ms;
+        if (ui_clock_advance(c, left < 5000 ? left : 5000) != 0 || ui_sync(c) != 0) return -1;
+    }
+    return 0;
 }
 
 static inline int ui_click_id(ui_client *c, const char *id) {
@@ -1532,6 +1559,12 @@ static inline int ui_advance(ui_daemon *d, ui_client *const *cs, int n, uint64_t
         for (int i = 0; i < n; i++)
             if (cs[i] && ui_clock_advance(cs[i], k) != 0) return -1;
         done += k;
+    }
+    /* What the last step sent, from one client through the daemon to another, taken in and drawn. */
+    for (int k = 0; k < 2 && n > 1; k++) {
+        if (d && ui_daemon_clock(d, 0) != 0) return -1;
+        for (int i = 0; i < n; i++)
+            if (cs[i] && ui_clock_advance(cs[i], 0) != 0) return -1;
     }
     return 0;
 }
@@ -1731,31 +1764,32 @@ static inline void ui_baseline_print_manifest(void) {
     if (man && fclose(man) != 0) fprintf(stderr, "ui: cannot write %s\n", UI_MANIFEST);
 }
 
-/* The baseline report's lists: new (0) and changed (1), each a name below the
- * baseline frames' root. */
-static char  *g_ui_report[2];
-static size_t g_ui_report_len[2], g_ui_report_cap[2];
+/* The run's lists, one for every suite (tests/nightly/main.c): the screenshots new (0)
+ * and changed (1) in a baseline run, and every one taken (2), each a name below
+ * the baseline frames' root on a line of its own. */
+extern char  *oc_ui_list[3];
+extern size_t oc_ui_list_len[3], oc_ui_list_cap[3];
 
 static inline void ui_report_add(int which, const char *name) {
     size_t n = strlen(name) + 1;
-    if (g_ui_report_len[which] + n + 1 > g_ui_report_cap[which]) {
-        size_t cap = g_ui_report_cap[which] ? 2 * g_ui_report_cap[which] : 4096;
-        while (cap < g_ui_report_len[which] + n + 1) cap *= 2;
-        char *p = realloc(g_ui_report[which], cap);
+    if (oc_ui_list_len[which] + n + 1 > oc_ui_list_cap[which]) {
+        size_t cap = oc_ui_list_cap[which] ? 2 * oc_ui_list_cap[which] : 4096;
+        while (cap < oc_ui_list_len[which] + n + 1) cap *= 2;
+        char *p = realloc(oc_ui_list[which], cap);
         if (!p) return;
-        g_ui_report[which] = p; g_ui_report_cap[which] = cap;
+        oc_ui_list[which] = p; oc_ui_list_cap[which] = cap;
     }
-    memcpy(g_ui_report[which] + g_ui_report_len[which], name, n - 1);
-    g_ui_report_len[which] += n;
-    g_ui_report[which][g_ui_report_len[which] - 1] = '\n';
-    g_ui_report[which][g_ui_report_len[which]] = '\0';
+    memcpy(oc_ui_list[which] + oc_ui_list_len[which], name, n - 1);
+    oc_ui_list_len[which] += n;
+    oc_ui_list[which][oc_ui_list_len[which] - 1] = '\n';
+    oc_ui_list[which][oc_ui_list_len[which]] = '\0';
 }
 
 static inline int ui_baseline_report(void) {
     int n = 0;
     for (int which = 0; which < 2; which++) {
-        printf("ui: %s screenshots:%s\n", which ? "changed" : "new", g_ui_report_len[which] ? "" : " none");
-        for (char *p = g_ui_report[which]; p && *p; ) {
+        printf("ui: %s screenshots:%s\n", which ? "changed" : "new", oc_ui_list_len[which] ? "" : " none");
+        for (char *p = oc_ui_list[which]; p && *p; ) {
             char *nl = strchr(p, '\n');
             printf("  %.*s%s\n", (int)(nl ? nl - p : (long)strlen(p)), p,
                    which ? "  (before and after under " UI_CHANGED "/)" : "");
@@ -1766,8 +1800,21 @@ static inline int ui_baseline_report(void) {
     return n;
 }
 
+/* Whether this run took a screenshot by this name already: two under one name
+ * cannot both match their baseline. */
+static inline int ui_name_taken(const char *name) {
+    size_t n = strlen(name);
+    for (const char *p = oc_ui_list[2]; p && *p; p = strchr(p, '\n') + 1)
+        if (!strncmp(p, name, n) && p[n] == '\n') return 1;
+    return 0;
+}
+
 static inline int ui_check(ui_client *c, const char *test, const char *step, const ui_settings *s) {
     int record = ui_baseline() == 1;
+    char name[600];
+    ref_path(name, sizeof name, "", test, step, s, "png");
+    if (ui_name_taken(name + 1)) { fprintf(stderr, "ui: %s/%s: a screenshot of this name was taken already\n", test, step); return -1; }
+    ui_report_add(2, name + 1);
     char *tree = ui_tree(c);
     int w = 0, h = 0;
     uint8_t *px = ui_shot(c, &w, &h);
@@ -1814,7 +1861,21 @@ static inline int ui_check(ui_client *c, const char *test, const char *step, con
                 fprintf(stderr, "ui: %s/%s: the frame differs from %s\n", test, step, rp); rc = -1;
             }
         }
-        if (rc) { write_file(ot, tree, strlen(tree)); png_write(op, px, w, h); }
+        if (rc) {
+            write_file(ot, tree, strlen(tree)); png_write(op, px, w, h);
+            /* And beside the baseline it differs from, as a capture keeps them,
+             * for the run's artifact (docs/details/TESTING.md §2.2c). */
+            if (want && rpx) {
+                char rel[600], bt[700], bp[700], at[700], ap[700];
+                ref_path(rel, sizeof rel, "", test, step, s, "png");
+                snprintf(bt, sizeof bt, "%s/%s.before.tree.json", UI_CHANGED, rel + 1);
+                snprintf(bp, sizeof bp, "%s/%s.before.png", UI_CHANGED, rel + 1);
+                snprintf(at, sizeof at, "%s/%s.after.tree.json", UI_CHANGED, rel + 1);
+                snprintf(ap, sizeof ap, "%s/%s.after.png", UI_CHANGED, rel + 1);
+                write_file(bt, want, strlen(want)); png_write(bp, rpx, rw, rh);
+                write_file(at, tree, strlen(tree)); png_write(ap, px, w, h);
+            }
+        }
         free(want); free(rpx);
     }
     free(tree); free(px);

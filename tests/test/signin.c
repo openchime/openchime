@@ -457,6 +457,25 @@ static void test_attempts(void) {
     CHECK(oca_loopback_open(tiny, sizeof tiny) == NULL);
 }
 
+/* The harness's port for the listener: opened there, again once it is closed,
+ * and nowhere else while it is taken. */
+static void test_loopback_port_harness(void) {
+    char u1[128], u2[128], want[64];
+    int port = oc_test_free_port();
+    CHECK(port > 0);
+    oca_loopback_port_harness((unsigned)port);
+    snprintf(want, sizeof want, "http://127.0.0.1:%d/cb/", port);
+    for (int i = 0; i < 2; i++) {
+        oca_loopback *a = oca_loopback_open(u1, sizeof u1);
+        CHECK(a && strncmp(u1, want, strlen(want)) == 0);
+        oca_loopback *b = oca_loopback_open(u2, sizeof u2);
+        CHECK(!b || strncmp(u2, "http://[::1]:", 13) == 0);   /* 127.0.0.1's is taken */
+        oca_loopback_close(b);
+        oca_loopback_close(a);
+    }
+    oca_loopback_port_harness(0);
+}
+
 int run_signin_tests(void) {
     printf("test_signin: verifier + challenge, the loopback listener's handler (one GET, wrong path and "
            "method ignored), its waits on the held clock (cancel, timeout), query reading, the tunnel\n");
@@ -464,6 +483,7 @@ int run_signin_tests(void) {
     test_loopback_listener();
     test_provider_callback();
     test_attempts();
+    test_loopback_port_harness();
     test_tunnel();
     return failures;
 }

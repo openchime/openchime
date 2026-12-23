@@ -18,6 +18,8 @@
 
 #include <SDL3/SDL_main.h>    /* main() is the entry on every platform */
 #include "ocn/tls.h"         /* ocn_tls_set_os_roots: the harness's root */
+#include "ocm/codec.h"
+#include "ocs/random.h"
 #include "ocg/apps.h"
 #include "ocg/appviews.h"
 #include "ocg/split.h"
@@ -4844,11 +4846,19 @@ static int hs_signin(const ocg_harness_cmd *c) {
  * network thread's doing. With none under way, the screen as it stands. */
 static int g_hs_expired;   /* a clock move ran a browser listener out (oca_loopback_harness_expire) */
 
-static int hs_sync_signin(void) {
+/* The tick, between what the media threads were asked before it and what it asks
+ * of them, both done: which of the two comes first is then never the scheduler's. */
+static void hs_tick(void) {
+    ocv_media_clock_settle_harness();
     on_tick(ocg_bars_main());
+    ocv_media_clock_settle_harness();
+}
+
+static int hs_sync_signin(void) {
+    hs_tick();
     while (ocg_workspaces_si_looking()) {   /* the server found, and how it signs people in */
         SDL_Delay(0);
-        on_tick(ocg_bars_main());
+        hs_tick();
     }
     paint_rehearse();
     oca_client *c = ocg_workspaces_si_client();
@@ -4875,13 +4885,13 @@ static int hs_sync_signin(void) {
         m = oca_client_model(c);
         if (!m || m->authed || m->signed_out || m->last_error_code != err0 || m->last_error_kind != kind0 ||
             (!url0 && m->signin_url[0]) || (url0 && !m->signin_url[0]) || strcmp(dev0, m->device_url)) break;
-        on_tick(ocg_bars_main());
+        hs_tick();
         if (ocg_workspaces_si_client() != c || !ocg_workspaces_si_connecting()) break;   /* the attempt is over */
         if (ocg_ui_modal_open()) break;            /* the sign-in asks the person something */
         if (ocg_plat_harness_browser_opens() != opens0) break;   /* the person is sent to the browser */
         SDL_Delay(0);   /* the network thread's turn; no time is waited for */
     }
-    on_tick(ocg_bars_main());
+    hs_tick();
     paint_rehearse();
     return 1;
 }
@@ -4890,10 +4900,10 @@ static int hs_sync(void) {
     /* A workspace just opened: where its server is, or that there is none. */
     while (ocg_ui_client() && oca_client_model(ocg_ui_client())->finding) {
         SDL_Delay(0);
-        on_tick(ocg_bars_main());
+        hs_tick();
     }
     if (!ocg_ui_client() || ocg_workspaces_si_looking()) return hs_sync_signin();
-    on_tick(ocg_bars_main());                           /* what the screen asks for now */
+    hs_tick();                           /* what the screen asks for now */
     paint_rehearse();
     for (int round = 0; round < HS_SYNC_ROUNDS; round++) {
         uint64_t tok = ++g_sync_next;
@@ -4909,13 +4919,13 @@ static int hs_sync(void) {
             /* ...or offline at all: nothing will answer the sync until it is
              * back, which is the driver's to bring about, not this loop's. */
             if (!m || m->signed_out || !m->connected) {
-                on_tick(ocg_bars_main());
+                hs_tick();
                 paint_rehearse();
                 return 1;
             }
             SDL_Delay(0);   /* the network thread's turn; no time is waited for */
         }
-        on_tick(ocg_bars_main());                       /* the answers, reacted to */
+        hs_tick();                       /* the answers, reacted to */
         paint_rehearse();
         if (!ocg_ui_client()) return 1;                 /* signed out by what came */
         if (oca_client_cmds_sent(ocg_ui_client()) == after_sync) return 1;
@@ -4931,7 +4941,7 @@ static int harness_step(void) {
     if (g_hs_open && *g_hs_open) {
         *g_hs_open = 0;
         if (ocg_ui_client()) oca_client_tick(ocg_ui_client());
-        on_tick(ocg_bars_main());
+        hs_tick();
         hs_assert_settings();
         ocg_ui_paint_now();
         char out[96]; snprintf(out, sizeof out, "{\"ok\":true,\"frame\":%llu}", (unsigned long long)g_frames);
@@ -5105,7 +5115,7 @@ static int harness_step(void) {
             SDL_Event ev;
             while (SDL_PollEvent(&ev)) on_event(&ev);   /* a visible window's own */
             if (ocg_ui_client()) oca_client_tick(ocg_ui_client());
-            on_tick(ocg_bars_main());
+            hs_tick();
             hs_assert_settings();
             ocg_ui_paint_now();
         }
@@ -5200,6 +5210,14 @@ int main(int argc, char *argv[]) {
         {
             const char *wall = getenv("OPENCHIME_DEV_HARNESS_WALL_MS");
             if (wall && *wall) ocg_plat_harness_clock_hold(strtoull(wall, NULL, 10));
+        }
+        /* What it draws at random, and where its sign-in listens, the same on
+         * every run (ocs/random.h, signin.h). */
+        {
+            const char *port = getenv("OPENCHIME_DEV_HARNESS_SIGNIN_PORT");
+            ocs_random_seed_harness(getenv("OPENCHIME_DEV_HARNESS_SEED"));
+            oca_loopback_port_harness(port ? (unsigned)strtoul(port, NULL, 10) : 0);
+            ocm_vp9enc_set_threads(1);   /* not by the cores, which show in the picture (ocm/codec.h) */
         }
         /* No name reaches DNS: those the run maps, and no other (resolve.h). */
         {

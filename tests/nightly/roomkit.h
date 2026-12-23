@@ -417,7 +417,7 @@ static inline int open_conv(ui_client *c, uint64_t ch) {
     snprintf(id, sizeof id, "conv.%llu", (unsigned long long)ch);
     /* The DMs view lists only DMs: a channel is reached from Home. */
     if (!ui_tree_has(c, id, NULL, 0) && ui_tree_has(c, "dms.compose", NULL, 0)) ui_click_id(c, "rail.home");
-    for (int i = 0; i < 40 && !ui_tree_has(c, id, NULL, 0); i++) { ui_sync(c); ui_clock_advance(c, 1); }
+    for (int i = 0; i < 40 && !ui_tree_has(c, id, NULL, 0); i++) { ui_sync(c); ui_clock_advance(c, 0); }
     return ui_click_id(c, id) == 0 && ui_sync(c) == 0 && ui_sync(c) == 0 ? 0 : -1;
 }
 
@@ -499,7 +499,7 @@ static inline int lands_soon(ui_client *c, uint64_t mid, int tries) {
     for (int i = 0; i < tries; i++) {
         if (on_screen(c, mid)) return 1;
         ui_sync(c);
-        ui_clock_advance(c, 1);
+        ui_clock_advance(c, 0);
     }
     return on_screen(c, mid);
 }

@@ -877,6 +877,15 @@ static void test_enrollment(void) {
     }
 }
 
+/* How many times the daemon has logged central recording its address. */
+static int recorded_times(ui_daemon *d) {
+    char *lg = ui_daemon_log(d);
+    int n = 0;
+    for (const char *p = lg; p && (p = strstr(p, "central recorded this workspace's address")); p++) n++;
+    free(lg);
+    return n;
+}
+
 /* managed:
  * - A box is managed when started with OPENCHIME_MANAGED_TICKET, which also needs OPENCHIME_ENROLL_URL and OPENCHIME_MANAGED_AUDIENCE. (Operator)
  * - OPENCHIME_MANAGED_TICKET is the one-time claim ticket that makes a box managed. (Operator)
@@ -1033,8 +1042,9 @@ static void test_central_address(void) {
         for (int n = 0; n < 20 && !ui_daemon_logged(d, "central recorded"); n++) ui_daemon_clock(d, 1000);
         CHECK(reports >= 1 && ui_daemon_logged(d, "openchimed: central recorded this workspace's address (127.0.0.1:"));
         ui_daemon_clock(d, 2ull * 3600000ull);
-        for (int n = 0; n < 600 && stub_central_count(cen, OCW_CENTRAL_ADDRESS) == reports; n++) ui_daemon_clock(d, 1000);   /* its thread's turn: an advance does not wait for it */
-        CHECK(stub_central_count(cen, OCW_CENTRAL_ADDRESS) == reports + 1);
+        /* Its thread's turn, which an advance does not wait for: until central has recorded it a second time. */
+        for (int n = 0; n < 600 && recorded_times(d) < 2; n++) ui_daemon_clock(d, 1000);
+        CHECK(recorded_times(d) == 2 && stub_central_count(cen, OCW_CENTRAL_ADDRESS) > reports);
         /* The proof by hand: a signature; a bad nonce 400; five a minute. */
         CHECK(proof(d, NONCE43) == 200 && has(g_resp, "\"signature\":"));
         CHECK(proof(d, "{\"nonce\":\"short\"}") == 400 && has(g_resp, "bad nonce"));

@@ -762,6 +762,45 @@ its command is answered; one that needs the daemon ends on its barrier
 moves the clocks. A check that something did not happen stands behind a later
 answer that must follow it (§2.3).
 
+**Nothing a frame shows is random.** A frame is compared exactly, so what it
+shows is the same on every run and on every machine of the same image:
+
+- **Ports.** Every program and stand-in of a flow listens on the next port from
+  21000, from the first again at each flow (`oc_test_free_port`,
+  `tests/nightly/testenv.h`), and a client's browser sign-in on one the driver
+  names (`OPENCHIME_DEV_HARNESS_SIGNIN_PORT`). A port something else listens on
+  fails the flow: another would only show a different number.
+- **Random bytes.** The driver gives each daemon and client it starts a seed
+  (`OPENCHIME_HARNESS_SEED`, `OPENCHIME_DEV_HARNESS_SEED`), and its own draws the
+  flow's name. What a function draws then follows from the seed, the function's
+  name and how many times it has asked (`ocs/random.h`), whatever other threads
+  draw meanwhile: tokens, codes, keys and the daemon's certificate. Each start
+  has a seed of its own, so a restarted daemon draws nothing it has stored.
+- **The machine.** The daemon's memory for heavy work is set
+  (`OPENCHIME_HEAVY_MEMORY_MB`), not a share of the machine's; a client's time
+  zone is the flow's.
+- **Bars.** A driven client draws an upload's bar at where the upload is, not
+  easing towards it, and a microphone's level at half when anything is heard.
+- **Pictures and sound.** A step of a client's clock ends once every thread that
+  captures, encodes, sends, decodes or plays has done what fell due in it
+  (`ocv_media_clock_settle_harness`), and `ui_advance` ends with what one client
+  sent another taken in, so a frame shows the picture due at the time it reads.
+  The media clock starts at a fixed time, and a picture is encoded on one thread,
+  since both show in it.
+- **Waits.** A wait that moves a client's clock takes as many steps as it takes.
+  A frame after one is taken once `ui_clock_upto` has brought the clock to a
+  fixed moment.
+- **Names.** Each frame has a name of its own; one used twice in a run fails.
+
+Frames are captured and compared on the runner only: a baseline by
+`test-baseline.yml`, the comparison in the release-candidate's `make test-rc`.
+`build/tests-nightly --baseline`, and so `make test-baseline`, stops before any
+flow anywhere but on GitHub Actions, since another machine's frames are not the
+runner's. When the comparison fails, the run keeps `build/ui-out/` as its
+artifact: each frame as drawn, and under `changed/` the before and after of each
+that differs, with their trees. A difference is worked from those, and a frame
+that differs with no change meant to alter it is a fault to fix at its source.
+
 **The browser.** The `web` suite and `files/pdf_web` run the web client itself:
 what only the page's own code does, its storage and its audio, runs nowhere else.
 `tests/nightly/browser.h` starts the machine's Chrome or Chromium headless,

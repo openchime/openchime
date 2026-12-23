@@ -4,9 +4,11 @@
  * handshake and a byte round trip through it, session resumption and a
  * restarted server's new ticket key, a wrong pin refused, the name sent as SNI
  * without replacing the pin, the ALPN demux, the built-in CA roots, the extra
- * roots of OPENCHIME_EXTRA_CA, and an IP literal as the expected name. */
+ * roots of OPENCHIME_EXTRA_CA, an IP literal as the expected name, and a
+ * certificate made from a seed. */
 
 #include "ocn/tls.h"
+#include "ocs/random.h"
 #include "ocw/protocol.h"
 #include "ocd/config.h"
 #include "check.h"
@@ -603,6 +605,20 @@ static int write_pki(void) {
                         sizeof g_lh_ip_cert) == 0 ? 0 : -1;
 }
 
+/* A certificate made with a seed set is the same each time, and another seed's is not. */
+static void test_selfsigned_seeded(void) {
+    static const char *const SEED[] = { "one", "one", "two" };
+    uint8_t fp[3][32];
+    for (int i = 0; i < 3; i++) {
+        static ocn_tls_server srv;
+        ocs_random_seed_harness(SEED[i]);
+        CHECK(ocn_tls_server_init(&srv, NULL, NULL) == 0 && ocn_tls_server_fingerprint(&srv, fp[i]) == 0);
+        ocn_tls_server_free(&srv);
+    }
+    ocs_random_seed_harness(NULL);
+    CHECK(memcmp(fp[0], fp[1], 32) == 0 && memcmp(fp[0], fp[2], 32) != 0);
+}
+
 int run_tls_tests(void) {
     printf("test_tls: a pinned handshake and a round trip over a socket pair, resumption,\n");
     printf("          pin mismatch, SNI, ALPN demux, built-in CA roots, OPENCHIME_EXTRA_CA, IP names\n");
@@ -620,5 +636,6 @@ int run_tls_tests(void) {
     test_tls_system_roots();
     test_tls_ip_literal();
     oc_test_rmtree(g_dir);
+    test_selfsigned_seeded();
     return failures;
 }

@@ -141,6 +141,7 @@ static void test_availability(void) {
         CHECK(summarize(&r.dave, 1, OCW_SUM_TODAY, 0, 0, &s) == 0);
         CHECK(s.status == OCW_SUM_OK && strstr(s.body, "The launch was planned for Friday") && s.summary_id);
         /* Logged call by call and request by request; the tokens it read kept with it. */
+        CHECK(ui_daemon_clock(r.f.d, 0) == 0);   /* the worker's lines written */
         CHECK(logged_d(r.f.d, "summary: call final in #general: ") && logged_d(r.f.d, " tokens in, ") &&
               logged_d(r.f.d, "summary: request 1 spent ") && logged_d(r.f.d, "summary: request 1 answered after "));
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM summary_nodes WHERE tokens_in > 0") >= 1);

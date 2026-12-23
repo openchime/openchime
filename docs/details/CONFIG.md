@@ -409,6 +409,13 @@ A name that was a setting once. Set, it stops the daemon with the line below; th
 | `OPENCHIME_STATE` | the TUI keeps its state in the credential store (ARCH-88) |
 <!-- /config-reference -->
 
+The harness builds alone read more, which no program that ships knows
+([TESTING.md](./TESTING.md) §2.2c); `build/harness/openchimed --config-reference`
+lists them all. Among them, what makes a run repeat: `OPENCHIME_HARNESS_SEED` and
+`OPENCHIME_DEV_HARNESS_SEED`, the seeds of the daemon's and a client's random
+bytes, and `OPENCHIME_DEV_HARNESS_SIGNIN_PORT`, the port a client's browser
+sign-in listens on.
+
 ## Attachments in S3
 
 With `OPENCHIME_S3` (or `OPENCHIME_S3_FILE`) the store is the real copy and

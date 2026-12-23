@@ -439,6 +439,7 @@ static void test_keyring(void) {
 static void test_media_clock(void) {
     ocg_plat_harness_clock_hold(OC_TEST_WALL_MS);
     int64_t m0 = ocv_media_clock_us();
+    CHECK(m0 == (int64_t)ocs_clock_mono_ms() * 1000);            /* not this machine's: the same on every run */
     uint64_t c0 = ocs_clock_mono_ms();
     CHECK(ocs_clock_wall_ms() == OC_TEST_WALL_MS);
     ocg_plat_harness_clock_advance(250);

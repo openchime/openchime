@@ -1473,8 +1473,7 @@ static void test_sign_in_errors(void) {
         stub_pct_decode(ru, dec, sizeof dec);
         snprintf(back, sizeof back, "%s", dec);                  /* back with neither a token nor an error */
         ui_browse("GET", back, NULL, NULL, NULL, resp, sizeof resp);
-        CHECK(ui_sync(c) == 0);
-        CHECK_SCREEN(c, ui_shows(c, "the browser sign-in did not finish"));
+        CHECK_SCREEN(c, shows_soon(c, "the browser sign-in did not finish", 60));
         CHECK(ui_check(c, "signin", "not_accepted", &UI_DEFAULT) == 0);
     }
     flow_end(&f);
@@ -1830,7 +1829,7 @@ static void test_demo_workspace(void) {
             snprintf(cmd, sizeof cmd, "{\"cmd\":\"signin\",\"ws\":\"ui:%d\",\"host\":\"127.0.0.1\",\"port\":%d,\"fp\":\"%s\","
                      "\"source\":\"local\",\"verifier\":\"%s\",\"token\":\"%s\"}", ui_daemon_port(d), ui_daemon_port(d), fp, v2, t2);
             CHECK(ui_cmd(c, cmd, NULL, 0) == 0 && ui_sync(c) == 0);
-            CHECK(ui_shows(c, "This is a public demo: everyone here can read what you post, and it is all erased every night."));
+            CHECK_SCREEN(c, shows_soon(c, "This is a public demo: everyone here can read what you post, and it is all erased every night.", 200));
             CHECK(ui_check(c, "signin", "demo", &UI_DEFAULT) == 0);
             /* A file over the demo's size: the app says it is a demo's limit. */
             {
@@ -3196,14 +3195,14 @@ static void test_invite_many_app(void) {
             for (int k = 0; k < 40; k++) {
                 CHECK(ui_click_id(a, "sidebar.workspace") == 0 && ui_sync(a) == 0);
                 if (menu_id_named(a, "Invite people as member", id, sizeof id)) break;
-                ui_key(a, "Escape", 0, 0); ui_sync(a); ui_clock_advance(a, 1);
+                ui_key(a, "Escape", 0, 0); ui_sync(a); ui_clock_advance(a, 0);
             }
             CHECK(menu_id_named(a, "Invite people as member", id, sizeof id) && ui_click_id(a, id) == 0 && ui_sync(a) == 0);
             CHECK_SCREEN(a, ui_shows(a, "Email addresses"));
             /* Two, one repeated: two invitations, one result naming both. */
             CHECK(ui_text(a, "a@example.test, b@example.test; a@example.test") == 0 &&
                   ui_click_id(a, "modal.button.ok") == 0 && ui_sync(a) == 0);
-            for (int k = 0; k < 40 && !ui_shows(a, "Invitations created for 2 people"); k++) { ui_sync(a); ui_clock_advance(a, 1); }
+            for (int k = 0; k < 40 && !ui_shows(a, "Invitations created for 2 people"); k++) { ui_sync(a); ui_clock_advance(a, 0); }
             CHECK(ui_db_int(f.d, "SELECT COUNT(*) FROM invites WHERE email IN ('a@example.test','b@example.test')") == 2);
             CHECK_SCREEN(a, ui_shows(a, "Invitations created for 2 people"));
             {   /* copied: what the platform was handed */

@@ -1144,7 +1144,7 @@ static void test_actions_app(void) {
             snprintf(cmd, sizeof cmd, "{\"cmd\":\"platform_set\",\"key\":\"notify_act\",\"value\":\"%s\",\"reply\":\"@channel small news\"}", arg);
             CHECK(ui_cmd(c, cmd, NULL, 0) == 0 && flow_advance(&r.f, 2000, 250) == 0 && ui_sync(c) == 0);
         }
-        for (int k = 0; k < 40 && said(r.f.d, side.channel_id, "small news") != 1; k++) { ui_sync(c); ui_clock_advance(c, 1); ui_sync(c); }
+        for (int k = 0; k < 40 && said(r.f.d, side.channel_id, "small news") != 1; k++) { ui_sync(c); ui_clock_advance(c, 0); ui_sync(c); }
         CHECK(said(r.f.d, side.channel_id, "small news") == 1);
         /* Clicked: the conversation. */
         CHECK(link[0] && ui_open_url(c, link) == 0 && ui_sync(c) == 0);
@@ -1588,7 +1588,7 @@ static void test_schedule_app(void) {
             for (int k = 0; k < 40 && carol_col(&r, "dnd_mode") != OCW_DND_WEEKDAYS; k++) { ui_sync(c2); }
             CHECK(carol_col(&r, "dnd_mode") == OCW_DND_WEEKDAYS && carol_col(&r, "allow_start_min") == 8 * 60 && carol_col(&r, "allow_end_min") == 22 * 60);
             CHECK(ui_click_id(c2, "modal.button.done") == 0);
-            CHECK(ui_check(c2, "notifications", "schedule_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+            CHECK(ui_check(c2, "notifications", "schedule_first_hours", &UI_DEFAULT) == 0);   /* where the flow ends */
         }
         room_close(&r);
     }
@@ -1664,11 +1664,11 @@ static void test_activity_app(void) {
         CHECK_SCREEN(c, !ui_tree_has(c, lid, NULL, 0));
         CHECK(ui_click_id(c, "activity.filter.unreads") == 0 && ui_sync(c) == 0);
         snprintf(lid, sizeof lid, "activity.item.%llu.%d", (unsigned long long)late, (int)OCW_ACT_UNREAD);
-        for (int k = 0; k < 40 && !ui_tree_has(c, lid, NULL, 0); k++) { ui_sync(c); ui_clock_advance(c, 1); }
+        for (int k = 0; k < 40 && !ui_tree_has(c, lid, NULL, 0); k++) { ui_sync(c); ui_clock_advance(c, 0); }
         CHECK_SCREEN(c, ui_tree_has(c, lid, NULL, 0));
         /* Unreads: caught up once read. */
         CHECK(ui_click_id(c, "activity.filter.unreads") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && !ui_shows(c, "Nothing unread here. You are all caught up."); k++) { ui_sync(c); ui_clock_advance(c, 1); }
+        for (int k = 0; k < 40 && !ui_shows(c, "Nothing unread here. You are all caught up."); k++) { ui_sync(c); ui_clock_advance(c, 0); }
         CHECK_SCREEN(c, ui_shows(c, "Nothing unread here. You are all caught up.") || ui_shows(c, "Unread in #general"));
         /* The thread open in front: its replies do not notify. */
         CHECK(ui_click_id(c, "rail.home") == 0 && open_conv(c, 1) == 0);
@@ -1773,7 +1773,7 @@ static void test_email_app(void) {
         CHECK(prefs_scroll(c, "prefs.email.time.3") == 0 && ui_click_id(c, "prefs.email.time.3") == 0 && prefs_scroll(c, "prefs.email.signin.0") == 0 && ui_click_id(c, "prefs.email.signin.0") == 0 && ui_sync(c) == 0);
         CHECK(ui_check(c, "notifications", "email_rows", &UI_DEFAULT) == 0);
         CHECK(ui_click_id(c, "modal.button.save") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && carol_col(&r, "COALESCE(email_delay_min,0)") != 10; k++) { ui_sync(c); ui_clock_advance(c, 1); }
+        for (int k = 0; k < 40 && carol_col(&r, "COALESCE(email_delay_min,0)") != 10; k++) { ui_sync(c); ui_clock_advance(c, 0); }
         CHECK(carol_col(&r, "email_mentions*1000+email_delay_min") == 1010 && carol_col(&r, "email_digest*1000+email_digest_days") == 1127 &&
               carol_col(&r, "email_digest_min") == 17 * 60 && carol_col(&r, "email_signin") == 0);
         /* Her other device has them. */

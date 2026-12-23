@@ -475,7 +475,11 @@ int ocg_composer_ftray_state(const oca_model *m, const ocg_ftray_chip *c, float 
 void ocg_composer_ftray_tick(ocg_window *hwnd) {
     int moving = 0;
     uint64_t now = ocg_ui_now_ms();
+#ifdef OC_HARNESS
+    const int reduced = 1;   /* a bar eases a step a frame; a driven client's frames are as many as its driver's waits took */
+#else
     const int reduced = ocg_ui_motion_reduced();
+#endif
     /* What failed first, since giving a post back changes the chips. */
     for (int i = 0; i < g_n_ftray; i++) {
         ocg_ftray_chip *c = &g_ftray[i];

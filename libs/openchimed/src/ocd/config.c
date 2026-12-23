@@ -667,8 +667,10 @@ static int validate(ocd_config *c, char *err, size_t errcap) {
         /* The harness's own, read in every mode of these builds (above): kept. */
         int hooks = c->dev.test_hooks, loop = c->dev.loopback;
         uint64_t wall = c->dev.harness_wall_ms;
+        const char *seed = c->dev.harness_seed;
         memset(&c->dev, 0, sizeof c->dev);
         c->dev.test_hooks = hooks; c->dev.loopback = loop; c->dev.harness_wall_ms = wall;
+        c->dev.harness_seed = seed;
 #else
         memset(&c->dev, 0, sizeof c->dev);
 #endif

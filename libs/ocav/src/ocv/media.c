@@ -26,6 +26,91 @@ static _Atomic int64_t g_held_us, g_ahead_us;
 #define WAITERS 64
 static _Atomic int64_t g_wait_for[WAITERS];
 
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+/* The media threads (media.h). Settling numbers a look: a thread takes the number
+ * where it would wait, and has settled when it comes to wait again with that
+ * number, a whole pass of its loop having run between. */
+typedef struct media_thread {
+    ocs_thread_fn fn;
+    void         *arg;
+    unsigned      look, settled;
+    struct media_thread *next;
+} media_thread;
+static ocs_once      g_th_once = OCS_ONCE_INIT;
+static ocs_mutex     g_th_mu;
+static media_thread *g_threads;
+static atomic_uint   g_look = 1;
+static _Thread_local media_thread *g_me;
+
+static void th_mu_make(void) { ocs_mutex_init(&g_th_mu); }
+
+static void *media_thread_main(void *arg) {
+    media_thread *t = g_me = arg;
+    void *r = t->fn(t->arg);
+    ocs_mutex_lock(&g_th_mu);
+    for (media_thread **pp = &g_threads; *pp; pp = &(*pp)->next)
+        if (*pp == t) { *pp = t->next; break; }
+    ocs_mutex_unlock(&g_th_mu);
+    free(t);
+    return r;
+}
+
+int ocv_media_thread_create_harness(ocs_thread *th, ocs_thread_fn fn, void *arg) {
+    ocs_once_run(&g_th_once, th_mu_make);
+    media_thread *t = calloc(1, sizeof *t);
+    if (!t) return -1;
+    t->fn = fn; t->arg = arg;
+    ocs_mutex_lock(&g_th_mu);
+    int rc = ocs_thread_create(th, media_thread_main, t);
+    if (rc == 0) { t->next = g_threads; g_threads = t; }
+    else free(t);
+    ocs_mutex_unlock(&g_th_mu);
+    return rc;
+}
+
+/* 1 when the thread is to look again before it waits. */
+static int look_again(void) {
+    if (!g_me) return 0;
+    unsigned now = atomic_load(&g_look);
+    ocs_mutex_lock(&g_th_mu);
+    int again = g_me->look != now;
+    g_me->look = now;
+    if (!again) g_me->settled = now;
+    ocs_mutex_unlock(&g_th_mu);
+    return again;
+}
+static int look_asked(void) { return g_me && g_me->look != atomic_load(&g_look); }
+
+void ocv_media_idle_harness(void) { (void)look_again(); }
+
+void ocv_media_clock_hold_at_harness(int64_t us) {
+    if (atomic_load(&g_held)) return;
+    atomic_store(&g_held_us, us);
+    atomic_store(&g_held, 1);
+}
+
+void ocv_media_clock_settle_harness(void) {
+    ocs_once_run(&g_th_once, th_mu_make);
+    int64_t end = system_clock_us() + 5000000;
+    /* Three looks: what one thread hands on, the next sees in a later one. */
+    for (int k = 0; k < 3; k++) {
+        unsigned n = atomic_fetch_add(&g_look, 1) + 1;
+        for (;;) {
+            int left = 0;
+            ocs_mutex_lock(&g_th_mu);
+            for (media_thread *t = g_threads; t; t = t->next) left |= t->settled != n;
+            ocs_mutex_unlock(&g_th_mu);
+            if (!left) break;
+            if (system_clock_us() > end) return;
+            sleep_us(200);
+        }
+    }
+}
+#else
+static int look_again(void) { return 0; }
+static int look_asked(void) { return 0; }
+#endif
+
 int64_t ocv_media_clock_us(void) {
     if (atomic_load(&g_held)) return atomic_load(&g_held_us);
     return system_clock_us() + atomic_load(&g_ahead_us);
@@ -46,6 +131,7 @@ void ocv_media_clock_advance_us(int64_t us) {
 int ocv_media_clock_wait_until(int64_t at_us, int max_ms) {
     int64_t now = ocv_media_clock_us();
     if (now >= at_us) return 1;
+    if (look_again()) return 0;
     if (!atomic_load(&g_held)) {
         int64_t d = at_us - now, cap = (int64_t)(max_ms > 0 ? max_ms : 0) * 1000;
         if (d > cap) { if (cap > 0) sleep_us(cap); return 0; }
@@ -61,7 +147,7 @@ int ocv_media_clock_wait_until(int64_t at_us, int max_ms) {
         if (atomic_compare_exchange_strong(&g_wait_for[i], &free_slot, at_us)) slot = i;
     }
     int reached;
-    while (!(reached = ocv_media_clock_us() >= at_us) && system_clock_us() < end) sleep_us(500);
+    while (!(reached = ocv_media_clock_us() >= at_us) && system_clock_us() < end && !look_asked()) sleep_us(500);
     if (slot >= 0) atomic_store(&g_wait_for[slot], 0);
     return reached;
 }

@@ -56,6 +56,11 @@ int oc_flows_run;
 /* The run's mode and its trace (driver.h). */
 int oc_ui_baseline;
 FILE *oc_ui_trace;
+/* The ports given out and the programs started in this flow (testenv.h). */
+int oc_test_ports, oc_test_starts;
+/* The baseline report's lists and the frame names used (driver.h). */
+char  *oc_ui_list[3];
+size_t oc_ui_list_len[3], oc_ui_list_cap[3];
 static struct timespec g_start;
 
 static double elapsed_s(void) {
@@ -201,6 +206,13 @@ static int run_here(const struct suite *su) {
 int main(int argc, char **argv) {
     /* `--baseline` first: the baseline frames are written, not compared (make test-baseline). */
     if (argc > 1 && !strcmp(argv[1], "--baseline")) {
+        /* Frames are captured on the runner the proof compares on, and nowhere
+         * else: this machine's are not the runner's. */
+        const char *gha = getenv("GITHUB_ACTIONS");
+        if (!gha || strcmp(gha, "true") != 0) {
+            fprintf(stderr, "tests-nightly: a baseline is captured on GitHub's runner only, by test-baseline.yml; nothing was run\n");
+            return 2;
+        }
         oc_ui_baseline = 1;
         argv++;
         argc--;

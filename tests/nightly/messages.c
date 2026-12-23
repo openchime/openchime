@@ -1370,7 +1370,7 @@ static void test_refused_reply(void) {
         snprintf(sql, sizeof sql, "SELECT COUNT(*) FROM drafts WHERE channel_id=1 AND thread_root=%llu AND CAST(body AS TEXT)='it is 4411'", (unsigned long long)root);
         CHECK(ui_db_int(r.f.d, sql) == 0);
         pthread_mutex_unlock(&web->mu);
-        for (int k = 0; k < 400 && ui_db_int(r.f.d, sql) == 0; k++) { ui_sync(c); ui_clock_advance(c, 1); }
+        for (int k = 0; k < 400 && ui_db_int(r.f.d, sql) == 0; k++) { ui_sync(c); ui_clock_advance(c, 0); }
         CHECK(ui_db_int(r.f.d, sql) == 1 && stub_web_count(web, "/scan") == asked + 1);
         CHECK_SCREEN(c, !ui_composer_has(c, "it is 4411"));
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM messages WHERE CAST(body AS TEXT)='it is 4411'") == 0);

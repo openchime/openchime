@@ -1175,7 +1175,11 @@ static void test_mcp_tools(void) {
     long long refused = ui_db_int(r.f.d, "SELECT COUNT(*) FROM audit_log WHERE action LIKE 'mcp.%' AND outcome=0 AND detail LIKE '%refused%'");
     CHECK(mcp_tool(r.f.d, tok, "read_history", "{\"channel\":\"#nowhere\"}") == 200 && tool_failed() && strstr(g_resp, "no such conversation"));
     CHECK(mcp_tool(r.f.d, tok, "read_history", "{\"channel\":\"#other\"}") == 200 && tool_failed() && strstr(g_resp, "no such conversation"));
-    CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM audit_log WHERE action LIKE 'mcp.%' AND outcome=0 AND detail LIKE '%refused%'") == refused + 2);
+    {   /* Recorded by the database writer, after the answer: waited for. */
+        const char *q = "SELECT COUNT(*) FROM audit_log WHERE action LIKE 'mcp.%' AND outcome=0 AND detail LIKE '%refused%'";
+        for (int k = 0; k < 200 && ui_db_int(r.f.d, q) != refused + 2; k++) CHECK(ui_daemon_clock(r.f.d, 0) == 0);
+        CHECK(ui_db_int(r.f.d, q) == refused + 2);
+    }
     /* Scopes: history of a public channel, of a private one; chat:write to post. */
     CHECK(mcp_tool(r.f.d, nopriv, "read_history", "{\"channel\":\"#general\"}") == 200 && tool_failed());
     CHECK(mcp_tool(r.f.d, ro, "read_history", "{\"channel\":\"#general\"}") == 200 && !tool_failed());
@@ -1827,6 +1831,7 @@ static void test_ai_clients(void) {
         }
         CHECK(seen);
     }
+    CHECK(ui_daemon_clock(r.f.d, 1) == 0);   /* answered once the record behind the post is written */
     CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM audit_log WHERE action='mcp.post' AND detail LIKE 'client=Desk Helper%'") == 2);
     {
         char sql[300]; snprintf(sql, sizeof sql, "SELECT actor_id FROM audit_log WHERE action='mcp.post' ORDER BY id DESC LIMIT 1");
@@ -1918,7 +1923,7 @@ static void test_agent_activity_app(void) {
         snprintf(ia, sizeof ia, "activity.item.%llu.%d", (unsigned long long)from_agent, (int)OCW_ACT_MENTION);
         snprintf(ib, sizeof ib, "activity.item.%llu.%d", (unsigned long long)from_bob, (int)OCW_ACT_MENTION);
         CHECK(ui_click_id(c, "rail.activity") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && !(ui_tree_has(c, ia, NULL, 0) && ui_tree_has(c, ib, NULL, 0)); k++) { ui_sync(c); ui_clock_advance(c, 1); }
+        for (int k = 0; k < 40 && !(ui_tree_has(c, ia, NULL, 0) && ui_tree_has(c, ib, NULL, 0)); k++) { ui_sync(c); ui_clock_advance(c, 0); }
         /* Anyone: both. People: bob's. Agents: the agent's. */
         CHECK_SCREEN(c, ui_tree_has(c, ia, NULL, 0) && ui_tree_has(c, ib, NULL, 0) && ui_tree_has(c, "activity.from.anyone", NULL, 0));
         CHECK(ui_click_id(c, "activity.from.people") == 0 && ui_sync(c) == 0);

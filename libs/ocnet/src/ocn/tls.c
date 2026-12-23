@@ -3,6 +3,7 @@
  */
 
 #include "ocn/tls.h"
+#include "ocs/random.h"
 #include "ocn/tls.priv.h"
 #include "ocw/protocol.h"   /* OCW_ALPN_PROTO */
 #include "ocn/sock.h"       /* POSIX/Winsock shim for the BIO callbacks */
@@ -84,6 +85,16 @@ static int sha256_der(const mbedtls_x509_crt *crt, uint8_t out[OCN_TLS_FINGERPRI
 
 /* --- Self-signed certificate generation (ARCH-10) ---------------------- */
 
+/* The certificate's randomness: the connection's own generator's, or in the
+ * harness and test builds a set seed's, so the certificate is the same on every
+ * run (ocs/random.h). */
+static int cert_random(void *drbg, unsigned char *out, size_t n) {
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+    if (ocs_random_seeded_harness(__func__, out, n)) return 0;
+#endif
+    return mbedtls_ctr_drbg_random(drbg, out, n);
+}
+
 /* Generate a P-256 self-signed cert into `s->cert`/`s->key`. When cert_path and
  * key_path are non-NULL, also persist PEM to disk so a restart reuses it. */
 static int gen_selfsigned(ocn_tls_server *s, const char *cert_path, const char *key_path) {
@@ -98,7 +109,7 @@ static int gen_selfsigned(ocn_tls_server *s, const char *cert_path, const char *
     if ((rc = mbedtls_pk_setup(&s->key, mbedtls_pk_info_from_type(MBEDTLS_PK_ECKEY))) != 0)
         goto done;
     if ((rc = mbedtls_ecp_gen_key(MBEDTLS_ECP_DP_SECP256R1, mbedtls_pk_ec(s->key),
-                                  mbedtls_ctr_drbg_random, &s->ctr_drbg)) != 0)
+                                  cert_random, &s->ctr_drbg)) != 0)
         goto done;
 
     mbedtls_x509write_crt_set_subject_key(&crt, &s->key);
@@ -114,7 +125,7 @@ static int gen_selfsigned(ocn_tls_server *s, const char *cert_path, const char *
     if ((rc = mbedtls_x509write_crt_set_basic_constraints(&crt, 0, -1)) != 0) goto done;
 
     if ((rc = mbedtls_x509write_crt_pem(&crt, cert_pem, sizeof cert_pem,
-                                        mbedtls_ctr_drbg_random, &s->ctr_drbg)) != 0)
+                                        cert_random, &s->ctr_drbg)) != 0)
         goto done;
     if ((rc = mbedtls_pk_write_key_pem(&s->key, key_pem, sizeof key_pem)) != 0)
         goto done;

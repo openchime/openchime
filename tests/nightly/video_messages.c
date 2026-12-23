@@ -115,8 +115,9 @@ static void test_transcript_app(void) {
         CHECK(ui_check(c, "video_messages", "transcript_open", &UI_DEFAULT) == 0);
         /* Played: the line as a caption; CC off takes it away, and on brings it back. */
         snprintf(id, sizeof id, "message.%llu.video.%llu", (unsigned long long)mid, (unsigned long long)att);
-        CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0 && step(&r, c, 1000) == 0);
-        for (int k = 0; k < 40 && !ui_tree_has(c, "player.caption", NULL, 0); k++) { ui_clock_advance(c, 50); ui_sync(c); }
+        CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
+        for (int k = 0; k < 400 && !ui_tree_has(c, "player.play", NULL, 0); k++) { ui_sync(c); ui_clock_advance(c, 0); }   /* the video come, its clock where it was */
+        CHECK(step(&r, c, 1000) == 0);
         CHECK_SCREEN(c, ui_tree_has(c, "player.caption", nm, sizeof nm) && !strcmp(nm, "a planetary alignment tonight") &&
                         ui_tree_has(c, "player.captions", nm, sizeof nm) && !strcmp(nm, "Captions: on"));
         CHECK(ui_check(c, "video_messages", "caption", &UI_DEFAULT) == 0);
@@ -406,7 +407,7 @@ static void test_audio_clip_app(void) {
         CHECK_SCREEN(c, ui_tree_has(c, id, nm, sizeof nm) && !strncmp(nm, "Play audio clip, 0:0", 20) && ui_tree_has(c, sk, NULL, 0));
         CHECK(ui_check(c, "video_messages", "audio_clip_line", &UI_DEFAULT) == 0);
         CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && !(ui_tree_has(c, id, nm, sizeof nm) && !strncmp(nm, "Pause", 5)); k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        for (int k = 0; k < 400 && !(ui_tree_has(c, id, nm, sizeof nm) && !strncmp(nm, "Pause", 5)); k++) { ui_sync(c); ui_clock_advance(c, 0); }
         CHECK(step(&r, c, 1000) == 0);
         CHECK_SCREEN(c, ui_tree_has(c, id, nm, sizeof nm) && !strncmp(nm, "Pause audio clip, 0:01 / 0:0", 28));
         CHECK(ui_check(c, "video_messages", "audio_clip_playing", &UI_DEFAULT) == 0);

@@ -755,7 +755,7 @@ static void test_profile_app(void) {
         char aid[48];
         CHECK(ui_click_id(c, "rail.home") == 0 && ui_click_id(c, "shelf.people") == 0 && ui_sync(c) == 0);   /* from People */
         snprintf(aid, sizeof aid, "people.row.%llu", (unsigned long long)r.dave.id);
-        for (int k = 0; k < 40 && !ui_tree_has(c, aid, NULL, 0); k++) { ui_sync(c); ui_clock_advance(c, 1); }
+        for (int k = 0; k < 40 && !ui_tree_has(c, aid, NULL, 0); k++) { ui_sync(c); ui_clock_advance(c, 0); }
         CHECK(ui_click_id(c, aid) == 0 && ui_sync(c) == 0 && ui_tree_has(c, "profile.message", NULL, 0));
         CHECK(ui_click_id(c, "profile.mute") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, shows_soon(c, "Muted. Their messages stay folded away and no longer notify you.", 20));
@@ -945,7 +945,7 @@ static void test_photo_app(void) {
         }
         for (int k = 0; k < 40 && ui_db_int(r.f.d, "SELECT COALESCE(avatar_attachment_id,0) FROM users WHERE subject='local:carol'") == 0; k++) { ui_sync(c); }
         CHECK(ui_db_int(r.f.d, "SELECT COALESCE(avatar_attachment_id,0) FROM users WHERE subject='local:carol'") != 0);
-        for (int k = 0; k < 40 && !ui_tree_has(c, "form.avatar.remove", NULL, 0); k++) { ui_sync(c); ui_clock_advance(c, 1); }
+        for (int k = 0; k < 40 && !ui_tree_has(c, "form.avatar.remove", NULL, 0); k++) { ui_sync(c); ui_clock_advance(c, 0); }
         CHECK_SCREEN(c, ui_tree_has(c, "form.avatar.remove", NULL, 0));
         CHECK(ui_check(c, "people", "photo_form", &UI_DEFAULT) == 0);
         CHECK(ui_click_id(c, "form.avatar.remove") == 0 && ui_sync(c) == 0);

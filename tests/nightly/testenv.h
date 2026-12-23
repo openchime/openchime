@@ -45,25 +45,35 @@ static inline const char *oc_test_path(char *out, size_t cap, const char *dir, c
     return out;
 }
 
-/* A loopback TCP port nothing is listening on, chosen by the kernel (bind
- * port 0, getsockname). Between this and the caller's own bind another
- * process could take it; a caller that can listen on port 0 itself and read
- * the port back should, and one that cannot retries on EADDRINUSE. -1 if
- * none. */
+/* The ports a flow uses, the same on every run, since they are shown on screen:
+ * given out in order from OC_TEST_PORT_FIRST, below those the system hands out
+ * itself, and from the first again at each flow (check.h FLOW). */
+enum { OC_TEST_PORT_FIRST = 21000 };
+extern int oc_test_ports, oc_test_starts;   /* tests/nightly/main.c: given out, and programs started */
+
+/* The next port. -1, saying so, when something else on this machine listens on
+ * it: another would only show a different number. */
 static inline int oc_test_free_port(void) {
+    int port = OC_TEST_PORT_FIRST + oc_test_ports++, one = 1;
     int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (fd < 0) return -1;
     struct sockaddr_in a;
     memset(&a, 0, sizeof a);
     a.sin_family = AF_INET;
     a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    a.sin_port = 0;
-    socklen_t al = sizeof a;
-    int port = -1;
-    if (bind(fd, (struct sockaddr *)&a, sizeof a) == 0 && getsockname(fd, (struct sockaddr *)&a, &al) == 0)
-        port = ntohs(a.sin_port);
+    a.sin_port = htons((uint16_t)port);
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    int ok = bind(fd, (struct sockaddr *)&a, sizeof a) == 0;
     close(fd);
-    return port;
+    if (!ok) fprintf(stderr, "port %d, this flow's, is taken: stop what listens on it\n", port);
+    return ok ? port : -1;
+}
+
+/* The next port, for `fd` to be bound to: as an address holds it. */
+static inline in_port_t oc_test_port_for(int fd) {
+    int one = 1, port = oc_test_free_port();
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    return htons((uint16_t)(port > 0 ? port : 1));   /* 1: refused, never one the system picks */
 }
 
 /* The tree's `rel` (e.g. "tests/test/data/voice/manifest"), found from the test binary --

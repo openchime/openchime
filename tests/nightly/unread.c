@@ -438,7 +438,7 @@ static void test_badges_app(void) {
         CHECK_SCREEN(c, !strcmp(conv_name(c, hush.channel_id, nm, sizeof nm), "hush"));
         /* Plain chatter where everything notifies: a dot ("unread"), no number. */
         CHECK(chan_post(&r.bob, plain.channel_id, "just talk") == 0);
-        for (int k = 0; k < 40 && strcmp(conv_name(c, plain.channel_id, nm, sizeof nm), "plain, unread"); k++) { ui_sync(c); ui_clock_advance(c, 1); }
+        for (int k = 0; k < 40 && strcmp(conv_name(c, plain.channel_id, nm, sizeof nm), "plain, unread"); k++) { ui_sync(c); ui_clock_advance(c, 0); }
         CHECK_SCREEN(c, !strcmp(nm, "plain, unread"));
         CHECK(ui_check(c, "unread", "badges", &UI_DEFAULT) == 0);       /* the count, the bold, the muted plain */
         /* Next unread from #general, twice: #plain and #quiet, never #hush. */
@@ -457,7 +457,7 @@ static void test_badges_app(void) {
         CHECK_SCREEN(c, shows_soon(c, "Threads", 20));
         /* Back in #general; more arrives in the two she has read. */
         CHECK(open_conv(c, 1) == 0 && chan_post(&r.bob, plain.channel_id, "more talk") == 0 && chan_post(&r.bob, quiet.channel_id, "@carol again") == 0);
-        for (int k = 0; k < 40 && strcmp(conv_name(c, quiet.channel_id, nm, sizeof nm), "quiet, 1 for you"); k++) { ui_sync(c); ui_clock_advance(c, 1); }
+        for (int k = 0; k < 40 && strcmp(conv_name(c, quiet.channel_id, nm, sizeof nm), "quiet, 1 for you"); k++) { ui_sync(c); ui_clock_advance(c, 0); }
         /* Asked first, when she wants it: Cancel leaves them; Mark read clears them. */
         CHECK(messages_pref(c, "prefs.confirmall.1") == 0);
         CHECK(ui_key(c, "Escape", 0, 1) == 0 && ui_sync(c) == 0);
@@ -505,16 +505,16 @@ static void test_divider_app(void) {
     if (c) {
         char id[48], nm[64];
         /* Started with it read: shown read, though its history is replayed. */
-        for (int k = 0; k < 40 && strcmp(conv_name(c, S, nm, sizeof nm), "side"); k++) { ui_sync(c); ui_clock_advance(c, 1); }
+        for (int k = 0; k < 40 && strcmp(conv_name(c, S, nm, sizeof nm), "side"); k++) { ui_sync(c); ui_clock_advance(c, 0); }
         CHECK_SCREEN(c, !strcmp(nm, "side"));
         /* Three more, and a new start of the app: unread, and its first visit
          * has the New rule and the pill. */
         CHECK(chan_post(&r.bob, S, "away 1") == 0 && chan_post(&r.bob, S, "away 2") == 0 && chan_post(&r.bob, S, "away 3") == 0);
         CHECK(ui_client_restart(c, &UI_DEFAULT, r.f.now) == 0 && synced_soon(c, 40));
-        for (int k = 0; k < 40 && strcmp(conv_name(c, S, nm, sizeof nm), "side, unread"); k++) { ui_sync(c); ui_clock_advance(c, 1); }
+        for (int k = 0; k < 40 && strcmp(conv_name(c, S, nm, sizeof nm), "side, unread"); k++) { ui_sync(c); ui_clock_advance(c, 0); }
         CHECK_SCREEN(c, !strcmp(nm, "side, unread"));
         CHECK(open_conv(c, S) == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 60 && !ui_tree_has(c, "header.unread", NULL, 0); k++) { ui_sync(c); ui_clock_advance(c, 1); }
+        for (int k = 0; k < 60 && !ui_tree_has(c, "header.unread", NULL, 0); k++) { ui_sync(c); ui_clock_advance(c, 0); }
         CHECK_SCREEN(c, ui_shows(c, "New") && ui_tree_has(c, "header.unread", NULL, 0));
         CHECK(ui_check(c, "unread", "first_visit", &UI_DEFAULT) == 0);
         seen0 = newest_in(r.f.d, S);
@@ -529,10 +529,10 @@ static void test_divider_app(void) {
         CHECK(ui_sync(c) == 0);
         /* Opened again: the New rule over the first unread, the pill, and read. */
         CHECK(open_conv(c, S) == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 60 && !ui_tree_has(c, "header.unread", NULL, 0); k++) { ui_sync(c); ui_clock_advance(c, 1); }
+        for (int k = 0; k < 60 && !ui_tree_has(c, "header.unread", NULL, 0); k++) { ui_sync(c); ui_clock_advance(c, 0); }
         CHECK_SCREEN(c, ui_shows(c, "New") && ui_tree_has(c, "header.unread", NULL, 0));
         CHECK(ui_check(c, "unread", "new_pill", &UI_DEFAULT) == 0);
-        for (int k = 0; k < 40 && cursor_of(r.f.d, r.carol.id, S) != (long long)newest_in(r.f.d, S); k++) { ui_sync(c); ui_clock_advance(c, 1); ui_sync(c); }
+        for (int k = 0; k < 40 && cursor_of(r.f.d, r.carol.id, S) != (long long)newest_in(r.f.d, S); k++) { ui_sync(c); ui_clock_advance(c, 0); ui_sync(c); }
         CHECK(cursor_of(r.f.d, r.carol.id, S) == (long long)newest_in(r.f.d, S));
         /* The pill: at the first unread, the rule above it. */
         CHECK(ui_click_id(c, "header.unread") == 0 && ui_sync(c) == 0 && lands_soon(c, first, 40));
@@ -552,7 +552,7 @@ static void test_divider_app(void) {
         CHECK(flow_advance(&r.f, 3000, 500) == 0 && ui_sync(c) == 0 && cursor_of(r.f.d, r.carol.id, S) == (long long)mid);
         /* Left and come back to: read. */
         CHECK(open_conv(c, 1) == 0 && open_conv(c, S) == 0);
-        for (int k = 0; k < 40 && cursor_of(r.f.d, r.carol.id, S) != (long long)mark; k++) { ui_sync(c); ui_clock_advance(c, 1); ui_sync(c); }
+        for (int k = 0; k < 40 && cursor_of(r.f.d, r.carol.id, S) != (long long)mark; k++) { ui_sync(c); ui_clock_advance(c, 0); ui_sync(c); }
         CHECK(cursor_of(r.f.d, r.carol.id, S) == (long long)mark);
         /* While previewing, what arrives is not marked read. */
         CHECK(ui_click_id(c, "composer") == 0 && ui_text(c, "a *draft*") == 0 && ui_key(c, "P", 1, 1) == 0 && ui_sync(c) == 0);
@@ -562,7 +562,7 @@ static void test_divider_app(void) {
         CHECK(ui_key(c, "P", 1, 1) == 0 && ui_sync(c) == 0);
         /* Back at the end: read. */
         CHECK(ui_key(c, "a", 1, 0) == 0 && ui_key(c, "Backspace", 0, 0) == 0 && ui_wheel(c, 600, 400, -50) == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && cursor_of(r.f.d, r.carol.id, S) != (long long)newest_in(r.f.d, S); k++) { ui_sync(c); ui_clock_advance(c, 1); ui_sync(c); }
+        for (int k = 0; k < 40 && cursor_of(r.f.d, r.carol.id, S) != (long long)newest_in(r.f.d, S); k++) { ui_sync(c); ui_clock_advance(c, 0); ui_sync(c); }
         CHECK(cursor_of(r.f.d, r.carol.id, S) == (long long)newest_in(r.f.d, S));
         (void)id;
         /* "Leave what I haven't seen unread": fifty unread in #long; opened,
@@ -573,11 +573,11 @@ static void test_divider_app(void) {
         for (int k = 0; k < 50; k++) { char t[32]; snprintf(t, sizeof t, "long %d", k); CHECK(chan_post(&r.bob, lg.channel_id, t) == 0); }
         uint64_t last = newest_in(r.f.d, lg.channel_id);
         CHECK(ui_sync(c) == 0 && open_conv(c, lg.channel_id) == 0);
-        for (int k = 0; k < 40; k++) { ui_sync(c); ui_clock_advance(c, 1); }
+        for (int k = 0; k < 40; k++) { ui_sync(c); ui_clock_advance(c, 0); }
         long long part = cursor_of(r.f.d, r.carol.id, lg.channel_id);
         CHECK_SCREEN(c, part > 0 && part < (long long)last && ui_shows(c, "long 0"));
         for (int k = 0; k < 60 && cursor_of(r.f.d, r.carol.id, lg.channel_id) != (long long)last; k++) {
-            ui_wheel(c, 560, 400, -10); ui_sync(c); ui_clock_advance(c, 1); ui_sync(c);
+            ui_wheel(c, 560, 400, -10); ui_sync(c); ui_clock_advance(c, 0); ui_sync(c);
         }
         CHECK(cursor_of(r.f.d, r.carol.id, lg.channel_id) == (long long)last);
     }

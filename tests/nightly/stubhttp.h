@@ -365,12 +365,11 @@ static inline stub_http *stub_http_start(stub_handler fn, void *ctx, const char 
         s->tls = 1;
     }
     s->lfd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    int one = 1;
-    setsockopt(s->lfd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
     struct sockaddr_in a;
     memset(&a, 0, sizeof a);
     a.sin_family = AF_INET;
     a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    a.sin_port = oc_test_port_for(s->lfd);
     socklen_t al = sizeof a;
     if (s->lfd < 0 || bind(s->lfd, (struct sockaddr *)&a, sizeof a) != 0 || listen(s->lfd, 64) != 0 ||
         getsockname(s->lfd, (struct sockaddr *)&a, &al) != 0 || pthread_create(&s->th, NULL, stub_accept, s) != 0) {

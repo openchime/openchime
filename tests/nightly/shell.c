@@ -226,7 +226,7 @@ static void test_multi_select_app(void) {
         char sql[256];
         snprintf(sql, sizeof sql, "SELECT COUNT(*) FROM notification_prefs WHERE muted=1 AND channel_id IN (%llu,%llu,%llu)",
                  (unsigned long long)a[0], (unsigned long long)a[1], (unsigned long long)a[2]);
-        for (int k = 0; k < 40 && ui_db_int(r.f.d, sql) != 3; k++) { ui_sync(c); ui_clock_advance(c, 1); }
+        for (int k = 0; k < 40 && ui_db_int(r.f.d, sql) != 3; k++) { ui_sync(c); ui_clock_advance(c, 0); }
         CHECK(ui_db_int(r.f.d, sql) == 3);
         /* A plain click: one again. Then Shift from ms2 to ms4, moved to "Work". */
         CHECK(new_section(c, "Work") == 0);
@@ -402,7 +402,7 @@ static void test_pinned_app(void) {
         snprintf(an, sizeof an, "conv.%llu", (unsigned long long)a.channel_id);
         snprintf(zz, sizeof zz, "conv.%llu", (unsigned long long)z.channel_id);
         CHECK(open_conv(c, 1) == 0);
-        for (int k = 0; k < 40 && !section_id(c, "Pinned", pid, sizeof pid); k++) { ui_sync(c); ui_clock_advance(c, 1); }
+        for (int k = 0; k < 40 && !section_id(c, "Pinned", pid, sizeof pid); k++) { ui_sync(c); ui_clock_advance(c, 0); }
         CHECK(section_id(c, "Pinned", pid, sizeof pid) && section_id(c, "Channels", sid, sizeof sid));
         /* Pinned first, in its order, above Channels; the rest below. */
         CHECK(top_of(c, pid) < top_of(c, ha) && top_of(c, ha) < top_of(c, an) && top_of(c, an) < top_of(c, sid) &&
@@ -411,7 +411,7 @@ static void test_pinned_app(void) {
         /* Closed, and closed for her elsewhere too: it is kept with her sidebar. */
         CHECK(ui_click_id(c, pid) == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, !ui_tree_has(c, ha, NULL, 0) && !ui_tree_has(c, an, NULL, 0));
-        for (int k = 0; k < 40 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM client_settings WHERE key='sidebar' AND value LIKE '%;pc:1%'") != 1; k++) { ui_sync(c); ui_clock_advance(c, 1); }
+        for (int k = 0; k < 40 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM client_settings WHERE key='sidebar' AND value LIKE '%;pc:1%'") != 1; k++) { ui_sync(c); ui_clock_advance(c, 0); }
         ui_client *c2 = app_as(&r, "carol");
         CHECK(c2 != NULL);
         if (c2) {
@@ -1380,9 +1380,9 @@ static void test_window_app(void) {
             char thr[48];
             snprintf(thr, sizeof thr, "message.%llu.thread", (unsigned long long)root);
             CHECK(open_conv(c, 1) == 0 && lands_soon(c, root, 40));
-            for (int k = 0; k < 40 && !ui_tree_has(c, thr, NULL, 0); k++) { ui_sync(c); ui_clock_advance(c, 1); }
+            for (int k = 0; k < 40 && !ui_tree_has(c, thr, NULL, 0); k++) { ui_sync(c); ui_clock_advance(c, 0); }
             CHECK(ui_click_id(c, thr) == 0 && ui_sync(c) == 0);
-            for (int k = 0; k < 40 && !tree_has_prefix(c, "reply."); k++) { ui_sync(c); ui_clock_advance(c, 1); }
+            for (int k = 0; k < 40 && !tree_has_prefix(c, "reply."); k++) { ui_sync(c); ui_clock_advance(c, 0); }
             CHECK_SCREEN(c, tree_has_prefix(c, "reply."));                      /* the thread open: a place */
             CHECK(open_conv(c, ops.channel_id) == 0);
             CHECK(ui_click_id(c, "header.history") == 0 && ui_sync(c) == 0);
@@ -1414,7 +1414,7 @@ static void test_window_app(void) {
             CHECK(item_rect(c, "sidebar.resize", &l, &t, &rr, &b) && (l + rr) / 2 >= 418 && (l + rr) / 2 <= 422);
             CHECK(ui_check(c, "shell", "sidebar_wide", &UI_DEFAULT) == 0);
             CHECK(ui_client_restart(c, &UI_DEFAULT, r.f.now) == 0 && synced_soon(c, 40));
-            for (int k = 0; k < 40 && !item_rect(c, "sidebar.resize", &l, &t, &rr, &b); k++) { ui_sync(c); ui_clock_advance(c, 1); }
+            for (int k = 0; k < 40 && !item_rect(c, "sidebar.resize", &l, &t, &rr, &b); k++) { ui_sync(c); ui_clock_advance(c, 0); }
             CHECK_SCREEN(c, item_rect(c, "sidebar.resize", &l, &t, &rr, &b) && (l + rr) / 2 >= 418 && (l + rr) / 2 <= 422);
             CHECK(ui_cmd(c, "{\"cmd\":\"click\",\"id\":\"sidebar.resize\",\"clicks\":2,\"fx\":0.5,\"fy\":0.5}", NULL, 0) == 0 && ui_sync(c) == 0);
             CHECK(item_rect(c, "sidebar.resize", &l, &t, &rr, &b) && (l + rr) / 2 >= 318 && (l + rr) / 2 <= 322);

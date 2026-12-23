@@ -134,7 +134,7 @@ static int in_view(ui_client *c, const char *id) {
             if (ui_tree_has(c, id, NULL, 0)) return 1;
             ui_wheel(c, 560, 400, dir ? -2 : 2);
             ui_sync(c);
-            ui_clock_advance(c, 1);
+            ui_clock_advance(c, 0);
         }
     return ui_tree_has(c, id, NULL, 0);
 }
@@ -410,7 +410,7 @@ static void test_home_app(void) {
     if (c && a.bot && dm.channel_id) {
         char id[48];
         snprintf(id, sizeof id, "conv.%llu", (unsigned long long)dm.channel_id);
-        for (int k = 0; k < 40 && !ui_tree_has(c, id, NULL, 0); k++) { ui_sync(c); ui_clock_advance(c, 1); }
+        for (int k = 0; k < 40 && !ui_tree_has(c, id, NULL, 0); k++) { ui_sync(c); ui_clock_advance(c, 0); }
         CHECK(conv_menu(c, dm.channel_id) == 0 && ui_sync(c) == 0);
         char nm[160];
         CHECK_SCREEN(c, ui_tree_has(c, "menu.94", nm, sizeof nm));
@@ -602,7 +602,7 @@ static void test_http_app(void) {
         CHECK(dm_with(&r.alice, a.bot, &dm) == 0 && dm.channel_id);
         char id[48];
         snprintf(id, sizeof id, "conv.%llu", (unsigned long long)dm.channel_id);
-        for (int k = 0; k < 40 && !ui_tree_has(c, id, NULL, 0); k++) { ui_sync(c); ui_clock_advance(c, 1); }
+        for (int k = 0; k < 40 && !ui_tree_has(c, id, NULL, 0); k++) { ui_sync(c); ui_clock_advance(c, 0); }
         CHECK(conv_menu(c, dm.channel_id) == 0 && ui_sync(c) == 0 && ui_click_id(c, "menu.94") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, shows_soon(c, "Maintenance tonight at 22:00", 100) && ui_shows(c, "Services") && ui_shows(c, "Queues"));
     }

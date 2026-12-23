@@ -345,7 +345,14 @@ static void *player_main(void *arg) {
         for (;;) {
             int wait_ms = 0, t = worker_turn(p, &wait_ms);
             if (t == TURN_END) break;
-            if (t == TURN_IDLE) sleep_ms(10);
+            if (t == TURN_IDLE) {
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+                ocv_media_idle_harness();
+                sleep_ms(1);
+#else
+                sleep_ms(10);
+#endif
+            }
             else if (t == TURN_WAIT) (void)ocv_media_clock_wait_until(ocv_media_clock_us() + (int64_t)wait_ms * 1000, wait_ms);
         }
     }
@@ -381,7 +388,7 @@ static void player_free(ocv_player *p) {
 ocv_player *ocv_player_open(const uint8_t *mp4, size_t len) {
     ocv_player *p = player_new(mp4, len);
     if (!p) return NULL;
-    if (ocs_thread_create(&p->thread, player_main, p) != 0) { player_free(p); return NULL; }
+    if (ocv_media_thread_create(&p->thread, player_main, p) != 0) { player_free(p); return NULL; }
     return p;
 }
 

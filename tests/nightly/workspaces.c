@@ -1052,7 +1052,7 @@ static int closer_start(closer *k) {
     memset(k, 0, sizeof *k);
     k->lfd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
     struct sockaddr_in a; memset(&a, 0, sizeof a);
-    a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(INADDR_LOOPBACK); a.sin_port = oc_test_port_for(k->lfd);
     socklen_t al = sizeof a;
     if (k->lfd < 0 || bind(k->lfd, (struct sockaddr *)&a, sizeof a) != 0 || listen(k->lfd, 16) != 0 ||
         getsockname(k->lfd, (struct sockaddr *)&a, &al) != 0) return -1;
@@ -1267,7 +1267,7 @@ static int blackhole_start(blackhole *b) {
     memset(b, 0, sizeof *b);
     b->lfd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
     struct sockaddr_in a; memset(&a, 0, sizeof a);
-    a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(INADDR_LOOPBACK); a.sin_port = oc_test_port_for(b->lfd);
     socklen_t al = sizeof a;
     if (b->lfd < 0 || bind(b->lfd, (struct sockaddr *)&a, sizeof a) != 0 || listen(b->lfd, 0) != 0 ||
         getsockname(b->lfd, (struct sockaddr *)&a, &al) != 0) return -1;
@@ -1659,7 +1659,7 @@ static void test_connection_status(void) {
     CHECK(ui_click_id(c, "banner.action") == 0);
     CHECK_SCREEN(c, gone_soon(c, "Signing in", 60) && gone_soon(c, "Connection lost", 60) && gone_soon(c, "Reconnecting", 60) &&
                     ui_tree_has(c, "composer", NULL, 0));
-    if (c) CHECK(ui_check(c, "workspaces", "connection_status_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(shows_soon(c, "alice", 200) && ui_check(c, "workspaces", "connection_status_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     flow_end(&f);
 }
 
@@ -1707,11 +1707,11 @@ static void test_workspace_moves(void) {
         CHECK(c != NULL);
         if (!c) continue;
         CHECK(card_workspace(c, typed, 1) == 0 && screen_signin(c, "carol", "pw-carol-harness") == 0);
-        CHECK(ui_clock_advance(c, 1) == 0);
+        CHECK(ui_clock_advance(c, 0) == 0);
         CHECK_SCREEN(c, !ui_shows(c, "This workspace has moved"));
         CHECK(ui_click_id(c, "rail.switcher") == 0 && ui_click_id(c, "menu.81") == 0);
         CHECK_SCREEN(c, ui_tree_has(c, old, NULL, 0));
-        CHECK(ui_check(c, "workspaces", "workspace_moves_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+        CHECK(ui_check(c, "workspaces", k == 0 ? "workspace_moves_same" : "workspace_moves_end", &UI_DEFAULT) == 0);
         flow_end_client(&f, c);
     }
     flow_end(&f);
@@ -2054,7 +2054,7 @@ static void test_switching_workspaces(void) {
     ui_key(c, "Escape", 0, 0);
     /* a, behind, keeps running: what is said there is counted, and shown on the tile. */
     CHECK(wire_post(a.d, "dave", "behind you ") == 0);
-    for (int i = 0; i < 40 && !ui_shows(c, "a.example.test  • 1"); i++) { ui_sync(c); ui_clock_advance(c, 1); ui_click_id(c, "rail.switcher"); if (!ui_shows(c, "• 1")) ui_key(c, "Escape", 0, 0); }
+    for (int i = 0; i < 40 && !ui_shows(c, "a.example.test  • 1"); i++) { ui_sync(c); ui_clock_advance(c, 0); ui_click_id(c, "rail.switcher"); if (!ui_shows(c, "• 1")) ui_key(c, "Escape", 0, 0); }
     CHECK_SCREEN(c, ui_shows(c, "a.example.test  • 1"));
     ui_key(c, "Escape", 0, 0);
     CHECK(ui_check(c, "workspaces", "tile_badge", &UI_DEFAULT) == 0);

@@ -4,6 +4,9 @@
  * suite reads the real clocks too, the one place they are checked against time
  * passing: it spins until a real reading changes, and no longer. */
 
+#include <stdatomic.h>
+#include "ocv/media.h"
+#include "ocs/thread.h"
 #include "ocs/clock.h"
 
 #include <errno.h>
@@ -183,6 +186,43 @@ static void test_settle(void) {
 }
 #endif
 
+/* Two media threads, the second taking what the first makes: once a step has
+ * settled, both have done all that fell due in it, whatever the scheduler did,
+ * and one that ended is waited for no more. */
+static atomic_int g_made, g_taken, g_media_stop;
+static int64_t    g_media_from;
+static void *media_maker(void *arg) {
+    int64_t due = g_media_from;
+    while (!atomic_load(&g_media_stop))
+        if (ocv_media_clock_wait_until(due, 100)) { atomic_fetch_add(&g_made, 1); due += 10000; }
+    return arg;
+}
+static void *media_taker(void *arg) {
+    while (!atomic_load(&g_media_stop)) {
+        if (atomic_load(&g_taken) < atomic_load(&g_made)) atomic_fetch_add(&g_taken, 1);
+        else ocv_media_idle_harness();
+    }
+    return arg;
+}
+static void test_media_settle_harness(void) {
+    ocs_thread a, b;
+    ocv_media_clock_hold();
+    g_media_from = ocv_media_clock_us();
+    CHECK(ocv_media_thread_create(&b, media_taker, NULL) == 0 && ocv_media_thread_create(&a, media_maker, NULL) == 0);
+    ocv_media_clock_settle_harness();
+    CHECK(atomic_load(&g_made) == 1 && atomic_load(&g_taken) == 1);
+    for (int i = 1; i <= 20; i++) {
+        ocv_media_clock_advance_us(100000);
+        ocv_media_clock_settle_harness();
+        CHECK(atomic_load(&g_made) == 1 + 10 * i && atomic_load(&g_taken) == 1 + 10 * i);
+    }
+    atomic_store(&g_media_stop, 1);
+    ocs_thread_join(a);
+    ocs_thread_join(b);
+    ocv_media_clock_settle_harness();
+    ocv_media_clock_advance_us(0);
+}
+
 int run_clock_tests(void) {
     printf("test_clock: the real clocks move; held, only the test moves them, or the date alone; released, real again; "
            "an advance settles the workers it woke, but not an exempt one\n");
@@ -193,5 +233,6 @@ int run_clock_tests(void) {
 #if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
     test_settle();
 #endif
+    test_media_settle_harness();
     return failures;
 }

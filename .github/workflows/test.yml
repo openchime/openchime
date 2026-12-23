@@ -409,6 +409,18 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: make test-rc
+      # A frame that differs from the baseline, kept: what was drawn, and under
+      # changed/ its before and after with their trees (docs/details/TESTING.md
+      # §2.2c), read from the run, never drawn again anywhere else.
+      - name: Keep the frames that differ
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        timeout-minutes: 10
+        with:
+          name: frames-${{ github.run_id }}
+          path: build/ui-out/
+          if-no-files-found: ignore
+          retention-days: 30
       # The build and the suite write nothing outside build/ (docs/STRUCTURE.md §7).
       - name: Nothing written outside build/
         run: |

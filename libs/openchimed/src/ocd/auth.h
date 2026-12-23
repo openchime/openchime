@@ -27,6 +27,11 @@
 
 /* Fill `buf` with `n` cryptographically-secure random bytes. 0 / -1. */
 int ocd_rand_bytes(void *buf, size_t n);
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+/* The harness and test builds: the seed's bytes when one is set (ocs/random.h). */
+int ocd_rand_bytes_harness(const char *who, void *buf, size_t n);
+#define ocd_rand_bytes(buf, n) ocd_rand_bytes_harness(__func__, (buf), (n))
+#endif
 
 /* out = SHA-256(in). Used to store session / invite tokens by hash only. */
 int ocd_sha256(const void *in, size_t n, uint8_t out[OCD_SHA256_LEN]);

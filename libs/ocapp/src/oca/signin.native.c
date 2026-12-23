@@ -90,6 +90,12 @@ void oca_loopback_force_v6(int on) { g_loopback_v6_only = on; }
 static int listen_loopback_at(int family, unsigned want, unsigned *port) {
     int fd = (int)socket(family, SOCK_STREAM, 0);
     if (fd < 0) return -1;
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+    {   /* A port of the run's own, again after a sign-in that just ended on it. */
+        int one = 1;
+        if (want) setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, (const char *)&one, sizeof one);
+    }
+#endif
     struct sockaddr_storage a;
     memset(&a, 0, sizeof a);
     socklen_t alen;
@@ -113,8 +119,14 @@ static int listen_loopback_at(int family, unsigned want, unsigned *port) {
                                : ntohs(((struct sockaddr_in *)&a)->sin_port);
     return fd;
 }
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+static unsigned g_port_harness;
+void oca_loopback_port_harness(unsigned port) { g_port_harness = port; }
+#else
+enum { g_port_harness = 0 };
+#endif
 static int listen_loopback(int family, unsigned *port) {
-    return listen_loopback_at(family, 0, port);
+    return listen_loopback_at(family, g_port_harness, port);
 }
 
 oca_loopback *oca_loopback_open(char *redirect_uri, size_t cap) {

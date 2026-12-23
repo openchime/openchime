@@ -262,6 +262,17 @@ static int          g_nc_err;
 
 static int          g_nc_level;
 
+/* A microphone's level as its bar shows it, 0..1. A driven client's is half when
+ * anything is heard: the peak of whichever moment the frame falls on is not the
+ * same twice. */
+static float level_shown(int level) {
+#ifdef OC_HARNESS
+    return level > 0 ? 0.5f : 0.0f;
+#else
+    return (float)level / 32767.0f;
+#endif
+}
+
 static uint64_t     g_nc_seq;
 
 static char         g_cpick_msg[120];       /* why a pick was refused, said under the list */
@@ -1947,7 +1958,7 @@ void ocg_calls_draw_call_view(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
     b = ocg_draw_rf(x, by, x + ocg_msgtext_call_button_w(muted ? "Unmute" : "Mute", OCP_ICON_MIC), by + bh);
     ocg_msgtext_call_button(rt, b, muted ? OCP_ICON_MIC_OFF : OCP_ICON_MIC, muted ? "Unmute" : "Mute", muted, 0);
     {   /* The microphone's level, on Mute: what you are sending, where you would stop it. */
-        float lv = muted ? 0 : (float)st.mic_level / 32767.0f;
+        float lv = muted ? 0 : level_shown(st.mic_level);
         ocg_draw_fill(rt, ocg_draw_rf(b.left + 10, b.bottom - 5, b.left + 10 + (b.right - b.left - 20) * lv, b.bottom - 3),
              st.speaking ? CALL_SPEAKING : OCG_COL_MUTED);
     }
@@ -2064,7 +2075,7 @@ void ocg_calls_draw_call_view(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
         b = ocg_draw_rf(panel.left + OCG_UIS(14), yy, panel.left + OCG_UIS(14) + w, yy + bh);
         ocg_msgtext_call_button(rt, b, OCP_ICON_MIC, mic, 0, 0);
         {
-            float lv = (float)st.mic_level / 32767.0f;
+            float lv = level_shown(st.mic_level);
             ocg_draw_fill(rt, ocg_draw_rf(b.left + 10, b.bottom - 5, b.left + 10 + (b.right - b.left - 20) * lv, b.bottom - 3),
                  st.speaking ? CALL_SPEAKING : OCG_COL_MUTED);
         }
@@ -2405,7 +2416,7 @@ void ocg_calls_draw_newcall(ocg_gfx *rt, const oca_model *m, ocg_rectf body) {
         yy += 20;
         ocg_rectf lv = ocg_draw_rf(px0, yy, px1, yy + OCG_UIS(6));
         ocg_draw_fill_round(rt, lv, OCG_UIS(3), OCG_COL_INPUT);
-        float lw = pw * (float)g_nc_level / 32767.0f;
+        float lw = pw * level_shown(g_nc_level);
         if (lw > 0) ocg_draw_fill_round(rt, ocg_draw_rf(lv.left, lv.top, lv.left + lw, lv.bottom), OCG_UIS(3), CALL_SPEAKING);
         yy = lv.bottom + 10;
         const char *dl[3] = { "Microphone…", "Speaker…", "Camera…" };
@@ -2505,7 +2516,7 @@ void ocg_calls_draw_prejoin(ocg_gfx *rt, const oca_model *m, ocg_rectf body) {
     float yy = pv.bottom + 10;
     ocg_rectf lv = ocg_draw_rf(px0, yy, px1, yy + OCG_UIS(6));
     ocg_draw_fill_round(rt, lv, OCG_UIS(3), OCG_COL_INPUT);
-    float lw = g_pj_mic ? pw * (float)g_nc_level / 32767.0f : 0;
+    float lw = g_pj_mic ? pw * level_shown(g_nc_level) : 0;
     if (lw > 0) ocg_draw_fill_round(rt, ocg_draw_rf(lv.left, lv.top, lv.left + lw, lv.bottom), OCG_UIS(3), CALL_SPEAKING);
     yy = lv.bottom + 10;
     const char *dl[3] = { "Microphone…", "Speaker…", "Camera…" };

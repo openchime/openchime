@@ -604,7 +604,7 @@ static void test_field_app(void) {
         ui_settings narrow = UI_DEFAULT;
         narrow.w = 640; narrow.textsize = 4; narrow.dpi = 192;   /* the narrowest window, at the largest text, on a dense screen */
         CHECK(ui_settings_apply(c, &narrow) == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 20 && ui_tree_has(c, "topbar.search", NULL, 0); k++) { ui_sync(c); ui_clock_advance(c, 1); }   /* laid out anew */
+        for (int k = 0; k < 20 && ui_tree_has(c, "topbar.search", NULL, 0); k++) { ui_sync(c); ui_clock_advance(c, 0); }   /* laid out anew */
         CHECK_SCREEN(c, !ui_tree_has(c, "topbar.search", NULL, 0));
         CHECK(ui_settings_apply(c, &UI_DEFAULT) == 0 && ui_sync(c) == 0 && ui_tree_has(c, "topbar.search", NULL, 0));
     }
@@ -634,21 +634,21 @@ static void test_search_exclude_app(void) {
         CHECK(ui_click_id(c, "menu.77") == 0 && ui_sync(c) == 0);
         char q[160];
         snprintf(q, sizeof q, "SELECT COUNT(*) FROM search_excluded WHERE channel_id=%llu", (unsigned long long)al.channel_id);
-        for (int k = 0; k < 40 && ui_db_int(r.f.d, q) != 1; k++) { ui_sync(c); ui_clock_advance(c, 1); }
+        for (int k = 0; k < 40 && ui_db_int(r.f.d, q) != 1; k++) { ui_sync(c); ui_clock_advance(c, 0); }
         CHECK(ui_db_int(r.f.d, q) == 1);
         /* Searching everywhere: nothing, and why. */
         CHECK(ui_click_id(c, "rail.later") == 0 && search_for(c, "zebra") == 0);
-        for (int k = 0; k < 40 && !ui_tree_has(c, "search.excluded", NULL, 0); k++) { ui_sync(c); ui_clock_advance(c, 1); }
+        for (int k = 0; k < 40 && !ui_tree_has(c, "search.excluded", NULL, 0); k++) { ui_sync(c); ui_clock_advance(c, 0); }
         CHECK_SCREEN(c, ui_shows(c, "1 conversation left out of search") && !ui_tree_has(c, rid, NULL, 0));
         CHECK(ui_check(c, "search", "left_out", &UI_DEFAULT) == 0);
         /* Put back from that list: found. */
         CHECK(ui_click_id(c, "search.excluded") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_shows(c, "Left out of search") && ui_tree_has(c, "form.0", NULL, 0));
         CHECK(ui_click_id(c, "form.0") == 0 && ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && ui_db_int(r.f.d, q) != 0; k++) { ui_sync(c); ui_clock_advance(c, 1); }
+        for (int k = 0; k < 40 && ui_db_int(r.f.d, q) != 0; k++) { ui_sync(c); ui_clock_advance(c, 0); }
         CHECK(ui_db_int(r.f.d, q) == 0);
         CHECK(ui_key(c, "Escape", 0, 0) == 0 && ui_click_id(c, "rail.later") == 0 && search_for(c, "zebra") == 0);
-        for (int k = 0; k < 40 && !ui_tree_has(c, rid, NULL, 0); k++) { ui_sync(c); ui_clock_advance(c, 1); }
+        for (int k = 0; k < 40 && !ui_tree_has(c, rid, NULL, 0); k++) { ui_sync(c); ui_clock_advance(c, 0); }
         CHECK_SCREEN(c, ui_tree_has(c, rid, NULL, 0) && !ui_tree_has(c, "search.excluded", NULL, 0));
     }
     room_close(&r);

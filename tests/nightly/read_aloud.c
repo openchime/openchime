@@ -423,9 +423,10 @@ static int spoken_as(room *r, const char *body, const char *plain) {
     heard h;
     uint64_t a = post(r, &r->carol, 1, body);
     if (!a || fetch(&r->bob, a, NULL, &h) != 0) { fprintf(stderr, "read_aloud: \"%s\" not heard\n", body); return 0; }
+    if (ui_daemon_clock(r->f.d, 0) != 0) return 0;   /* the render behind it stored */
     long long n = renders(r->f.d);
     uint64_t b = post(r, &r->carol, 1, plain);
-    if (!b || fetch(&r->bob, b, NULL, &h) != 0) return 0;
+    if (!b || fetch(&r->bob, b, NULL, &h) != 0 || ui_daemon_clock(r->f.d, 0) != 0) return 0;
     if (renders(r->f.d) != n) { fprintf(stderr, "read_aloud: \"%s\" is not spoken as \"%s\"\n", body, plain); return 0; }
     return 1;
 }
@@ -686,7 +687,7 @@ static int card_of(room *r, ui_client *c, uint64_t uid) {
     char aid[48];
     if (ui_click_id(c, "rail.home") != 0 || ui_click_id(c, "shelf.people") != 0 || ui_sync(c) != 0) return -1;
     snprintf(aid, sizeof aid, "people.row.%llu", (unsigned long long)uid);
-    for (int k = 0; k < 40 && !ui_tree_has(c, aid, NULL, 0); k++) { ui_sync(c); ui_clock_advance(c, 1); }
+    for (int k = 0; k < 40 && !ui_tree_has(c, aid, NULL, 0); k++) { ui_sync(c); ui_clock_advance(c, 0); }
     (void)r;
     return ui_click_id(c, aid) == 0 && ui_sync(c) == 0 ? 0 : -1;
 }

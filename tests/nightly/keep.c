@@ -928,7 +928,7 @@ static void test_reminders_app(void) {
 static int db_count_soon(ui_daemon *d, ui_client *c, const char *sql, long long want) {
     for (int i = 0; i < 20; i++) {
         if (ui_db_int(d, sql) == want) return 1;
-        ui_sync(c); ui_clock_advance(c, 1);
+        ui_sync(c); ui_clock_advance(c, 0);
     }
     return ui_db_int(d, sql) == want;
 }

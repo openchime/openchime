@@ -1083,7 +1083,7 @@ static void test_thread_call_app(void) {
         CHECK(ui_key(c, "Return", 0, 0) == 0 && ui_sync(c) == 0);
         /* Its card: a reply to the root, and none in the channel. */
         snprintf(q, sizeof q, "SELECT COUNT(*) FROM messages WHERE kind=1 AND parent_id=%llu", (unsigned long long)root);
-        for (int k = 0; k < 40 && ui_db_int(r.f.d, q) != 1; k++) { ui_sync(c); ui_clock_advance(c, 1); }
+        for (int k = 0; k < 40 && ui_db_int(r.f.d, q) != 1; k++) { ui_sync(c); ui_clock_advance(c, 0); }
         CHECK(ui_db_int(r.f.d, q) == 1);
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM messages WHERE kind=1 AND parent_id IS NULL AND channel_id=1") == 0);
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM calls WHERE subject='launch plan review'") == 1);
@@ -1107,7 +1107,7 @@ static void test_preferred_device_app(void) {
               ui_click_id(c, "prefs.cat.system") == 0 && ui_sync(c) == 0);
         for (int k = 0; k < 20 && !ui_tree_has(c, "prefs.prefmic.1", NULL, 0); k++) { ui_wheel(c, 640, 420, -3); ui_sync(c); }
         CHECK(ui_click_id(c, "prefs.prefmic.1") == 0 && ui_click_id(c, "modal.button.save") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM client_settings WHERE key='audio.pref_mic' AND value LIKE '%|Headset'") != 1; k++) { ui_sync(c); ui_clock_advance(c, 1); }
+        for (int k = 0; k < 40 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM client_settings WHERE key='audio.pref_mic' AND value LIKE '%|Headset'") != 1; k++) { ui_sync(c); ui_clock_advance(c, 0); }
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM client_settings WHERE key='audio.pref_mic' AND value LIKE '%|Headset'") == 1);
         /* Taken away: starting a call asks, naming both; carrying on starts it. */
         CHECK(ui_platform_set(c, "audio_inputs", "tt=Test tone") == 0);
@@ -1117,7 +1117,7 @@ static void test_preferred_device_app(void) {
         CHECK(ui_check(c, "calls", "preferred_device", &UI_DEFAULT) == 0);
         CHECK(ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);              /* Continue, the first choice */
         CHECK(ui_key(c, "Return", 0, 0) == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM calls") != 1; k++) { ui_sync(c); ui_clock_advance(c, 1); }
+        for (int k = 0; k < 40 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM calls") != 1; k++) { ui_sync(c); ui_clock_advance(c, 0); }
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM calls") == 1);
         /* Back during the call: asked again, and switched to. */
         CHECK(ui_platform_set(c, "audio_inputs", "hs=Headset;tt=Test tone") == 0);
@@ -1304,10 +1304,10 @@ static void test_call_status_app(void) {
         CHECK(open_conv(c, 1) == 0);
         /* No status of hers: the call shows it; leaving clears it. */
         CHECK(call_in_and_out(&r, c) == 0);
-        for (int k = 0; k < 40 && (status_of(r.f.d, st, sizeof st), strcmp(st, "In a call")); k++) { ui_sync(c); ui_clock_advance(c, 1); }
+        for (int k = 0; k < 40 && (status_of(r.f.d, st, sizeof st), strcmp(st, "In a call")); k++) { ui_sync(c); ui_clock_advance(c, 0); }
         CHECK_SCREEN(c, !strcmp(st, "In a call"));
         CHECK(ui_click_id(c, "call.leave") == 0 && ui_sync(c) == 0 && both_advance(&r, c, NULL, 2000) == 0);
-        for (int k = 0; k < 40 && (status_of(r.f.d, st, sizeof st), st[0]); k++) { ui_sync(c); ui_clock_advance(c, 1); }
+        for (int k = 0; k < 40 && (status_of(r.f.d, st, sizeof st), st[0]); k++) { ui_sync(c); ui_clock_advance(c, 0); }
         CHECK_SCREEN(c, st[0] == '\0');
         /* Her own: kept through a call. */
         {
@@ -1721,14 +1721,14 @@ static void test_call_settings_app(void) {
             CHECK(ui_click_id(c, "call.blur") == 0 && ui_sync(c) == 0);
             CHECK_SCREEN(c, ui_tree_has(c, "call.blur", nm, sizeof nm) && !strcmp(nm, LEVEL[i].name));
             snprintf(q, sizeof q, BLUR, LEVEL[i].saved);
-            for (int k = 0; k < 40 && ui_db_int(r.f.d, q) != 1; k++) { ui_sync(c); ui_clock_advance(c, 1); }
+            for (int k = 0; k < 40 && ui_db_int(r.f.d, q) != 1; k++) { ui_sync(c); ui_clock_advance(c, 0); }
             CHECK(ui_db_int(r.f.d, q) == 1);
             if (i == 2) CHECK(ui_check(c, "calls", "settings_blur_on", &UI_DEFAULT) == 0);
         }
         CHECK(ui_key(c, ",", 1, 0) == 0 && ui_sync(c) == 0 && ui_click_id(c, "prefs.cat.system") == 0 &&
               ui_click_id(c, "prefs.callblur.2") == 0 && ui_click_id(c, "modal.button.save") == 0 && ui_sync(c) == 0);
         snprintf(q, sizeof q, BLUR, 3);
-        for (int k = 0; k < 40 && ui_db_int(r.f.d, q) != 1; k++) { ui_sync(c); ui_clock_advance(c, 1); }
+        for (int k = 0; k < 40 && ui_db_int(r.f.d, q) != 1; k++) { ui_sync(c); ui_clock_advance(c, 0); }
         CHECK(ui_db_int(r.f.d, q) == 1);
         CHECK(ui_click_id(c, "strip.call") == 0 && ui_sync(c) == 0);   /* back to the call, left for Preferences */
         if (!ui_tree_has(c, "call.blur", NULL, 0)) CHECK(ui_click_id(c, "call.settings") == 0 && ui_sync(c) == 0);
@@ -2163,6 +2163,37 @@ static void test_captions_app(void) {
     oc_test_rmtree(data);
 }
 
+/* Whether `c`'s own status shows: the rail's "you" slot, taller by its emoji's
+ * row than the 68 px it is without one. */
+static int you_has_status(ui_client *c) {
+    char *t = ui_tree(c);
+    const char *k = t ? strstr(t, "\"id\": \"rail.you\"") : NULL;
+    if (!k && t) k = strstr(t, "\"id\":\"rail.you\"");
+    int tall = 0;
+    if (k) {
+        const char *o = k; while (o > t && *o != '{') o--;
+        const char *e = strchr(k, '}');
+        const char *bp = strstr(o, "\"b\":"), *tp = strstr(o, "\"t\":");
+        if (bp && tp && bp < e && tp < e) tall = atoi(bp + 4 + (bp[4] == ' ')) - atoi(tp + 4 + (tp[4] == ' ')) > 78;
+    }
+    free(t);
+    return tall;
+}
+
+/* Until `b` is back in the call: the clock moved `step` ms at a time, and after
+ * each step the try it made let finish with the clock still, so the moment it
+ * is back at is the same on every run, however long the network took. */
+static int back_in_call(ui_client *b, uint64_t step) {
+    for (int k = 0; k < 1000; k++) {
+        for (int still = 0; still < 20; still++) {
+            if (ui_shows(b, "Back in the call.")) return 1;
+            ui_clock_advance(b, 0); ui_sync(b);
+        }
+        ui_clock_advance(b, step); ui_sync(b);
+    }
+    return ui_shows(b, "Back in the call.");
+}
+
 /* rejoining_app:
  * - A call survives a front-door failover if everyone returns within the grace period. (Server)
  * - Rejoining the same call, for example after an address change, keeps the person's place in its history. (All clients)
@@ -2194,18 +2225,26 @@ static void test_rejoining_app(void) {
         /* Bob's connection fails: reconnecting, said; he is back in the same call, his place kept. */
         free(ui_platform_clear(b));
         proxy_error(&x, OCW_ERR_INTERNAL, 1);
+        CHECK_SCREEN(b, shows_soon(b, "Reconnecting to the call\xE2\x80\xA6", 200));   /* the drop taken in before the clock moves on */
         CHECK(ui_clock_advance(b, 10) == 0);
         CHECK_SCREEN(b, shows_soon(b, "Reconnecting to the call\xE2\x80\xA6", 40) || ui_shows(b, "Back in the call."));
         /* In small steps: the backoff counts from this rejoin, and the next
          * drop must come within its first second to be counted down. */
-        for (int k = 0; k < 1000 && !ui_shows(b, "Back in the call."); k++) { ui_clock_advance(b, 50); ui_sync(b); }
+        /* The first try is at once: waited for with the clock still, so the caret's
+         * blink and the backoff are where they were. Then its steps, if it needs them. */
+        back_in_call(b, 50);
         CHECK_SCREEN(b, ui_shows(b, "Back in the call."));
         CHECK(platform_has(b, "Reconnecting to the call"));
         CHECK(q(r.f.d, "SELECT COUNT(*) FROM calls WHERE id=%llu AND ended_at_ms IS NULL", call) == 1);
         CHECK(q(r.f.d, "SELECT COUNT(*) FROM call_participants WHERE call_id=%llu", call) == stays);   /* the same stay */
+        CHECK_SCREEN(b, shows_soon(b, "Invited: alice, dave", 200));   /* the call's people, come again */
+        /* "In a call" set again, as he joined: its emoji makes room in the rail. */
+        for (int k = 0; k < 400 && !you_has_status(b); k++) { ui_clock_advance(b, 0); ui_sync(b); }
+        CHECK_SCREEN(b, you_has_status(b));
         CHECK(ui_check(b, "calls", "rejoined", &UI_DEFAULT) == 0);
         /* Out again at once: the next try waits on its backoff, counted down. */
         proxy_error(&x, OCW_ERR_INTERNAL, 1);
+        CHECK_SCREEN(b, shows_soon(b, "Reconnecting to the call\xE2\x80\xA6", 200));   /* the drop taken in before the clock moves on */
         int counted = 0;
         for (int k = 0; k < 200 && !counted; k++) {   /* inside the first second's wait */
             ui_clock_advance(b, 4); ui_sync(b);
@@ -2213,12 +2252,13 @@ static void test_rejoining_app(void) {
         }
         CHECK_SCREEN(b, counted);
         if (counted) CHECK(ui_check(b, "calls", "rejoin_countdown", &UI_DEFAULT) == 0);
-        for (int k = 0; k < 100 && !ui_shows(b, "Back in the call."); k++) { ui_clock_advance(b, 500); ui_sync(b); }
+        CHECK(back_in_call(b, 500));
         CHECK(q(r.f.d, "SELECT COUNT(*) FROM calls WHERE id=%llu AND ended_at_ms IS NULL", call) == 1);
         CHECK(both_advance(&r, c, b, 1000) == 0);
         /* Out once more, his card dimmed for carol, and the call ended while he
          * is out: lost, said, when he is back. */
         proxy_error(&x, OCW_ERR_INTERNAL, 1);
+        CHECK_SCREEN(b, shows_soon(b, "Reconnecting to the call\xE2\x80\xA6", 200));   /* the drop taken in before the clock moves on */
         CHECK(ui_clock_advance(b, 10) == 0);
         CHECK_SCREEN(b, shows_soon(b, "Reconnecting to the call\xE2\x80\xA6", 40));
         CHECK(ui_tree_has(b, "call.leave", NULL, 0));

@@ -225,6 +225,8 @@ const ocd_cfg_row ocd_cfg_table[] = {
     STR("OPENCHIME_DEV_HARNESS_SUMMARY_PINS", OCD_CFG_DEV, G_DEV, NULL, "The harness and test builds only: a file of the pins the fetched model is checked against, in place of the release's: a line `file <name> <saved as> <sha256> <max bytes>` a file, and `pack <sha256>` for summary.bin.", F(harness.summary_pins), NULL, 0, 0),
     STR("OPENCHIME_DEV_HARNESS_RESOLVE", OCD_CFG_DEV, G_DEV, NULL, "The harness and test builds only: `name=address,…`, names the daemon's outbound fetches (link previews, AI clients' documents) resolve so, in place of DNS; every other name is not found. The address still goes through every check a resolved one does.", F(harness.resolve), NULL, 0, 0),
     CLIENT("OPENCHIME_DEV_HARNESS_WALL_MS", OCD_CFG_DEV, G_DEV, "Clients, the harness build only: the wall clock, in milliseconds since the epoch, a driven client holds from its start, before anything it does at start reads the time."),
+    CLIENT("OPENCHIME_DEV_HARNESS_SEED", OCD_CFG_DEV, G_DEV, "Clients, the harness build only: what every random byte a driven client draws is made from, so its keys and codes are the same on every run."),
+    CLIENT("OPENCHIME_DEV_HARNESS_SIGNIN_PORT", OCD_CFG_DEV, G_DEV, "Clients, the harness build only: the port a driven client listens on for its browser sign-in, in place of one the system picks."),
     CLIENT("OPENCHIME_DEV_HARNESS_TOUR", OCD_CFG_DEV, G_DEV, "Clients, the harness build only: `on` shows the first-run tour (CLIENT.md, \"Help\"), which a driven client otherwise never shows, so the flows that are not about it never meet it."),
     CLIENT("OPENCHIME_DEV_HARNESS_KEYRING", OCD_CFG_DEV, G_DEV, "Clients, the harness build only: `off` starts a driven client on a machine with no keyring, so nothing it would store is kept."),
     CLIENT("OPENCHIME_DEV_HARNESS_CLIENT_CA", OCD_CFG_DEV, G_DEV, "Clients, the harness build only: a PEM file a driven client takes as the system's trusted roots, as an organization installs its own CA."),
@@ -234,6 +236,7 @@ const ocd_cfg_row ocd_cfg_table[] = {
 #endif
 #ifdef OC_HARNESS
     U64("OPENCHIME_HARNESS_WALL_MS", OCD_CFG_DEV, G_DEV, "0", 0, INT64_MAX, "The harness build only: hold the wall clock at this instant (milliseconds since 1970), so every time the daemon stores and sends is the same on every run; 0 lets it run.", dev.harness_wall_ms),
+    STR("OPENCHIME_HARNESS_SEED", OCD_CFG_DEV, G_DEV, NULL, "The harness build only: what every random byte the daemon draws is made from, so its tokens, codes and certificate are the same on every run; unset, the system's generator.", F(dev.harness_seed), NULL, 0, 0),
 #endif
     INT("OPENCHIME_DEV_SEND_RATE", OCD_CFG_DEV, G_DEV, "30", 0, 1000000, "Messages one connection may send in 3 seconds; 0 is no cap, for a fixture that seeds many at once.", send_rate_max),
     INT("OPENCHIME_DEV_CONNS_PER_IP", OCD_CFG_DEV, G_DEV, "1024", 0, 1000000, "Connections one address may hold; 0 is no cap, for a load test from one host.", max_conns_per_ip),

@@ -52,6 +52,11 @@ oca_loopback *oca_loopback_open_provider(char *redirect_uri, size_t cap);
 /* A test's knob: open the listener on IPv6 loopback, as a host without IPv4
  * loopback does (the redirect is then http://[::1]:<port>/...). */
 void oca_loopback_force_v6(int on);
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+/* The harness and test builds: the listener's port, in place of one the system
+ * picks; one that is taken opens no listener. 0: the system's again. */
+void oca_loopback_port_harness(unsigned port);
+#endif
 
 typedef enum {
     OCA_LOOPBACK_OK        = 0,

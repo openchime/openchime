@@ -25,6 +25,11 @@
  * 0 on success. There is no fallback: a key made from anything weaker is worse
  * than no call. */
 int ocx_e2e_random(void *buf, size_t n);
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+/* The harness and test builds: the seed's bytes when one is set (ocs/random.h). */
+int ocx_e2e_random_harness(const char *who, void *buf, size_t n);
+#define ocx_e2e_random(buf, n) ocx_e2e_random_harness(__func__, (buf), (n))
+#endif
 
 /* A fresh X25519 key pair; 0 on success. */
 int ocx_x25519_keypair(uint8_t sk[OCX_X25519_LEN], uint8_t pk[OCX_X25519_LEN]);

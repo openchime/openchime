@@ -9,6 +9,7 @@
 #ifndef OCV_MEDIA_H
 #define OCV_MEDIA_H
 
+#include "ocs/thread.h"
 #include <stddef.h>
 #include <stdint.h>
 
@@ -34,6 +35,27 @@ void    ocv_media_clock_advance_us(int64_t us);
  * none waits: where a test moves the clock next, so the media runs as fast as
  * its threads keep up with it. */
 int64_t ocv_media_clock_next_us(void);
+
+/* A thread that captures, encodes, decodes or plays: started as any other. */
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+/* The harness and test builds: each such thread is known, so that a step of the
+ * held clock can end once every one has done what fell due in it, and a frame of
+ * the screen shows the picture due at the time the clock reads. */
+int  ocv_media_thread_create_harness(ocs_thread *t, ocs_thread_fn fn, void *arg);
+#define ocv_media_thread_create(t, fn, arg) ocv_media_thread_create_harness((t), (fn), (arg))
+/* From such a thread, when it has nothing to do and waits other than by
+ * ocv_media_clock_wait_until, which says it by itself. */
+void ocv_media_idle_harness(void);
+/* Return once each has looked at the clock as it stands and found nothing left
+ * to do, a picture handed from one to the next included; after five seconds
+ * whatever they do. */
+void ocv_media_clock_settle_harness(void);
+/* Hold the clock at `us`, not where this machine's reads, which is another
+ * time on every run. Before anything reads it; nothing when it is held. */
+void ocv_media_clock_hold_at_harness(int64_t us);
+#else
+#define ocv_media_thread_create ocs_thread_create
+#endif
 
 /* An I420 frame whose planes live in one allocation (stride == plane width).
  * Returns 0 on success; the frame is zeroed on failure. */

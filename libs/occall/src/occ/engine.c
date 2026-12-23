@@ -587,6 +587,13 @@ int occ_call_relay_addr(const char *host, uint16_t port, struct sockaddr_storage
     return -1;
 }
 
+/* How long the socket is waited on before the timers are looked at. */
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+enum { IO_POLL_MS = 1 };    /* a step of the held clock waits for this thread */
+#else
+enum { IO_POLL_MS = 20 };
+#endif
+
 static void *io_main(void *arg) {
     occ_call_engine *e = arg;
     uint8_t pkt[PACKET_MAX + 64];
@@ -595,7 +602,7 @@ static void *io_main(void *arg) {
     e->last_probe_ms = now_ms();
     while (!atomic_load(&e->stop)) {
         if (e->sock < 0) nap(20);                /* TCP only: nothing to poll */
-        else if (ocn_poll(e->sock, 0, 20) > 0) {
+        else if (ocn_poll(e->sock, 0, IO_POLL_MS) > 0) {
             for (;;) {
                 int n = (int)recv(e->sock, (char *)pkt, (int)sizeof pkt, 0);
                 if (n <= 0) break;
@@ -606,6 +613,9 @@ static void *io_main(void *arg) {
                 on_packet(e, pkt, (size_t)n);
             }
         }
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+        else ocv_media_idle_harness();           /* nothing has come */
+#endif
         int64_t t = now_ms();
         int tcp = atomic_load(&e->on_tcp);
         if (e->udp_heard_ms && t - e->udp_heard_ms >= e->udp_lost_ms) atomic_store(&e->path_lost, 1);
@@ -725,7 +735,15 @@ static void *capture_main(void *arg) {
         atomic_store(&e->mic_pts_us, frame_pts);
         atomic_store(&e->mic_frame, f);
         int open = (!atomic_load(&e->muted) || atomic_load(&e->ptt)) && !atomic_load(&e->rec_gate);
+#ifdef OC_HARNESS
+        /* The test tone, once echo cancelling and noise suppression have
+         * adapted to the far end's sound as the network delivered it, sits near
+         * the line: any sound with the microphone open is speech, as the
+         * level beside it is any sound. */
+        atomic_store(&e->speaking, open && lvl > 0);
+#else
         atomic_store(&e->speaking, open && lvl > SPEAK_LEVEL);
+#endif
         /* The transcript hears what the call sends, and nothing while muted. */
         ocs_mutex_lock(&e->heard_mu);
         if (e->heard) e->heard(e->heard_ctx, open ? frame : NULL);
@@ -1565,15 +1583,15 @@ static int m_start(void *ctx, const char *host, uint16_t port, const uint8_t *to
     atomic_store(&e->sent, 0);
     atomic_store(&e->keepalives, 0);
     atomic_store(&e->loss_pct, 0);
-    if (ocs_thread_create(&e->th_io, io_main, e) != 0) { ocn_closesock(s); e->sock = -1; return -1; }
-    if (ocs_thread_create(&e->th_cap, capture_main, e) != 0) {
+    if (ocv_media_thread_create(&e->th_io, io_main, e) != 0) { ocn_closesock(s); e->sock = -1; return -1; }
+    if (ocv_media_thread_create(&e->th_cap, capture_main, e) != 0) {
         atomic_store(&e->stop, 1); ocs_thread_join(e->th_io); ocn_closesock(s); e->sock = -1; return -1;
     }
-    if (ocs_thread_create(&e->th_play, play_main, e) != 0) {
+    if (ocv_media_thread_create(&e->th_play, play_main, e) != 0) {
         atomic_store(&e->stop, 1); ocs_thread_join(e->th_io); ocs_thread_join(e->th_cap);
         ocn_closesock(s); e->sock = -1; return -1;
     }
-    if (ocs_thread_create(&e->th_view, view_main, e) != 0) {
+    if (ocv_media_thread_create(&e->th_view, view_main, e) != 0) {
         atomic_store(&e->stop, 1); ocs_thread_join(e->th_io); ocs_thread_join(e->th_cap);
         ocs_thread_join(e->th_play); ocn_closesock(s); e->sock = -1; return -1;
     }
@@ -1830,10 +1848,13 @@ int occ_call_engine_share_start(occ_call_engine *e, const char *device_id, int m
     e->draw_who = 0;
     e->share_w = e->share_h = 0;
     atomic_store(&e->share_stop, 0);
-    int rc = ocs_thread_create(&e->th_share, share_main, e);
+    int rc = ocv_media_thread_create(&e->th_share, share_main, e);
     if (rc == 0) e->share_thread = 1;
     else e->share_want = 0;
     ocs_mutex_unlock(&e->share_mu);
+#ifdef OC_HARNESS
+    ocv_media_clock_settle_harness();   /* its first picture is always taken before the daemon is asked, never sometimes */
+#endif
     return rc == 0 ? 0 : -1;
 }
 
@@ -1879,10 +1900,13 @@ int occ_call_engine_camera_start(occ_call_engine *e, const char *device_id, int 
     /* A roster already marking it on (turned off and on again quickly) counts. */
     e->cam_confirmed = 0;
     atomic_store(&e->cam_stop, 0);
-    int rc = ocs_thread_create(&e->th_cam, cam_main, e);
+    int rc = ocv_media_thread_create(&e->th_cam, cam_main, e);
     if (rc == 0) e->cam_thread = 1;
     else e->cam_want = 0;
     ocs_mutex_unlock(&e->share_mu);
+#ifdef OC_HARNESS
+    ocv_media_clock_settle_harness();   /* its first picture is always taken before the daemon is asked, never sometimes */
+#endif
     return rc == 0 ? 0 : -1;
 }
 

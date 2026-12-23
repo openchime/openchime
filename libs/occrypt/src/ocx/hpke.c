@@ -2,6 +2,7 @@
  * so the code can be read against it line by line. */
 
 #include "ocx/hpke.h"
+#include "ocs/random.h"
 
 #include <string.h>
 
@@ -42,7 +43,13 @@ static void rng_close(rng *r) {
     mbedtls_entropy_free(&r->ent);
 }
 
-int ocx_e2e_random(void *buf, size_t n) {
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+int ocx_e2e_random_harness(const char *who, void *buf, size_t n) {
+    return ocs_random_seeded_harness(who, buf, n) ? 0 : (ocx_e2e_random)(buf, n);
+}
+#endif
+
+int (ocx_e2e_random)(void *buf, size_t n) {
     rng r;
     int rc = rng_open(&r);
     if (rc == 0) rc = mbedtls_ctr_drbg_random(&r.drbg, buf, n) == 0 ? 0 : -1;

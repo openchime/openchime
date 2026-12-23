@@ -6,6 +6,7 @@
 #ifndef OC_TEST_CHECK_H
 #define OC_TEST_CHECK_H
 
+#include "ocs/random.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -79,9 +80,11 @@ extern int oc_test_skips;   /* tests/nightly/main.c */
  * FLOW(<flow>): the runner prints how many each suite ran and how long it took
  * (tests/nightly/main.c). */
 extern int oc_flows_run;   /* tests/nightly/main.c */
+extern int oc_test_ports, oc_test_starts;   /* likewise: from the first again at each flow (testenv.h) */
 
 /* One flow, named on its own line as it starts so a failure or a stall is
- * placed; OC_TEST_FLOW, when set, runs only the flow of that name. */
+ * placed; OC_TEST_FLOW, when set, runs only the flow of that name. Its ports and
+ * its random bytes are its own, the same alone as among the others. */
 #define FLOW(name)                                                           \
     do {                                                                     \
         const char *only_ = getenv("OC_TEST_FLOW");                          \
@@ -89,6 +92,8 @@ extern int oc_flows_run;   /* tests/nightly/main.c */
             printf("-- %s\n", #name);                                        \
             fflush(stdout);                                                  \
             oc_flows_run++;                                                  \
+            oc_test_ports = oc_test_starts = 0;                              \
+            ocs_random_seed_harness(#name);                                  \
             test_##name();                                                   \
         }                                                                    \
     } while (0)

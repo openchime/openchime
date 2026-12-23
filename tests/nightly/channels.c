@@ -831,7 +831,7 @@ static void test_post_policy_app(void) {
 /* Wait until the daemon holds `want` rows for `sql`, stepping `c`. */
 static long long bm_rows_soon(ui_client *c, ui_daemon *d, const char *sql, long long want) {
     long long n = ui_db_int(d, sql);
-    for (int k = 0; k < 100 && n != want; k++) { ui_sync(c); ui_clock_advance(c, 1); n = ui_db_int(d, sql); }
+    for (int k = 0; k < 100 && n != want; k++) { ui_sync(c); ui_clock_advance(c, 0); n = ui_db_int(d, sql); }
     return n;
 }
 
@@ -995,6 +995,9 @@ static void test_link_tabs_app(void) {
         CHECK(ui_click_id(a, "menu.21") == 0 && ui_sync(a) == 0);
         for (int k = 0; k < 40 && ui_tree_has(b, "tab.pins", NULL, 0); k++) { ui_clock_advance(b, 100); ui_sync(b); }
         CHECK_SCREEN(b, !ui_tree_has(b, "tab.pins", NULL, 0) && ui_tree_has(b, "tab.files", NULL, 0) && ui_tree_has(b, "tab.about", NULL, 0));
+        /* alice has the channel open: her reading of bob's line reaches him first. */
+        for (int k = 0; k < 100 && !ui_shows(b, "Seen by alice"); k++) { ui_clock_advance(a, 100); ui_sync(a); ui_clock_advance(b, 0); ui_sync(b); }
+        CHECK_SCREEN(b, ui_shows(b, "Seen by alice"));
         CHECK(ui_check(b, "channels", "link_tabs_pins_hidden", &UI_DEFAULT) == 0);
         CHECK(rclick_id(a, "tab.messages") == 0 && ui_sync(a) == 0);
         CHECK_SCREEN(a, ui_tree_has(a, "menu.21", nm, sizeof nm) && !strcmp(nm, "Show Pins"));
@@ -1017,7 +1020,7 @@ static void test_link_tabs_app(void) {
 /* Wait until the daemon holds `want` rows for `sql`, stepping `c`. */
 static long long db_rows_soon(ui_client *c, ui_daemon *d, const char *sql, long long want) {
     long long n = ui_db_int(d, sql);
-    for (int k = 0; k < 100 && n != want; k++) { ui_sync(c); ui_clock_advance(c, 1); n = ui_db_int(d, sql); }
+    for (int k = 0; k < 100 && n != want; k++) { ui_sync(c); ui_clock_advance(c, 0); n = ui_db_int(d, sql); }
     return n;
 }
 
@@ -1302,7 +1305,7 @@ static void test_channel_details(void) {
     CHECK(c != NULL);
     if (c) {
         CHECK(open_conv(c, ch.channel_id) == 0 && ui_click_id(c, "tab.about") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && !ui_shows(c, "Created by carol, 01 Jan 2026"); k++) { ui_sync(c); ui_clock_advance(c, 1); }
+        for (int k = 0; k < 40 && !ui_shows(c, "Created by carol, 01 Jan 2026"); k++) { ui_sync(c); ui_clock_advance(c, 0); }
         CHECK_SCREEN(c, ui_shows(c, "No topic set.") && ui_tree_has(c, "about.topic", NULL, 0) && ui_shows(c, "No description yet.") &&
                         ui_tree_has(c, "about.description", NULL, 0) && ui_shows(c, "Add a description") && ui_shows(c, "2 members") &&
                         ui_shows(c, "Created by carol, 01 Jan 2026") && ui_shows(c, "# detailed") && !ui_tree_has(c, "about.rename", NULL, 0));
@@ -1349,7 +1352,7 @@ static void test_about_actions(void) {
     if (!c) { room_close(&r); return; }
     CHECK(open_conv(c, id) == 0 && ui_click_id(c, "tab.about") == 0 && ui_sync(c) == 0);
     /* Who made it, though he joined before the app knew: asked for, and said. */
-    for (int k = 0; k < 40 && !ui_shows(c, "Created by carol"); k++) { ui_sync(c); ui_clock_advance(c, 1); }
+    for (int k = 0; k < 40 && !ui_shows(c, "Created by carol"); k++) { ui_sync(c); ui_clock_advance(c, 0); }
     CHECK_SCREEN(c, ui_shows(c, "Created by carol"));
     /* Topic: set, then cleared with nothing. */
     CHECK(ui_click_id(c, "about.topic") == 0);
@@ -1485,7 +1488,7 @@ static void test_conversation_tabs(void) {
         narrow.w = 560;
         CHECK(ui_settings_apply(c, &narrow) == 0);
         CHECK_SCREEN(c, ui_tree_has(c, "tab.messages", NULL, 0) && !ui_shows(c, "Files & links\n") && ui_shows(c, "Pins"));
-        CHECK(ui_check(c, "channels", "tabs_icons", &narrow) == 0);
+        CHECK(shows_soon(c, "Nothing pinned yet", 200) && ui_check(c, "channels", "tabs_icons", &narrow) == 0);
         CHECK(ui_settings_apply(c, &UI_DEFAULT) == 0);
     }
     room_close(&r);

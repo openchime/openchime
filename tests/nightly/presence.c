@@ -313,23 +313,23 @@ static void test_presence_app(void) {
         CHECK(ui_check(c, "presence", "away_idle_pref", &UI_DEFAULT) == 0);
         CHECK(ui_click_id(c, "modal.button.save") == 0 && ui_sync(c) == 0);
         CHECK(ui_platform_set(c, "idle_ms", "360000") == 0);
-        for (int k = 0; k < 40 && !(presence_seen(&r.dave, r.carol.id, &st, NULL) >= 1 && st == OCW_PRESENCE_AWAY); k++) { ui_sync(c); ui_clock_advance(c, 1); }
+        for (int k = 0; k < 40 && !(presence_seen(&r.dave, r.carol.id, &st, NULL) >= 1 && st == OCW_PRESENCE_AWAY); k++) { ui_sync(c); ui_clock_advance(c, 0); }
         CHECK(st == OCW_PRESENCE_AWAY);
         CHECK(ui_platform_set(c, "idle_ms", "0") == 0);
-        for (int k = 0; k < 40 && !(presence_seen(&r.dave, r.carol.id, &st, NULL) >= 1 && st == OCW_PRESENCE_ONLINE); k++) { ui_sync(c); ui_clock_advance(c, 1); }
+        for (int k = 0; k < 40 && !(presence_seen(&r.dave, r.carol.id, &st, NULL) >= 1 && st == OCW_PRESENCE_ONLINE); k++) { ui_sync(c); ui_clock_advance(c, 0); }
         CHECK(st == OCW_PRESENCE_ONLINE);
         /* Away by her own hand stays, however long idle. */
         CHECK(ui_click_id(c, "rail.you") == 0 && ui_click_id(c, "menu.11") == 0 && ui_sync(c) == 0);
         for (int k = 0; k < 40 && !(presence_seen(&r.dave, r.carol.id, &st, NULL) >= 1 && st == OCW_PRESENCE_AWAY); k++) { ui_sync(c); }
         CHECK(ui_platform_set(c, "idle_ms", "360000") == 0);
-        for (int k = 0; k < 5; k++) { ui_sync(c); ui_clock_advance(c, 1); }
+        for (int k = 0; k < 5; k++) { ui_sync(c); ui_clock_advance(c, 0); }
         CHECK(ui_platform_set(c, "idle_ms", "0") == 0);
-        for (int k = 0; k < 5; k++) { ui_sync(c); ui_clock_advance(c, 1); }
+        for (int k = 0; k < 5; k++) { ui_sync(c); ui_clock_advance(c, 0); }
         CHECK(presence_seen(&r.dave, r.carol.id, &st, NULL) == 0);       /* nothing new: still away */
         CHECK(ui_click_id(c, "rail.you") == 0 && ui_click_id(c, "menu.10") == 0 && ui_sync(c) == 0);
         /* The server gone: everyone offline in her list. */
         ui_daemon_end(r.f.d);
-        for (int k = 0; k < 40 && !ui_shows(c, "Connection lost"); k++) { ui_sync(c); ui_clock_advance(c, 1); }
+        for (int k = 0; k < 40 && !ui_shows(c, "Connection lost"); k++) { ui_sync(c); ui_clock_advance(c, 0); }
         CHECK(ui_check(c, "presence", "all_offline", &UI_DEFAULT) == 0);
         CHECK(ui_daemon_restart(r.f.d, NULL) == 0 && room_back(&r) == 0);
     }
@@ -417,20 +417,20 @@ static void test_focus_app(void) {
         CHECK(open_conv(c, 1) == 0);
         /* Thirty minutes: paused, "Focusing", said in the top bar. */
         CHECK(focus_30(c) == 0);
-        for (int k = 0; k < 40 && (carol_status(r.f.d, st, sizeof st), strcmp(st, "Focusing")); k++) { ui_sync(c); ui_clock_advance(c, 1); }
+        for (int k = 0; k < 40 && (carol_status(r.f.d, st, sizeof st), strcmp(st, "Focusing")); k++) { ui_sync(c); ui_clock_advance(c, 0); }
         CHECK_SCREEN(c, !strcmp(st, "Focusing") && carol_paused(r.f.d) > 0 && shows_soon(c, "Focusing \xC2\xB7 30 min left", 20) &&
                         ui_tree_has(c, "focus.end", NULL, 0));
         CHECK(ui_check(c, "presence", "focusing", &UI_DEFAULT) == 0);
         /* End focus: the pause over, "Lunch" back. */
         CHECK(ui_click_id(c, "focus.end") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && (carol_status(r.f.d, st, sizeof st), strcmp(st, "Lunch")); k++) { ui_sync(c); ui_clock_advance(c, 1); }
+        for (int k = 0; k < 40 && (carol_status(r.f.d, st, sizeof st), strcmp(st, "Lunch")); k++) { ui_sync(c); ui_clock_advance(c, 0); }
         CHECK_SCREEN(c, !strcmp(st, "Lunch") && carol_paused(r.f.d) == 0 && !ui_tree_has(c, "focus.end", NULL, 0));
         /* Again, and its time runs out: the same. */
         CHECK(focus_30(c) == 0);
-        for (int k = 0; k < 40 && (carol_status(r.f.d, st, sizeof st), strcmp(st, "Focusing")); k++) { ui_sync(c); ui_clock_advance(c, 1); }
+        for (int k = 0; k < 40 && (carol_status(r.f.d, st, sizeof st), strcmp(st, "Focusing")); k++) { ui_sync(c); ui_clock_advance(c, 0); }
         CHECK(!strcmp(st, "Focusing"));
         CHECK(flow_advance(&r.f, 31 * 60000, 60000) == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && (carol_status(r.f.d, st, sizeof st), strcmp(st, "Lunch")); k++) { ui_sync(c); ui_clock_advance(c, 1); }
+        for (int k = 0; k < 40 && (carol_status(r.f.d, st, sizeof st), strcmp(st, "Lunch")); k++) { ui_sync(c); ui_clock_advance(c, 0); }
         CHECK_SCREEN(c, !strcmp(st, "Lunch") && !ui_tree_has(c, "focus.end", NULL, 0));
     }
     if (c) CHECK(ui_check(c, "presence", "focus_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */

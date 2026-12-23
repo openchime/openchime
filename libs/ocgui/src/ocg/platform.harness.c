@@ -272,12 +272,16 @@ uint8_t *ocg_plat_harness_clipboard_image(size_t *len, char ext[8]) {
 
 void ocg_plat_harness_clock_hold(uint64_t wall_ms) {
     ocs_clock_hold(ocs_clock_held() ? ocs_clock_mono_ms() : 1000000u, wall_ms);
-    ocv_media_clock_hold();
+    ocv_media_clock_hold_at_harness((int64_t)ocs_clock_mono_ms() * 1000);
 }
 
 void ocg_plat_harness_clock_advance(uint64_t ms) {
+    /* A thread just started takes its times from before the step, and every one
+     * has done what fell due by its end (ocv/media.h). */
+    ocv_media_clock_settle_harness();
     ocs_clock_advance(ms);
     if (ms) ocv_media_clock_advance_us((int64_t)ms * 1000);
+    ocv_media_clock_settle_harness();
 }
 #endif
 

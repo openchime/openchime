@@ -391,6 +391,10 @@ static SDL_Texture *disc_tex(ocg_gfx *g, float rpx, float wpx)
         else if (lru->tex && c->stamp < lru->stamp) lru = c;
     }
     if (!e) {
+        /* Drawn at the size it is kept under, not the one that first asked for
+         * it: otherwise the same entry is a different disc on another run. */
+        rpx = rk / 10.0f;
+        wpx = wk / 10.0f;
         int side = (int)ceilf(rpx * 2.0f) + 2;
         SDL_Surface *sf = SDL_CreateSurface(side, side, SDL_PIXELFORMAT_RGBA32);
         if (!sf)
@@ -743,7 +747,7 @@ void ocg_gfx_icon(ocg_gfx *g, int icon_id, ocg_gfx_rect box, float stroke_w, uin
         else if (lru->tex && c->stamp < lru->stamp) lru = c;
     }
     if (!e) {
-        SDL_Texture *t = icon_raster(g, icon_id, pw, stroke_w);
+        SDL_Texture *t = icon_raster(g, icon_id, pw, sw10 / 10.0f);   /* at the width it is kept under, as a disc is */
         if (!t)
             return;
         if (lru->tex)

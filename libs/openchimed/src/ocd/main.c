@@ -12,6 +12,7 @@
  */
 
 #include "ocs/clock.h"
+#include "ocs/random.h"
 #include "ocd/mailkey.h"
 #include "ocw/central.h"
 #include "ocd/apppkg.h"
@@ -1006,6 +1007,7 @@ int main(int argc, char **argv) {
      * the run's instant and the monotonic one a day from zero, so every time
      * it stores and sends is the same on every run and every timer moves only
      * when the driver moves the clock (CLOCK_ADVANCE, TESTING.md §2.2c). */
+    ocs_random_seed_harness(cfg->dev.harness_seed);
     if (cfg->dev.harness_wall_ms) {
         ocs_clock_hold(86400000u, cfg->dev.harness_wall_ms);
         ocs_clock_settle_harness(1);
