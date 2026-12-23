@@ -52,6 +52,10 @@ void ocg_about_act(ocg_window *hwnd, const oca_channel *ac, int act);
  * feed's "Remove" at (x, y) pressed -- 1 when one was. */
 ocg_rectf ocg_about_feed_add(void);
 int ocg_about_feed_remove_at(const oca_channel *ac, float x, float y);
+/* The channel's email address (REQ-177), for its managers, admins and owners:
+ * a press at (x, y) on Turn on, Copy, Make a new address, Turn off or who may
+ * write -- 1 when it was one of them. */
+int ocg_about_mail_at(ocg_window *hwnd, const oca_channel *ac, float x, float y);
 
 /* The one line Copy puts on the clipboard. */
 void ocg_about_text(const oca_model *m, char *out, size_t cap);

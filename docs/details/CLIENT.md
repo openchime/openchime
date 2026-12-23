@@ -521,7 +521,7 @@ model; translate input to intents }, stop.
     (`libs/ocapp/src/oca/emailprefs.c`), and "Notifications" shows it, or that the
     workspace sends none. The graphical client has them as rows of Preferences,
     Notifications, and Admin shows the workspace's in Email, read-only;
-  - **email in** — a channel's address is in its properties, Integrations; one's own
+  - **email in** — a channel's address is on its About tab; one's own
     is in Preferences, Notifications; New message offers an email address typed in To
     as "by email". In the terminal, the launcher's "Forward email here", "This
     channel's email address" and "Message somebody outside by email", the addresses

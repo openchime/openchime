@@ -9,7 +9,7 @@
 #include "ocg/modal.h"
 
 enum { H_TAB = 1, H_STAR, H_NOTIFY, H_CALL, H_TOPIC, H_DESC, H_RENAME, H_LEAVE, H_ADD, H_REMOVE, H_HOOKS,
-       H_VISIBILITY, H_ARCHIVE, H_MAIL, H_MAIL_COPY, H_MAIL_FROM, H_POST };
+       H_VISIBILITY, H_ARCHIVE, H_POST };
 
 typedef struct { ocg_rectf r; int kind; uint64_t arg; } hit;
 
@@ -21,7 +21,6 @@ static int       g_kfocus = -1;   /* the control Tab has reached, -1 none */
 static ocg_field g_q;              /* the Members tab's search */
 static int       g_q_made;
 static ocg_rectf g_qbox;
-static uint64_t  g_mail_asked;     /* its email address was asked for */
 static uint64_t  g_asked;          /* the roster was asked for this channel */
 static uint64_t  g_info_asked;     /* its creator and managers were asked for (GET_CHANNEL_INFO) */
 static char      g_title[OCW_MAX_CHANNEL_NAME + 8];
@@ -188,39 +187,7 @@ static void draw_integrations(ocg_gfx *rt, const oca_model *m, const oca_channel
         ocg_draw_text(rt, "Admins and owners manage this channel's webhooks.", ocg_draw_meta(),
                       ocg_draw_rf(x, y, x + w, y + OCG_UIS(22.0f)), OCG_COL_FAINT);
     }
-    y += OCG_UIS(48.0f);
-    /* Its email address (REQ-177): a manager's to see, for whoever has it can post. */
-    if (!may_manage(m, c) || c->archived) return;
-    const struct oca_mail_address *a = &m->mail_channel;
-    if (g_mail_asked != c->channel_id) { g_mail_asked = c->channel_id; oca_client_mail_address(ocg_ui_client(), OCW_MAIL_SHOW, c->channel_id, 0, NULL); }
-    if (!a->known || a->channel_id != c->channel_id) return;
-    if (!a->sources) { section(rt, x, y, w, "EMAIL", "This workspace doesn't receive email.", 1); return; }
-    if (!a->on) {
-        y = section(rt, x, y, w, "EMAIL", "An address for this channel: email sent to it is posted here, with its attachments.", 0);
-        add_hit(button(rt, x, y, "Turn on", OCG_COL_NOTICE, 0), H_MAIL, OCW_MAIL_ON, "chprops.email.on", "Turn on this channel's email address");
-        return;
-    }
-    y = section(rt, x, y, w, "EMAIL", a->address, 0);
-    ocg_draw_control("chprops.email.address", a->address, ocg_draw_rf(x, y - OCG_UIS(30.0f), x + w, y - OCG_UIS(8.0f)));
-    ocg_rectf b = button(rt, x, y, "Copy", OCG_COL_TEXT, 0);
-    add_hit(b, H_MAIL_COPY, 0, "chprops.email.copy", "Copy the address");
-    b = button(rt, b.right + OCG_UIS(6.0f), y, "Make a new address", OCG_COL_MUTED, 0);
-    add_hit(b, H_MAIL, OCW_MAIL_RENEW, "chprops.email.renew", "Make a new address; this one is good for a day more");
-    b = button(rt, b.right + OCG_UIS(6.0f), y, "Turn off", OCG_COL_DANGER, 0);
-    add_hit(b, H_MAIL, OCW_MAIL_OFF, "chprops.email.off", "Turn off the address");
-    y += OCG_UIS(38.0f);
-    ocg_draw_text(rt, "Who may write", ocg_draw_meta(), ocg_draw_rf(x, y + OCG_UIS(6.0f), x + w, y + OCG_UIS(26.0f)), OCG_COL_MUTED);
-    float bx = x + ocg_draw_text_width("Who may write", ocg_draw_meta()) + OCG_UIS(10.0f);
-    static const char *const FL[3] = { "Anyone", "Members", "A list" }, *const FI[3] = { "chprops.email.from.anyone", "chprops.email.from.members", "chprops.email.from.list" };
-    for (int k = 0; k < 3; k++) {
-        char nm[64];
-        snprintf(nm, sizeof nm, "%s%s", FL[k], a->policy == k ? ", chosen" : "");
-        b = button(rt, bx, y, FL[k], OCG_COL_TEXT, a->policy == k);
-        add_hit(b, H_MAIL_FROM, (uint64_t)k, FI[k], nm);
-        bx = b.right + OCG_UIS(6.0f);
-    }
-    if (a->policy == OCW_MAIL_LIST && a->allow)
-        ocg_draw_text(rt, a->allow, ocg_draw_meta(), ocg_draw_rf(x, y + OCG_UIS(34.0f), x + w, y + OCG_UIS(54.0f)), OCG_COL_FAINT);
+    /* Its email address (REQ-177) is on the channel's About tab (about.c). */
 }
 
 static void draw_settings(ocg_gfx *rt, const oca_model *m, const oca_channel *c, float x, float y, float w) {
@@ -346,25 +313,6 @@ static void act(ocg_window *hwnd, const hit *h) {
     case H_DESC:    ocg_about_act(hwnd, c, OCG_ABOUT_ACT_DESC); break;
     case H_RENAME:  ocg_about_act(hwnd, c, OCG_ABOUT_ACT_RENAME); break;
     case H_VISIBILITY: ocg_about_act(hwnd, c, OCG_ABOUT_ACT_VISIBILITY); break;
-    case H_MAIL: {
-        const struct oca_mail_address *a = &ocg_ui_model()->mail_channel;
-        oca_client_mail_address(ocg_ui_client(), (uint8_t)h->arg, c->channel_id, a->policy, a->allow);
-        if (h->arg == OCW_MAIL_RENEW) ocg_feedback_confirm("A new address. The one before works for a day more.");
-        break; }
-    case H_MAIL_COPY: ocg_plat_clipboard_set_text(ocg_ui_model()->mail_channel.address); ocg_feedback_confirm("Address copied."); break;
-    case H_MAIL_FROM:
-        if (h->arg == OCW_MAIL_LIST) {
-            /* The list is asked for: the dialog gives way to the question. */
-            const struct oca_mail_address *a = &ocg_ui_model()->mail_channel;
-            uint64_t cid = c->channel_id;
-            char have[OCW_MAIL_ALLOW_MAX + 1];
-            snprintf(have, sizeof have, "%s", a->allow ? a->allow : "");
-            ocg_ui_modal_finish(0);
-            ocg_text_field f[1] = { { OCG_FF_TEXT, "Who may email this channel", "Addresses, or whole domains as @example.com, with commas between.", "" } };
-            snprintf(f[0].value, sizeof f[0].value, "%s", have);
-            if (ocg_modal_form_dialog(hwnd, "Channel email", f, 1) && f[0].value[0]) oca_client_mail_address(ocg_ui_client(), OCW_MAIL_ON, cid, OCW_MAIL_LIST, f[0].value);
-        } else oca_client_mail_address(ocg_ui_client(), OCW_MAIL_ON, c->channel_id, (uint8_t)h->arg, NULL);
-        break;
     case H_ARCHIVE: ocg_about_act(hwnd, c, OCG_ABOUT_ACT_ARCHIVE); break;
     case H_POST:    ocg_about_act(hwnd, c, OCG_ABOUT_ACT_POST_POLICY); break;
     case H_HOOKS: { uint64_t cid = c->channel_id; ocg_ui_modal_finish(0);
@@ -427,7 +375,6 @@ void ocg_chprops_open(ocg_window *hwnd, uint64_t cid, int tab) {
     g_tab = tab >= 0 && tab < OCG_CHP_TABS ? tab : OCG_CHP_ABOUT;
     g_asked = 0;
     g_info_asked = 0;
-    g_mail_asked = 0;
     g_kfocus = -1;
     snprintf(g_title, sizeof g_title, "%s%s", c->is_public ? "#" : "", c->name ? c->name : "");
     snprintf(g_sub, sizeof g_sub, "Channel ID %llu", (unsigned long long)cid);

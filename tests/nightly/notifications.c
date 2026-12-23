@@ -1820,7 +1820,7 @@ static int mail_put(room *r, const char *to, const char *from, const char *heade
 }
 
 /* mail_in_app:
- * - Channel properties, Integrations, has Email: Turn on makes the channel's address, for its managers, admins and owners. (Desktop)
+ * - The channel's About tab has Email: Turn on makes the channel's address, for its managers, admins and owners. (Desktop)
  * - The address has Copy, Make a new address and Turn off, and who may write: Anyone, Members or A list. (Desktop)
  * - Email sent to it is posted in the channel under the sender's name, the subject in bold, with its attachments. (All clients)
  * - "Forward email to OpenChime" in Preferences gives an address of your own; what it gets comes to your notes to self. (Desktop)
@@ -1837,14 +1837,14 @@ static void test_mail_in_app(void) {
     if (a) {
         char addr[300] = "", nm[300] = "", q[200];
         /* The channel's: turned on, shown, and mail to it posted. */
-        CHECK(open_conv(a, 1) == 0 && ui_click_id(a, "header.name") == 0 && ui_sync(a) == 0 && ui_click_id(a, "chprops.tab.integrations") == 0);
-        for (int k = 0; k < 40 && !ui_tree_has(a, "chprops.email.on", NULL, 0); k++) { ui_sync(a); ui_clock_advance(a, 50); }
-        CHECK(ui_click_id(a, "chprops.email.on") == 0);
-        for (int k = 0; k < 40 && !ui_tree_has(a, "chprops.email.address", addr, sizeof addr); k++) { ui_sync(a); ui_clock_advance(a, 50); }
-        CHECK_SCREEN(a, strncmp(addr, "chime+", 6) == 0 && strstr(addr, "@in.example") && ui_tree_has(a, "chprops.email.copy", NULL, 0) && ui_tree_has(a, "chprops.email.renew", NULL, 0) &&
-                        ui_tree_has(a, "chprops.email.off", NULL, 0) && ui_tree_has(a, "chprops.email.from.anyone", nm, sizeof nm) && strstr(nm, "chosen"));
+        CHECK(open_conv(a, 1) == 0 && ui_click_id(a, "tab.about") == 0 && ui_sync(a) == 0);
+        for (int k = 0; k < 40 && !ui_tree_has(a, "about.email.on", NULL, 0); k++) { ui_sync(a); ui_clock_advance(a, 50); }
+        CHECK(ui_click_id(a, "about.email.on") == 0);
+        for (int k = 0; k < 40 && !ui_tree_has(a, "about.email.address", addr, sizeof addr); k++) { ui_sync(a); ui_clock_advance(a, 50); }
+        CHECK_SCREEN(a, strncmp(addr, "chime+", 6) == 0 && strstr(addr, "@in.example") && ui_tree_has(a, "about.email.copy", NULL, 0) && ui_tree_has(a, "about.email.renew", NULL, 0) &&
+                        ui_tree_has(a, "about.email.off", NULL, 0) && ui_tree_has(a, "about.email.from.anyone", nm, sizeof nm) && strstr(nm, "chosen"));
         CHECK(ui_check(a, "notifications", "mail_channel", &UI_DEFAULT) == 0);
-        CHECK(ui_key(a, "Escape", 0, 0) == 0 && ui_sync(a) == 0);
+        CHECK(ui_click_id(a, "tab.messages") == 0 && ui_sync(a) == 0);
         CHECK(mail_put(&r, addr, "Lee Chan <lee@partner.example>", "Subject: Figures\r\nContent-Type: multipart/mixed; boundary=x\r\n",
                        "--x\r\n\r\nHere they are.\r\n--x\r\nContent-Type: text/plain\r\nContent-Disposition: attachment; filename=figures.txt\r\n\r\n1 2 3\r\n--x--") == 202);
         CHECK_SCREEN(a, shows_soon(a, "Here they are.", 40) && ui_shows(a, "Lee Chan") && ui_shows(a, "figures.txt") && ui_shows(a, "Figures"));

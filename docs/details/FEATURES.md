@@ -2655,7 +2655,7 @@ Each behaviour is marked with where it applies:
 
 ### Email into the workspace
 
-- Channel properties, Integrations, has Email: Turn on makes the channel's address, for its managers, admins and owners. *(Desktop)* — `notifications/mail_in_app`
+- The channel's About tab has Email: Turn on makes the channel's address, for its managers, admins and owners. *(Desktop)* — `notifications/mail_in_app`
 - The address has Copy, Make a new address and Turn off, and who may write: Anyone, Members or A list. *(Desktop)* — `notifications/mail_in_app`
 - Email sent to it is posted in the channel under the sender's name, the subject in bold, with its attachments. *(All clients)* — `notifications/mail_in_app`
 - "Forward email to OpenChime" in Preferences gives an address of your own; what it gets comes to your notes to self. *(Desktop)* — `notifications/mail_in_app`

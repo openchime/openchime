@@ -7,6 +7,8 @@
 #include "ocg/composer.h"
 #include "ocg/modal.h"
 #include "ocg/ui.h"
+#include "ocg/feedback.h"
+#include "ocg/platform.h"
 
 /* A help article in the card instead (help.h), or -1. */
 static int g_article = -1;
@@ -47,6 +49,31 @@ static ocg_rectf g_feed_rm[OCW_MAX_CHANNEL_FEEDS];
 static uint64_t  g_feed_rm_id[OCW_MAX_CHANNEL_FEEDS];
 static int       g_n_feed_rm;
 static uint64_t  g_about_feeds_asked;
+
+/* The channel's email address (REQ-177): its buttons, what each does, and the
+ * channel it was last asked for. */
+enum { MAIL_ON = 1, MAIL_COPY, MAIL_FROM };
+typedef struct { ocg_rectf r; int kind; uint64_t arg; } mail_hit_t;
+static mail_hit_t g_mail_hits[8];
+static int        g_n_mail_hits;
+static uint64_t   g_about_mail_asked;
+
+static void mail_hit(ocg_rectf r, int kind, uint64_t arg, const char *aid, const char *name) {
+    if (g_n_mail_hits < (int)(sizeof g_mail_hits / sizeof g_mail_hits[0])) g_mail_hits[g_n_mail_hits++] = (mail_hit_t){ r, kind, arg };
+    ocg_draw_control(aid, name, r);
+}
+
+/* A bordered button sized to its label at (x, y), as the tab's others are. */
+static ocg_rectf mail_button(ocg_gfx *rt, float x, float y, const char *label) {
+    float bw = ocg_draw_text_width(label, ocg_draw_meta()) + 32;
+    ocg_rectf b = ocg_draw_rf(x, y, x + bw, y + 28);
+    if (ocg_draw_in_rect(b, ocg_draw_mouse_x(), ocg_draw_mouse_y())) ocg_draw_fill_round(rt, b, OCG_R_CONTROL, OCG_COL_HOVER);
+    ocg_draw_stroke_round(rt, b, OCG_R_CONTROL, OCG_COL_BORDER, 1.0f);
+    ocg_draw_meta()->align = ST_ALIGN_CENTER;
+    ocg_draw_text(rt, label, ocg_draw_meta(), b, OCG_COL_MUTED);
+    ocg_draw_meta()->align = ST_ALIGN_LEFT;
+    return b;
+}
 
 /* The channel the description was last ASKED for, so the About asks once per
  * channel rather than once per frame. */
@@ -428,6 +455,62 @@ void ocg_about_draw_about(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
             y += 36;
         }
     }
+
+    /* EMAIL (REQ-177): the channel's address, a manager's, an admin's or an
+     * owner's to see and change, for whoever has it can post here. Asked for
+     * once per channel, as the feeds are. */
+    g_n_mail_hits = 0;
+    if (c->kind == OCW_CHANNEL_KIND && c->joined && !c->archived) {
+        int may = ocg_ui_self_role(m) >= OCW_ROLE_ADMIN;
+        for (uint16_t k = 0; k < c->n_managers && !may; k++) if (c->managers[k] == m->user_id) may = 1;
+        const struct oca_mail_address *a = &m->mail_channel;
+        if (may && g_about_mail_asked != ocg_ui_sel() && ocg_ui_client()) {
+            oca_client_mail_address(ocg_ui_client(), OCW_MAIL_SHOW, ocg_ui_sel(), 0, NULL);
+            g_about_mail_asked = ocg_ui_sel();
+        }
+        /* Nothing said where the workspace receives no email. */
+        if (may && a->known && a->channel_id == c->channel_id && a->sources) {
+            y += 8;
+            ocg_draw_text(rt, "EMAIL", ocg_draw_meta(), ocg_draw_rf(x, y, x + w, y + 20), OCG_COL_FAINT);
+            y += 22;
+            if (!a->on) {
+                const char *say = "An address for this channel: email sent to it is posted here, with its attachments.";
+                ocg_draw_text(rt, say, ocg_draw_meta(), ocg_draw_rf(x, y, x + w, y + 20), OCG_COL_MUTED);
+                y += 24;
+                ocg_rectf b = mail_button(rt, x, y, "Turn on");
+                mail_hit(b, MAIL_ON, OCW_MAIL_ON, "about.email.on", "Turn on this channel's email address");
+                y += 36;
+            } else {
+                ocg_draw_text(rt, a->address, ocg_draw_ui(), ocg_draw_rf(x, y, x + w, y + 22), OCG_COL_TEXT);
+                ocg_draw_control("about.email.address", a->address, ocg_draw_rf(x, y, x + w, y + 22));
+                y += 26;
+                ocg_rectf b = mail_button(rt, x, y, "Copy");
+                mail_hit(b, MAIL_COPY, 0, "about.email.copy", "Copy the address");
+                b = mail_button(rt, b.right + 6, y, "Make a new address");
+                mail_hit(b, MAIL_ON, OCW_MAIL_RENEW, "about.email.renew", "Make a new address; this one is good for a day more");
+                b = mail_button(rt, b.right + 6, y, "Turn off");
+                mail_hit(b, MAIL_ON, OCW_MAIL_OFF, "about.email.off", "Turn off the address");
+                y += 36;
+                ocg_draw_text(rt, "Who may write", ocg_draw_meta(), ocg_draw_rf(x, y + 6, x + w, y + 26), OCG_COL_MUTED);
+                float bx = x + ocg_draw_text_width("Who may write", ocg_draw_meta()) + 10;
+                static const char *const FL[3] = { "Anyone", "Members", "A list" };
+                static const char *const FI[3] = { "about.email.from.anyone", "about.email.from.members", "about.email.from.list" };
+                for (int k = 0; k < 3; k++) {
+                    char nm[64];
+                    snprintf(nm, sizeof nm, "%s%s", FL[k], a->policy == k ? ", chosen" : "");
+                    b = mail_button(rt, bx, y, FL[k]);
+                    if (a->policy == k) ocg_draw_stroke_round(rt, b, OCG_R_CONTROL, OCG_COL_ACCENT, 2.0f);
+                    mail_hit(b, MAIL_FROM, (uint64_t)k, FI[k], nm);
+                    bx = b.right + 6;
+                }
+                y += 36;
+                if (a->policy == OCW_MAIL_LIST && a->allow) {
+                    ocg_draw_text(rt, a->allow, ocg_draw_meta(), ocg_draw_rf(x, y, x + w, y + 20), OCG_COL_FAINT);
+                    y += 24;
+                }
+            }
+        }
+    }
     y += 16;
 
     /* A search channel (SEARCH-CHANNELS.md): what it searches and where, and
@@ -648,6 +731,27 @@ int ocg_about_feed_remove_at(const oca_channel *ac, float x, float y) {
     return 0;
 }
 ocg_rectf ocg_about_feed_add(void) { return g_feed_add; }
+
+int ocg_about_mail_at(ocg_window *hwnd, const oca_channel *ac, float x, float y) {
+    if (!ac || !ocg_ui_client()) return 0;
+    const struct oca_mail_address *a = &ocg_ui_model()->mail_channel;
+    for (int i = 0; i < g_n_mail_hits; i++) {
+        const mail_hit_t *h = &g_mail_hits[i];
+        if (!ocg_draw_in_rect(h->r, x, y)) continue;
+        if (h->kind == MAIL_COPY) { ocg_plat_clipboard_set_text(a->address); ocg_feedback_confirm("Address copied."); }
+        else if (h->kind == MAIL_ON) {
+            oca_client_mail_address(ocg_ui_client(), (uint8_t)h->arg, ac->channel_id, a->policy, a->allow);
+            if (h->arg == OCW_MAIL_RENEW) ocg_feedback_confirm("A new address. The one before works for a day more.");
+        } else if (h->arg == OCW_MAIL_LIST) {
+            uint64_t cid = ac->channel_id;
+            ocg_text_field f[1] = { { OCG_FF_TEXT, "Who may email this channel", "Addresses, or whole domains as @example.com, with commas between.", "" } };
+            snprintf(f[0].value, sizeof f[0].value, "%s", a->allow ? a->allow : "");
+            if (ocg_modal_form_dialog(hwnd, "Channel email", f, 1) && f[0].value[0]) oca_client_mail_address(ocg_ui_client(), OCW_MAIL_ON, cid, OCW_MAIL_LIST, f[0].value);
+        } else oca_client_mail_address(ocg_ui_client(), OCW_MAIL_ON, ac->channel_id, (uint8_t)h->arg, NULL);
+        return 1;
+    }
+    return 0;
+}
 
 /* This component's state, as the other components reach it. */
 const ocg_wn_links *ocg_about_wn_links(void) { return g_wn_links; }
