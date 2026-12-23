@@ -3955,7 +3955,9 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                     snprintf(said, sizeof said, "Not sent: %.*s", (int)err.message.len, (const char *)err.message.ptr);
                     t = said;
                 }
-                push_err_ex(to_ui, OCA_CERR_REFUSED, err.code, t ? t : "the workspace refused that");
+                /* A fatal one ends the connection, which the banner says: a notice
+                 * as well would come or not by whether the screen looked between. */
+                if (!err.fatal) push_err_ex(to_ui, OCA_CERR_REFUSED, err.code, t ? t : "the workspace refused that");
                 /* An error ABOUT THE TRANSFER aborts it; abandon the local file.
                  *
                  * It used to abort on *any* error that happened to arrive while a

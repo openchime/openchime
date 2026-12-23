@@ -6947,6 +6947,27 @@ static void sc_feed_error(stc *s, uint16_t code) {
     FEED(s, ocw_encode_error, &er);
 }
 
+/* An error that is not fatal is said as a notice; a fatal one ends the
+ * connection, which says it, and raises no notice as well. */
+static void test_fatal_error_no_notice(void) {
+    stc *s = sc_start();
+    if (!s) return;
+    const oca_model *m = sc_model(s);
+    sc_drop(s);
+    uint32_t seq = m->error_seq;
+    sc_feed_error(s, OCW_ERR_INTERNAL);
+    sc_step(s);
+    CHECK(m->error_seq != seq && m->last_error_kind == OCA_CERR_REFUSED && m->last_error_code == OCW_ERR_INTERNAL &&
+          strcmp(m->last_error, ocw_error_text(OCW_ERR_INTERNAL)) == 0 && m->connected);
+    seq = m->error_seq;
+    ocw_error fatal = { OCW_ERR_INTERNAL, 1, ocw_slice_str(""), ocw_slice_str("injected") };
+    FEED(s, ocw_encode_error, &fatal);
+    sc_step(s);
+    /* One error, the lost connection's: no refusal said before it. */
+    CHECK(!m->connected && m->error_seq == seq + 1 && m->last_error_kind == OCA_CERR_RECONNECTING);
+    sc_stop(s);
+}
+
 /* A channel as CHANNEL_INFO describes it, the ack for create, join and DM. */
 static void sc_feed_info(stc *s, uint64_t id, const char *name, uint8_t kind, uint8_t joined, uint64_t peer) {
     static ocw_channel_info ci;
@@ -11538,6 +11559,7 @@ int run_client_core_tests(void) {
     test_mcp_frames();
     test_webhook_frames();
     test_roles_frames();
+    test_fatal_error_no_notice();
     test_read_aloud_frames();
     test_voice_input_frames();
     test_session_persistence_frames();
