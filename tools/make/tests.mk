@@ -128,13 +128,14 @@ test: build/tests
 
 # The release-candidate's suite, in order: the test suite; the end-to-end
 # proof (pdfkit beside MuPDF and PDFium, then the conversation proof against
-# the baseline fetched for the committed manifest); every harness over its
+# the baseline captured for this commit or its newest captured ancestor,
+# fetched from the bucket); every harness over its
 # checked-in crashes and the public nightly's latest corpus, with no new
 # fuzzing (tools/nightly/replay.sh); and the threaded suites under
 # ThreadSanitizer, failed when they pass THREADS_SECONDS.
 test-rc: build build/tests-tsan
 	build/tests
-	tools/nightly/baseline.sh fetch $(NIGHTLY_STORE)
+	tools/nightly/baseline.sh fetch $(NIGHTLY_STORE) $$(git rev-parse HEAD)
 	tools/nightly/pdf_refs.sh
 	build/pdf-compare --draw $(NIGHTLY_STORE)/pdf-refs build/deps/pdf-refs/mutool build/deps/pdf-refs/libpdfium.so
 	build/pdf-compare --refs $(NIGHTLY_STORE)/pdf-refs $(NIGHTLY_STORE)/pdf-compare.txt && cat $(NIGHTLY_STORE)/pdf-compare.txt
@@ -144,13 +145,15 @@ test-rc: build build/tests-tsan
 	$(TSAN_ENV) timeout $(THREADS_SECONDS) setarch $$(uname -m) -R build/tests-tsan $(THREADS_SUITES) || { \
 	    rc=$$?; [ $$rc != 124 ] || echo "test-rc: the thread run took longer than $(THREADS_SECONDS)s" >&2; exit $$rc; }
 
-# New baseline frames for the end-to-end proof: the conversation proof run to write
-# them, the manifest written to tests/nightly/data/baseline.manifest for a person
-# to look over and commit, and the set uploaded under that manifest's hash
-# (tools/nightly/baseline.sh), which nothing uses until the manifest is committed.
+# New baseline frames for the end-to-end proof, captured from this commit: the
+# capture it would use now fetched first, when there is one, so the report names
+# what changed; the conversation proof run to write the frames and their
+# manifest, $(NIGHTLY_STORE)/baseline.manifest; then both uploaded as this
+# commit's capture (tools/nightly/baseline.sh). Nothing is written to the tree.
 test-baseline: build
+	-tools/nightly/baseline.sh fetch $(NIGHTLY_STORE) $$(git rev-parse HEAD)
 	build/tests-nightly --baseline
-	tools/nightly/baseline.sh upload $(NIGHTLY_STORE)
+	tools/nightly/baseline.sh upload $(NIGHTLY_STORE) $$(git rev-parse HEAD)
 
 # The nightly: `make test-nightly SHARD=list` names the shards; SHARD=<harness>
 # fuzzes that harness for NIGHTLY_FUZZ_SECONDS; SHARD=threads and SHARD=memory

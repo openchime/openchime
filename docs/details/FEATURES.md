@@ -6161,7 +6161,7 @@ Each behaviour is marked with where it applies:
 - The sanitizer tool runs the suite under ThreadSanitizer, or AddressSanitizer with leak checks, recording the report. *(Build)*
 - The nightly runs on the public repository, from main, gating nothing: one job a shard, each fuzz harness for five hours. *(Build)*
 - The nightly keeps corpus and history 90 days and uploads findings only sealed. *(Build)*
-- The recorded frames are kept by their manifest's hash; the release-candidate fetches the set the committed manifest names. *(Build)*
+- The recorded frames and their manifest are kept in the bucket, never in the repository; the release-candidate fetches the capture of its commit or its newest captured ancestor. *(Build)*
 
 ### Diagnostics
 

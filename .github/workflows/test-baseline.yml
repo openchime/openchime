@@ -7,12 +7,12 @@
 # what a flow shows) or a new runner image draws differently, before the
 # release is graded. The job stops when the commit it checked out is not the
 # one named, so the frames are always those of the commit that was asked for.
-# `make test-baseline` uploads the frames to the bucket under the new
-# manifest's hash, which nothing uses until that manifest is committed; the
-# frames, the manifest and the report are kept as this run's artifact,
-# `baseline-<short commit>`, for review. The job commits nothing: the manifest
-# reaches staging through a pull request of its own, and merging it is the
-# approval.
+# `make test-baseline` uploads the frames and their manifest to the bucket as
+# this commit's capture, which `make test-rc` uses for this commit and every
+# later one until the next capture. The frames, the manifest and the report are
+# kept as this run's artifact, `baseline-<short commit>`, for review. Nothing
+# of a baseline is in the repository: the job commits nothing and opens no
+# pull request.
 #
 #   gh workflow run test-baseline.yml --ref staging -f commit=<staging's tip>
 #
@@ -180,7 +180,7 @@ jobs:
       - name: make test-baseline
         timeout-minutes: 120
         run: make test-baseline
-      # For review: the frames, the manifest to commit, and the baseline
+      # For review: the frames, their manifest, and the baseline
       # report's before and after of every changed frame (build/ui-out/changed/).
       - id: name
         name: The artifact's name
@@ -190,7 +190,7 @@ jobs:
           name: ${{ steps.name.outputs.name }}
           path: |
             build/nightly-store/baseline
-            tests/nightly/data/baseline.manifest
+            build/nightly-store/baseline.manifest
             build/ui-out/changed
           if-no-files-found: error
           retention-days: 30

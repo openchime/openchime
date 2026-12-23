@@ -215,7 +215,9 @@ tests/
 `tests/` open). In `test/` and `nightly/`: one C file per suite, named for it,
 defining `int run_<suite>_tests(void)`; `main.c`, the runner; the helpers; and
 `data/`. In `fuzzing/`: one C file per harness, named for it; the helpers;
-`<harness>.dict` for each dictionary; and `crashes/<harness>/`. The test
+`<harness>.dict` for each dictionary; and `crashes/<harness>/`. No `data/` holds
+a baseline of the end-to-end proof (a frame, its tree or a manifest): it is
+kept in the bucket ([TESTING.md](details/TESTING.md) §2.2c). The test
 suites, the project's and the self-contained libraries' (§6.2), build into
 one binary, `build/tests`, and the nightly suites
 into `build/tests-nightly`; each fuzzing harness builds into its own,

@@ -35,11 +35,14 @@ for e in $(printf '%s\n' "$files" | sed -n 's|^tests/\([^/]*\).*|\1|p' | sort -u
 done
 # §6.1, §6.2: what each suite's folder holds. test/ and nightly/: C files,
 # headers and data/. fuzzing/: C files, headers, dictionaries and crashes/.
-# A library's tests/ holds only suite folders.
+# A library's tests/ holds only suite folders. No nightly data/ holds a
+# baseline: its frames and manifest are kept in the bucket.
 while read -r f; do
     [ -n "$f" ] || continue
     d=${f%%/tests/*}; [ "$d" != "$f" ] || d=""; r=${f#"${d:+$d/}"tests/}; suite=${r%%/*}; in=${r#*/}
     case "$suite:$in" in
+        nightly:data/*.png|nightly:data/*.tree.json|nightly:data/*.manifest)
+            no "$f is a baseline file: a baseline is kept in the bucket, never in the repository (docs/STRUCTURE.md §6.1)" ;;
         test:data/*|nightly:data/*|fuzzing:crashes/*) ;;
         *:*/*) no "$f: tests/$suite/ holds no folder '${in%%/*}' (docs/STRUCTURE.md §6.1)" ;;
         test:*.c|test:*.h|nightly:*.c|nightly:*.h|fuzzing:*.c|fuzzing:*.h|fuzzing:*.dict) ;;

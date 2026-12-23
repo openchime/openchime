@@ -11,9 +11,9 @@
  * (OPENCHIME_HARNESS_WALL_MS), and each client's by `ui_clock_*`.
  *
  * Key frames are compared with baseline frames (`ui_check`): build/nightly-store/baseline/,
- * fetched by `make test-rc` for the committed manifest (tools/nightly/baseline.sh),
- * each checked first against tests/nightly/data/baseline.manifest
- * (`ui_baseline_ready`). `make test-baseline` captures new ones (`--baseline`).
+ * fetched by `make test-rc` from the bucket with their manifest,
+ * build/nightly-store/baseline.manifest, for the commit (tools/nightly/baseline.sh),
+ * each checked first against that manifest (`ui_baseline_ready`). `make test-baseline` captures new ones (`--baseline`).
  *
  * The clients always run headless. Every command sent to a client and its
  * answer go to build/ui-out/trace.log (`oc_ui_trace`), so a failure can be
@@ -35,7 +35,7 @@ extern FILE *oc_ui_trace;
 #define UI_DAEMON_BIN "build/harness/openchimed"
 #define UI_CLIENT_BIN "build/harness/openchime-gui"
 #define UI_BASELINE    "build/nightly-store/baseline"
-#define UI_MANIFEST   "tests/nightly/data/baseline.manifest"
+#define UI_MANIFEST   "build/nightly-store/baseline.manifest"
 #define UI_CHANGED    "build/ui-out/changed"
 #define UI_MAX_BASELINE 8192
 
@@ -211,8 +211,8 @@ static inline int ui_baseline(void);
  * saying which on stderr and leaving what was seen under build/ui-out/. */
 static inline int ui_check(ui_client *c, const char *test, const char *step, const ui_settings *s);
 /* A baseline run: write the manifest of the baseline written to
- * tests/nightly/data/baseline.manifest, and print it, for a person to look over
- * and commit. */
+ * build/nightly-store/baseline.manifest, which make test-baseline uploads with
+ * the frames, and print it. */
 static inline void ui_baseline_print_manifest(void);
 /* A baseline run's report: only the screenshots that are new and those that
  * differ from the ones saved before the run, a before and an after of each
@@ -1715,8 +1715,8 @@ static inline void ui_baseline_refuse(const char *why) {
     fprintf(stderr,
             "ui: the baseline cannot be used: %s.\n"
             "ui: a new baseline must be captured: start the test-baseline workflow\n"
-            "ui: (.github/workflows/test-baseline.yml) on staging for its tip, look over the frames\n"
-            "ui: it keeps, and commit the manifest it writes, %s (here: %s/).\n",
+            "ui: (.github/workflows/test-baseline.yml) on staging for its tip; make test-rc\n"
+            "ui: fetches its manifest, %s, and its frames, %s/, from the bucket.\n",
             why, UI_MANIFEST, UI_BASELINE);
 }
 

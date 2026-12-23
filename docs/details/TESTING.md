@@ -66,7 +66,8 @@ without a release.
 **`make test-rc`** builds everything, then runs, in order, stopping at the
 first failure and printing its report: `build/tests`; the end-to-end proof
 (§2.2c), the PDF comparison and then `build/tests-nightly` against the baseline
-for the committed manifest (`tools/nightly/baseline.sh fetch`); every harness
+captured for the commit or its newest captured ancestor
+(`tools/nightly/baseline.sh fetch`); every harness
 once over its checked-in crashes and the corpus the public nightly last grew
 (`tools/nightly/restore.sh`, then `tools/nightly/replay.sh`, `-runs=0`: no new
 fuzzing, so the same tree gives the same result); and `build/tests-tsan` over
@@ -998,12 +999,21 @@ compare key frames before its end too.
 
 **The baseline.** `ui_check(client, test, step, settings)` compares the tree and
 the frame with `build/nightly-store/baseline/<test>/<step>_<settings>.tree.json`
-and `.png`, exactly; a baseline frame belongs to its settings. The baseline frames are not in
-the tree. They are kept in the bucket by the SHA-256 of their manifest,
-`baseline/<hash>/` on the `oc-baseline` rclone remote, and fetched for the
-committed manifest before the run (`tools/nightly/baseline.sh fetch`, which
-`make test-rc` runs). The tree holds their manifest, `tests/nightly/data/baseline.manifest`: each baseline frame's SHA-256 and
-name. Before any program starts, the suite checks the baseline against it;
+and `.png`, exactly; a baseline frame belongs to its settings. Nothing of a
+baseline is in the repository, and nothing that captures or uses one commits
+anything: `tools/policy/structure.sh` refuses a frame, a tree or a manifest
+under `tests/nightly/data/`. A capture is kept in the bucket on the
+`oc-baseline` rclone remote: its frames under `baseline/<hash>/`, by the
+SHA-256 of their manifest, and the manifest, each frame's SHA-256 and name,
+under `baseline/commits/<commit>.manifest`, uploaded after the frames so a
+capture cut short is never used. A commit uses the capture of the newest
+captured commit that is it or one of its ancestors
+(`tools/nightly/baseline.sh pick`): a commit that changes no frame needs no
+capture of its own, and a capture from another line of history is never used.
+`make test-rc` fetches it before the run (`tools/nightly/baseline.sh fetch`):
+the manifest to `build/nightly-store/baseline.manifest`, the frames to
+`build/nightly-store/baseline/`, and fails, naming what to capture, when there
+is none. Before any program starts, the suite checks the baseline against it;
 missing, extra or different, and it refuses to run, saying a new baseline must be
 captured -- a failure, never a skip. A difference from a baseline frame fails naming
 the file, and what was seen is left under `build/ui-out/`.
@@ -1018,27 +1028,27 @@ graded; never on a schedule, a feature branch, `main` or a person's machine,
 whose frames would not be the runner's. The run stops when the commit it
 checked out is not the one named, so the frames are always that commit's. It
 runs `make build` and `make test-baseline`, and keeps the frames, the manifest
-and the report as the run's artifact, `baseline-<short commit>`; the manifest
-then reaches `staging` through a pull request of its own, where the frames are
-reviewed. A frame that differs in `make test-rc` with no such change is a
-regression, not a reason to capture. `make test-baseline` runs `build/tests-nightly --baseline`, which writes
+and the report as the run's artifact, `baseline-<short commit>`, where the
+frames are reviewed; it commits nothing and opens no pull request. A frame that differs in `make test-rc` with no such change is a
+regression, not a reason to capture. `make test-baseline` first fetches the capture the commit would use now, when
+there is one, then runs `build/tests-nightly --baseline`, which writes
 every screenshot to `build/nightly-store/baseline/`, writes and prints their
-manifest, `tests/nightly/data/baseline.manifest`, and then reports only what a person needs to look at: the
+manifest, `build/nightly-store/baseline.manifest`, and then reports only what a person needs to look at: the
 screenshots that are new (`ui: new screenshots:`) and those that differ from
 the ones saved before the run (`ui: changed screenshots:`), each by name, with
 a before and an after of each changed one, tree and frame, left under
-`build/ui-out/changed/`. A run that changed nothing says `none` twice. A person
-looks over those, and commits the manifest in the change that needs it, where
-it is reviewed. `make test-baseline` then uploads the set under the new manifest's
-hash (`tools/nightly/baseline.sh upload`); nothing uses it until that manifest
-is committed, so committing it is the approval. Baseline frames are Linux's: the
-Windows client is not driven.
+`build/ui-out/changed/`. A run that changed nothing says `none` twice.
+`make test-baseline` then uploads the frames and the manifest as the commit's
+capture (`tools/nightly/baseline.sh upload`). A person looks over the artifact
+before the release is graded; the grading names the capture the
+release-candidate will use, and approving the graded commit approves it.
+Baseline frames are Linux's: the Windows client is not driven.
 
 **Running it.**
 
     make test-rc                                                  # the whole release-candidate suite, the proof among it
     gh workflow run test-baseline.yml --ref staging -f commit=<tip>   # capture a new baseline, on the runner
-    tools/nightly/baseline.sh fetch build/nightly-store            # the baseline for the committed manifest
+    tools/nightly/baseline.sh fetch build/nightly-store <commit>   # the capture a commit uses, from the bucket
     OC_TEST_FLOW=listeners build/tests-nightly server             # one flow
     build/tests-nightly conversation; cat build/ui-out/trace.log  # each command and its answer
 
