@@ -948,6 +948,20 @@ static void lr_msg(oca_model *m, uint64_t ch, uint64_t id, uint8_t kind) {
     e.server_time = 1000 + id; e.msg_kind = kind; e.body = strdup("said");
     oca_model_apply(m, &e); free(e.body); e.body = NULL;
 }
+/* What the channel list had counted when a conversation was first seen, loaded
+ * after, raises the notification mark past it; what came after the list does
+ * not. */
+static void test_notify_mark_listed(void) {
+    oca_model m; oca_model_init(&m);
+    for (uint64_t id = 1; id <= 3; id++) lr_msg(&m, 10, id, OCW_MSG_KIND_MESSAGE);   /* at 1001, 1002, 1003 */
+    const oca_channel *c = oca_model_channel(&m, 10);
+    CHECK(c && c->n_msgs == 3);
+    CHECK(oca_model_notify_mark(c, 0, 1002) == 2);    /* only the third is new */
+    CHECK(oca_model_notify_mark(c, 0, 0) == 0);       /* no listed time: the mark as it was */
+    CHECK(oca_model_notify_mark(c, 3, 1002) == 3);    /* never lowered */
+    CHECK(oca_model_notify_mark(c, 1, 1003) == 3);    /* all of it listed */
+    oca_model_free(&m);
+}
 static void lr_delete(oca_model *m, uint64_t ch, uint64_t id) {
     oca_ev e;
     memset(&e, 0, sizeof e);
@@ -11602,6 +11616,7 @@ int run_client_core_tests(void) {
     test_device_client();
     test_word_diff();
     test_tidy_candidates();
+    test_notify_mark_listed();
     test_tidy_visit_kept();
     test_mark_read_server_count();
     test_email_prefs_line();

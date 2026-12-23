@@ -2045,6 +2045,12 @@ const oca_msg *oca_model_notify_scan(const oca_model *m, const oca_channel *c,
                                    uint64_t since_id, int quiet, int paused,
                                    int *mentioned, int *keyword_hit, int *vip);
 
+/* A conversation's notification mark, `since_id`, raised past every loaded
+ * message whose server time is at or before `listed_at`: the newest time the
+ * channel list reported when the conversation was first seen. History comes
+ * as messages do, so what the list had counted and loads after is not news. */
+uint64_t oca_model_notify_mark(const oca_channel *c, uint64_t since_id, uint64_t listed_at);
+
 /* The same question for THREAD REPLIES, which oca_model_notify_scan structurally
  * cannot answer: it walks a channel's scroll, and a reply is deliberately not in
  * one (REQ-060), so it never sees a reply and passes 0 for the evaluator's

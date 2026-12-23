@@ -86,7 +86,9 @@
  * orphans every notification setting a user has already made. */
 #define AUMID "OpenChime.OpenChime" 
 
-typedef struct { int slot; uint64_t cid, seen; } notify_hw;
+/* A conversation's notification mark: the newest message accounted for, and
+ * the newest time the channel list reported when it was first seen. */
+typedef struct { int slot; uint64_t cid, seen, listed_at; } notify_hw;
 
 /* ---- openchime:// and one instance (REQ-138, ARCH-96) --------------------
  *
@@ -2401,11 +2403,15 @@ static int on_tick(ocg_window *hwnd) {
                         g_notify_hw[slot].slot = wi;
                         g_notify_hw[slot].cid = c->channel_id;
                         g_notify_hw[slot].seen = c->high_water;
+                        g_notify_hw[slot].listed_at = c->last_message_at;
                         continue;                      /* first sighting: record only */
                     }
                     uint64_t prev = g_notify_hw[slot].seen;
                     g_notify_hw[slot].seen = c->high_water;
                     if (!g_notify_primed || c->high_water <= prev) continue;
+                    /* What the list had counted, loaded late, was there before. */
+                    prev = oca_model_notify_mark(c, prev, g_notify_hw[slot].listed_at);
+                    if (c->high_water <= prev) continue;
 
                     /* ANNOUNCE FIRST, and deliberately BEFORE the "you are
                      * reading it" test below (ARCH-99). That test is right for a

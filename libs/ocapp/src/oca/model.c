@@ -2732,6 +2732,14 @@ int oca_model_is_blocked(const oca_model *m, uint64_t user_id) {
     return 0;
 }
 
+uint64_t oca_model_notify_mark(const oca_channel *c, uint64_t since_id, uint64_t listed_at) {
+    if (!c || !listed_at) return since_id;
+    for (size_t i = 0; i < c->n_msgs; i++)
+        if (c->msgs[i].message_id > since_id && c->msgs[i].server_time && c->msgs[i].server_time <= listed_at)
+            since_id = c->msgs[i].message_id;
+    return since_id;
+}
+
 const oca_msg *oca_model_notify_scan(const oca_model *m, const oca_channel *c,
                                    uint64_t since_id, int quiet, int paused,
                                    int *mentioned, int *keyword_hit, int *vip) {
