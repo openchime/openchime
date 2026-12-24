@@ -55,7 +55,7 @@ static int64_t sql(const char *q) {
     sqlite3_stmt *st = NULL;
     int64_t v = -1;
     if (sqlite3_open(g_path, &db) == SQLITE_OK) {
-        sqlite3_busy_timeout(db, 5000);
+        oc_test_db_waits(db);
         ocd_migrate_functions(db);
         if (sqlite3_prepare_v2(db, q, -1, &st, NULL) == SQLITE_OK) v = sqlite3_step(st) == SQLITE_ROW ? sqlite3_column_int64(st, 0) : 0;
         else printf("    %s\n", sqlite3_errmsg(db));
@@ -410,7 +410,7 @@ static void test_outbox(void) {
     int saved = dup(2);
     FILE *lf = fopen(logp, "w");
     if (lf && saved >= 0) dup2(fileno(lf), 2);
-    for (int k = 0; k < 60 && due != UINT64_MAX; k++) {
+    while (due != UINT64_MAX) {
         ocs_clock_set_wall(due);
         due = ocd_email_step(e, due);
         ocd_dbwriter_seam_run(s.w);

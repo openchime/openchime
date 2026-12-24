@@ -198,7 +198,7 @@ static inline int br_cmd(browser *b, const char *line) {
     return rc;
 }
 /* Until all the client has under way is done and drawn, its transfers with it. */
-static inline int br_sync(browser *b) { return br_cmd(b, "{\"cmd\":\"sync\",\"transfers\":1}"); }
+static inline int br_sync(browser *b) { return br_cmd(b, "{\"cmd\":\"sync\"}"); }
 
 /* The client's clock on by `ms`, and what fell due done. */
 static inline int br_clock(browser *b, unsigned ms) {

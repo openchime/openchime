@@ -83,11 +83,8 @@ static int unregister_token(person *p, const char *token) {
  * into `last`; how many. The push thread is waited on through `p`'s syncs. */
 static int pushes(stub_central *cen, person *p, int *mark, char *last, size_t cap) {
     int n = 0;
-    for (int i = 0; i < 40; i++) {
-        synced(p);
-        n = stub_central_count(cen, OCW_CENTRAL_PUSH_NOTIFY);
-        if (n > *mark) break;
-    }
+    synced(p);
+    n = stub_central_count(cen, OCW_CENTRAL_PUSH_NOTIFY);
     int got = n - *mark;
     *mark = n;
     if (last) {
@@ -234,7 +231,7 @@ static void test_push(void) {
     CHECK(register_token(&r.carol, OCW_PUSH_APNS, "carol-apns-2") == 0);
     stub_central_stale(cen, "\"carol-apns-2\"");
     CHECK(post(&r, &r.bob, 1, "stale soon") != 0 && pushes(cen, &r.bob, &mark, NULL, 0) >= 1);
-    for (int i = 0; i < 40 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM device_tokens WHERE token='carol-apns-2'") != 0; i++) { synced(&r.bob); }
+    synced(&r.bob);
     CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM device_tokens WHERE token='carol-apns-2'") == 0);
     stub_central_stale(cen, "");
     /* Shut down straight after a message: its push still goes. */
@@ -634,7 +631,7 @@ static void test_levels(void) {
     /* Its time run out: unmuted, and her devices told. */
     seen(&c2, OCW_MSG_NOTIFY_PREFS, NULL, 0, NULL);
     CHECK(ui_daemon_clock(r.f.d, 31 * 60000ull) == 0);
-    for (int k = 0; k < 40 && ui_db_int(r.f.d, "SELECT muted FROM notification_prefs WHERE channel_id=1 AND user_id=(SELECT id FROM users WHERE subject='local:carol')") != 0; k++) { synced(&r.carol); }
+    synced(&r.carol);
     CHECK(ui_db_int(r.f.d, "SELECT muted FROM notification_prefs WHERE channel_id=1 AND user_id=(SELECT id FROM users WHERE subject='local:carol')") == 0);
     CHECK(seen(&c2, OCW_MSG_NOTIFY_PREFS, fr, sizeof fr, &rb) >= 1 && ocw_decode_notify_prefs(&rb, pe, 64, &n, &dflt) == OCW_OK);
     {
@@ -656,7 +653,7 @@ static int feed(person *p, uint8_t f, uint8_t *kinds, uint64_t *mids, int cap, u
     synced(p);
     if (ocw_encode_list_activity(&w, p->w.version, f) != OCW_OK || ui_wire_send(&p->w, buf, w.len) != 0) return -1;
     int n = 0;
-    for (int i = 0; i < 4000; i++) {
+    for (;;) {
         ocw_header h; ocw_rbuf r;
         int t = ui_wire_until(&p->w, 0, fr, sizeof fr, &h, &r);
         if (t < 0) return -1;
@@ -667,7 +664,6 @@ static int feed(person *p, uint8_t f, uint8_t *kinds, uint64_t *mids, int cap, u
             n++;
         }
     }
-    return -1;
 }
 static int in_feed(const uint8_t *kinds, const uint64_t *mids, int n, uint8_t kind, uint64_t mid) {
     for (int i = 0; i < n; i++) if (kinds[i] == kind && mids[i] == mid) return 1;
@@ -933,7 +929,7 @@ static int last_sound(const char *pl) {
 /* The open page of Preferences scrolled until `id` is on screen: down first,
  * then up, for the page keeps where it was scrolled to. 0, or -1. */
 static int prefs_scroll(ui_client *c, const char *id) {
-    for (int k = 0; k < 60 && !ui_tree_has(c, id, NULL, 0); k++) { ui_wheel(c, 560, 500, k < 30 ? -3 : 3); ui_sync(c); }
+    ui_reveal(c, 560, 500, -3, id);
     return ui_tree_has(c, id, NULL, 0) ? 0 : -1;
 }
 /* Notifications' Preferences open, scrolled until `id` is on screen: 0, or -1
@@ -1136,7 +1132,7 @@ static void test_actions_app(void) {
             snprintf(cmd, sizeof cmd, "{\"cmd\":\"platform_set\",\"key\":\"notify_act\",\"value\":\"reply|0|1|\",\"reply\":\"@channel big news\"}");
             CHECK(ui_cmd(c, cmd, NULL, 0) == 0 && flow_advance(&r.f, 2000, 250) == 0 && ui_sync(c) == 0);
         }
-        CHECK_SCREEN(c, shows_soon(c, "Notify 4 people?", 40) && said(r.f.d, 1, "big news") == 0);
+        CHECK_SCREEN(c, shows_synced(c, "Notify 4 people?") && said(r.f.d, 1, "big news") == 0);
         CHECK(ui_click_id(c, "modal.button.cancel") == 0 && ui_sync(c) == 0 && said(r.f.d, 1, "big news") == 0);
         {
             char cmd[300];
@@ -1144,7 +1140,7 @@ static void test_actions_app(void) {
             snprintf(cmd, sizeof cmd, "{\"cmd\":\"platform_set\",\"key\":\"notify_act\",\"value\":\"%s\",\"reply\":\"@channel small news\"}", arg);
             CHECK(ui_cmd(c, cmd, NULL, 0) == 0 && flow_advance(&r.f, 2000, 250) == 0 && ui_sync(c) == 0);
         }
-        for (int k = 0; k < 40 && said(r.f.d, side.channel_id, "small news") != 1; k++) { ui_sync(c); ui_clock_advance(c, 0); ui_sync(c); }
+        ui_sync(c);
         CHECK(said(r.f.d, side.channel_id, "small news") == 1);
         /* Clicked: the conversation. */
         CHECK(link[0] && ui_open_url(c, link) == 0 && ui_sync(c) == 0);
@@ -1187,30 +1183,30 @@ static void test_pause_app(void) {
                         ui_tree_has(c, "menu.50", NULL, 0) && !ui_tree_has(c, "menu.57", NULL, 0));
         /* 30 minutes: the server's pause; the menu says until when; Resume offered. */
         CHECK(ui_click_id(c, "menu.58") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && carol_col(&r, "dnd_until_ms") != (long long)(UI_T0 + 30 * 60000ull); k++) { ui_sync(c); }
+        ui_sync(c);
         CHECK(carol_col(&r, "dnd_until_ms") == (long long)(UI_T0 + 30 * 60000ull));
         CHECK(ui_click_id(c, "rail.you") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_shows(c, "Paused until 12:30"));
         CHECK(ui_click_id(c, "menu.sub.100") == 0 && ui_sync(c) == 0 && ui_tree_has(c, "menu.57", NULL, 0));
         CHECK(ui_click_id(c, "menu.57") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Notifications resumed.", 20));
+        CHECK_SCREEN(c, shows_synced(c, "Notifications resumed."));
         /* Until tomorrow: 09:00 the next day. */
         CHECK(ui_click_id(c, "rail.you") == 0 && ui_click_id(c, "menu.sub.100") == 0 && ui_click_id(c, "menu.63") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && carol_col(&r, "dnd_until_ms") != (long long)(UI_T0 + 21 * 3600000ull); k++) { ui_sync(c); }
+        ui_sync(c);
         CHECK(carol_col(&r, "dnd_until_ms") == (long long)(UI_T0 + 21 * 3600000ull));
         /* Custom: a half-hour slot, said back. */
         CHECK(ui_click_id(c, "rail.you") == 0 && ui_click_id(c, "menu.sub.100") == 0 && ui_click_id(c, "menu.64") == 0 && ui_sync(c) == 0);
         CHECK(ui_click_id(c, "form.0") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_tree_has(c, "form.0.27", nm, sizeof nm) && strstr(nm, "13:30"));
         CHECK(ui_click_id(c, "form.0.27") == 0 && ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Notifications paused until 13:30.", 20));
+        CHECK_SCREEN(c, shows_synced(c, "Notifications paused until 13:30."));
         CHECK(carol_col(&r, "dnd_until_ms") == (long long)(UI_T0 + 90 * 60000ull));
         /* The 1 and 2 hour ones. */
         CHECK(ui_click_id(c, "rail.you") == 0 && ui_click_id(c, "menu.sub.100") == 0 && ui_click_id(c, "menu.59") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && carol_col(&r, "dnd_until_ms") != (long long)(UI_T0 + 3600000ull); k++) { ui_sync(c); }
+        ui_sync(c);
         CHECK(carol_col(&r, "dnd_until_ms") == (long long)(UI_T0 + 3600000ull));
         CHECK(ui_click_id(c, "rail.you") == 0 && ui_click_id(c, "menu.sub.100") == 0 && ui_click_id(c, "menu.62") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && carol_col(&r, "dnd_until_ms") != (long long)(UI_T0 + 2 * 3600000ull); k++) { ui_sync(c); }
+        ui_sync(c);
         CHECK(carol_col(&r, "dnd_until_ms") == (long long)(UI_T0 + 2 * 3600000ull));
     }
     if (c) CHECK(ui_check_end(c, "notifications", "pause_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
@@ -1241,7 +1237,7 @@ static void test_mute_app(void) {
         CHECK_SCREEN(c, ui_tree_has(c, "menu.71", NULL, 0) && ui_tree_has(c, "menu.72", NULL, 0) && ui_tree_has(c, "menu.73", NULL, 0) &&
                         ui_tree_has(c, "menu.74", NULL, 0) && ui_tree_has(c, "menu.75", nm, sizeof nm) && !strcmp(nm, "Until I turn it back on"));
         CHECK(ui_click_id(c, "menu.71") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && ui_db_int(r.f.d, q) != (long long)(UI_T0 + 30 * 60000ull); k++) { ui_sync(c); }
+        ui_sync(c);
         CHECK(ui_db_int(r.f.d, q) == (long long)(UI_T0 + 30 * 60000ull));
         /* Muted: dim, no badge, though bob writes to her by name. */
         CHECK(post(&r, &r.bob, side.channel_id, "@carol are you there") != 0 && ui_sync(c) == 0);
@@ -1249,32 +1245,32 @@ static void test_mute_app(void) {
         CHECK(ui_check(c, "notifications", "muted_dim", &UI_DEFAULT) == 0);
         /* The menu now unmutes; then until tomorrow (09:00), and for good. */
         CHECK(conv_menu(c, side.channel_id) == 0 && ui_tree_has(c, "menu.31", nm, sizeof nm) && !strcmp(nm, "Unmute (muted until Thu 12:30)") && ui_click_id(c, "menu.31") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM notification_prefs WHERE muted=1") != 0; k++) { ui_sync(c); }
+        ui_sync(c);
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM notification_prefs WHERE muted=1") == 0);
         CHECK(conv_menu(c, side.channel_id) == 0 && ui_click_id(c, "menu.31") == 0 && ui_click_id(c, "menu.74") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && ui_db_int(r.f.d, q) != (long long)(UI_T0 + 21 * 3600000ull); k++) { ui_sync(c); }
+        ui_sync(c);
         CHECK(ui_db_int(r.f.d, q) == (long long)(UI_T0 + 21 * 3600000ull));
         CHECK(conv_menu(c, side.channel_id) == 0 && ui_click_id(c, "menu.31") == 0 && ui_sync(c) == 0);
         CHECK(conv_menu(c, side.channel_id) == 0 && ui_click_id(c, "menu.31") == 0 && ui_click_id(c, "menu.75") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && ui_db_int(r.f.d, q) != 0; k++) { ui_sync(c); }
+        ui_sync(c);
         CHECK(ui_db_int(r.f.d, q) == 0 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM notification_prefs WHERE muted=1") == 1);
         /* Levels from the menu, and Follow all threads. */
         char lq[200];
         snprintf(lq, sizeof lq, "SELECT COALESCE((SELECT level FROM notification_prefs WHERE channel_id=1 AND user_id=%llu),-1)", (unsigned long long)r.carol.id);
         CHECK(conv_menu(c, 1) == 0 && ui_click_id(c, "menu.21") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && ui_db_int(r.f.d, lq) != OCW_NOTIFY_MENTIONS; k++) { ui_sync(c); }
+        ui_sync(c);
         CHECK(ui_db_int(r.f.d, lq) == OCW_NOTIFY_MENTIONS);
         CHECK(conv_menu(c, 1) == 0 && ui_click_id(c, "menu.22") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && ui_db_int(r.f.d, lq) != OCW_NOTIFY_NONE; k++) { ui_sync(c); }
+        ui_sync(c);
         CHECK(ui_db_int(r.f.d, lq) == OCW_NOTIFY_NONE);
         CHECK(conv_menu(c, 1) == 0 && ui_click_id(c, "menu.20") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && ui_db_int(r.f.d, lq) != OCW_NOTIFY_ALL; k++) { ui_sync(c); }
+        ui_sync(c);
         CHECK(ui_db_int(r.f.d, lq) == OCW_NOTIFY_ALL);
         CHECK(conv_menu(c, 1) == 0 && ui_tree_has(c, "menu.24", nm, sizeof nm) && strstr(nm, "Follow all threads") && ui_click_id(c, "menu.24") == 0 && ui_sync(c) == 0);
         {
             char fq[200];
             snprintf(fq, sizeof fq, "SELECT COALESCE((SELECT follow_threads FROM notification_prefs WHERE channel_id=1 AND user_id=%llu),0)", (unsigned long long)r.carol.id);
-            for (int k = 0; k < 40 && ui_db_int(r.f.d, fq) != 1; k++) { ui_sync(c); }
+            ui_sync(c);
             CHECK(ui_db_int(r.f.d, fq) == 1);
         }
         /* A channel made now starts at her default (Mentions): its row in the sheet says so. */
@@ -1288,7 +1284,7 @@ static void test_mute_app(void) {
         CHECK(sheet_open(c) == 0);
         char lid[48];
         snprintf(lid, sizeof lid, "notify.level.%llu.1", (unsigned long long)fresh.channel_id);
-        for (int k = 0; k < 30 && !ui_tree_has(c, lid, NULL, 0); k++) { ui_wheel(c, 560, 500, -3); ui_sync(c); }
+        ui_reveal(c, 560, 500, -3, lid);
         CHECK_SCREEN(c, ui_tree_has(c, lid, nm, sizeof nm) && strstr(nm, "Mentions"));
         CHECK(ui_key(c, "Escape", 0, 0) == 0);
     }
@@ -1389,7 +1385,7 @@ static void test_own_window_app(void) {
         CHECK(post(&r, &r.bob, ch[1].channel_id, "hush") != 0 && flow_advance(&r.f, 1000, 250) == 0 && ui_sync(c) == 0);
         pl = asked(c); CHECK(pl && strstr(pl, "hush") && !strstr(pl, "\"what\":\"sound\"")); free(pl);
         /* Kept: a new start of the app shows both choices. */
-        CHECK(ui_client_restart(c, &UI_DEFAULT, r.f.now) == 0 && synced_soon(c, 40));
+        CHECK(ui_client_restart(c, &UI_DEFAULT, r.f.now) == 0 && online_synced(c));
         {
             char nm[96] = "", nd[96] = "";
             CHECK(prefs_reach(c, "prefs.snd.dm.3") == 0);
@@ -1449,41 +1445,41 @@ static void test_lists_app(void) {
         CHECK(ui_check(c, "notifications", "sheet", &UI_DEFAULT) == 0);
         /* Keywords: saved, listed, stored; highlighted in the message they match. */
         CHECK(ui_click_id(c, "notify.keywords") == 0 && ui_sync(c) == 0 && field_type(c, "deploy, release train") == 0 && ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Keywords saved.", 20) && ui_shows(c, "deploy, release train"));
+        CHECK_SCREEN(c, shows_synced(c, "Keywords saved.") && ui_shows(c, "deploy, release train"));
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM notify_keywords") == 2);
         /* Priority people: an unknown name said; dave taken. */
         CHECK(ui_click_id(c, "notify.priority") == 0 && ui_sync(c) == 0 && field_type(c, "dave, nobody") == 0 && ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "No such person: nobody", 20));
+        CHECK_SCREEN(c, shows_synced(c, "No such person: nobody"));
         CHECK(ui_click_id(c, "notify.priority") == 0 && ui_sync(c) == 0 && field_type(c, "dave") == 0 && ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "dave", 20));
+        CHECK_SCREEN(c, shows_synced(c, "dave"));
         /* Muted and blocked: by name, then emptied. */
         CHECK(ui_click_id(c, "notify.muted") == 0 && ui_sync(c) == 0 && field_type(c, "bob") == 0 && ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Muted people saved.", 20));
+        CHECK_SCREEN(c, shows_synced(c, "Muted people saved."));
         CHECK(ui_click_id(c, "notify.muted") == 0 && ui_sync(c) == 0 && field_type(c, "") == 0 && ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Nobody is muted now.", 20));
+        CHECK_SCREEN(c, shows_synced(c, "Nobody is muted now."));
         CHECK(ui_click_id(c, "notify.blocked") == 0 && ui_sync(c) == 0 && field_type(c, "bob") == 0 && ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Blocked people saved.", 20));
+        CHECK_SCREEN(c, shows_synced(c, "Blocked people saved."));
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM blocks") == 1);
         CHECK(ui_click_id(c, "notify.blocked") == 0 && ui_sync(c) == 0 && field_type(c, "") == 0 && ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Nobody is blocked now.", 20));
+        CHECK_SCREEN(c, shows_synced(c, "Nobody is blocked now."));
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM blocks") == 0);
         /* Who may DM her: nobody, said; and back. */
         CHECK(ui_click_id(c, "notify.dmprivacy") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_shows(c, "Nobody: no one can start a new direct conversation with you.") && ui_tree_has(c, "notify.dmprivacy", nm, sizeof nm) && !strcmp(nm, "Allow anyone"));
         CHECK(ui_db_int(r.f.d, "SELECT dm_privacy='nobody' FROM users WHERE subject='local:carol'") == 1);
         CHECK(ui_click_id(c, "notify.dmprivacy") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Anyone can start a direct conversation with you again.", 20));
+        CHECK_SCREEN(c, shows_synced(c, "Anyone can start a direct conversation with you again."));
         CHECK(ui_db_int(r.f.d, "SELECT dm_privacy='anyone' FROM users WHERE subject='local:carol'") == 1);
         /* It scrolls to the conversations' levels; Done closes it, everything already applied. */
-        for (int k = 0; k < 30 && !ui_shows(c, "Channels listed below override this."); k++) { ui_wheel(c, 560, 500, -3); ui_sync(c); }
+        ui_reveal_text(c, 560, 500, -3, "Channels listed below override this.");
         CHECK_SCREEN(c, ui_shows(c, "Channels listed below override this."));
         CHECK(ui_click_id(c, "modal.button.done") == 0 && ui_sync(c) == 0);
         /* Her keyword, highlighted in dave's message. */
-        CHECK(lands_soon(c, dm, 40));
+        CHECK(lands_synced(c, dm));
         CHECK(ui_check(c, "notifications", "keyword_highlight", &UI_DEFAULT) == 0);
         /* The author's menu: muted, said; folded; one revealed; unmuted, unfolded. */
         CHECK(msg_menu(c, dm) == 0 && ui_tree_has(c, "menu.121", nm, sizeof nm) && !strcmp(nm, "Mute dave") && ui_click_id(c, "menu.121") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Muted. Their messages stay folded away and no longer notify you.", 20) && shows_soon(c, "Message from a muted person", 20));
+        CHECK_SCREEN(c, shows_synced(c, "Muted. Their messages stay folded away and no longer notify you.") && shows_synced(c, "Message from a muted person"));
         CHECK(ui_check(c, "notifications", "muted_fold", &UI_DEFAULT) == 0);
         char id[48];
         snprintf(id, sizeof id, "message.%llu", (unsigned long long)dm);
@@ -1494,7 +1490,7 @@ static void test_lists_app(void) {
         CHECK(msg_menu(c, dm) == 0 && ui_tree_has(c, "menu.121", nm, sizeof nm) && !strcmp(nm, "Unmute dave") && ui_click_id(c, "menu.121") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, !ui_shows(c, "Message from a muted person"));
         CHECK(msg_menu(c, dm) == 0 && ui_tree_has(c, "menu.122", nm, sizeof nm) && !strcmp(nm, "Block dave") && ui_click_id(c, "menu.122") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Blocked. They can't start a conversation with you, and you won't get their direct messages.", 20));
+        CHECK_SCREEN(c, shows_synced(c, "Blocked. They can't start a conversation with you, and you won't get their direct messages."));
         CHECK(msg_menu(c, dm) == 0 && ui_tree_has(c, "menu.122", nm, sizeof nm) && !strcmp(nm, "Unblock dave") && ui_click_id(c, "menu.122") == 0 && ui_sync(c) == 0);
     }
     if (c) CHECK(ui_check_end(c, "notifications", "lists_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
@@ -1530,7 +1526,7 @@ static void test_schedule_app(void) {
         ui_settings ny = UI_DEFAULT;
         ny.tz = "America/New_York";
         CHECK(ui_settings_apply(c, &ny) == 0 && ui_client_restart(c, &ny, r.f.now) == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 100 && carol_col(&r, "tz_offset_min") != -300; k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        ui_sync(c);
         CHECK(carol_col(&r, "tz_offset_min") == -300);
         CHECK(open_conv(c, 1) == 0 && sheet_open(c) == 0);
         /* Following the workspace: said; four modes. */
@@ -1539,7 +1535,7 @@ static void test_schedule_app(void) {
                         strstr(nm, "selected") && ui_tree_has(c, "notify.schedule.custom", NULL, 0));
         /* Every day: her own now, keeping the hours she followed, stored at once with her offset. */
         CHECK(ui_click_id(c, "notify.schedule.everyday") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && carol_col(&r, "dnd_mode") != OCW_DND_EVERY_DAY; k++) { ui_sync(c); }
+        ui_sync(c);
         CHECK(carol_col(&r, "dnd_mode") == OCW_DND_EVERY_DAY && carol_col(&r, "allow_start_min") == 9 * 60 && carol_col(&r, "allow_end_min") == 17 * 60 &&
               carol_col(&r, "tz_offset_min") == -300);
         CHECK_SCREEN(c, ui_shows(c, "Your own.") && ui_tree_has(c, "notify.schedule.default", nm, sizeof nm) && !strcmp(nm, "Use the workspace default") &&
@@ -1548,31 +1544,31 @@ static void test_schedule_app(void) {
         CHECK(ui_click_id(c, "notify.schedule.from") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_tree_has(c, "tp.0730", NULL, 0) && !ui_tree_has(c, "tp.0745", NULL, 0));
         CHECK(ui_click_id(c, "tp.0730") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && carol_col(&r, "allow_start_min") != 7 * 60 + 30; k++) { ui_sync(c); }
+        ui_sync(c);
         CHECK(carol_col(&r, "allow_start_min") == 7 * 60 + 30);
         /* Custom: Monday to Friday 09:00-17:00, Monday first; a day switched on starts 09:00-17:00. */
         CHECK(ui_click_id(c, "notify.schedule.custom") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && carol_col(&r, "dnd_mode") != OCW_DND_CUSTOM; k++) { ui_sync(c); }
+        ui_sync(c);
         CHECK(carol_col(&r, "dnd_mode") == OCW_DND_CUSTOM);
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM notify_schedule WHERE user_id=(SELECT id FROM users WHERE subject='local:carol') AND enabled=1 AND start_min=540 AND end_min=1020") == 5);
         CHECK(ui_check(c, "notifications", "schedule_custom", &UI_DEFAULT) == 0);
-        for (int k = 0; k < 30 && !ui_tree_has(c, "notify.day.6", NULL, 0); k++) { ui_wheel(c, 560, 500, -2); ui_sync(c); }   /* Saturday, below */
+        ui_reveal(c, 560, 500, -2, "notify.day.6");   /* Saturday, below */
         CHECK(ui_click_id(c, "notify.day.6") == 0 && ui_sync(c) == 0);                                /* Saturday on */
-        for (int k = 0; k < 40 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM notify_schedule WHERE weekday=6 AND enabled=1") != 1; k++) { ui_sync(c); }
+        ui_sync(c);
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM notify_schedule WHERE weekday=6 AND enabled=1 AND start_min=540 AND end_min=1020") == 1);
         CHECK_SCREEN(c, ui_tree_has(c, "notify.day.6.from", NULL, 0) && !ui_tree_has(c, "notify.day.0.from", NULL, 0));
         /* Back to the workspace's. */
-        for (int k = 0; k < 30 && !ui_tree_has(c, "notify.schedule.default", NULL, 0); k++) { ui_wheel(c, 560, 500, 2); ui_sync(c); }
+        ui_reveal(c, 560, 500, 2, "notify.schedule.default");
         CHECK(ui_click_id(c, "notify.schedule.default") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Workspace default. Change it to make it your own.", 20));
+        CHECK_SCREEN(c, shows_synced(c, "Workspace default. Change it to make it your own."));
         /* Levels: the default's chips, and a channel's own. */
         CHECK_SCREEN(c, ui_tree_has(c, "notify.level.0.1", NULL, 0));
         CHECK(ui_click_id(c, "notify.level.0.1") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && carol_col(&r, "notify_default") != OCW_NOTIFY_MENTIONS; k++) { ui_sync(c); }
+        ui_sync(c);
         CHECK(carol_col(&r, "notify_default") == OCW_NOTIFY_MENTIONS);
-        for (int k = 0; k < 30 && !ui_tree_has(c, "notify.level.1.2", NULL, 0); k++) { ui_wheel(c, 560, 500, -3); ui_sync(c); }
+        ui_reveal(c, 560, 500, -3, "notify.level.1.2");
         CHECK(ui_click_id(c, "notify.level.1.2") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && ui_db_int(r.f.d, "SELECT COALESCE((SELECT level FROM notification_prefs WHERE channel_id=1 AND user_id=(SELECT id FROM users WHERE subject='local:carol')),-1)") != OCW_NOTIFY_NONE; k++) { ui_sync(c); }
+        ui_sync(c);
         CHECK(ui_db_int(r.f.d, "SELECT level FROM notification_prefs WHERE channel_id=1 AND user_id=(SELECT id FROM users WHERE subject='local:carol')") == OCW_NOTIFY_NONE);
         CHECK(ui_click_id(c, "modal.button.done") == 0);
     }
@@ -1585,7 +1581,7 @@ static void test_schedule_app(void) {
         CHECK(c2 != NULL);
         if (c2) {
             CHECK(open_conv(c2, 1) == 0 && sheet_open(c2) == 0 && ui_click_id(c2, "notify.schedule.weekdays") == 0 && ui_sync(c2) == 0);
-            for (int k = 0; k < 40 && carol_col(&r, "dnd_mode") != OCW_DND_WEEKDAYS; k++) { ui_sync(c2); }
+            ui_sync(c2);
             CHECK(carol_col(&r, "dnd_mode") == OCW_DND_WEEKDAYS && carol_col(&r, "allow_start_min") == 8 * 60 && carol_col(&r, "allow_end_min") == 22 * 60);
             CHECK(ui_click_id(c2, "modal.button.done") == 0);
             CHECK(ui_check(c2, "notifications", "schedule_first_hours", &UI_DEFAULT) == 0);   /* where the flow ends */
@@ -1613,7 +1609,7 @@ static void test_activity_app(void) {
     if (c) {
         char nm[200], id[64];
         CHECK(open_conv(c, 1) == 0 && ui_click_id(c, "rail.activity") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Nothing yet. Mentions, reactions to your messages and replies to your threads land here.", 40));
+        CHECK_SCREEN(c, shows_synced(c, "Nothing yet. Mentions, reactions to your messages and replies to your threads land here."));
         CHECK(ui_click_id(c, "activity.filter.reactions") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_shows(c, "Nothing yet."));                       /* nothing at all yet, of any kind */
         CHECK(ui_click_id(c, "activity.filter.all") == 0 && ui_sync(c) == 0);
@@ -1622,7 +1618,7 @@ static void test_activity_app(void) {
         for (int k = 0; k < 20; k++) { char t[24]; snprintf(t, sizeof t, "filler %d", k); CHECK(post(&r, &r.dave, 1, t) != 0); }
         uint64_t men = post(&r, &r.bob, 1, "@carol what about friday");
         /* A kind with nothing in it, among others that have: said so. */
-        CHECK(ui_click_id(c, "rail.home") == 0 && ui_click_id(c, "rail.activity") == 0 && ui_sync(c) == 0 && shows_soon(c, "Mention in #general", 40));
+        CHECK(ui_click_id(c, "rail.home") == 0 && ui_click_id(c, "rail.activity") == 0 && ui_sync(c) == 0 && shows_synced(c, "Mention in #general"));
         CHECK(ui_click_id(c, "activity.filter.reactions") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_shows(c, "Nothing of that kind."));
         CHECK(ui_click_id(c, "activity.filter.all") == 0 && ui_sync(c) == 0);
@@ -1644,7 +1640,7 @@ static void test_activity_app(void) {
         /* All and Mentions filter one answer, asking nothing new: opened again, the feed is fetched again. */
         CHECK(ui_click_id(c, "rail.home") == 0 && ui_click_id(c, "rail.activity") == 0 && ui_sync(c) == 0);
         snprintf(id, sizeof id, "activity.item.%llu.%d", (unsigned long long)men, (int)OCW_ACT_MENTION);
-        CHECK_SCREEN(c, shows_soon(c, "Mention in #general", 40) && ui_tree_has(c, id, nm, sizeof nm) && strstr(nm, "bob") && strstr(nm, "what about friday"));
+        CHECK_SCREEN(c, shows_synced(c, "Mention in #general") && ui_tree_has(c, id, nm, sizeof nm) && strstr(nm, "bob") && strstr(nm, "what about friday"));
         CHECK_SCREEN(c, ui_shows(c, "Reaction in #general") && ui_shows(c, "Thread in #general"));
         CHECK(ui_click_id(c, "activity.filter.threads") == 0 && ui_sync(c) == 0 && ui_shows(c, "Thread in #general") && !ui_shows(c, "Mention in #general"));
         CHECK(ui_click_id(c, "activity.filter.all") == 0 && ui_sync(c) == 0);
@@ -1652,7 +1648,7 @@ static void test_activity_app(void) {
         CHECK(ui_check(c, "notifications", "activity", &UI_DEFAULT) == 0);
         /* Clicked: the message, Activity still open. */
         CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, lands_soon(c, men, 40) && ui_tree_has(c, "activity.filter.all", NULL, 0));
+        CHECK_SCREEN(c, lands_synced(c, men) && ui_tree_has(c, "activity.filter.all", NULL, 0));
         /* With Activity open, a new mention: Mentions asks nothing new (the same answer, filtered), Unreads does. */
         ocw_channel_info ddm;
         CHECK(dm_with(&r.dave, r.carol.id, &ddm) == 0);
@@ -1664,15 +1660,16 @@ static void test_activity_app(void) {
         CHECK_SCREEN(c, !ui_tree_has(c, lid, NULL, 0));
         CHECK(ui_click_id(c, "activity.filter.unreads") == 0 && ui_sync(c) == 0);
         snprintf(lid, sizeof lid, "activity.item.%llu.%d", (unsigned long long)late, (int)OCW_ACT_UNREAD);
-        for (int k = 0; k < 40 && !ui_tree_has(c, lid, NULL, 0); k++) { ui_sync(c); ui_clock_advance(c, 0); }
+        ui_sync(c);
         CHECK_SCREEN(c, ui_tree_has(c, lid, NULL, 0));
         /* Unreads: caught up once read. */
         CHECK(ui_click_id(c, "activity.filter.unreads") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && !ui_shows(c, "Nothing unread here. You are all caught up."); k++) { ui_sync(c); ui_clock_advance(c, 0); }
+        ui_sync(c);
         CHECK_SCREEN(c, ui_shows(c, "Nothing unread here. You are all caught up.") || ui_shows(c, "Unread in #general"));
         /* The thread open in front: its replies do not notify. */
         CHECK(ui_click_id(c, "rail.home") == 0 && open_conv(c, 1) == 0);
-        for (int k = 0; k < 30 && !on_screen(c, mine); k++) { ui_wheel(c, 600, 400, 3); ui_sync(c); }
+        char mid[48]; snprintf(mid, sizeof mid, "message.%llu", (unsigned long long)mine);
+        ui_reveal(c, 600, 400, 3, mid);
         CHECK(on_screen(c, mine) && msg_menu(c, mine) == 0 && ui_click_id(c, "menu.100") == 0 && ui_sync(c) == 0);
         free(asked(c));
         CHECK(chan_reply(&r.bob, 1, mine, 0, "seen as it comes") == 0 && flow_advance(&r.f, 1000, 250) == 0 && ui_sync(c) == 0);
@@ -1773,11 +1770,11 @@ static void test_email_app(void) {
         CHECK(prefs_scroll(c, "prefs.email.time.3") == 0 && ui_click_id(c, "prefs.email.time.3") == 0 && prefs_scroll(c, "prefs.email.signin.0") == 0 && ui_click_id(c, "prefs.email.signin.0") == 0 && ui_sync(c) == 0);
         CHECK(ui_check(c, "notifications", "email_rows", &UI_DEFAULT) == 0);
         CHECK(ui_click_id(c, "modal.button.save") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && carol_col(&r, "COALESCE(email_delay_min,0)") != 10; k++) { ui_sync(c); ui_clock_advance(c, 0); }
+        ui_sync(c);
         CHECK(carol_col(&r, "email_mentions*1000+email_delay_min") == 1010 && carol_col(&r, "email_digest*1000+email_digest_days") == 1127 &&
               carol_col(&r, "email_digest_min") == 17 * 60 && carol_col(&r, "email_signin") == 0);
         /* Her other device has them. */
-        for (int k = 0; k < 10; k++) { ui_sync(c2); ui_clock_advance(c2, 50); }
+        ui_clock_advance(c2, 500); ui_sync(c2);
         CHECK_SCREEN(c2, chosen(c2, "prefs.email.mentions.1") && chosen_here(c2, "prefs.email.digest.2"));
         /* Cancelled, a choice is not kept. */
         CHECK(prefs_scroll(c2, "prefs.email.mentions.0") == 0 && ui_click_id(c2, "prefs.email.mentions.0") == 0 && ui_click_id(c2, "modal.button.cancel") == 0 && ui_sync(c2) == 0);
@@ -1838,23 +1835,24 @@ static void test_mail_in_app(void) {
         char addr[300] = "", nm[300] = "", q[200];
         /* The channel's: turned on, shown, and mail to it posted. */
         CHECK(open_conv(a, 1) == 0 && ui_click_id(a, "tab.about") == 0 && ui_sync(a) == 0);
-        for (int k = 0; k < 40 && !ui_tree_has(a, "about.email.on", NULL, 0); k++) { ui_sync(a); ui_clock_advance(a, 50); }
+        ui_sync(a);
         CHECK(ui_click_id(a, "about.email.on") == 0);
-        for (int k = 0; k < 40 && !ui_tree_has(a, "about.email.address", addr, sizeof addr); k++) { ui_sync(a); ui_clock_advance(a, 50); }
+        ui_sync(a);
+        CHECK_SCREEN(a, ui_tree_has(a, "about.email.address", addr, sizeof addr));
         CHECK_SCREEN(a, strncmp(addr, "chime+", 6) == 0 && strstr(addr, "@in.example") && ui_tree_has(a, "about.email.copy", NULL, 0) && ui_tree_has(a, "about.email.renew", NULL, 0) &&
                         ui_tree_has(a, "about.email.off", NULL, 0) && ui_tree_has(a, "about.email.from.anyone", nm, sizeof nm) && strstr(nm, "chosen"));
         CHECK(ui_check(a, "notifications", "mail_channel", &UI_DEFAULT) == 0);
         CHECK(ui_click_id(a, "tab.messages") == 0 && ui_sync(a) == 0);
         CHECK(mail_put(&r, addr, "Lee Chan <lee@partner.example>", "Subject: Figures\r\nContent-Type: multipart/mixed; boundary=x\r\n",
                        "--x\r\n\r\nHere they are.\r\n--x\r\nContent-Type: text/plain\r\nContent-Disposition: attachment; filename=figures.txt\r\n\r\n1 2 3\r\n--x--") == 202);
-        CHECK_SCREEN(a, shows_soon(a, "Here they are.", 40) && ui_shows(a, "Lee Chan") && ui_shows(a, "figures.txt") && ui_shows(a, "Figures"));
+        CHECK_SCREEN(a, shows_synced(a, "Here they are.") && ui_shows(a, "Lee Chan") && ui_shows(a, "figures.txt") && ui_shows(a, "Figures"));
         CHECK(ui_check(a, "notifications", "mail_posted", &UI_DEFAULT) == 0);
         CHECK(mail_put(&r, "chime+aaaaaaaaaaaaaaaaaaaaaaaaaa@in.example", "x@y.example", "", "no") == 404);
         /* One's own, in Preferences: anyone may write to it here, and it comes to notes to self. */
         CHECK(prefs_reach(a, "prefs.email.mine.0") == 0 && ui_click_id(a, "prefs.email.mine.0") == 0);
-        for (int k = 0; k < 40 && !ui_tree_has(a, "prefs.email.mine.2", NULL, 0); k++) { ui_sync(a); ui_clock_advance(a, 50); }
+        ui_sync(a);
         CHECK(prefs_scroll(a, "prefs.email.from.1") == 0 && ui_click_id(a, "prefs.email.from.1") == 0 && ui_sync(a) == 0);
-        for (int k = 0; k < 40 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM mail_addresses WHERE kind=1 AND policy=0") != 1; k++) { ui_sync(a); ui_clock_advance(a, 50); }
+        ui_sync(a);
         CHECK(ui_check(a, "notifications", "mail_mine", &UI_DEFAULT) == 0);
         CHECK(prefs_scroll(a, "prefs.email.mine.0") == 0 && ui_click_id(a, "prefs.email.mine.0") == 0 && ui_sync(a) == 0);
         CHECK(copied(a, addr, sizeof addr)[0] && strncmp(addr, "chime+", 6) == 0 && ui_click_id(a, "modal.button.cancel") == 0);
@@ -1865,12 +1863,12 @@ static void test_mail_in_app(void) {
         CHECK_SCREEN(a, ui_shows(a, "by email"));
         CHECK(ui_check(a, "notifications", "mail_outside_to", &UI_DEFAULT) == 0);
         CHECK(ui_key(a, "Return", 0, 0) == 0);
-        CHECK_SCREEN(a, shows_soon(a, "Email with lee@partner.example", 40));
+        CHECK_SCREEN(a, shows_synced(a, "Email with lee@partner.example"));
         uint64_t cid = (uint64_t)ui_db_int(r.f.d, "SELECT MAX(channel_id) FROM external_conversations");
         CHECK(cid && chan_post(&r.alice, cid, "Shall we meet?") == 0);
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM email_outbox WHERE kind='external_message' AND recipient='lee@partner.example'") == 1);
         /* Sent on the outbox's own thread, as the daemon runs it, by the `null` provider. */
-        for (int k = 0; k < 40 && ui_db_int(r.f.d, "SELECT state FROM email_outbox WHERE kind='external_message'") != 1; k++) ui_daemon_clock(r.f.d, 1000);
+        CHECK(ui_daemon_clock(r.f.d, 15000) == 0);                                 /* its next look */
         CHECK(ui_db_int(r.f.d, "SELECT state FROM email_outbox WHERE kind='external_message'") == 1);
         snprintf(q, sizeof q, "SELECT fields FROM email_outbox WHERE kind='external_message'");
         char fields[1200] = "";
@@ -1878,7 +1876,7 @@ static void test_mail_in_app(void) {
         char *rt = strstr(fields, "\"replyTo\":\"");
         snprintf(addr, sizeof addr, "%.*s", rt ? (int)strcspn(rt + 11, "\"") : 0, rt ? rt + 11 : "");
         CHECK(mail_put(&r, addr, "Lee Chan <lee@partner.example>", "", "Tuesday?\r\n\r\nOn Monday, Alice wrote:\r\n> Shall we meet?\r\n") == 202);
-        CHECK_SCREEN(a, shows_soon(a, "Tuesday?", 40) && ui_shows(a, "Lee Chan (lee@partner.example)") && !ui_shows(a, "Alice wrote"));
+        CHECK_SCREEN(a, shows_synced(a, "Tuesday?") && ui_shows(a, "Lee Chan (lee@partner.example)") && !ui_shows(a, "Alice wrote"));
         CHECK(ui_check_end(a, "notifications", "mail_in_app_end", &UI_DEFAULT) == 0);
     }
     room_close(&r);

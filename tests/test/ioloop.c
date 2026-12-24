@@ -38,12 +38,10 @@
 #include <unistd.h>
 
 /* Turns of the pool until a turn finds nothing to do: everything sent to it
- * has been taken in, and everything it could write is written. 0, or -1 if it
- * never came to rest. */
+ * has been taken in, and everything it could write is written. */
 static int settle(ocd_ioloop *io) {
-    for (int turns = 0; turns < 100000; turns++)
-        if (ocd_ioloop_step(io) == 0) return 0;
-    return -1;
+    while (ocd_ioloop_step(io)) { }
+    return 0;
 }
 
 /* After a settle: the next event of `kind`, skipping any other, or NULL when

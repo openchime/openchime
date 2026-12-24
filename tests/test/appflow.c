@@ -93,7 +93,7 @@ static int read_frame(cl *c, ocw_header *hdr, ocw_rbuf *p) {
 /* The next frame of `type`, those before it passed over. */
 static int read_type(cl *c, uint16_t type, ocw_rbuf *p) {
     ocw_header hdr;
-    for (int i = 0; i < 256; i++) {
+    for (;;) {
         if (read_frame(c, &hdr, p) != 0) return -1;
         if (hdr.msg_type == type) return 0;
     }
@@ -430,14 +430,8 @@ static int bolt_call(flow *f, const char *method, const char *form, char *resp, 
     return http("POST", path, f->bot_token, FORM, body, resp, cap);
 }
 
-/* The in-workspace app's workers, until they are idle. */
-static void rt_settle(void) {
-    ocd_activity_snap a;
-    for (int i = 0; i < 6000; i++) {
-        ocd_activity_snapshot(&a);          /* a run's end is told before its job is over */
-        if (!ocd_netloop_seam_apprt_wait(T, a.busy[OCD_BUSY_APP_JOBS] ? 10 : 0) && !a.busy[OCD_BUSY_APP_JOBS]) return;
-    }
-}
+/* Everything the in-workspace app was given, done. */
+static void rt_settle(void) { ocd_netloop_seam_apprt_settle(T); }
 
 static uint64_t post(cl *c, uint64_t ch, const char *text, uint8_t tag) {
     uint8_t buf[512]; ocw_wbuf w; ocw_rbuf p;
@@ -454,12 +448,8 @@ static int bot_said(flow *f, const char *text, uint64_t parent) {
     snprintf(q, sizeof q, "SELECT COUNT(*) FROM messages WHERE channel_id=%llu AND author_id=%llu AND CAST(body AS TEXT)='%s' "
                           "AND COALESCE(parent_id,0)=%llu;",
              (unsigned long long)f->ch, (unsigned long long)f->bot, text, (unsigned long long)parent);
-    for (int i = 0; i < 50; i++) {
-        if (db_int(q) == 1) return 1;
-        if (f->mode < MODE_INWS) break;
-        (void)ocd_netloop_seam_apprt_wait(T, 100);
-    }
-    return 0;
+    if (f->mode >= MODE_INWS) rt_settle();
+    return db_int(q) == 1;
 }
 
 static const char MODAL[] = "{\"type\":\"modal\",\"callback_id\":\"ticket_modal\",\"title\":{\"type\":\"plain_text\",\"text\":\"New ticket\"},"
@@ -756,15 +746,13 @@ static int app_opts(cl *c, uint32_t request, uint64_t ch, uint64_t mid, const ch
 }
 /* The APP_OPTIONS answering `request`: its options and why none. */
 static int opts_got(cl *c, uint32_t request, char *opts, size_t cap, char *why, size_t wcap) {
-    for (int i = 0; i < 50; i++) {
-        ocw_rbuf p; ocw_app_options o;
-        if (read_type(c, OCW_MSG_APP_OPTIONS, &p) == 0 && ocw_decode_app_options(&p, &o) == OCW_OK) {
-            if (o.request != request) continue;
-            snprintf(opts, cap, "%.*s", (int)o.options.len, (const char *)o.options.ptr);
-            snprintf(why, wcap, "%.*s", (int)o.error.len, (const char *)o.error.ptr);
-            return 1;
-        }
-        (void)ocd_netloop_seam_apprt_wait(T, 100);
+    rt_settle();
+    ocw_rbuf p; ocw_app_options o;
+    while (read_type(c, OCW_MSG_APP_OPTIONS, &p) == 0 && ocw_decode_app_options(&p, &o) == OCW_OK) {
+        if (o.request != request) continue;
+        snprintf(opts, cap, "%.*s", (int)o.options.len, (const char *)o.options.ptr);
+        snprintf(why, wcap, "%.*s", (int)o.error.len, (const char *)o.error.ptr);
+        return 1;
     }
     return 0;
 }
@@ -830,7 +818,7 @@ static void run_flow(int mode) {
     char q[400];
 
     if (mode >= MODE_INWS) {
-        for (int i = 0; i < 50 && !ocd_apprt_loaded(rt, f.install); i++) (void)ocd_netloop_seam_apprt_wait(T, 100);
+        rt_settle();
         CHECK(ocd_apprt_loaded(rt, f.install));
     } else {
         /* At its start, Bolt's auth.test: its team, its bot's user and bot ids. */
@@ -875,9 +863,7 @@ static void run_flow(int mode) {
         rt_settle();
         snprintf(q, sizeof q, "SELECT COUNT(*) FROM messages WHERE channel_id=%llu AND author_id=%llu;",
                  (unsigned long long)f.ch, (unsigned long long)f.bot);
-        int twice = db_int(q);
-        for (int i = 0; i < 50 && twice != 2; i++) { (void)ocd_netloop_seam_apprt_wait(T, 100); twice = db_int(q); }
-        CHECK(twice == 2);
+        CHECK(db_int(q) == 2);
         /* A value not one of its buttons': refused, the module not run. */
         CHECK(app_act_v(&f.a, f.ch, mw, 0, 0, "sideways") == 0);
         rt_settle();
@@ -987,9 +973,7 @@ static void run_flow(int mode) {
         CHECK(rp && http("POST", rp, NULL, "application/json", "{\"replace_original\":true,\"text\":\"Approved\"}", resp, sizeof resp) == 200);
     }
     snprintf(q, sizeof q, "SELECT COUNT(*) FROM messages WHERE id=%llu AND CAST(body AS TEXT)='Approved';", (unsigned long long)mb);
-    int replaced = db_int(q);
-    for (int i = 0; LISTENS_HERE(mode) && i < 50 && replaced != 1; i++) { (void)ocd_netloop_seam_apprt_wait(T, 100); replaced = db_int(q); }
-    CHECK(replaced == 1);
+    CHECK(db_int(q) == 1);
 
     /* 6. The modal: view_submission with its state; `errors` shown, then taken
      * and what it was given posted. */
@@ -1069,9 +1053,7 @@ static void run_flow(int mode) {
         CHECK(rp && http("POST", rp, NULL, "application/json", "{\"replace_original\":true,\"text\":\"Card card2 c2\"}", resp, sizeof resp) == 200);
     }
     snprintf(q, sizeof q, "SELECT COUNT(*) FROM messages WHERE id=%llu AND CAST(body AS TEXT)='Card card2 c2';", (unsigned long long)mc);
-    replaced = db_int(q);
-    for (int i = 0; LISTENS_HERE(mode) && i < 50 && replaced != 1; i++) { (void)ocd_netloop_seam_apprt_wait(T, 100); replaced = db_int(q); }
-    CHECK(replaced == 1);
+    CHECK(db_int(q) == 1);
 
     /* 9. The newer blocks: a container's button and a data table's action
      * cell inside a layout, feedback buttons and an icon button, each reaching

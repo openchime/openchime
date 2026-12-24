@@ -68,6 +68,7 @@ struct pyk_app {
     /* the run in progress */
     sigjmp_buf      out;
     volatile int    over;          /* past its deadline: the interpreter stops at its next branch */
+    int             stuck;         /* a test's run: taken to be inside an operation that looks at nothing */
     volatile int    busy, kill;    /* in the C library's allocator or its clock; to be left as it comes out */
     volatile int    why;
     char           *stack_end;     /* no function of MicroPython's starts below here */
@@ -84,6 +85,23 @@ static __thread int g_never;
 mp_state_ctx_t pyk_no_app;
 
 mp_state_ctx_t *pyk_ctx(void) { return g_mp; }
+
+/* The CPU a run has used, set by a test instead of read from the thread's clock
+ * (pyk_cpu_harness): -1 reads the clock. */
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+#ifdef OC_HARNESS
+static atomic_int g_cost = 0;
+#else
+static atomic_int g_cost = -1;
+#endif
+static atomic_int g_stuck;
+void pyk_cpu_harness(int ms, int stuck) { atomic_store(&g_cost, ms); atomic_store(&g_stuck, stuck); }
+static int cpu_held(void) { return atomic_load(&g_cost); }
+static int cpu_stuck(void) { return atomic_load(&g_stuck); }
+#else
+static int cpu_held(void) { return -1; }
+static int cpu_stuck(void) { return 0; }
+#endif
 
 static uint64_t cpu_now_ms(void) {
     struct timespec t;
@@ -279,7 +297,7 @@ static mp_obj_t host_call(mp_obj_t method_in, mp_obj_t args_in) {
     uint64_t h0 = cpu_now_ms();
     w->held = w->cfg.call ? w->cfg.call(w->cfg.ctx, w->cfg.install, method, args, err, sizeof err) : NULL;
     w->host_ms += cpu_now_ms() - h0;
-    if (!left.it_value.tv_sec && !left.it_value.tv_nsec) left.it_value.tv_nsec = 1;
+    if (cpu_held() < 0 && !left.it_value.tv_sec && !left.it_value.tv_nsec) left.it_value.tv_nsec = 1;
     g_app = w;
     timer_settime(w->timer, 0, &left, NULL);
     if (!w->held) mp_raise_msg_varg(&mp_type_TypeError, MP_ERROR_TEXT("%s"), err);
@@ -511,7 +529,7 @@ static void on_timer(int sig, siginfo_t *si, void *uc) {
     (void)sig; (void)uc;
     pyk_app *w = g_app;
     if (!w || si->si_value.sival_int != w->run_id) return;       /* a run that has ended */
-    if (!w->over) { w->over = 1; return; }
+    if (!w->over && !w->stuck) { w->over = 1; return; }
     if (w->busy || PYK_UNDER_TSAN) { w->kill = 1; return; }
     leave(w, PYK_DEADLINE);
 }
@@ -543,6 +561,11 @@ static int timer_begin(pyk_app *w, uint32_t ms) {
     its.it_value.tv_sec = ms / 1000;
     its.it_value.tv_nsec = ms ? (long)(ms % 1000) * 1000000L : 1;
     its.it_interval.tv_nsec = PYK_GRACE_MS * 1000000L;
+    w->stuck = cpu_stuck();
+    if (cpu_held() >= 0) {                      /* a test's: past it from the start, or never */
+        its.it_value.tv_sec = 0;
+        its.it_value.tv_nsec = (uint32_t)cpu_held() < ms ? 0 : w->stuck ? 1000000L : 1;
+    }
     timer_settime(w->timer, 0, &its, NULL);
     return 0;
 }
@@ -764,7 +787,7 @@ int pyk_run(pyk_app *w, const char *input, uint32_t cpu_ms, char **answer, uint6
         *answer = t.answer;
     }
     uint64_t all = cpu_now_ms() - t0;
-    *used_ms = all > w->host_ms ? all - w->host_ms : 0;
+    *used_ms = cpu_held() >= 0 ? (uint64_t)cpu_held() : all > w->host_ms ? all - w->host_ms : 0;
     return rc;
 }
 

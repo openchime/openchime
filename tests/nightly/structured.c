@@ -91,7 +91,7 @@ static int voters_of(person *p, uint64_t ch, uint64_t mid, ocw_poll_voter *v, in
     ocw_list_poll_voters lv = { ch, mid };
     synced(p);
     if (ocw_encode_list_poll_voters(&w, p->w.version, &lv) != OCW_OK || ui_wire_send(&p->w, buf, w.len) != 0) return -9999;
-    for (int i = 0; i < 400; i++) {
+    for (;;) {
         ocw_header h; ocw_rbuf r;
         int t = ui_wire_until(&p->w, 0, fr, sizeof fr, &h, &r);
         if (t < 0) return -9999;
@@ -101,7 +101,6 @@ static int voters_of(person *p, uint64_t ch, uint64_t mid, ocw_poll_voter *v, in
             return ocw_decode_poll_voters(&r, v, (uint16_t)cap, &n, &m) == OCW_OK && m == mid ? n : -9999;
         }
     }
-    return -9999;
 }
 
 static int poll_edit(person *p, uint64_t ch, uint64_t mid, uint8_t flags, uint64_t close_at, int n, const char *const *opts, char *why, size_t cap) {
@@ -426,26 +425,26 @@ static void test_poll_card_app(void) {
     CHECK(c != NULL);
     if (c) {
         char id[64], nm[200];
-        CHECK(open_conv(c, 1) == 0 && lands_soon(c, many, 40));
+        CHECK(open_conv(c, 1) == 0 && lands_synced(c, many));
         /* Single choice: a vote, moved, taken back. */
         snprintf(id, sizeof id, "poll.%llu.0", (unsigned long long)one);
         CHECK_SCREEN(c, !strcmp(nm_of(c, id, nm, sizeof nm), "red, 0 votes"));
-        CHECK(ui_click_id(c, id) == 0 && synced_soon(c, 20));
+        CHECK(ui_click_id(c, id) == 0 && online_synced(c));
         CHECK_SCREEN(c, !strcmp(nm_of(c, id, nm, sizeof nm), "red, 1 vote, your choice"));
         CHECK(ui_check(c, "structured", "poll_voted", &UI_DEFAULT) == 0);       /* markers, counts, percentages, bars; footer */
         snprintf(id, sizeof id, "poll.%llu.2", (unsigned long long)one);
-        CHECK(ui_click_id(c, id) == 0 && synced_soon(c, 20));
+        CHECK(ui_click_id(c, id) == 0 && online_synced(c));
         CHECK(qs(r.f.d, "SELECT idx FROM poll_votes WHERE message_id=%llu AND user_id=%llu", one, r.carol.id) == 2);
-        CHECK(ui_click_id(c, id) == 0 && synced_soon(c, 20));
+        CHECK(ui_click_id(c, id) == 0 && online_synced(c));
         CHECK(qs(r.f.d, "SELECT COUNT(*) FROM poll_votes WHERE message_id=%llu AND user_id=%llu", one, r.carol.id) == 0);
         /* Multiple choice toggles each. */
         snprintf(id, sizeof id, "poll.%llu.0", (unsigned long long)many);
-        CHECK(ui_click_id(c, id) == 0 && synced_soon(c, 20));
+        CHECK(ui_click_id(c, id) == 0 && online_synced(c));
         snprintf(id, sizeof id, "poll.%llu.1", (unsigned long long)many);
-        CHECK(ui_click_id(c, id) == 0 && synced_soon(c, 20));
+        CHECK(ui_click_id(c, id) == 0 && online_synced(c));
         CHECK(qs(r.f.d, "SELECT COUNT(*) FROM poll_votes WHERE message_id=%llu AND user_id=%llu", many, r.carol.id) == 2);
         /* After a restart of the app: her picks still marked. */
-        CHECK(ui_client_restart(c, &UI_DEFAULT, UI_T0 + 1000) == 0 && ui_sync(c) == 0 && open_conv(c, 1) == 0 && lands_soon(c, many, 40));
+        CHECK(ui_client_restart(c, &UI_DEFAULT, UI_T0 + 1000) == 0 && ui_sync(c) == 0 && open_conv(c, 1) == 0 && lands_synced(c, many));
         CHECK_SCREEN(c, strstr(nm_of(c, id, nm, sizeof nm), ", your choice") != NULL);
         /* See who voted: on hers (not anonymous) with a vote; none on bob's anonymous one; Edit only on hers. */
         snprintf(id, sizeof id, "poll.%llu.voters", (unsigned long long)one);
@@ -464,16 +463,16 @@ static void test_poll_card_app(void) {
             ocw_delete dl = { 1, one };
             CHECK(ocw_encode_delete(&w, r.carol.w.version, &dl) == OCW_OK && answer(&r.carol, buf, w.len, NULL, 0) == 0);
         }
-        CHECK_SCREEN(c, shows_soon(c, "This poll is no longer here.", 40));
+        CHECK_SCREEN(c, shows_synced(c, "This poll is no longer here."));
         CHECK(ui_key(c, "Escape", 0, 0) == 0 && ui_sync(c) == 0);
         /* Hers, a new one: Edit reopens the composer; Close poll now closes it. */
         uint64_t mine = poll_post(&r.carol, r.f.d, 1, 0, "closing soon?", 0, 0, 3, three, &err);
         snprintf(id, sizeof id, "poll.%llu.edit", (unsigned long long)mine);
-        CHECK(lands_soon(c, mine, 40) && ui_click_id(c, id) == 0 && ui_sync(c) == 0);
+        CHECK(lands_synced(c, mine) && ui_click_id(c, id) == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_tree_has(c, "pollc.question", NULL, 0) && ui_tree_has(c, "modal.button.close poll now", NULL, 0));
-        CHECK(ui_click_id(c, "modal.button.close poll now") == 0 && synced_soon(c, 20));
+        CHECK(ui_click_id(c, "modal.button.close poll now") == 0 && online_synced(c));
         CHECK(qs(r.f.d, "SELECT close_at_ms>0 AND close_at_ms<=%llu FROM polls WHERE message_id=%llu", UI_T0 + 86400000ull, mine) == 1);
-        CHECK(lands_soon(c, mine, 40) && ui_check(c, "structured", "poll_closed", &UI_DEFAULT) == 0);   /* "· Closed" */
+        CHECK(lands_synced(c, mine) && ui_check(c, "structured", "poll_closed", &UI_DEFAULT) == 0);   /* "· Closed" */
         snprintf(id, sizeof id, "poll.%llu.0", (unsigned long long)mine);
         CHECK(!ui_tree_has(c, id, NULL, 0));                                      /* closed: its options are no buttons */
         CHECK(qs(r.f.d, "SELECT COUNT(*) FROM poll_votes WHERE message_id=%llu AND user_id=%llu", mine, r.carol.id) == 0);
@@ -502,29 +501,29 @@ static void test_todo_card_app(void) {
         CHECK(ui_click_id(c, "rail.new") == 0 && ui_click_id(c, "menu.97") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_shows(c, "New to-do list"));
         CHECK(ui_text(c, "Party") == 0 && ui_key(c, "Tab", 0, 0) == 0 && ui_text(c, "- balloons: red ones") == 0 && ui_key(c, "Return", 0, 0) == 0 &&
-              ui_text(c, "cake") == 0 && ui_click_id(c, "modal.button.ok") == 0 && synced_soon(c, 20));
+              ui_text(c, "cake") == 0 && ui_click_id(c, "modal.button.ok") == 0 && online_synced(c));
         uint64_t t = (uint64_t)ui_db_int(r.f.d, "SELECT MAX(message_id) FROM todo_lists");
         CHECK(t && qs(r.f.d, "SELECT COUNT(*) FROM todo_tasks WHERE message_id=%llu AND name='balloons' AND description='red ones' AND %llu>0", t, 1) == 1);
         /* The card, not the text. */
-        CHECK(lands_soon(c, t, 40));
+        CHECK(lands_synced(c, t));
         snprintf(id, sizeof id, "todo.%llu.task.0", (unsigned long long)t);
         CHECK_SCREEN(c, !strcmp(nm_of(c, id, nm, sizeof nm), "balloons, not done") && ui_shows(c, "0 of 2 done"));
         CHECK(ui_check(c, "structured", "todo_card", &UI_DEFAULT) == 0);
         /* Its box: done, by her. */
-        CHECK(ui_click_id(c, id) == 0 && synced_soon(c, 20));
-        CHECK_SCREEN(c, shows_soon(c, "1 of 2 done", 20) && !strcmp(nm_of(c, id, nm, sizeof nm), "balloons, done by carol"));
+        CHECK(ui_click_id(c, id) == 0 && online_synced(c));
+        CHECK_SCREEN(c, shows_synced(c, "1 of 2 done") && !strcmp(nm_of(c, id, nm, sizeof nm), "balloons, done by carol"));
         /* Add a task: a name and a description; a name already there refused. */
         snprintf(id, sizeof id, "todo.%llu.add", (unsigned long long)t);
         CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0 && ui_text(c, "candles") == 0 && ui_key(c, "Tab", 0, 0) == 0 && ui_text(c, "twelve") == 0 &&
-              ui_click_id(c, "modal.button.ok") == 0 && synced_soon(c, 20));
+              ui_click_id(c, "modal.button.ok") == 0 && online_synced(c));
         CHECK(qs(r.f.d, "SELECT COUNT(*) FROM todo_tasks WHERE message_id=%llu AND name='candles' AND description='twelve' AND %llu>0", t, 1) == 1);
-        CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0 && ui_text(c, "cake") == 0 && ui_click_id(c, "modal.button.ok") == 0 && synced_soon(c, 20));
-        CHECK_SCREEN(c, shows_soon(c, "the list already has a task with that name", 20));
+        CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0 && ui_text(c, "cake") == 0 && ui_click_id(c, "modal.button.ok") == 0 && online_synced(c));
+        CHECK_SCREEN(c, shows_synced(c, "the list already has a task with that name"));
         /* Rename: "Rename list", with the title in it. */
         snprintf(id, sizeof id, "todo.%llu.rename", (unsigned long long)t);
         CHECK(flow_advance(&r.f, 10000, 1000) == 0 && ui_click_id(c, id) == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_shows(c, "Rename list") && ui_shows(c, "Title") && ui_shows(c, "Party"));
-        CHECK(ui_key(c, "a", 1, 0) == 0 && ui_text(c, "Big party") == 0 && ui_click_id(c, "modal.button.ok") == 0 && synced_soon(c, 20));
+        CHECK(ui_key(c, "a", 1, 0) == 0 && ui_text(c, "Big party") == 0 && ui_click_id(c, "modal.button.ok") == 0 && online_synced(c));
         CHECK(qs(r.f.d, "SELECT COUNT(*) FROM todo_lists WHERE message_id=%llu AND title='Big party' AND %llu>0", t, 1) == 1);
     }
     if (c) CHECK(ui_check_end(c, "structured", "todo_card_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
@@ -535,13 +534,11 @@ static void test_todo_card_app(void) {
  * control's name in `id`. */
 static uint64_t snippet_shown(room *r, ui_client *c, uint64_t after, char *id, size_t cap) {
     uint64_t aid = 0;
-    for (int k = 0; k < 60; k++) {
-        aid = (uint64_t)ui_db_int(r->f.d, "SELECT COALESCE(MAX(a.id),0) FROM attachments a JOIN attachment_media m ON m.attachment_id=a.id "
-                                          "WHERE m.kind=2 AND a.message_id IS NOT NULL");
-        snprintf(id, cap, "snippet.%llu", (unsigned long long)aid);
-        if (aid > after && ui_tree_has(c, id, NULL, 0)) return aid;
-        ui_sync(c); ui_clock_advance(c, 100); ui_sync(c);
-    }
+    ui_sync(c);
+    aid = (uint64_t)ui_db_int(r->f.d, "SELECT COALESCE(MAX(a.id),0) FROM attachments a JOIN attachment_media m ON m.attachment_id=a.id "
+                                      "WHERE m.kind=2 AND a.message_id IS NOT NULL");
+    snprintf(id, cap, "snippet.%llu", (unsigned long long)aid);
+    if (aid > after && ui_tree_has(c, id, NULL, 0)) return aid;
     return 0;
 }
 
@@ -572,7 +569,7 @@ static void test_snippet_edit_app(void) {
         CHECK(a1 != 0);
         snprintf(eid, sizeof eid, "%s.edit", sid);
         /* Hers has Edit, on the card and in the viewer; bob's has neither. */
-        for (int k = 0; k < 40 && !ui_tree_has(b, sid, NULL, 0); k++) { ui_sync(b); ui_clock_advance(b, 100); }
+        ui_sync(b);
         CHECK_SCREEN(c, ui_tree_has(c, eid, nm, sizeof nm) && !strcmp(nm, "Edit the snippet"));
         CHECK_SCREEN(b, ui_tree_has(b, sid, NULL, 0) && !ui_tree_has(b, eid, NULL, 0));
         CHECK(ui_click_id(b, sid) == 0 && ui_sync(b) == 0);
@@ -589,11 +586,11 @@ static void test_snippet_edit_app(void) {
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM attachment_media m JOIN attachments a ON a.id=m.attachment_id WHERE a.message_id IS NOT NULL AND "
                                "m.title='Greeter' AND m.language='python' AND m.edited_at_ms>0") == 1);
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM messages WHERE channel_id=1 AND kind=0") == 1);       /* the same message */
-        CHECK_SCREEN(c, shows_soon(c, "(edited)", 20));
+        CHECK_SCREEN(c, shows_synced(c, "(edited)"));
         /* bob sees it too: the new text, marked edited. */
-        for (int k = 0; k < 40 && !ui_tree_has(b, sid, NULL, 0); k++) { ui_sync(b); ui_clock_advance(b, 100); }
+        ui_sync(b);
         CHECK(ui_click_id(b, sid) == 0 && ui_sync(b) == 0);
-        for (int k = 0; k < 40 && ui_shows(b, "Loading"); k++) { ui_sync(b); ui_clock_advance(b, 100); }
+        ui_sync(b);
         CHECK(ui_click_id(b, "modal.button.copy") == 0 && ui_sync(b) == 0 && !strcmp(copied(b, clip, sizeof clip), "return 'hello ' + name"));
         CHECK_SCREEN(b, ui_shows(b, "Python (edited)"));
         CHECK(ui_check(b, "structured", "snippet_edited_seen", &UI_DEFAULT) == 0 && ui_key(b, "Escape", 0, 0) == 0);
@@ -605,11 +602,11 @@ static void test_snippet_edit_app(void) {
         uint64_t a3 = snippet_shown(&r, c, a2, sid, sizeof sid);
         CHECK(a3 > a2);
         CHECK(ui_platform_set(c, "clipboard_text", "") == 0 && ui_click_id(c, sid) == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && ui_shows(c, "Loading"); k++) { ui_sync(c); ui_clock_advance(c, 100); }
+        ui_sync(c);
         CHECK(ui_click_id(c, "modal.button.edit") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_shows(c, "Edit snippet") && ui_shows(c, "Long one") && ui_shows(c, "The clipboard has no text"));
         CHECK(ui_click_id(c, "form.2") == 0 && ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "The clipboard has no text: copy the new text first.", 20));
+        CHECK_SCREEN(c, shows_synced(c, "The clipboard has no text: copy the new text first."));
         snprintf(eid, sizeof eid, "%s.edit", sid);
         CHECK(ui_platform_set(c, "clipboard_text", "SELECT 1;") == 0 && ui_click_id(c, eid) == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_shows(c, "Replace the text with the clipboard's") && ui_shows(c, "The clipboard has 9 B of text."));
@@ -625,7 +622,7 @@ static void test_snippet_edit_app(void) {
         CHECK(flow_advance(&r.f, 5000, 1000) == 0 && ui_click_id(c, eid) == 0 && ui_sync(c) == 0 && ui_shows(c, "Edit snippet"));
         CHECK(flow_advance(&r.f, 3700000, 0) == 0 && ui_click_id(c, "form.2") == 0 && ui_key(c, "a", 1, 0) == 0 && ui_text(c, "too late") == 0 &&
               ui_click_id(c, "modal.button.ok") == 0);
-        for (int k = 0; k < 20; k++) { ui_sync(c); ui_clock_advance(c, 100); }
+        ui_clock_advance(c, 2000); ui_sync(c);
         CHECK(ui_db_int(r.f.d, sql) == 9);
         CHECK_SCREEN(c, !ui_tree_has(c, eid, NULL, 0));                        /* and Edit is no longer offered */
     }
@@ -660,7 +657,7 @@ static void test_snippets_app(void) {
         char nm[300];
         /* Nothing in the box: said so. */
         CHECK(open_conv(c, 1) == 0 && ui_click_id(c, "rail.new") == 0 && ui_click_id(c, "menu.96") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Write or paste the snippet's text in the message box first.", 20));
+        CHECK_SCREEN(c, shows_synced(c, "Write or paste the snippet's text in the message box first."));
         /* A Python snippet: the dialog's languages and size note; posted, its card. */
         CHECK(flow_advance(&r.f, 10000, 1000) == 0 && ui_click_id(c, "composer") == 0 &&
               ui_platform_set(c, "clipboard_text", "def greet(name):\n\treturn 'hi ' + name\n# a comment") == 0 && ui_key(c, "v", 1, 0) == 0 && ui_sync(c) == 0);
@@ -669,10 +666,10 @@ static void test_snippets_app(void) {
         CHECK(ui_key(c, "a", 1, 0) == 0 && ui_text(c, "Greeter") == 0 && ui_click_id(c, "form.1.2") == 0 && ui_sync(c) == 0);
         CHECK(ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_shows(c, "Posting the snippet\xE2\x80\xA6"));
-        for (int k = 0; k < 40 && !ui_db_int(r.f.d, "SELECT COUNT(*) FROM attachment_media WHERE kind=2"); k++) { ui_sync(c); ui_clock_advance(c, 100); ui_sync(c); }
+        ui_sync(c);
         uint64_t mid = (uint64_t)ui_db_int(r.f.d, "SELECT MAX(id) FROM messages WHERE channel_id=1");
         uint64_t aid = (uint64_t)ui_db_int(r.f.d, "SELECT MAX(id) FROM attachments");
-        CHECK(mid && aid && lands_soon(c, mid, 40) && flow_advance(&r.f, 2000, 500) == 0);
+        CHECK(mid && aid && lands_synced(c, mid) && flow_advance(&r.f, 2000, 500) == 0);
         char sid[48];
         snprintf(sid, sizeof sid, "snippet.%llu", (unsigned long long)aid);
         CHECK_SCREEN(c, ui_tree_has(c, sid, NULL, 0) && ui_shows(c, "Greeter"));
@@ -682,7 +679,7 @@ static void test_snippets_app(void) {
         CHECK_SCREEN(c, ui_tree_has(c, "modal.button.copy", NULL, 0) && ui_tree_has(c, "modal.button.download", NULL, 0) && ui_tree_has(c, "modal.button.close", NULL, 0));
         CHECK(ui_check(c, "structured", "snippet_viewer", &UI_DEFAULT) == 0);    /* title, language, line numbers */
         CHECK(ui_click_id(c, "modal.button.copy") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Snippet copied.", 20) && strstr(copied(c, nm, sizeof nm), "def greet(name):"));
+        CHECK_SCREEN(c, shows_synced(c, "Snippet copied.") && strstr(copied(c, nm, sizeof nm), "def greet(name):"));
         /* Download: saved as a file where she chose. */
         {
             char path[600];
@@ -690,7 +687,8 @@ static void test_snippets_app(void) {
             unlink(path);
             CHECK(ui_platform_set(c, "pick_save", path) == 0 && ui_click_id(c, "modal.button.download") == 0 && ui_sync(c) == 0);
             FILE *f = NULL;
-            for (int k = 0; k < 40 && !(f = fopen(path, "rb")); k++) { ui_sync(c); ui_clock_advance(c, 50); ui_sync(c); }
+            ui_sync(c);
+            f = fopen(path, "rb");
             char got[200] = "";
             if (f) { size_t n = fread(got, 1, sizeof got - 1, f); got[n] = 0; fclose(f); }
             CHECK(strstr(got, "def greet(name):") != NULL);
@@ -699,7 +697,7 @@ static void test_snippets_app(void) {
         CHECK(ui_key(c, "Escape", 0, 0) == 0 && ui_sync(c) == 0);
         /* Its message's source, copied: "Source copied." */
         CHECK(msg_menu(c, mid) == 0 && ui_click_id(c, "menu.123") == 0 && ui_sync(c) == 0 && ui_click_id(c, "modal.button.copy") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Source copied.", 20));
+        CHECK_SCREEN(c, shows_synced(c, "Source copied."));
         CHECK(ui_key(c, "Escape", 0, 0) == 0 && ui_sync(c) == 0);
         /* A long paste: offered as a snippet; declined, pasted as it is. */
         {
@@ -802,7 +800,7 @@ static void test_poll_composer_app(void) {
         CHECK_SCREEN(c, ui_shows(c, "has passed. Pick a time in the future."));
         CHECK(ui_click_id(c, "pollc.day.20260102") == 0 && ui_click_id(c, "pollc.time") == 0 && ui_key(c, "a", 1, 0) == 0 && ui_text(c, "15:00") == 0 && ui_sync(c) == 0);
         /* Posted. */
-        CHECK(ui_click_id(c, "modal.button.post poll") == 0 && synced_soon(c, 20));
+        CHECK(ui_click_id(c, "modal.button.post poll") == 0 && online_synced(c));
         uint64_t p = (uint64_t)ui_db_int(r.f.d, "SELECT MAX(message_id) FROM polls");
         CHECK(p && qs(r.f.d, "SELECT COUNT(*) FROM poll_options WHERE message_id=%llu AND %llu>0", p, 1) == 2 &&
               qs(r.f.d, "SELECT close_at_ms>%llu FROM polls WHERE message_id=%llu", UI_T0, p) == 1);
@@ -812,30 +810,26 @@ static void test_poll_composer_app(void) {
         long long before = qs(r.f.d, "SELECT close_at_ms FROM polls WHERE message_id=%llu AND %llu>0", p, 1);
         char eid[48];
         snprintf(eid, sizeof eid, "poll.%llu.edit", (unsigned long long)p);
-        CHECK(lands_soon(c, p, 40) && ui_click_id(c, eid) == 0 && ui_sync(c) == 0);
+        CHECK(lands_synced(c, p) && ui_click_id(c, eid) == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_shows(c, "People have voted, so only the question and the deadline can change.") && ui_tree_has(c, "modal.button.save", NULL, 0));
         CHECK(ui_check(c, "structured", "poll_locked", &UI_DEFAULT) == 0);         /* locked fields flat */
-        CHECK(ui_click_id(c, "pollc.question") == 0 && ui_key(c, "End", 0, 0) == 0 && ui_text(c, " today") == 0 && ui_click_id(c, "modal.button.save") == 0 && synced_soon(c, 20));
+        CHECK(ui_click_id(c, "pollc.question") == 0 && ui_key(c, "End", 0, 0) == 0 && ui_text(c, " today") == 0 && ui_click_id(c, "modal.button.save") == 0 && online_synced(c));
         CHECK(said(r.f.d, 1, "Lunch? today") == 1 && qs(r.f.d, "SELECT close_at_ms FROM polls WHERE message_id=%llu AND %llu>0", p, 1) == before);
         /* Her Edit open while the poll is deleted under it: Save says it is gone. */
-        CHECK(lands_soon(c, p, 40) && ui_click_id(c, eid) == 0 && ui_sync(c) == 0);
+        CHECK(lands_synced(c, p) && ui_click_id(c, eid) == 0 && ui_sync(c) == 0);
         {
             uint8_t db[64]; ocw_wbuf dw; ocw_wbuf_init(&dw, db, sizeof db);
             ocw_delete dl = { 1, p };
             CHECK(ocw_encode_delete(&dw, r.alice.w.version, &dl) == OCW_OK && answer(&r.alice, db, dw.len, NULL, 0) == 0);
         }
-        {
-            char mid_id[48], mn[120] = "";
-            snprintf(mid_id, sizeof mid_id, "message.%llu", (unsigned long long)p);
-            for (int k = 0; k < 40 && !strstr(nm_of(c, mid_id, mn, sizeof mn), "message deleted"); k++) { ui_sync(c); ui_clock_advance(c, 50); ui_sync(c); }
-        }
+        CHECK(ui_sync(c) == 0);                                                     /* she has it, behind the card */
         CHECK(ui_click_id(c, "modal.button.save") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "That poll is no longer here.", 20));
+        CHECK_SCREEN(c, shows_synced(c, "That poll is no longer here."));
         /* A question with @channel: the broadcast check asks first; Escape cancels the card. */
         CHECK(ui_click_id(c, "rail.new") == 0 && ui_click_id(c, "menu.90") == 0 && ui_sync(c) == 0);
         CHECK(ui_text(c, "@channel vote now") == 0 && ui_key(c, "Tab", 0, 0) == 0 && ui_text(c, "a") == 0 && ui_key(c, "Tab", 0, 0) == 0 && ui_text(c, "b") == 0 &&
               ui_click_id(c, "modal.button.post poll") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Notify 4 people?", 40));
+        CHECK_SCREEN(c, shows_synced(c, "Notify 4 people?"));
         CHECK(ui_click_id(c, "modal.button.cancel") == 0 && ui_sync(c) == 0 && ui_key(c, "Escape", 0, 0) == 0 && ui_sync(c) == 0);
         CHECK(!ui_tree_has(c, "pollc.question", NULL, 0) && said(r.f.d, 1, "vote now") == 0);
         /* bob's poll: no Edit for carol. */
@@ -843,7 +837,7 @@ static void test_poll_composer_app(void) {
         int err = 0;
         uint64_t bp = poll_post(&r.bob, r.f.d, 1, 0, "bob asks", 0, 0, 2, two, &err);
         snprintf(eid, sizeof eid, "poll.%llu.edit", (unsigned long long)bp);
-        CHECK(bp && lands_soon(c, bp, 40) && !ui_tree_has(c, eid, NULL, 0));
+        CHECK(bp && lands_synced(c, bp) && !ui_tree_has(c, eid, NULL, 0));
         /* In an encrypted DM, no New poll. (Its card is the direct suite's; here only the menu.) */
     }
     if (c) CHECK(ui_check_end(c, "structured", "poll_composer_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
@@ -867,12 +861,12 @@ static void test_encrypted_app(void) {
         /* An encrypted DM, opened. */
         CHECK(newmsg_to(c, "bob") == 0 && ui_click_id(c, "newmsg.e2e") == 0 && ui_click_id(c, "newmsg.message") == 0 &&
               ui_text(c, "sealed") == 0 && ui_click_id(c, "newmsg.send") == 0 && ui_sync(c) == 0);
-        CHECK(shows_soon(b, "carol asks for an end-to-end encrypted conversation", 40));
+        CHECK(shows_synced(b, "carol asks for an end-to-end encrypted conversation"));
         char *t = ui_tree(b), acc[48] = "";
         const char *k = t ? strstr(t, "\"id\":\"pdm.accept.") : NULL;
         if (k) { k += 6; const char *e = strchr(k, '"'); if (e) snprintf(acc, sizeof acc, "%.*s", (int)(e - k), k); }
         free(t);
-        CHECK(acc[0] && ui_click_id(b, acc) == 0 && ui_sync(b) == 0 && shows_soon_with(b, c, "sealed", 40));
+        CHECK(acc[0] && ui_click_id(b, acc) == 0 && ui_sync(b) == 0 && shows_synced_with(b, c, "sealed"));
         uint64_t id = (uint64_t)ui_db_int(r.f.d, "SELECT id FROM channels WHERE e2e=1");
         /* There, no New poll, no New to-do list. */
         CHECK(id && open_conv(c, id) == 0 && ui_click_id(c, "rail.new") == 0 && ui_sync(c) == 0);
@@ -880,7 +874,7 @@ static void test_encrypted_app(void) {
         CHECK(ui_key(c, "Escape", 0, 0) == 0);
         /* A /todo typed there is sent as text, and read as text: no list. */
         CHECK(ui_click_id(c, "composer") == 0 && ui_text(c, "/todo Secret plans") == 0 && ui_key(c, "Return", 0, 0) == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(b, shows_soon_with(b, c, "/todo Secret plans", 40));
+        CHECK_SCREEN(b, shows_synced_with(b, c, "/todo Secret plans"));
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM todo_lists") == 0);
     }
     if (c) CHECK(ui_check_end(c, "structured", "encrypted_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */

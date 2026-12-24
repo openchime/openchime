@@ -529,7 +529,7 @@ static void test_rows(void) {
     CHECK(alice && bob);
     sqlite3 *db = NULL;
     CHECK(sqlite3_open(dbp, &db) == SQLITE_OK);
-    sqlite3_busy_timeout(db, 5000);
+    oc_test_db_waits(db);
     char sql[1024];
     /* 400: a sent picture in the general channel; 401: one in a private
      * channel bob is not in; 402: a picture with no previews. */

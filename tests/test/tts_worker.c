@@ -76,15 +76,15 @@ static void test_render(void) {
     size_t len = 0;
     uint32_t ms = 0;
     char err[256] = "";
-    /* Two segments, 30 and 21 characters: 510 ms of tone. */
+    /* 48 characters, at 10 ms of tone each. */
     const char *text = "The deploy logs look clean now. Ship it tonight.";
     CHECK(ocd_tts_render(&STUB, eng, text, 0, &mp4, &len, &ms, err, sizeof err) == OCD_TTS_OK);
     ocm_mp4_info info;
     CHECK(mp4 && ocm_mp4_parse(mp4, len, &info) == 0);
     if (mp4 && info.audio.present) {
         CHECK(!info.video.present && info.opus_channels == 1 && info.audio.timescale == 48000);
-        /* Whole 20 ms packets: the tone rounded up, plus one of flush, less the pre-skip. */
-        CHECK(ms >= 480 && ms <= 560);
+        /* Whole 20 ms packets: the tone's 24, plus one of flush, less the pre-skip. */
+        CHECK_IS(ms, 493);
         CHECK(info.duration_ms == ms);
         /* 24 kbit/s is about 3 KB a second; a tone is easy, so allow well under. */
         CHECK(len < 4000);
@@ -103,7 +103,8 @@ static void test_render(void) {
     char mixed[256];
     snprintf(mixed, sizeof mixed, "hush. %s.", "Then this sentence, which runs long enough that it cannot share a segment with the short one before it, not at all here");
     CHECK(strlen(mixed) == 6 + 120);
-    CHECK(ocd_tts_render(&STUB, eng, mixed, 1, &mp4, &len, &ms, err, sizeof err) == OCD_TTS_OK && ms >= 1190 && ms <= 1260);
+    CHECK(ocd_tts_render(&STUB, eng, mixed, 1, &mp4, &len, &ms, err, sizeof err) == OCD_TTS_OK);
+    CHECK_IS(ms, 1213);
     free(mp4);
     stub_close(eng);
 }

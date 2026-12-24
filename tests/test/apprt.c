@@ -67,8 +67,8 @@ static ocd_apprt *rt_new_for(size_t total, uint32_t deadline_ms, uint32_t budget
     ocd_apprt_host h = { NULL, host_call, host_quarantined, host_done, NULL, NULL };
     return ocd_apprt_new(&l, &h);
 }
-/* A deadline that is short, so an overrun costs the suite little; and one no
- * run reaches, where another limit is the one looked for. */
+/* What a run uses is the test's to say (ocd_apprt_cpu_harness): nothing, unless
+ * it is of a limit on it. */
 static ocd_apprt *rt_new(size_t total) { return rt_new_for(total, 30, 1000); }
 static ocd_apprt *rt_new_unhurried(size_t total) { return rt_new_for(total, 60000, 600000); }
 
@@ -83,6 +83,14 @@ static int run_is(ocd_apprt *rt, uint64_t id, const char *in, int want_rc, const
     int ok = rc == want_rc && (!want || (a && !strcmp(a, want)));
     if (!ok) printf("    run %llu: rc %s answer %s\n", (unsigned long long)id, ocd_apprt_why(rc), a ? a : "(none)");
     free(a);
+    return ok;
+}
+
+/* A run that uses more CPU than one may (rt_new's deadline), and never ends by itself. */
+static int past_deadline(ocd_apprt *rt, uint64_t id, const char *in) {
+    ocd_apprt_cpu_harness(31);
+    int ok = run_is(rt, id, in, OCD_APPRT_DEADLINE, NULL);
+    ocd_apprt_cpu_harness(0);
     return ok;
 }
 
@@ -187,7 +195,7 @@ static void test_limits_and_quarantine(void) {
     g_quarantined = 0;
     CHECK(load(rt, 1, "function dispatch(x) { if (x == 'spin') for (;;) {} return 'fine'; }") == 0);
     CHECK(load(rt, 2, "function dispatch() { return 'other'; }") == 0);
-    CHECK(run_is(rt, 1, "spin", OCD_APPRT_DEADLINE, NULL));
+    CHECK(past_deadline(rt, 1, "spin"));
     CHECK(run_is(rt, 1, "", OCD_APPRT_OK, "fine") && run_is(rt, 2, "", OCD_APPRT_OK, "other"));
     /* Its heap. */
     CHECK(load(rt, 3, "function dispatch(x) { if (x == 'grow') { const a = []; for (;;) a.push('x'.repeat(65536) + a.length); } return 'small'; }") == 0);
@@ -198,8 +206,8 @@ static void test_limits_and_quarantine(void) {
     CHECK(run_is(rt, 4, "deep", OCD_APPRT_STACK, NULL));
     CHECK(run_is(rt, 4, "", OCD_APPRT_OK, "shallow"));
     /* The third overrun quarantines app 1, and says so once. */
-    CHECK(run_is(rt, 1, "spin", OCD_APPRT_DEADLINE, NULL) && !ocd_apprt_quarantined(rt, 1));
-    CHECK(run_is(rt, 1, "spin", OCD_APPRT_DEADLINE, NULL) && ocd_apprt_quarantined(rt, 1));
+    CHECK(past_deadline(rt, 1, "spin") && !ocd_apprt_quarantined(rt, 1));
+    CHECK(past_deadline(rt, 1, "spin") && ocd_apprt_quarantined(rt, 1));
     CHECK(run_is(rt, 1, "", OCD_APPRT_QUARANTINED, NULL));
     uint64_t t = 0;
     CHECK(ocd_apprt_submit(rt, 1, "", &t) == OCD_APPRT_QUARANTINED);
@@ -225,12 +233,14 @@ static void test_budget(void) {
     ocd_apprt_host h = { NULL, host_call, host_quarantined, host_done, NULL, NULL };
     ocd_apprt *rt = ocd_apprt_new(&l, &h);
     if (!rt) { CHECK(0); return; }
-    /* A run that never ends, under a deadline longer than the minute's budget:
-     * the budget is what stops it, however fast the machine. The next run of
-     * that minute is refused before it starts. */
+    /* A run that never ends, past the minute's budget under a longer deadline:
+     * the budget is what stops it. The next run of that minute is refused
+     * before it starts. */
     CHECK(load(rt, 1, "function dispatch() { for (;;) {} }") == 0);
     char *a = NULL;
+    ocd_apprt_cpu_harness(101);
     int rc = ocd_apprt_run(rt, 1, "", &a);
+    ocd_apprt_cpu_harness(0);
     free(a);
     if (rc != OCD_APPRT_BUDGET) printf("    budget: %s\n", ocd_apprt_why(rc));
     CHECK(rc == OCD_APPRT_BUDGET);
@@ -583,7 +593,9 @@ static void test_wasm_refused(void) {
     CHECK(load_wasm(rt, 1, &big, err, sizeof err) == -1 && strstr(err, "more memory"));
     /* An oc_init that never ends: stopped at the deadline, and refused. */
     wm_spec init_spin = { .pages = 1, .nf = 3, .f = { WM_F("oc_alloc", 0, WM_ALLOC), WM_F("oc_dispatch", 1, WM_ECHO), WM_F("oc_init", 2, WM_INIT_SPIN) } };
+    ocd_apprt_cpu_harness(31);
     CHECK(load_wasm(rt, 1, &init_spin, err, sizeof err) == -1 && strstr(err, "terminated"));
+    ocd_apprt_cpu_harness(0);
     /* What the runtime is built without, refused at load, never run: SIMD, reference
      * types, a tail call, memory shared between threads, and 64-bit memory. */
     {
@@ -625,14 +637,14 @@ static void test_wasm_limits(void) {
     CHECK(load_wasm(rt, 1, &spin, err, sizeof err) == 0);
     CHECK(load_wasm(rt, 2, &grow, err, sizeof err) == 0);
     CHECK(load_wasm(rt, 3, &deep, err, sizeof err) == 0);
-    CHECK(run_is(rt, 1, "spin", OCD_APPRT_DEADLINE, NULL));
+    CHECK(past_deadline(rt, 1, "spin"));
     CHECK(run_is(rt, 1, "", OCD_APPRT_OK, ""));
     CHECK(run_is(rt, 2, "grow", OCD_APPRT_HEAP, NULL));
     CHECK(run_is(rt, 2, "", OCD_APPRT_OK, ""));
     CHECK(run_is(rt, 3, "deep", OCD_APPRT_STACK, NULL));
     CHECK(run_is(rt, 3, "", OCD_APPRT_OK, ""));
-    CHECK(run_is(rt, 1, "spin", OCD_APPRT_DEADLINE, NULL) && !ocd_apprt_quarantined(rt, 1));
-    CHECK(run_is(rt, 1, "spin", OCD_APPRT_DEADLINE, NULL) && ocd_apprt_quarantined(rt, 1));
+    CHECK(past_deadline(rt, 1, "spin") && !ocd_apprt_quarantined(rt, 1));
+    CHECK(past_deadline(rt, 1, "spin") && ocd_apprt_quarantined(rt, 1));
     pthread_mutex_lock(&g_mu);
     CHECK(g_quarantined == 1 && g_quarantine_app == 1 && g_quarantine_why == OCD_APPRT_DEADLINE);
     pthread_mutex_unlock(&g_mu);
@@ -652,16 +664,13 @@ static void test_wasm_budget(void) {
     ocd_apprt *rt = ocd_apprt_new(&l, &h);
     if (!rt) { CHECK(0); return; }
     char err[300];
-    wm_spec count = { .pages = 1, .nf = 2, .f = { WM_F("oc_alloc", 0, WM_ALLOC), WM_F("oc_dispatch", 1, WM_COUNT) } };
-    CHECK(load_wasm(rt, 1, &count, err, sizeof err) == 0);
-    int rc = OCD_APPRT_OK;
-    for (int i = 0; i < 5000 && rc == OCD_APPRT_OK; i++) {
-        char *a = NULL;
-        rc = ocd_apprt_run(rt, 1, "", &a);
-        free(a);
-    }
-    if (rc != OCD_APPRT_BUDGET) printf("    budget: %s\n", ocd_apprt_why(rc));
-    CHECK(rc == OCD_APPRT_BUDGET);
+    wm_spec spin = { .pages = 1, .nf = 2, .f = { WM_F("oc_alloc", 0, WM_ALLOC), WM_F("oc_dispatch", 1, WM_SPIN) } };
+    CHECK(load_wasm(rt, 1, &spin, err, sizeof err) == 0);
+    ocd_apprt_cpu_harness(59);
+    CHECK(run_is(rt, 1, "", OCD_APPRT_OK, ""));                 /* inside the deadline, 41 ms of the minute left */
+    CHECK(run_is(rt, 1, "spin", OCD_APPRT_BUDGET, NULL));       /* stopped at what was left */
+    CHECK(run_is(rt, 1, "", OCD_APPRT_BUDGET, NULL));           /* and the next not started */
+    ocd_apprt_cpu_harness(0);
     ocd_apprt_free(rt);
 }
 
@@ -768,9 +777,9 @@ static void test_python_runs(void) {
     pthread_mutex_lock(&g_mu);
     g_quarantined = 0;
     pthread_mutex_unlock(&g_mu);
-    CHECK(run_is(rt, 1, "spin", OCD_APPRT_DEADLINE, NULL) && run_is(rt, 1, "", OCD_APPRT_OK, "py"));
-    CHECK(run_is(rt, 1, "spin", OCD_APPRT_DEADLINE, NULL) && !ocd_apprt_quarantined(rt, 1));
-    CHECK(run_is(rt, 1, "spin", OCD_APPRT_DEADLINE, NULL) && ocd_apprt_quarantined(rt, 1));
+    CHECK(past_deadline(rt, 1, "spin") && run_is(rt, 1, "", OCD_APPRT_OK, "py"));
+    CHECK(past_deadline(rt, 1, "spin") && !ocd_apprt_quarantined(rt, 1));
+    CHECK(past_deadline(rt, 1, "spin") && ocd_apprt_quarantined(rt, 1));
     pthread_mutex_lock(&g_mu);
     CHECK(g_quarantined == 1 && g_quarantine_app == 1 && g_quarantine_why == OCD_APPRT_DEADLINE);
     pthread_mutex_unlock(&g_mu);
@@ -844,7 +853,9 @@ static void test_python_budget(void) {
     ocd_apprt *rt = ocd_apprt_new(&l, &h);
     if (!rt) { CHECK(0); return; }
     CHECK(load_py(rt, 1, "def dispatch(s):\n    while True:\n        pass\n") == 0);
+    ocd_apprt_cpu_harness(100);
     CHECK(run_is(rt, 1, "", OCD_APPRT_BUDGET, NULL) && run_is(rt, 1, "", OCD_APPRT_BUDGET, NULL));
+    ocd_apprt_cpu_harness(0);
     ocd_apprt_free(rt);
 }
 

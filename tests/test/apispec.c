@@ -190,7 +190,7 @@ static int read_frame(cl *c, ocw_header *hdr, ocw_rbuf *p) {
 }
 static int read_type(cl *c, uint16_t type, ocw_rbuf *p) {
     ocw_header hdr;
-    for (int i = 0; i < 256; i++) {
+    for (;;) {
         if (read_frame(c, &hdr, p) != 0) return -1;
         if (hdr.msg_type == type) return 0;
     }

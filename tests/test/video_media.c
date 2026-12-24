@@ -249,7 +249,7 @@ static void test_daemon(void) {
     CHECK(alice && bob);
     sqlite3 *db = NULL;
     CHECK(sqlite3_open(DBPATH, &db) == SQLITE_OK);
-    sqlite3_busy_timeout(db, 5000);
+    oc_test_db_waits(db);
     exec(db, "INSERT INTO channels(id, kind, name, is_public, created_at_ms) VALUES(77, 'channel', 'elsewhere', 1, 1);");
 
     const uint64_t CAP = 64ull * 1024 * 1024;

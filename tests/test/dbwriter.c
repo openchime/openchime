@@ -81,7 +81,7 @@ static ocd_dbres *wait_result(ocd_dbwriter *w) {
 static int raw_open(const char *path, sqlite3 **db) {
     int rc = sqlite3_open(path, db);
     if (rc == SQLITE_OK) {
-        sqlite3_busy_timeout(*db, 5000);
+        oc_test_db_waits(*db);
         ocd_migrate_functions(*db);
     }
     return rc;
@@ -4293,7 +4293,7 @@ static void test_audit_filters(void) {
     {
         sqlite3 *db = NULL;
         CHECK(raw_open(path, &db) == SQLITE_OK);
-        sqlite3_busy_timeout(db, 5000);
+        oc_test_db_waits(db);
         sqlite3_exec(db, "BEGIN;", NULL, NULL, NULL);
         /* Six admin rows long ago, then 300 security rows since, two actors. */
         for (int i = 0; i < 306; i++) {
@@ -6127,7 +6127,7 @@ static void test_setup_invite(void) {
     {
         sqlite3 *db = NULL;
         CHECK(raw_open(path, &db) == SQLITE_OK);
-        sqlite3_busy_timeout(db, 5000);
+        oc_test_db_waits(db);
         CHECK(sqlite3_exec(db, "UPDATE users SET disabled=1;", NULL, NULL, NULL) == SQLITE_OK);
         sqlite3_close(db);
     }
@@ -6345,7 +6345,7 @@ static void test_mark_all_read(void) {
         ocd_dbwriter_submit(w, b);
 
         int seen_default = 0, seen_c1 = 0, seen_c2 = 0, n = 0, barrier = 0;
-        for (int i = 0; i < 8 && !barrier; i++) {
+        while (!barrier) {
             ocd_dbres *g = wait_result(w);
             CHECK(g != NULL);
             if (!g) break;
@@ -7544,7 +7544,7 @@ static void test_reset_credential(void) {
     /* Clearing the second step: the secret and the recovery codes go with it. */
     sqlite3 *db = NULL;
     CHECK(raw_open(path, &db) == SQLITE_OK);
-    sqlite3_busy_timeout(db, 5000);
+    oc_test_db_waits(db);
     char sql[200];
     snprintf(sql, sizeof sql, "INSERT INTO local_totp(user_id, secret, confirmed_at_ms) VALUES(%llu, x'00', 1);"
              "INSERT INTO local_recovery(user_id, code_hash) VALUES(%llu, x'00');",
@@ -7638,7 +7638,7 @@ static void test_session_policy(void) {
     CHECK(auth_local(w, 91, "sp-user", "pw", t2, NULL) == u);
     sqlite3 *db = NULL;
     CHECK(raw_open(path, &db) == SQLITE_OK);
-    sqlite3_busy_timeout(db, 5000);
+    oc_test_db_waits(db);
     CHECK(count_rows(db, "SELECT COUNT(*) FROM sessions WHERE expires_at_ms - created_at_ms = 172800000;") == 2);
     /* Both four days unused; one is then marked in use. */
     CHECK(sqlite3_exec(db, "UPDATE sessions SET last_seen_ms = last_seen_ms - 345600000;", NULL, NULL, NULL) == SQLITE_OK);
@@ -8819,7 +8819,7 @@ static void test_remove_user_integrations(void) {
 
     sqlite3 *db = NULL;
     CHECK(raw_open(path, &db) == SQLITE_OK);
-    sqlite3_busy_timeout(db, 5000);
+    oc_test_db_waits(db);
     CHECK(count_rows(db, "SELECT COUNT(*) FROM device_tokens;") == 0);
     CHECK(count_rows(db, "SELECT COUNT(*) FROM webhooks WHERE disabled=1;") == 1);
     /* Turned back on, it still posts nothing in a removed member's name. */
@@ -9081,7 +9081,7 @@ static void test_emoji_rename(void) {
     {
         char from[16] = "liftoff", to[16];
         int refused = 0;
-        for (int k = 0; k < 10 && !refused; k++) {
+        for (int k = 0; !refused; k++) {
             snprintf(to, sizeof to, "lift%d", k);
             r = emoji_job(w, OCD_JOB_RENAME_EMOJI, bob, from, to, 0);
             if (r && r->type == OCD_RES_LIST_ERR) {
@@ -13129,7 +13129,7 @@ static void test_default_channels(void) {
     CHECK(ann && old && sec);
     sqlite3 *db = NULL;
     CHECK(raw_open(path, &db) == SQLITE_OK);
-    sqlite3_busy_timeout(db, 5000);
+    oc_test_db_waits(db);
     char upd[128];
     snprintf(upd, sizeof upd, "UPDATE channels SET archived_at_ms=1 WHERE id=%llu;", (unsigned long long)old);
     CHECK(sqlite3_exec(db, upd, NULL, NULL, NULL) == SQLITE_OK);
@@ -13204,7 +13204,7 @@ static void age_message(const char *path, uint64_t mid, int64_t ago_ms) {
     snprintf(sql, sizeof sql, "UPDATE messages SET created_at_ms=%lld WHERE id=%llu;",
              (long long)((int64_t)held_now() - ago_ms), (unsigned long long)mid);
     CHECK(raw_open(path, &db) == SQLITE_OK);
-    sqlite3_busy_timeout(db, 5000);
+    oc_test_db_waits(db);
     CHECK(sqlite3_exec(db, sql, NULL, NULL, NULL) == SQLITE_OK);
     sqlite3_close(db);
 }
@@ -14100,7 +14100,7 @@ static ocd_dbres *find_at(ocd_dbwriter *w, uint64_t uid, uint64_t ch, uint64_t p
 static void set_time(const char *path, uint64_t mid, uint64_t ms) {
     sqlite3 *raw = NULL;
     if (raw_open(path, &raw) != SQLITE_OK) return;
-    sqlite3_busy_timeout(raw, 2000);
+    oc_test_db_waits(raw);
     sqlite3_stmt *st = NULL;
     if (sqlite3_prepare_v2(raw, "UPDATE messages SET created_at_ms=?2 WHERE id=?1;", -1, &st, NULL) == SQLITE_OK) {
         sqlite3_bind_int64(st, 1, (sqlite3_int64)mid);
@@ -14984,7 +14984,7 @@ static void snip_row(const char *path, uint64_t id, uint64_t uploader, uint64_t 
                      const char *mime, uint64_t size, int final) {
     sqlite3 *raw = NULL;
     CHECK(raw_open(path, &raw) == SQLITE_OK);
-    sqlite3_busy_timeout(raw, 5000);
+    oc_test_db_waits(raw);
     sqlite3_stmt *st = NULL;
     sqlite3_prepare_v2(raw,
         "INSERT INTO attachments(id, channel_id, message_id, uploader_id, storage_key, "
@@ -15354,7 +15354,7 @@ static void test_file_folders(void) {
     {
         sqlite3 *raw = NULL;
         CHECK(raw_open(path, &raw) == SQLITE_OK);
-        sqlite3_busy_timeout(raw, 5000);
+        oc_test_db_waits(raw);
         char sql[600];
         snprintf(sql, sizeof sql,
                  "WITH RECURSIVE k(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM k WHERE n<%u) "
@@ -15379,7 +15379,7 @@ static void test_file_folders(void) {
 static void sg_msgs(const char *path, uint64_t ch, uint64_t by, int day_from, int day_to, int each) {
     sqlite3 *db = NULL;
     CHECK(sqlite3_open(path, &db) == SQLITE_OK);
-    sqlite3_busy_timeout(db, 5000);
+    oc_test_db_waits(db);
     for (int d = day_from; d <= day_to; d++)
         for (int k = 0; k < each; k++) {
             char sql[256];
@@ -15392,7 +15392,7 @@ static void sg_msgs(const char *path, uint64_t ch, uint64_t by, int day_from, in
 static void sg_exec(const char *path, const char *sql) {
     sqlite3 *db = NULL;
     CHECK(sqlite3_open(path, &db) == SQLITE_OK);
-    sqlite3_busy_timeout(db, 5000);
+    oc_test_db_waits(db);
     CHECK(sqlite3_exec(db, sql, NULL, NULL, NULL) == SQLITE_OK);
     sqlite3_close(db);
 }
@@ -15720,7 +15720,7 @@ static uint64_t add_visitor(const char *path, const char *subject, const char *n
     sqlite3 *raw = NULL;
     uint64_t id = 0;
     if (raw_open(path, &raw) != SQLITE_OK) return 0;
-    sqlite3_busy_timeout(raw, 5000);
+    oc_test_db_waits(raw);
     sqlite3_stmt *st = NULL;
     if (sqlite3_prepare_v2(raw, "INSERT INTO users(subject,display_name,created_at_ms,kind) "
                                 "VALUES(?1,?2,1,'visitor');", -1, &st, NULL) == SQLITE_OK) {
@@ -15963,7 +15963,7 @@ static void test_usage(void) {
     const uint64_t today = held_now() / 86400000u;
     sqlite3 *db = NULL;
     CHECK(raw_open(path, &db) == SQLITE_OK);
-    sqlite3_busy_timeout(db, 5000);
+    oc_test_db_waits(db);
     char sql[512];
     snprintf(sql, sizeof sql, "SELECT COUNT(*) FROM user_active_days WHERE user_id=%llu AND day=%llu;",
              (unsigned long long)owner, (unsigned long long)today);
@@ -17002,7 +17002,7 @@ static void test_legal_hold(void) {
     CHECK(ret_count(path, "SELECT COUNT(*) FROM held_originals WHERE original_id = ?1;", fresh) == 1);
     /* ...and reclaiming resumes. */
     int reclaimed = 0;
-    for (int k = 0; k < 3 && !reclaimed; k++) {
+    while (!reclaimed) {
         ocd_dbres *p3 = ret_pass(w, 30, 8);
         reclaimed = ret_count(path, "SELECT COUNT(*) FROM attachments WHERE id = 951 AND reclaimed_at_ms > 0;", 0) == 1;
         ocd_dbres_free(p3);

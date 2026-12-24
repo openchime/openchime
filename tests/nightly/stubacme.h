@@ -45,6 +45,7 @@ typedef struct {
     char            fail_prefix[128];
     int             fail_status;
     char            window_start[40], window_end[40];
+    char            window_for[2048];   /* the certificate it is about: the first asked of after it was set */
 } stub_acme;
 
 /* The JWS's protected header and payload, decoded, NUL-terminated. */
@@ -256,7 +257,8 @@ static inline void stub_acme_handle(void *ctx, const stub_req *rq, stub_resp *rs
     } else if (sscanf(rq->path, "/cert/%d", &k) == 1 && k >= 0 && k < STUB_ACME_ORDERS && a->o[k].status == 1) {
         stub_resp_text(rs, 200, "application/pem-certificate-chain", "%s", a->o[k].chain);
     } else if (!strncmp(rq->path, "/renewal-info/", 14)) {
-        if (a->window_start[0])
+        if (a->window_start[0] && !a->window_for[0]) snprintf(a->window_for, sizeof a->window_for, "%s", rq->path);
+        if (a->window_start[0] && !strcmp(a->window_for, rq->path))
             stub_resp_text(rs, 200, J, "{\"suggestedWindow\":{\"start\":\"%s\",\"end\":\"%s\"}}", a->window_start, a->window_end);
         else stub_resp_text(rs, 404, J, "{}");
     } else {
@@ -314,9 +316,11 @@ static inline void stub_acme_fail(stub_acme *a, const char *prefix, int status) 
     pthread_mutex_unlock(&a->mu);
 }
 
-/* The renewal window it suggests (RFC 3339 times), or none (NULL). */
+/* The renewal window it suggests (RFC 3339 times), or none (NULL): for the
+ * certificate next asked about, not for one that replaces it. */
 static inline void stub_acme_window(stub_acme *a, const char *start, const char *end) {
     pthread_mutex_lock(&a->mu);
+    a->window_for[0] = '\0';
     snprintf(a->window_start, sizeof a->window_start, "%s", start ? start : "");
     snprintf(a->window_end, sizeof a->window_end, "%s", end ? end : "");
     pthread_mutex_unlock(&a->mu);

@@ -379,6 +379,7 @@ typedef struct conn_s {
      * with CLOCK_ADVANCE_DONE once what the advance brought due is done. */
     uint64_t     clock_token;
     uint8_t      clock_pending;
+    uint64_t     io_settle;   /* the I/O threads' barrier either waits for (ioloop.h) */
     /* It has moved the clock: the driver's own connection, kept for the daemon's
      * life and never signed in, so no sign-in deadline closes it and it takes no
      * place under its address's cap. */
@@ -1133,6 +1134,12 @@ int ocd_nl_send_transfer_error(conn *c, uint64_t aid, uint16_t code);
 int ocd_nl_stt_post_failed(int ep, conn **conns, conn *c, const ocd_dbres *r);
 int ocd_nl_sum_offered(void);
 int ocd_nl_sync_try(conn *c, ocd_dbwriter *dbw);
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+/* The loop's own part of a barrier: the I/O threads asked to settle for `c`,
+ * whether they have, and the media waiting in the relay's socket relayed. */
+void ocd_nl_io_settle_harness(conn *c);
+int  ocd_nl_io_settled_harness(const conn *c);
+#endif
 int ocd_nl_tts_warm(ocd_dbwriter *dbw);
 int ocd_nl_win_ok(struct rate_win *w, uint32_t max, uint32_t window_ms);
 int ocd_nl_xfer_current(const conn_xfer *x, const ocd_dbres *r);
@@ -1389,6 +1396,12 @@ void ocd_nl_apprt_answer(uint64_t id, const char *body, size_t len);
 void ocd_nl_apprt_start(int ep, ocd_dbwriter *dbw);
 void ocd_nl_apprt_stop(int ep);
 void ocd_nl_apprt_drain(int ep, conn **conns, ocd_dbwriter *dbw);
+#ifdef OC_TEST_SEAMS
+/* The runs, loads and exchanges this loop started whose end it has not taken;
+ * and, with none, a wait for the workers to be done with their last job. */
+size_t ocd_nl_apprt_pending(void);
+void   ocd_nl_apprt_quiet(void);
+#endif
 void ocd_nl_apprt_tick(int ep, conn **conns, ocd_dbwriter *dbw);
 void ocd_nl_apprt_refresh(ocd_dbwriter *dbw);
 void ocd_nl_apprt_event(ocd_dbwriter *dbw, const ocd_outwh_due *d);

@@ -117,17 +117,13 @@ static uint64_t app_msg(room *r, const app_t *a, const char *text) {
     return (uint64_t)ui_db_int(r->f.d, q);
 }
 
-/* Whether the app said `text` in #general, `c`'s clock stepped meanwhile. */
+/* Whether the app said `text` in #general, once `c` and the daemon are done. */
 static int app_said(room *r, ui_client *c, const app_t *a, const char *text) {
     char q[400];
     snprintf(q, sizeof q, "SELECT COUNT(*) FROM messages WHERE channel_id=%llu AND author_id=%llu AND CAST(body AS TEXT)='%s'",
              (unsigned long long)a->general, (unsigned long long)a->bot, text);
-    for (int k = 0; k < 200; k++) {
-        if (ui_db_int(r->f.d, q) > 0) return 1;
-        ui_clock_advance(c, 100);
-        ui_sync(c);
-    }
-    return 0;
+    ui_sync(c);
+    return ui_db_int(r->f.d, q) > 0;
 }
 
 /* A control of message `mid`'s blocks: block `b`, element `el`, and option `opt` (or -1). */
@@ -139,14 +135,7 @@ static const char *bk_id(char *out, size_t cap, uint64_t mid, int b, int el, int
 
 /* The timeline of `c` scrolled until control `id` is on its screen: 1 when it is. */
 static int in_view(ui_client *c, const char *id) {
-    for (int dir = 0; dir < 2; dir++)
-        for (int k = 0; k < 30; k++) {
-            if (ui_tree_has(c, id, NULL, 0)) return 1;
-            ui_wheel(c, 560, 400, dir ? -2 : 2);
-            ui_sync(c);
-            ui_clock_advance(c, 0);
-        }
-    return ui_tree_has(c, id, NULL, 0);
+    return ui_reveal(c, 560, 400, 2, id);
 }
 
 /* newer_blocks_app:
@@ -293,7 +282,7 @@ static void test_table_app(void) {
         CHECK(open_conv(c, a.general) == 0 && ui_click_id(c, "header.members") == 0 && ui_sync(c) == 0);
         CHECK(app_command(&r, a.general, "/table") == 0);
         uint64_t mid = app_posted(r.f.d, c, a.general, a.bot, "Fleet table");
-        CHECK(mid > 0 && lands_soon(c, mid, 40));
+        CHECK(mid > 0 && lands_synced(c, mid));
         char id[96], nm[160], hs[200];
         CHECK(in_view(c, tb_id(id, sizeof id, mid, 0, 0, 100)));
         /* The first page, as given. */
@@ -347,7 +336,7 @@ static void test_charts_app(void) {
         CHECK(open_conv(c, a.general) == 0 && ui_click_id(c, "header.members") == 0 && ui_sync(c) == 0);
         CHECK(app_command(&r, a.general, "/charts") == 0);
         uint64_t mid = app_posted(r.f.d, c, a.general, a.bot, "Charts");
-        CHECK(mid > 0 && lands_soon(c, mid, 40));
+        CHECK(mid > 0 && lands_synced(c, mid));
         static const char *const TOP[] = { "Latency by day", "p50", "p95", "Errors", "api", "web" };
         static const char *const BOTTOM[] = { "Requests", "total", "Clients", "Mac: 3 (50%)", "Windows: 2 (33%)", "Linux: 1 (17%)" };
         for (int k = 0; k < 30; k++) { ui_wheel(c, 560, 400, 3); ui_sync(c); }
@@ -381,7 +370,7 @@ static void test_modal_app(void) {
     if (c && a.bot) {
         CHECK(open_conv(c, a.general) == 0 && ui_sync(c) == 0);
         CHECK(app_command(&r, a.general, "/note") == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Notes are posted in #general", 200) && ui_shows(c, "Note") && ui_tree_has(c, "appview.submit", NULL, 0));
+        CHECK_SCREEN(c, shows_synced(c, "Notes are posted in #general") && ui_shows(c, "Note") && ui_tree_has(c, "appview.submit", NULL, 0));
         char *t = ui_tree(c);
         const char *in = t ? strstr(t, "\"id\":\"blocks.") : NULL;
         char id[96] = "";
@@ -396,10 +385,7 @@ static void test_modal_app(void) {
         CHECK(ui_click_id(c, "appview.submit") == 0 && ui_sync(c) == 0);
         CHECK(app_said(&r, c, &a, "Note: Printer is jammed\non floor 2"));
         int closed = 0;   /* the post shown, and the modal gone once the app has answered */
-        for (int k = 0; k < 100 && !closed; k++) {
-            closed = ui_shows(c, "Note: Printer is jammed\\non floor 2") && !ui_shows(c, "Notes are posted in #general");
-            if (!closed) { ui_clock_advance(c, 100); ui_sync(c); }
-        }
+        closed = ui_shows(c, "Note: Printer is jammed\\non floor 2") && !ui_shows(c, "Notes are posted in #general");
         CHECK_SCREEN(c, closed);
     }
     if (c) CHECK(ui_check_end(c, "apps", "modal_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
@@ -424,14 +410,14 @@ static void test_home_app(void) {
     if (c && a.bot && dm.channel_id) {
         char id[48];
         snprintf(id, sizeof id, "conv.%llu", (unsigned long long)dm.channel_id);
-        for (int k = 0; k < 40 && !ui_tree_has(c, id, NULL, 0); k++) { ui_sync(c); ui_clock_advance(c, 0); }
+        ui_sync(c);
         CHECK(conv_menu(c, dm.channel_id) == 0 && ui_sync(c) == 0);
         char nm[160];
         CHECK_SCREEN(c, ui_tree_has(c, "menu.94", nm, sizeof nm));
         CHECK(ui_click_id(c, "menu.94") == 0 && ui_sync(c) == 0);
         /* app_home_opened goes out with the deliveries' worker, a second at a time; the app answers with views.publish. */
-        for (int k = 0; k < 10 && !ui_db_int(r.f.d, "SELECT COUNT(*) FROM app_views WHERE type='home'"); k++) { ui_sync(c); ui_daemon_clock(r.f.d, 1000); }
-        CHECK_SCREEN(c, shows_soon(c, "Maintenance tonight at 22:00", 200) && ui_shows(c, "Status") && ui_shows(c, "Services") &&
+        CHECK(ui_daemon_clock(r.f.d, 1000) == 0);
+        CHECK_SCREEN(c, shows_synced(c, "Maintenance tonight at 22:00") && ui_shows(c, "Status") && ui_shows(c, "Services") &&
                         ui_shows(c, "Queues") && ui_shows(c, "Runbook") && ui_shows(c, "Deploys"));
         ui_move(c, 200, 500);
         CHECK(ui_sync(c) == 0 && ui_check(c, "apps", "home", &UI_DEFAULT) == 0);
@@ -478,7 +464,7 @@ static void test_narrow_app(void) {
         CHECK(open_conv(c, a.general) == 0 && ui_click_id(c, "header.members") == 0 && ui_sync(c) == 0);
         CHECK(app_command(&r, a.general, "/newer") == 0);
         uint64_t mid = app_posted(r.f.d, c, a.general, a.bot, "Newer blocks");
-        CHECK(mid > 0 && lands_soon(c, mid, 40));
+        CHECK(mid > 0 && lands_synced(c, mid));
         /* Wide, the members closed: the container and the table side by side. */
         char id[96];
         int l1, t1, r1, b1, l2, t2, r2, b2;
@@ -516,7 +502,7 @@ static void test_wasm_app(void) {
         CHECK(open_conv(c, a.general) == 0 && ui_click_id(c, "header.members") == 0 && ui_sync(c) == 0);
         CHECK(app_command(&r, a.general, "/board") == 0);
         uint64_t mid = app_posted(r.f.d, c, a.general, a.bot, "Build board");
-        CHECK(mid > 0 && lands_soon(c, mid, 40));
+        CHECK(mid > 0 && lands_synced(c, mid));
         char id[96], nm[160];
         CHECK(in_view(c, bk_id(id, sizeof id, mid, 0, 0, -1)));
         CHECK_SCREEN(c, ui_shows(c, "Build board") && ui_shows(c, "Build 7") && ui_shows(c, "Targets") && ui_shows(c, "wasm32") &&
@@ -535,7 +521,7 @@ static void test_wasm_app(void) {
             CHECK(in_view(c, bk_id(id, sizeof id, mid, PRESS[k].b, PRESS[k].el, PRESS[k].opt)) && ui_click_id(c, id) == 0 && ui_sync(c) == 0);
             CHECK(app_said(&r, c, &a, PRESS[k].said));
         }
-        CHECK_SCREEN(c, shows_soon(c, "WebAssembly pressed w_rate wfb up", 100));
+        CHECK_SCREEN(c, shows_synced(c, "WebAssembly pressed w_rate wfb up"));
         /* Its other command, answered as before. */
         CHECK(app_command(&r, a.general, "/ping") == 0 && app_said(&r, c, &a, "Hello from WebAssembly"));
     }
@@ -587,8 +573,8 @@ static void test_http_app(void) {
         if (tp) { int k = 0; for (tp += 6; *tp && *tp != '"' && k < 39; tp++) ts[k++] = *tp; ts[k] = '\0'; }
         CHECK(ts[0] != '\0');
         uint64_t mid = app_posted(r.f.d, c, a.general, a.bot, "Fleet table");
-        CHECK(mid > 0 && lands_soon(c, mid, 40));
-        CHECK_SCREEN(c, shows_soon(c, "Page 1 of 3 (12 rows)", 40) && ui_shows(c, "Fleet") && ui_shows(c, "web5"));
+        CHECK(mid > 0 && lands_synced(c, mid));
+        CHECK_SCREEN(c, shows_synced(c, "Page 1 of 3 (12 rows)") && ui_shows(c, "Fleet") && ui_shows(c, "web5"));
         /* Refused: an alert, which only a view may hold. */
         snprintf(body, sizeof body, "{\"channel\":\"C%llu\",\"text\":\"x\",\"blocks\":[{\"type\":\"alert\",\"text\":{\"type\":\"plain_text\",\"text\":\"Hi\"}}]}",
                  (unsigned long long)a.general);
@@ -597,7 +583,7 @@ static void test_http_app(void) {
         /* Updated: the charts in its place. */
         snprintf(body, sizeof body, "{\"channel\":\"C%llu\",\"ts\":\"%s\",\"text\":\"Charts\",\"blocks\":%s}", (unsigned long long)a.general, ts, CHARTS);
         CHECK(api(&r, tok, "chat.update", body) == 200 && strstr(g_api, "\"ok\":true"));
-        CHECK_SCREEN(c, shows_soon(c, "Latency by day", 60) && !ui_shows(c, "Page 1 of 3 (12 rows)"));
+        CHECK_SCREEN(c, shows_synced(c, "Latency by day") && !ui_shows(c, "Page 1 of 3 (12 rows)"));
         ui_move(c, 200, 500);
         CHECK(ui_sync(c) == 0 && ui_check(c, "apps", "http_updated", &UI_DEFAULT) == 0);
         /* Read back as posted. */
@@ -616,9 +602,9 @@ static void test_http_app(void) {
         CHECK(dm_with(&r.alice, a.bot, &dm) == 0 && dm.channel_id);
         char id[48];
         snprintf(id, sizeof id, "conv.%llu", (unsigned long long)dm.channel_id);
-        for (int k = 0; k < 40 && !ui_tree_has(c, id, NULL, 0); k++) { ui_sync(c); ui_clock_advance(c, 0); }
+        ui_sync(c);
         CHECK(conv_menu(c, dm.channel_id) == 0 && ui_sync(c) == 0 && ui_click_id(c, "menu.94") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Maintenance tonight at 22:00", 100) && ui_shows(c, "Services") && ui_shows(c, "Queues"));
+        CHECK_SCREEN(c, shows_synced(c, "Maintenance tonight at 22:00") && ui_shows(c, "Services") && ui_shows(c, "Queues"));
     }
     if (c) CHECK(ui_check_end(c, "apps", "http_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);

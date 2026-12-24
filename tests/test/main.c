@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <sqlite3.h>
 #include "check.h"
+#include "ocd/apprt.h"
 #include "ocd/config.h"
 #include "ocd/migrate.h"
 
@@ -204,6 +205,7 @@ int main(int argc, char **argv) {
     g_only = argv + 1;
     g_nonly = argc - 1;
     crash_report_install();
+    ocd_apprt_cpu_harness(0);      /* an app uses no CPU but what a test says */
     sqlite3_auto_extension((void (*)(void))test_sql_functions_ext);
     /* The suites run in development mode (CONFIG.md "Mode"): the daemon's
      * OPENCHIME_DEV_* rows and the clients' inputs are read. Not overwritten,

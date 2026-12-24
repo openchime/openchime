@@ -3184,6 +3184,7 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
     switch (e->type) {
     case OCA_EV_CONNECTED:
         m->connected = true;
+        m->retrying = false;
         m->user_id = e->user_id;
         m->last_error[0] = '\0';        /* a live connection clears any prior error */
         m->last_error_kind = OCA_CERR_OTHER; m->last_error_code = 0;
@@ -4967,6 +4968,7 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
         break;
     case OCA_EV_BACKOFF:
         m->reconnect_at_ms = e->server_time;
+        m->retrying = !e->server_time;
         break;
     case OCA_EV_WELCOMED:
         m->greeted = true;
@@ -5201,6 +5203,7 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
         m->signin_url[0] = '\0';
         m->device_url[0] = m->device_code[0] = m->device_fp[0] = '\0';
         if (e->body) {
+            m->retrying = false;             /* what went wrong is what there is to say */
             set_status(m, e->body);
             snprintf(m->last_error, sizeof m->last_error, "%s", e->body);
             m->last_error_kind = e->err_kind;

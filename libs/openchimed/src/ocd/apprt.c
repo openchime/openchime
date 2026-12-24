@@ -1,6 +1,7 @@
 /* The in-workspace apps' runtime: see apprt.h. */
 #include "ocd/activity.h"
 #include "ocd/apprt.h"
+#include "ocs/clock.h"
 #include "pyk/pykit.h"
 #include "wk/wasmkit.h"
 
@@ -64,6 +65,7 @@ struct ocd_apprt {
     job             *head, *tail;
     pthread_t       *threads;
     int              n_threads, stopping, off;
+    int              running;           /* jobs with a worker now */
     uint64_t         next_ticket;
     atomic_size_t    heap;              /* every app's, together */
 };
@@ -131,29 +133,44 @@ static const JSMallocFunctions MF = { a_calloc, a_malloc, a_free, a_realloc, a_u
 
 /* ---- CPU ----------------------------------------------------------------------------- */
 
+/* The CPU a run has used, set by a test instead of read from the thread's clock
+ * (ocd_apprt_cpu_harness): -1 reads the clock. */
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+#ifdef OC_HARNESS
+static atomic_int g_cost = 0;
+#else
+static atomic_int g_cost = -1;
+#endif
+void ocd_apprt_cpu_harness(int ms) {
+    atomic_store(&g_cost, ms);
+    wk_cpu_harness(ms);
+    pyk_cpu_harness(ms, 0);
+}
+static int cpu_held(void) { return atomic_load(&g_cost); }
+#else
+static int cpu_held(void) { return -1; }
+#endif
+
 static uint64_t cpu_ms_since(const struct timespec *t0) {
+    if (cpu_held() >= 0) return (uint64_t)cpu_held();
     struct timespec t;
     clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t);
     int64_t ms = (int64_t)(t.tv_sec - t0->tv_sec) * 1000 + (t.tv_nsec - t0->tv_nsec) / 1000000;
     return ms > 0 ? (uint64_t)ms : 0;
 }
 
-static uint64_t wall_sec(void) {
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return (uint64_t)t.tv_sec;
-}
+static uint64_t now_sec(void) { return ocs_clock_mono_ms() / 1000; }
 
 /* CPU the app used in the last minute, before this run. */
 static uint64_t minute_used(const app *a) {
-    uint64_t now = wall_sec(), used = 0;
+    uint64_t now = now_sec(), used = 0;
     for (int i = 0; i < BUDGET_SLOTS; i++)
         if (a->cpu_sec[i] + BUDGET_SLOTS > now) used += a->cpu_ms[i];
     return used;
 }
 
 static void minute_add(app *a, uint64_t ms) {
-    uint64_t now = wall_sec();
+    uint64_t now = now_sec();
     int i = (int)(now % BUDGET_SLOTS);
     if (a->cpu_sec[i] != now) { a->cpu_sec[i] = now; a->cpu_ms[i] = 0; }
     a->cpu_ms[i] += ms;
@@ -191,7 +208,7 @@ static JSValue host_call(JSContext *ctx, JSValueConst this_val, int argc, JSValu
     struct timespec t0;
     clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t0);
     char *ans = a->rt->host.call ? a->rt->host.call(a->rt->host.ctx, a->install, method, args, err, sizeof err) : NULL;
-    uint64_t spent = cpu_ms_since(&t0);
+    uint64_t spent = cpu_held() >= 0 ? 0 : cpu_ms_since(&t0);
     a->started.tv_sec += (time_t)(spent / 1000);
     a->started.tv_nsec += (long)(spent % 1000) * 1000000L;
     if (a->started.tv_nsec >= 1000000000L) { a->started.tv_sec++; a->started.tv_nsec -= 1000000000L; }
@@ -414,9 +431,7 @@ int ocd_apprt_quarantined(ocd_apprt *rt, uint64_t install) {
 
 /* An overrun counted: 1 when it is the one that quarantines. Under rt->mu. */
 static int overrun(app *a) {
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    uint64_t now = (uint64_t)t.tv_sec * 1000 + (uint64_t)t.tv_nsec / 1000000 + 1;   /* never 0 */
+    uint64_t now = ocs_clock_mono_ms() + 1;   /* never 0 */
     int oldest = 0, n = 0;
     for (int i = 0; i < OVERRUNS_KEPT; i++) {
         if (a->overrun_at[i] && a->overrun_at[i] + a->rt->limits.overrun_window_ms > now) n++;
@@ -555,9 +570,11 @@ static void *worker(void *arg) {
         job *jb = rt->head;
         rt->head = jb->next;
         if (!rt->head) rt->tail = NULL;
+        rt->running++;
         pthread_mutex_unlock(&rt->mu);
         work(rt, jb);
         pthread_mutex_lock(&rt->mu);
+        if (!--rt->running) pthread_cond_broadcast(&rt->ended);
     }
     pthread_mutex_unlock(&rt->mu);
     wk_thread_end();
@@ -581,6 +598,15 @@ static int enqueue(ocd_apprt *rt, job *jb, uint64_t *ticket) {
     pthread_mutex_unlock(&rt->mu);
     return rc;
 }
+
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+void ocd_apprt_quiet_harness(ocd_apprt *rt) {
+    if (!rt) return;
+    pthread_mutex_lock(&rt->mu);
+    while (rt->head || rt->running) pthread_cond_wait(&rt->ended, &rt->mu);
+    pthread_mutex_unlock(&rt->mu);
+}
+#endif
 
 int ocd_apprt_submit(ocd_apprt *rt, uint64_t install, const char *input, uint64_t *ticket) {
     if (!rt) return OCD_APPRT_OFF;

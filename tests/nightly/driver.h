@@ -81,6 +81,8 @@ static inline const char *ui_daemon_data(const ui_daemon *d);
 static inline char      *ui_daemon_log(const ui_daemon *d);
 /* Whether the log has a line containing `text`. */
 static inline int        ui_daemon_logged(const ui_daemon *d, const char *text);
+/* Until it has: 1; or 0 when the daemon has ended without. */
+static inline int        ui_daemon_until_logged(const ui_daemon *d, const char *text);
 static inline void       ui_daemon_stop(ui_daemon *d);
 
 /* What the daemon stored: `sql` run on a read-only connection to its database
@@ -235,14 +237,17 @@ static inline int ui_baseline_report(void);
 #include <arpa/inet.h>
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <poll.h>
+#include <sched.h>
 #include <signal.h>
 #include <spawn.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/inotify.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -472,6 +477,15 @@ static inline ui_daemon *ui_daemon_run(const char *const *env, const char *const
 static inline int ui_daemon_served(const ui_daemon *d) { return d && d->served; }
 static inline int ui_daemon_exit_code(const ui_daemon *d) { return d ? d->code : -1; }
 
+/* Until the daemon has ended by itself, however long it takes. */
+static inline void ui_daemon_wait(ui_daemon *d) {
+    if (!d || d->pid <= 0) return;
+    int st = 0;
+    while (waitpid(d->pid, &st, 0) < 0 && errno == EINTR) {}
+    d->code = WIFEXITED(st) ? WEXITSTATUS(st) : 256 + WTERMSIG(st);
+    d->pid = 0;
+}
+
 static inline int ui_daemon_end(ui_daemon *d) {
     if (!d) return -1;
     ui_daemon_clock_close(d);
@@ -517,6 +531,24 @@ static inline int ui_daemon_logged(const ui_daemon *d, const char *text) {
     return has;
 }
 
+static inline int ui_daemon_until_logged(const ui_daemon *d, const char *text) {
+    char path[400];
+    snprintf(path, sizeof path, "%s/daemon.log", d ? d->dir : "");
+    int in = inotify_init1(IN_CLOEXEC), has = 0;
+    int pfd = d && d->pid > 0 ? (int)syscall(SYS_pidfd_open, d->pid, 0) : -1;
+    if (in >= 0 && pfd >= 0 && inotify_add_watch(in, path, IN_MODIFY) >= 0)
+        while (!(has = ui_daemon_logged(d, text))) {
+            struct pollfd p[2] = { { in, POLLIN, 0 }, { pfd, POLLIN, 0 } };
+            char ev[4096];
+            if (poll(p, 2, -1) < 0) continue;                 /* a signal: look again */
+            if (p[0].revents & POLLIN) { if (read(in, ev, sizeof ev) < 0) break; continue; }
+            if (p[1].revents) { has = ui_daemon_logged(d, text); break; }
+        }
+    if (in >= 0) close(in);
+    if (pfd >= 0) close(pfd);
+    return has;
+}
+
 static inline void ui_daemon_stop(ui_daemon *d) {
     if (!d) return;
     ui_daemon_clock_close(d);
@@ -529,6 +561,9 @@ static inline void ui_daemon_stop(ui_daemon *d) {
 
 /* ---- what the daemon stored --------------------------------------------------- */
 
+/* The daemon is writing: the reader steps aside and asks again, for as long as it takes. */
+static inline int ui_db_busy(void *arg, int asked) { (void)arg; (void)asked; sched_yield(); return 1; }
+
 static inline int ui_db(ui_daemon *d, const char *sql, char *out, size_t cap) {
     char path[400];
     snprintf(path, sizeof path, "%s/data/openchime.db", d ? d->dir : "");
@@ -539,7 +574,7 @@ static inline int ui_db(ui_daemon *d, const char *sql, char *out, size_t cap) {
         sqlite3_close(db);
         return -1;
     }
-    sqlite3_busy_timeout(db, 5000);
+    sqlite3_busy_handler(db, ui_db_busy, NULL);
     sqlite3_stmt *st = NULL;
     if (sqlite3_prepare_v2(db, sql, -1, &st, NULL) != SQLITE_OK) {
         if (cap) snprintf(out, cap, "%s", sqlite3_errmsg(db));
@@ -627,59 +662,102 @@ static inline int ui_http(ui_daemon *d, const char *method, const char *path, co
     return rc;
 }
 
-/* Exactly `len` bytes of `req` sent to the daemon -- over TLS to its port
- * (ALPN http/1.1, its certificate pinned) when `tls`, else in plain text to
- * its health port -- and the answer read until the daemon closes, into
- * `resp`: the HTTP status, 0 when it closed without one, -1 when it could not
- * be reached. For what ui_http will not send: malformed heads, smuggling
- * attempts, a request left unfinished (`len` short of its own length). */
-static inline int ui_raw(ui_daemon *d, int tls, const char *req, size_t len, char *resp, size_t cap) {
-    if (cap) resp[0] = '\0';
+/* A connection to the daemon and the bytes a flow puts on it: over TLS to its
+ * port (ALPN http/1.1, its certificate pinned) when `tls`, else in plain text
+ * to its health port. For what ui_http will not send: malformed heads,
+ * smuggling attempts, a request left unfinished. */
+typedef struct {
+    int fd, tls;
+    ocn_tls_client cli;
+    ocn_tls_conn conn;
+    char early[4096];       /* what ui_raw_answered took in, given back by ui_raw_read */
+    size_t n_early;
+} ui_raw_conn;
+
+static inline void ui_raw_close(ui_raw_conn *h) {
+    if (h->fd < 0) return;
+    if (h->tls) { ocn_tls_conn_free(&h->conn); ocn_tls_client_free(&h->cli); }
+    close(h->fd);
+    h->fd = -1;
+}
+
+/* 0 once connected, the handshake done; -1. */
+static inline int ui_raw_open(ui_raw_conn *h, ui_daemon *d, int tls) {
+    static const char *HTTP_ALPN[] = { OCW_ALPN_HTTP11, NULL };
+    memset(h, 0, sizeof *h);
     int port = d ? (tls ? d->port : d->hport) : 0;
-    int fd = port ? dial(ui_host(), port) : -1;
-    if (fd < 0) return -1;
-    size_t total = 0;
-    if (!tls) {
-        size_t sent = 0;
-        while (sent < len) { ssize_t w = send(fd, req + sent, len - sent, MSG_NOSIGNAL); if (w <= 0) break; sent += (size_t)w; }
-        for (;;) {
-            if (total + 1 >= cap) break;
-            ssize_t r = recv(fd, resp + total, cap - 1 - total, 0);
-            if (r <= 0) break;
-            total += (size_t)r;
+    h->fd = port ? dial(ui_host(), port) : -1;
+    if (h->fd < 0) return -1;
+    if (!tls) return 0;
+    if (ocn_tls_client_init_ex(&h->cli, d->fp, HTTP_ALPN) != 0) { close(h->fd); h->fd = -1; return -1; }
+    if (ocn_tls_conn_init(&h->conn, &h->cli.conf, h->fd) != 0) { ocn_tls_client_free(&h->cli); close(h->fd); h->fd = -1; return -1; }
+    h->tls = 1;
+    ocn_tls_status st;
+    do st = ocn_tls_handshake(&h->conn); while (st == OCN_TLS_WANT_READ || st == OCN_TLS_WANT_WRITE);
+    if (st == OCN_TLS_OK) return 0;
+    ui_raw_close(h);
+    return -1;
+}
+
+/* Exactly `len` bytes: 0, or -1 when the daemon closed on them. */
+static inline int ui_raw_send(ui_raw_conn *h, const char *req, size_t len) {
+    for (size_t sent = 0; sent < len;) {
+        if (!h->tls) {
+            ssize_t w = send(h->fd, req + sent, len - sent, MSG_NOSIGNAL);
+            if (w <= 0) return -1;
+            sent += (size_t)w;
+            continue;
         }
-        close(fd);
-    } else {
-        ocn_tls_client cli; ocn_tls_conn conn;
-        static const char *HTTP_ALPN[] = { OCW_ALPN_HTTP11, NULL };
-        if (ocn_tls_client_init_ex(&cli, d->fp, HTTP_ALPN) != 0) { close(fd); return -1; }
-        if (ocn_tls_conn_init(&conn, &cli.conf, fd) != 0) { ocn_tls_client_free(&cli); close(fd); return -1; }
-        ocn_tls_status st;
-        do st = ocn_tls_handshake(&conn); while (st == OCN_TLS_WANT_READ || st == OCN_TLS_WANT_WRITE);
-        if (st == OCN_TLS_OK) {
-            size_t sent = 0;
-            while (sent < len) {
-                size_t w = 0;
-                ocn_tls_status ws = ocn_tls_write(&conn, req + sent, len - sent, &w);
-                sent += w;
-                if (ws == OCN_TLS_WANT_READ || ws == OCN_TLS_WANT_WRITE) continue;
-                if (ws != OCN_TLS_OK) break;
-            }
-            while (total + 1 < cap) {
-                size_t k = 0;
-                st = ocn_tls_read(&conn, (uint8_t *)resp + total, cap - 1 - total, &k);
-                if (st == OCN_TLS_WANT_READ || st == OCN_TLS_WANT_WRITE) continue;
-                if (k == 0) break;
-                total += k;
-                if (st != OCN_TLS_OK) break;
-            }
-        }
-        ocn_tls_conn_free(&conn);
-        ocn_tls_client_free(&cli);
-        close(fd);
+        size_t w = 0;
+        ocn_tls_status st = ocn_tls_write(&h->conn, req + sent, len - sent, &w);
+        sent += w;
+        if (st != OCN_TLS_OK && st != OCN_TLS_WANT_READ && st != OCN_TLS_WANT_WRITE) return -1;
     }
-    if (cap) resp[total < cap ? total : cap - 1] = '\0';
+    return 0;
+}
+
+/* Whether any of the answer is here now, without waiting for it. */
+static inline int ui_raw_answered(ui_raw_conn *h) {
+    if (h->n_early) return 1;
+    int fl = fcntl(h->fd, F_GETFL);
+    fcntl(h->fd, F_SETFL, fl | O_NONBLOCK);
+    size_t k = 0;
+    if (h->tls) (void)ocn_tls_read(&h->conn, (uint8_t *)h->early, sizeof h->early, &k);
+    else { ssize_t r = recv(h->fd, h->early, sizeof h->early, 0); k = r > 0 ? (size_t)r : 0; }
+    fcntl(h->fd, F_SETFL, fl);
+    h->n_early = k;
+    return k > 0;
+}
+
+/* The answer read until the daemon closes, into `resp`: the HTTP status, or 0
+ * when it closed without one. */
+static inline int ui_raw_read(ui_raw_conn *h, char *resp, size_t cap) {
+    size_t total = h->n_early < cap - 1 ? h->n_early : cap - 1;
+    memcpy(resp, h->early, total);
+    while (total + 1 < cap) {
+        size_t k = 0;
+        ocn_tls_status st = OCN_TLS_OK;
+        if (h->tls) st = ocn_tls_read(&h->conn, (uint8_t *)resp + total, cap - 1 - total, &k);
+        else { ssize_t r = recv(h->fd, resp + total, cap - 1 - total, 0); k = r > 0 ? (size_t)r : 0; }
+        if (st == OCN_TLS_WANT_READ || st == OCN_TLS_WANT_WRITE) continue;
+        if (k == 0) break;
+        total += k;
+        if (st != OCN_TLS_OK) break;
+    }
+    resp[total] = '\0';
     return strncmp(resp, "HTTP/1.", 7) == 0 ? atoi(resp + 9) : 0;
+}
+
+/* The three at once: `len` bytes sent and the answer read into `resp`. The
+ * HTTP status, 0 when it closed without one, -1 when it could not be reached. */
+static inline int ui_raw(ui_daemon *d, int tls, const char *req, size_t len, char *resp, size_t cap) {
+    ui_raw_conn h;
+    resp[0] = '\0';
+    if (ui_raw_open(&h, d, tls) != 0) return h.fd < 0 && !h.tls ? -1 : 0;
+    ui_raw_send(&h, req, len);      /* refused half way, the daemon has answered */
+    int st = ui_raw_read(&h, resp, cap);
+    ui_raw_close(&h);
+    return st;
 }
 
 /* ---- the person's browser ------------------------------------------------------- */
@@ -1090,7 +1168,7 @@ static inline void ui_daemon_clock_close(ui_daemon *d) {
     d->clock = NULL;
 }
 
-static inline int ui_daemon_clock(ui_daemon *d, uint64_t ms) {
+static inline int ui_daemon_clock_step(ui_daemon *d, uint64_t ms) {
     static uint64_t token = 0;
     if (d && !d->clock) {
         ui_wire *n = malloc(sizeof *n);
@@ -1134,6 +1212,11 @@ static inline int ui_daemon_clock(ui_daemon *d, uint64_t ms) {
     }
     else d->wall_ms += ms;   /* a restart starts where the clock is now, as a real one would */
     return rc;
+}
+
+/* A step of 0 first: what anyone sent before this is done before it, and dated so. */
+static inline int ui_daemon_clock(ui_daemon *d, uint64_t ms) {
+    return ms && ui_daemon_clock_step(d, 0) != 0 ? -1 : ui_daemon_clock_step(d, ms);
 }
 
 /* ---- the client ------------------------------------------------------------- */
@@ -1353,6 +1436,14 @@ static inline ui_client *ui_client_start(const ui_settings *s, uint64_t wall_ms)
     return c;
 }
 
+/* Until the client's process has ended by itself, however long it takes. */
+static inline void ui_client_wait(ui_client *c) {
+    struct pollfd p1 = { c ? c->pidfd : -1, POLLIN, 0 };
+    if (!c || c->pidfd < 0) return;
+    while (poll(&p1, 1, -1) < 0 && errno == EINTR) {}
+    c->gone = 1;
+}
+
 static inline int ui_client_gone(ui_client *c) { return c && c->gone; }
 
 static inline void ui_client_stop(ui_client *c) {
@@ -1407,6 +1498,29 @@ static inline int ui_signin(ui_client *c, ui_daemon *d, const char *user, const 
 }
 
 static inline int ui_sync(ui_client *c) { return ui_cmd(c, "{\"cmd\":\"sync\"}", NULL, 0); }
+
+/* The view at x, y turned `dy` at a time until control `id` is on the screen,
+ * to that way's end and then the other's: 1, or 0 when it is not in the view. */
+static inline int ui_reveal(ui_client *c, int x, int y, int dy, const char *id) {
+    char cmd[240];
+    snprintf(cmd, sizeof cmd, "{\"cmd\":\"reveal\",\"id\":\"%s\",\"x\":%d,\"y\":%d,\"dy\":%d}", id, x, y, dy);
+    return ui_cmd(c, cmd, NULL, 0) == 0;
+}
+
+/* ui_reveal, for a control whose name holds `text` (written as JSON has it). */
+static inline int ui_reveal_text(ui_client *c, int x, int y, int dy, const char *text) {
+    char cmd[640];
+    snprintf(cmd, sizeof cmd, "{\"cmd\":\"reveal\",\"text\":\"%s\",\"x\":%d,\"y\":%d,\"dy\":%d}", text, x, y, dy);
+    return ui_cmd(c, cmd, NULL, 0) == 0;
+}
+
+/* Every upload of `c`'s stopped once `bytes` of it are sent and answered, a
+ * `sync` answering with it stopped there; -1 lets it go. */
+static inline int ui_upload_hold(ui_client *c, long long bytes) {
+    char v[32] = "";
+    if (bytes >= 0) snprintf(v, sizeof v, "%lld", bytes);
+    return ui_platform_set(c, "upload_hold", v);
+}
 
 static inline int ui_clock_advance(ui_client *c, uint64_t ms) {
     char cmd[64];
@@ -1582,6 +1696,14 @@ static inline int ui_files(ui_client *c, const char *const *names, const void *c
     return ui_platform_set(c, "pick_files", list);
 }
 
+/* One round: what the clients sent handed on by the daemon, then taken in and drawn by each. */
+static inline int ui_round(ui_daemon *d, ui_client *const *cs, int n) {
+    if (d && ui_daemon_clock(d, 0) != 0) return -1;
+    for (int i = 0; i < n; i++)
+        if (cs[i] && ui_clock_advance(cs[i], 0) != 0) return -1;
+    return 0;
+}
+
 static inline int ui_advance(ui_daemon *d, ui_client *const *cs, int n, uint64_t ms, uint64_t step) {
     if (!step || step > ms) step = ms;
     for (uint64_t done = 0; done < ms; ) {
@@ -1592,11 +1714,7 @@ static inline int ui_advance(ui_daemon *d, ui_client *const *cs, int n, uint64_t
         done += k;
     }
     /* What the last step sent, from one client through the daemon to another, taken in and drawn. */
-    for (int k = 0; k < 2 && n > 1; k++) {
-        if (d && ui_daemon_clock(d, 0) != 0) return -1;
-        for (int i = 0; i < n; i++)
-            if (cs[i] && ui_clock_advance(cs[i], 0) != 0) return -1;
-    }
+    if (n > 1 && (ui_round(d, cs, n) != 0 || ui_round(d, cs, n) != 0)) return -1;
     return 0;
 }
 

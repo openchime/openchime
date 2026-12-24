@@ -403,6 +403,59 @@ while read -r f; do
              done)
 done < <(printf '%s\n' "$files" | grep -E '^(tests/test|libs/[^/]+/tests/test)/[^/]+\.[ch]$')
 
+# docs/details/TESTING.md §2.3a, "One wait, one look": in either suite, no time
+# limit, no wait given a time, no real clock (but a runner's progress lines), and
+# no step or barrier repeated up to a count until something is so. Comments and
+# strings are passed over. Nor a check that is true whatever happened.
+waits_awk='function count(s, ch,   n, i) { n = 0; for (i = 1; i <= length(s); i++) if (substr(s, i, 1) == ch) n++; return n }
+{
+    line = $0; gsub(/"([^"\\]|\\.)*"/, "\"\"", line); gsub(/\/\*[^*]*\*\//, "", line); sub(/\/\*.*$/, "", line); sub(/\/\/.*$/, "", line)
+    L[FNR] = line; N = FNR
+}
+END {
+    act = "(^|[^A-Za-z0-9_])(ui_sync|ui_clock_advance|ui_clock_upto|ui_daemon_clock|ui_advance|flow_advance|flow_clock|both_advance|synced|shows_synced|ui_wheel|ui_wire_until|ui_wire_next|ui_wire_recv|read_frame|read_frame_raw|rt_settle|poll|recv|recvfrom|ocs_clock_advance|[a-z_]*_step|[a-z_]*_seam_pump|[a-z_]*_seam_tick)[ ]*\\("
+    for (i = 1; i <= N; i++) {
+        if (L[i] !~ /(^|[^A-Za-z0-9_])for[ ]*\(/) continue
+        h = L[i]; sub(/^.*[^A-Za-z0-9_]for[ ]*\(/, "for(", h)
+        n = split(h, p, ";"); if (n < 3) continue
+        if (p[2] !~ /[A-Za-z0-9_] *<=? *[A-Z0-9(]/) continue
+        body = ""; d = 0; seen = 0
+        for (j = i; j <= N; j++) {
+            t = (j == i) ? h : L[j]
+            body = body "\n" t
+            d += count(t, "{") - count(t, "}")
+            if (index(t, "{")) seen = 1
+            if (seen ? d <= 0 : (t ~ /;[ ]*$/)) break
+        }
+        if (body !~ act) continue
+        # Until something is so: said in the condition, or a way out of a loop
+        # whose count is only a count of tries.
+        v = p[2]; sub(/ *<.*$/, "", v); sub(/^.*[^A-Za-z0-9_]/, "", v)
+        rest = substr(body, index(body, p[3]) + length(p[3]))
+        out = body ~ /(^|[^A-Za-z0-9_])(break|return)[^A-Za-z0-9_]/
+        if (p[2] ~ /&&/ || (out && rest !~ ("(^|[^A-Za-z0-9_])" v "([^A-Za-z0-9_]|$)"))) print i ": " h
+    }
+}
+'
+limits='SO_RCVTIMEO|SO_SNDTIMEO|SO_RCVTIMEO_NEW|sqlite3_busy_timeout|pthread_cond_timedwait|setitimer|alarm|usleep|nanosleep|sleep'
+clocks='gettimeofday|clock_gettime|ocs_clock_real_ns|ocs_clock_real_ms'
+while read -r f; do
+    [ -n "$f" ] || continue
+    while IFS=: read -r n what; do
+        [ -z "$n" ] || no "$f:$n: $what (docs/details/TESTING.md §2.3a: one wait, with no limit, and one look)"
+    done < <(
+        code=$(sed -E 's/"([^"\\]|\\.)*"/""/g; s@/\*[^*]*\*/@@g; s@/\*.*$@@; s@^[[:space:]]*\*.*$@@; s@//.*$@@' "$f")
+        grep -nE "\\b($limits)\\b" <<< "$code" | sed -E "s/^([0-9]+):.*\\b($limits)\\b.*/\1:a time limit or a sleep, \2/"
+        case "$f" in */main.c) ;; *)
+            grep -nE "\\b($clocks)[[:space:]]*\\(|(^|[^A-Za-z0-9_>.])time[[:space:]]*\\((NULL|0|&)" <<< "$code" | sed -E 's/^([0-9]+):.*/\1:reads a real clock/' ;;
+        esac
+        grep -nE '\b(poll|epoll_wait)[[:space:]]*\(' <<< "$code" | grep -vE ',[[:space:]]*(-1|0)[[:space:]]*\)' | sed -E 's/^([0-9]+):.*/\1:a wait on a descriptor given a time/'
+        grep -nE '(^|[^A-Za-z0-9_])select[[:space:]]*\(' <<< "$code" | grep -vE ',[[:space:]]*NULL[[:space:]]*\)' | sed -E 's/^([0-9]+):.*/\1:a wait on a descriptor given a time/'
+        grep -nE '\|\|[[:space:]]*1[[:space:]]*\)' <<< "$code" | sed -E 's/^([0-9]+):.*/\1:a check that cannot fail/'
+        awk "$waits_awk" "$f" | sed -E 's/^([0-9]+):.*/\1:a step repeated up to a count until something is so/'
+    )
+done < <(printf '%s\n' "$files" | grep -E '^(tests/(test|nightly)|libs/[^/]+/tests/(test|nightly))/[^/]+\.[ch]$')
+
 # main() only in a program's main.c, a runner, or a tool.
 while read -r f; do [ -n "$f" ] && grep -qE '^int main\(' "$f" && no "$f defines main()"; done \
     < <(printf '%s\n' "$files" | grep -E '\.c$' | grep -vE '^(external|tools)/|^libs/[^/]+/src/[^/]+/main\.c$|^tests/(test|nightly)/main\.c$')

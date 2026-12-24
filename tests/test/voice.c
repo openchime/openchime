@@ -116,8 +116,8 @@ static void test_segment_starts(void) {
     int got = run_starts(s, pcm, n, st, 8);
     CHECK(got == 2);
     /* The pre-roll is 300 ms, and opening takes 60 ms of speech. */
-    CHECK(got >= 1 && st[0] >= 1600 && st[0] <= 2000);
-    CHECK(got >= 2 && st[1] >= 4100 && st[1] <= 4500);
+    CHECK_IS(st[0], 1760);
+    CHECK_IS(st[1], 4260);
     ocvo_seg_free(s);
     /* A cap's cut: the next segment begins where the cut was. */
     n = 0;
@@ -128,7 +128,9 @@ static void test_segment_starts(void) {
     quiet(pcm, &n, 1200);
     s = ocvo_seg_new(0, (size_t)RATE * 8, 2);
     got = run_starts(s, pcm, n, st, 8);
-    CHECK(got == 2 && st[0] < 300 && st[1] >= 6300 && st[1] <= 6800);
+    CHECK(got == 2);
+    CHECK_IS(st[0], 60);
+    CHECK_IS(st[1], 6580);
     ocvo_seg_free(s);
     free(pcm);
 }
@@ -159,8 +161,8 @@ static void test_segmenter(void) {
     /* 1200 + 300 + 800 of sound, plus the 300 ms pre-roll, the detector's own
      * hangover past the last syllable (about 60 ms) and 200 ms of tail -- and
      * none of the 1.2 s pause after it. */
-    CHECK(got >= 1 && ms[0] >= 2300 && ms[0] <= 3000);
-    CHECK(got >= 2 && ms[1] >= 900 && ms[1] <= 1600);
+    CHECK_IS(ms[0], 2860);
+    CHECK_IS(ms[1], 1460);
     ocvo_seg_free(s);
 
     /* The cap: talk for 12 s with a pause at 7 s into a 10 s cap -- the cut is
@@ -174,8 +176,8 @@ static void test_segmenter(void) {
     s = ocvo_seg_new(0, (size_t)RATE * 10, 2);
     got = run_segments(s, pcm, n, 0, ms, 16);
     CHECK(got == 2);
-    CHECK(got >= 1 && ms[0] >= 7000 && ms[0] <= 7800);   /* cut at the pause */
-    CHECK(got >= 2 && ms[1] >= 5000);
+    CHECK_IS(ms[0], 7560);                   /* cut at the pause */
+    CHECK_IS(ms[1], 5360);
     ocvo_seg_free(s);
 
     /* Push to talk: everything held is one segment, released by finish; a
@@ -424,7 +426,7 @@ static void test_calltr(void) {
         ocvo_calltr_frame(t, at >= muted_from && at < muted_to ? NULL : pcm + at);
     CHECK(g_ct_sent == 1 && ocvo_calltr_sent(t) == 1);
     CHECK(g_ct_mode == OCW_STT_MODE_CALL && g_ct_call == 991);
-    CHECK(g_ct_ms[0] >= 1500 && g_ct_ms[0] < 2500);
+    CHECK_IS(g_ct_ms[0], 2060);
     ocvo_calltr_free(t);
     free(pcm);
 }

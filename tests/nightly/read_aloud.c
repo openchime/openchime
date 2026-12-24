@@ -60,7 +60,7 @@ static int fetch(person *p, uint64_t mid, const char *voice, heard *h) {
     if (voice) { ocw_voice_preview_get g = { ocw_slice_str(voice), 0 }; er = ocw_encode_voice_preview_get(&w, p->w.version, &g); }
     else       { ocw_audio_get g = { mid }; er = ocw_encode_audio_get(&w, p->w.version, &g); }
     if (er != OCW_OK || ui_wire_send(&p->w, buf, w.len) != 0) return -1;
-    for (int i = 0; i < 100000; i++) {
+    for (;;) {
         ocw_header hd; ocw_rbuf r;
         int t = ui_wire_until(&p->w, 0, fr, sizeof fr, &hd, &r);
         if (t < 0) return -1;
@@ -223,7 +223,7 @@ static void test_voices(void) {
     CHECK(speech_open(&r, data, sizeof data, NULL) == 0);
     if (!r.f.d) return;
     /* The samples, made at start: one each, kept. */
-    for (int k = 0; k < 400 && renders(r.f.d) < 2; k++) synced(&r.alice);
+    synced(&r.alice);
     CHECK(renders(r.f.d) == 2 && logged(r.f.d, "tts: checking 2 voice auditions are rendered"));
     heard h, h2;
     CHECK(fetch(&r.bob, 0, "harness-f", &h) == 0 && h.message_id == 0 && h.got == h.size && h.mp4);
@@ -231,7 +231,7 @@ static void test_voices(void) {
     CHECK(h.duration_ms == h2.duration_ms && renders(r.f.d) == 2);     /* the same sentence, rendered at start */
     CHECK_RC(fetch(&r.bob, 0, "jasper", &h), OCW_ERR_TTS_UNAVAILABLE);
     CHECK(ui_daemon_restart(r.f.d, NULL) == 0 && room_back(&r) == 0);
-    for (int k = 0; k < 40; k++) synced(&r.alice);
+    synced(&r.alice);
     CHECK(renders(r.f.d) == 2);                                        /* not made again */
 
     /* Picked from pronouns, saved once; they/them left open; and the same for everyone. */
@@ -242,7 +242,7 @@ static void test_voices(void) {
     CHECK(fetch(&r.bob, mc, NULL, &h) == 0 && fetch(&r.alice, mc, NULL, &h2) == 0);
     CHECK(renders(r.f.d) == 3);                                        /* bob and alice heard one rendering */
     CHECK(fetch(&r.bob, md, NULL, &h) == 0 && fetch(&r.bob, ma, NULL, &h) == 0 && fetch(&r.carol, mb, NULL, &h) == 0);
-    for (int k = 0; k < 40; k++) synced(&r.alice);
+    synced(&r.alice);
     CHECK(db_is(r.f.d, "SELECT voice_id FROM users WHERE subject='local:carol'", "harness-f"));
     CHECK(db_is(r.f.d, "SELECT voice_id FROM users WHERE subject='local:dave'", "harness-m"));
     CHECK(db_is(r.f.d, "SELECT voice_id FROM users WHERE subject='local:bob'", "harness-m"));          /* hers kept */
@@ -278,7 +278,7 @@ static void test_voices(void) {
         CHECK(ocw_encode_voice_preview_get(&w, r.carol.w.version, &g) == OCW_OK && ui_wire_send(&r.carol.w, buf, w.len) == 0);
         int busy = 0, end = 0;
         uint64_t got = 0;
-        for (int i = 0; i < 100000 && !end; i++) {
+        while (!end) {
             ocw_header hd; ocw_rbuf rr;
             int t = ui_wire_until(&r.carol.w, 0, fr, sizeof fr, &hd, &rr);
             if (t < 0) break;
@@ -327,7 +327,7 @@ static void test_listening(void) {
     char data[256];
     CHECK(speech_open(&r, data, sizeof data, NULL) == 0);
     if (!r.f.d) return;
-    for (int k = 0; k < 400 && renders(r.f.d) < 2; k++) synced(&r.alice);
+    synced(&r.alice);
     long long base = renders(r.f.d);
     /* Heard: an Opus MP4, its length and size told first; the length is the
      * words' (60 ms a letter here) and a little silence after them. */
@@ -335,7 +335,7 @@ static void test_listening(void) {
     heard h;
     CHECK(fetch(&r.bob, m, NULL, &h) == 0);
     CHECK(h.message_id == m && h.mp4 && h.opus && h.size > 0 && h.got == h.size);
-    CHECK(h.duration_ms > 600 && h.duration_ms < 1600);
+    CHECK_IS(h.duration_ms, 613);       /* and 20 ms of flush, less Opus's pre-skip */
     CHECK(logged(r.f.d, "tts: model loaded in ") && logged(r.f.d, "tts: rendered "));
     /* Made once: again, by her and by someone else, the same rendering. */
     CHECK(renders(r.f.d) == base + 1);
@@ -570,7 +570,7 @@ static void test_talking_mode_app(void) {
     if (c) {
         CHECK(open_conv(c, 1) == 0);
         CHECK_SCREEN(c, listen_is(c, "Reading aloud: off"));
-        for (int k = 0; k < 400 && renders(r.f.d) < 2; k++) synced(&r.alice);
+        synced(&r.alice);
         long long base = renders(r.f.d);
         CHECK(ui_click_id(c, "header.listen") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, listen_is(c, "Reading aloud: on") && ui_shows(c, "Reading new messages aloud"));
@@ -645,7 +645,11 @@ static void test_voice_settings_app(void) {
         /* Play: busy, then the sample, then a button again. */
         CHECK(ui_click_id(c, "form.6.action") == 0);
         CHECK_SCREEN(c, ui_tree_has(c, "form.6.action", nm, sizeof nm) && !strcmp(nm, "Playing\xE2\x80\xA6"));
-        for (int k = 0; k < 60 && !(ui_tree_has(c, "form.6.action", nm, sizeof nm) && !strcmp(nm, "Play")); k++) step(&r, c, 250);
+        CHECK(ui_sync(c) == 0);                                                   /* the sample come, and begun */
+        {   /* to the end of the sample, whose length the server tells */
+            heard h;
+            CHECK(fetch(&r.alice, 0, "harness-f", &h) == 0 && step(&r, c, h.duration_ms + 100) == 0);
+        }
         CHECK_SCREEN(c, ui_tree_has(c, "form.6.action", nm, sizeof nm) && !strcmp(nm, "Play"));
         /* Another voice chosen while one plays: that sample stops at once. */
         CHECK(ui_click_id(c, "form.6.action") == 0 && ui_sync(c) == 0 && step(&r, c, 100) == 0);
@@ -655,12 +659,12 @@ static void test_voice_settings_app(void) {
         /* No answer: after 12 seconds, said, and Play is a button again. */
         CHECK(ui_sync(c) == 0 && kill(r.f.d->pid, SIGSTOP) == 0);
         CHECK(ui_click_id(c, "form.6.action") == 0);
-        for (int k = 0; k < 14; k++) ui_clock_advance(c, 1000);
+        ui_clock_advance(c, 14000);
         CHECK_SCREEN(c, ui_shows(c, "That voice could not be played just now.") && ui_tree_has(c, "form.6.action", nm, sizeof nm) && !strcmp(nm, "Play"));
         CHECK(kill(r.f.d->pid, SIGCONT) == 0);
         /* Saved: hers. */
         CHECK(ui_sync(c) == 0 && ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM users WHERE subject='local:carol' AND voice_id='harness-m'") == 0; k++) ui_sync(c);
+        ui_sync(c);
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM users WHERE subject='local:carol' AND voice_id='harness-m'") == 1);
         /* One this server does not offer, set by another client: Automatic, and kept by Save. */
         CHECK(profile(&r.carol, "", "another-voice") == 0 && ui_sync(c) == 0);
@@ -687,7 +691,7 @@ static int card_of(room *r, ui_client *c, uint64_t uid) {
     char aid[48];
     if (ui_click_id(c, "rail.home") != 0 || ui_click_id(c, "shelf.people") != 0 || ui_sync(c) != 0) return -1;
     snprintf(aid, sizeof aid, "people.row.%llu", (unsigned long long)uid);
-    for (int k = 0; k < 40 && !ui_tree_has(c, aid, NULL, 0); k++) { ui_sync(c); ui_clock_advance(c, 0); }
+    ui_sync(c);
     (void)r;
     return ui_click_id(c, aid) == 0 && ui_sync(c) == 0 ? 0 : -1;
 }
@@ -708,7 +712,7 @@ static void test_name_app(void) {
         /* Play: spoken by the daemon, as a sample is. */
         long long before = renders(r.f.d);
         CHECK(ui_click_id(c, "profile.say_name") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 60 && renders(r.f.d) == before; k++) step(&r, c, 250);
+        ui_sync(c);
         CHECK(renders(r.f.d) > before);
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM users WHERE subject='local:bob' AND pronunciation='BOB-ee'") == 1);
     }

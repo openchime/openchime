@@ -68,9 +68,10 @@ void ocs_clock_sleep_ms(uint64_t ms);
 void ocs_clock_settle_harness(int on);
 /* This thread is never waited for: an advance that wakes it returns without
  * it, for a thread whose step may need the very loop that is advancing the
- * clock (the certificate worker, whose CA dials back into the listener). It
- * counts its own work instead (harness.h). */
-void ocs_clock_settle_exempt_harness(void);
+ * clock (the certificate worker, whose CA dials back into the listener). Its
+ * work is counted instead (harness.h): `begin` is called before the advance
+ * that brings its time returns, and `end` once it waits again or has ended. Its first step is begun by who started it. */
+void ocs_clock_settle_exempt_harness(void (*begin)(void), void (*end)(void));
 #endif
 #endif
 

@@ -77,13 +77,12 @@ static int profile_of(person *p, uint64_t who, ocw_profile_info *out) {
     synced(p);
     if (ocw_encode_get_profile(&w, p->w.version, &g) != OCW_OK || ui_wire_send(&p->w, buf, w.len) != 0) return -1;
     ocw_header h; ocw_rbuf r;
-    for (int i = 0; i < 200; i++) {
+    for (;;) {
         int t = ui_wire_until(&p->w, OCW_MSG_PROFILE_INFO, fr, sizeof fr, &h, &r);
         if (t != OCW_MSG_PROFILE_INFO) return -1;
         if (ocw_decode_profile_info(&r, out) != OCW_OK) return -1;
         if (out->user_id == who || (who == 0 && out->user_id == p->id)) return 0;
     }
-    return -1;
 }
 static const char *val_of(const ocw_profile_info *pi, uint64_t field, char *out, size_t cap) {
     out[0] = 0;
@@ -435,7 +434,7 @@ static void test_fields_app(void) {
         CHECK_SCREEN(c, ui_tree_has(c, "form.1.1", nm, sizeof nm) && strstr(nm, "Link"));
         CHECK(ui_click_id(c, "form.1.1") == 0 && ui_sync(c) == 0);
         CHECK(ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM profile_fields") != 2; k++) { ui_sync(c); }
+        ui_sync(c);
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM profile_fields") == 2 && ui_db_int(r.f.d, "SELECT kind='link' FROM profile_fields WHERE label='Website'") == 1);
         CHECK_SCREEN(c, ui_shows(c, "Team") && ui_shows(c, "Website") && ui_shows(c, "Text") && ui_shows(c, "Link"));
         CHECK(ui_check(c, "people", "fields_admin", &UI_DEFAULT) == 0);
@@ -445,12 +444,11 @@ static void test_fields_app(void) {
         char id[48];
         snprintf(id, sizeof id, "admin.field.%llu.up", (unsigned long long)web);
         CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && ui_db_int(r.f.d, "SELECT label FROM profile_fields ORDER BY position LIMIT 1") != 0 &&
-             ui_db_int(r.f.d, "SELECT COUNT(*) FROM profile_fields WHERE label='Website' AND position < (SELECT position FROM profile_fields WHERE label='Team')") != 1; k++) { ui_sync(c); }
+        ui_sync(c);
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM profile_fields WHERE label='Website' AND position < (SELECT position FROM profile_fields WHERE label='Team')") == 1);
         snprintf(id, sizeof id, "admin.field.%llu.rename", (unsigned long long)team);
         CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0 && field_type(c, "Squad") == 0 && ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM profile_fields WHERE label='Squad'") != 1; k++) { ui_sync(c); }
+        ui_sync(c);
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM profile_fields WHERE label='Squad'") == 1);
         /* carol's link value, opened in the browser from her card. */
         CHECK(field_value(&r.carol, web, "https://example.org/carol") == 0 && ui_sync(c) == 0);
@@ -473,7 +471,7 @@ static void test_fields_app(void) {
         CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_shows(c, "Delete profile field?"));
         CHECK(ui_click_id(c, "modal.button.delete") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM profile_fields") != 1; k++) { ui_sync(c); }
+        ui_sync(c);
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM profile_fields") == 1 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM profile_field_values") == 0);
     }
     if (c) CHECK(ui_check_end(c, "people", "fields_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
@@ -512,7 +510,7 @@ static void test_profile_fields_app(void) {
         CHECK(ui_click_id(c, "admin.fields.new") == 0 && ui_sync(c) == 0 && field_type(c, "Manager") == 0);
         CHECK(ui_click_id(c, "form.1.3") == 0 && ui_click_id(c, "form.2") == 0 && ui_text(c, "Work") == 0 &&
               ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM profile_fields") != 2; k++) ui_sync(c);
+        ui_sync(c);
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM profile_fields WHERE section='Work' AND "
                                "((label='Start date' AND kind='date') OR (label='Manager' AND kind='person'))") == 2);
         CHECK_SCREEN(c, ui_shows(c, "Date \xC2\xB7 Work") && ui_shows(c, "Person \xC2\xB7 Work"));
@@ -523,28 +521,27 @@ static void test_profile_fields_app(void) {
         CHECK(ui_click_id(c, "rail.home") == 0 && open_conv(c, 1) == 0);
         CHECK(ui_key(c, "K", 1, 0) == 0 && ui_sync(c) == 0 && ui_text(c, "Edit profile") == 0 && ui_sync(c) == 0 &&
               ui_click_id(c, "palette.0") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, ui_shows_scrolled(c, "Start date", 30) && ui_shows_scrolled(c, "A date, as YYYY-MM-DD", 30));
+        CHECK_SCREEN(c, ui_shows_scrolled(c, "Start date") && ui_shows_scrolled(c, "A date, as YYYY-MM-DD"));
         int fd = -1, fp = -1;
         /* The workspace's fields come last: scrolled to, in whichever way the wheel goes. */
-        for (int pass = 0; pass < 40 && (fd < 0 || fp < 0); pass++) {
+        static const char *const WANT[2] = { "Start date", "Manager" };
+        for (int k = 0; k < 2; k++) {
+            CHECK_SCREEN(c, ui_reveal_text(c, 560, 420, -3, WANT[k]));
             for (int i = 0; i < 16; i++) {
                 snprintf(id, sizeof id, "form.%d", i);
-                if (!ui_tree_has(c, id, nm, sizeof nm)) continue;
-                if (!strncmp(nm, "Start date", 10)) fd = i;
-                if (!strncmp(nm, "Manager", 7)) fp = i;
+                if (ui_tree_has(c, id, nm, sizeof nm) && !strncmp(nm, WANT[k], strlen(WANT[k]))) *(k ? &fp : &fd) = i;
             }
-            if (fd < 0 || fp < 0) { ui_wheel(c, 560, 420, pass < 20 ? -3 : 3); ui_sync(c); }
         }
         CHECK(fd >= 0 && fp >= 0);
         snprintf(id, sizeof id, "form.%d", fd);
-        CHECK(ui_click_id(c, id) == 0 && ui_text(c, "2026-06-01") == 0);
+        CHECK(ui_reveal(c, 560, 420, -3, id) && ui_click_id(c, id) == 0 && ui_text(c, "2026-06-01") == 0);
         snprintf(id, sizeof id, "form.%d", fp);
-        CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0 && form_pick(c, fp, "carol") == 0);
+        CHECK(ui_reveal(c, 560, 420, -3, id) && ui_click_id(c, id) == 0 && ui_sync(c) == 0 && form_pick(c, fp, "carol") == 0);
         CHECK(ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
         char want[256];
         snprintf(want, sizeof want, "SELECT COUNT(*) FROM profile_field_values WHERE field_id=%llu AND value='%llu'",
                  (unsigned long long)mgr, (unsigned long long)r.carol.id);
-        for (int k = 0; k < 40 && ui_db_int(r.f.d, want) != 1; k++) ui_sync(c);
+        ui_sync(c);
         CHECK(ui_db_int(r.f.d, want) == 1);
         snprintf(want, sizeof want, "SELECT COUNT(*) FROM profile_field_values WHERE field_id=%llu AND value='2026-06-01'",
                  (unsigned long long)start);
@@ -568,10 +565,8 @@ static void test_profile_fields_app(void) {
         }
         snprintf(id, sizeof id, "members.row.%llu", (unsigned long long)r.alice.id);
         /* Back to the members list, whichever way the panel stands now. */
-        for (int k = 0; k < 4 && !ui_tree_has(c, id, NULL, 0); k++) {
-            if (k == 0) { ui_key(c, "Escape", 0, 0); ui_sync(c); }    /* carol's card closed */
-            else { ui_click_id(c, "header.members"); ui_sync(c); }
-        }
+        ui_key(c, "Escape", 0, 0); ui_sync(c);                       /* carol's card closed */
+        while (!ui_tree_has(c, id, NULL, 0) && ui_click_id(c, "header.members") == 0 && ui_sync(c) == 0) {}
         CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_shows(c, "Former member"));
     }
@@ -609,12 +604,12 @@ static void test_groups_app(void) {
         uint64_t g = group_id(r.f.d, "design");
         CHECK(g != 0);
         snprintf(id, sizeof id, "admin.group.%llu.people", (unsigned long long)g);
-        CHECK_SCREEN(c, shows_soon(c, "@design", 20) && ui_shows(c, "Design team") && ui_tree_has(c, id, NULL, 0));
+        CHECK_SCREEN(c, shows_synced(c, "@design") && ui_shows(c, "Design team") && ui_tree_has(c, id, NULL, 0));
         /* Its people: none yet; Add with none chosen says so; the picker offers her too. */
         CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_shows(c, "Nobody in this group yet. Add people."));
         CHECK(ui_click_id(c, "groups.add.commit") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Choose who to add first.", 20));
+        CHECK_SCREEN(c, shows_synced(c, "Choose who to add first."));
         CHECK(ui_click_id(c, "groups.add.people") == 0 && ui_text(c, "a") == 0 && ui_sync(c) == 0);
         {
             int alice_offered = 0;
@@ -622,13 +617,13 @@ static void test_groups_app(void) {
             CHECK(alice_offered);
         }
         CHECK(ui_key(c, "Backspace", 0, 0) == 0 && ui_text(c, "carol") == 0 && ui_sync(c) == 0 && ui_click_id(c, "groups.add.match.0") == 0 && ui_click_id(c, "groups.add.commit") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM user_group_members") != 1; k++) { ui_sync(c); }
+        ui_sync(c);
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM user_group_members") == 1);
         snprintf(id, sizeof id, "admin.group.member.%llu.remove", (unsigned long long)r.carol.id);
         CHECK_SCREEN(c, ui_tree_has(c, id, NULL, 0));
         CHECK(ui_check(c, "people", "group_people", &UI_DEFAULT) == 0);
         CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM user_group_members") != 0; k++) { ui_sync(c); }
+        ui_sync(c);
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM user_group_members") == 0);
         /* Deleted elsewhere while open: back to the list. */
         {
@@ -636,27 +631,28 @@ static void test_groups_app(void) {
             ocw_group_ref gr = { g };
             CHECK(ocw_encode_delete_group(&w, r.dave.w.version, &gr) == OCW_OK && answer(&r.dave, buf, w.len) == 0 && ui_sync(c) == 0);
         }
-        CHECK_SCREEN(c, shows_soon(c, "No groups yet.", 20));
+        CHECK_SCREEN(c, shows_synced(c, "No groups yet."));
         /* Another, edited with the same form, then deleted after asking. */
         CHECK(ui_click_id(c, "admin.groups.new") == 0 && ui_sync(c) == 0 && field_type(c, "ops") == 0 && ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
         uint64_t o = 0;
-        for (int k = 0; k < 40 && !(o = group_id(r.f.d, "ops")); k++) { ui_sync(c); }
+        ui_sync(c);
+        o = group_id(r.f.d, "ops");
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM user_groups WHERE handle='ops' AND name='ops'") == 1);   /* no name given: the handle */
         snprintf(id, sizeof id, "admin.group.%llu.edit", (unsigned long long)o);
         CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_shows(c, "Handle") && ui_shows(c, "Description"));
         CHECK(ui_key(c, "Tab", 0, 0) == 0 && field_type(c, "Operations") == 0 && ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM user_groups WHERE name='Operations'") != 1; k++) { ui_sync(c); }
+        ui_sync(c);
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM user_groups WHERE name='Operations'") == 1);
         snprintf(id, sizeof id, "admin.group.%llu.delete", (unsigned long long)o);
         CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_shows(c, "Delete group?"));
         CHECK(ui_click_id(c, "modal.button.delete") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && group_id(r.f.d, "ops"); k++) { ui_sync(c); }
+        ui_sync(c);
         CHECK(group_id(r.f.d, "ops") == 0);
         /* One of hers, for carol to look at but not change. */
         CHECK(ui_click_id(c, "admin.groups.new") == 0 && ui_sync(c) == 0 && field_type(c, "leads") == 0 && ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && !group_id(r.f.d, "leads"); k++) { ui_sync(c); }
+        ui_sync(c);
         CHECK(group_id(r.f.d, "leads") != 0);
     }
     if (c) CHECK(ui_check_end(c, "people", "groups_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
@@ -669,15 +665,15 @@ static void test_groups_app(void) {
         CHECK(open_conv(m2, 1) == 0 && admin_tab(m2, "groups") == 0);
         CHECK_SCREEN(m2, ui_tree_has(m2, "admin.groups.new", NULL, 0) && !ui_tree_has(m2, "admin.tab.audit", NULL, 0));
         snprintf(id, sizeof id, "admin.group.%llu.edit", (unsigned long long)leads);
-        CHECK_SCREEN(m2, shows_soon(m2, "@leads", 20) && !ui_tree_has(m2, id, NULL, 0));
+        CHECK_SCREEN(m2, shows_synced(m2, "@leads") && !ui_tree_has(m2, id, NULL, 0));
         CHECK(ui_click_id(m2, "admin.groups.new") == 0 && ui_sync(m2) == 0 && field_type(m2, "runners") == 0 &&
               ui_click_id(m2, "modal.button.ok") == 0 && ui_sync(m2) == 0);
-        for (int k = 0; k < 40 && !group_id(r.f.d, "runners"); k++) { ui_sync(m2); }
+        ui_sync(m2);
         char q[160];
         snprintf(q, sizeof q, "SELECT COUNT(*) FROM user_groups WHERE handle='runners' AND created_by=%llu", (unsigned long long)r.carol.id);
         CHECK(ui_db_int(r.f.d, q) == 1);
         snprintf(id, sizeof id, "admin.group.%llu.edit", (unsigned long long)group_id(r.f.d, "runners"));
-        CHECK_SCREEN(m2, shows_soon(m2, "@runners", 20) && ui_tree_has(m2, id, NULL, 0));
+        CHECK_SCREEN(m2, shows_synced(m2, "@runners") && ui_tree_has(m2, id, NULL, 0));
         CHECK(ui_check(m2, "people", "member_groups", &UI_DEFAULT) == 0);
         /* Alice's group's people: seen, with no Add and no Remove. */
         snprintf(id, sizeof id, "admin.group.%llu.people", (unsigned long long)leads);
@@ -730,7 +726,7 @@ static void test_profile_app(void) {
         CHECK(ui_check(c, "people", "edit_profile", &UI_DEFAULT) == 0);
         /* The zones: Not set, then the common ones. */
         CHECK(ui_click_id(c, "form.5") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 30 && !ui_tree_has(c, "form.5.0", NULL, 0); k++) { ui_wheel(c, 560, 420, 3); ui_sync(c); }
+        ui_reveal(c, 560, 420, 3, "form.5.0");
         CHECK_SCREEN(c, ui_tree_has(c, "form.5.0", nm, sizeof nm) && strstr(nm, "Not set"));
         CHECK(ui_key(c, "Escape", 0, 0) == 0 && ui_sync(c) == 0);
         CHECK(ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
@@ -747,7 +743,7 @@ static void test_profile_app(void) {
             if (fp) { fwrite(png, 1, sizeof png, fp); fclose(fp); }
             CHECK(ui_platform_set(c, "pick_files", path) == 0);
             CHECK(ui_click_id(c, "selfcard.53") == 0 && ui_sync(c) == 0 && ui_click_id(c, "form.avatar.upload") == 0 && ui_sync(c) == 0);
-            for (int k = 0; k < 40 && ui_db_int(r.f.d, "SELECT COALESCE(avatar_attachment_id,0) FROM users WHERE subject='local:carol'") == 0; k++) { ui_sync(c); }
+            ui_sync(c);
             CHECK(ui_db_int(r.f.d, "SELECT COALESCE(avatar_attachment_id,0) FROM users WHERE subject='local:carol'") != 0);
             if (ui_tree_has(c, "modal.button.cancel", NULL, 0)) CHECK(ui_click_id(c, "modal.button.cancel") == 0);
         }
@@ -755,12 +751,12 @@ static void test_profile_app(void) {
         char aid[48];
         CHECK(ui_click_id(c, "rail.home") == 0 && ui_click_id(c, "shelf.people") == 0 && ui_sync(c) == 0);   /* from People */
         snprintf(aid, sizeof aid, "people.row.%llu", (unsigned long long)r.dave.id);
-        for (int k = 0; k < 40 && !ui_tree_has(c, aid, NULL, 0); k++) { ui_sync(c); ui_clock_advance(c, 0); }
+        ui_sync(c);
         CHECK(ui_click_id(c, aid) == 0 && ui_sync(c) == 0 && ui_tree_has(c, "profile.message", NULL, 0));
         CHECK(ui_click_id(c, "profile.mute") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Muted. Their messages stay folded away and no longer notify you.", 20));
+        CHECK_SCREEN(c, shows_synced(c, "Muted. Their messages stay folded away and no longer notify you."));
         CHECK(ui_click_id(c, "profile.block") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Blocked. They can't start a conversation with you", 20));
+        CHECK_SCREEN(c, shows_synced(c, "Blocked. They can't start a conversation with you"));
         CHECK(ui_click_id(c, "profile.block") == 0 && ui_click_id(c, "profile.mute") == 0 && ui_sync(c) == 0);
         CHECK(ui_click_id(c, "profile.message") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_tree_has(c, "composer", nm, sizeof nm) && strstr(nm, "dave"));
@@ -848,7 +844,7 @@ static void test_directory_app(void) {
         /* A member's row in the channel: the same menu. */
         CHECK(ui_click_id(c, "rail.home") == 0 && open_conv(c, 1) == 0);
         snprintf(id, sizeof id, "members.row.%llu", (unsigned long long)r.bob.id);
-        for (int k = 0; k < 3 && !ui_tree_has(c, id, NULL, 0); k++) { ui_click_id(c, "header.members"); ui_sync(c); }
+        while (!ui_tree_has(c, id, NULL, 0) && ui_click_id(c, "header.members") == 0 && ui_sync(c) == 0) {}
         {
             char cmd[120];
             snprintf(cmd, sizeof cmd, "{\"cmd\":\"click\",\"id\":\"%s\",\"button\":\"right\"}", id);
@@ -907,7 +903,7 @@ static void test_picker_app(void) {
         }
         CHECK_SCREEN(c, ui_shows(c, "Name, full name or title"));
         CHECK(ui_click_id(c, "groups.add.people") == 0 && ui_text(c, "carol") == 0 && ui_key(c, "Return", 0, 0) == 0 && ui_key(c, "Return", 0, 0) == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM user_group_members") != 1; k++) { ui_sync(c); }
+        ui_sync(c);
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM user_group_members") == 1);
     }
     if (c) CHECK(ui_check_end(c, "people", "picker_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
@@ -943,13 +939,13 @@ static void test_photo_app(void) {
             CHECK(pl && strstr(pl, "pick_files") && strstr(pl, "png") && strstr(pl, "jpg") && strstr(pl, "gif") && strstr(pl, "bmp") && strstr(pl, "webp"));
             free(pl);
         }
-        for (int k = 0; k < 40 && ui_db_int(r.f.d, "SELECT COALESCE(avatar_attachment_id,0) FROM users WHERE subject='local:carol'") == 0; k++) { ui_sync(c); }
+        ui_sync(c);
         CHECK(ui_db_int(r.f.d, "SELECT COALESCE(avatar_attachment_id,0) FROM users WHERE subject='local:carol'") != 0);
-        for (int k = 0; k < 40 && !ui_tree_has(c, "form.avatar.remove", NULL, 0); k++) { ui_sync(c); ui_clock_advance(c, 0); }
+        ui_sync(c);
         CHECK_SCREEN(c, ui_tree_has(c, "form.avatar.remove", NULL, 0));
         CHECK(ui_check(c, "people", "photo_form", &UI_DEFAULT) == 0);
         CHECK(ui_click_id(c, "form.avatar.remove") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && ui_db_int(r.f.d, "SELECT COALESCE(avatar_attachment_id,0) FROM users WHERE subject='local:carol'") != 0; k++) { ui_sync(c); }
+        ui_sync(c);
         CHECK(ui_db_int(r.f.d, "SELECT COALESCE(avatar_attachment_id,0) FROM users WHERE subject='local:carol'") == 0);
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM messages") == before);           /* nothing posted */
         CHECK(ui_click_id(c, "modal.button.cancel") == 0);

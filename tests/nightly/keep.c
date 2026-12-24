@@ -72,7 +72,7 @@ static int pins_of(person *p, uint64_t ch, uint64_t *ids, uint64_t *by, int cap)
     synced(p);
     if (ocw_encode_list_pins(&w, p->w.version, &lp) != OCW_OK || ui_wire_send(&p->w, buf, w.len) != 0) return -9999;
     int n = 0;
-    for (int i = 0; i < 2000; i++) {
+    for (;;) {
         ocw_header h; ocw_rbuf r;
         int t = ui_wire_until(&p->w, 0, fr, sizeof fr, &h, &r);
         if (t < 0) return -9999;
@@ -84,7 +84,6 @@ static int pins_of(person *p, uint64_t ch, uint64_t *ids, uint64_t *by, int cap)
             n++;
         }
     }
-    return -9999;
 }
 
 /* pins:
@@ -178,7 +177,7 @@ static int scheduled_of(person *p, ocw_scheduled *rows, char (*reasons)[96], int
     synced(p);
     if (ocw_encode_list_scheduled(&w, p->w.version) != OCW_OK || ui_wire_send(&p->w, buf, w.len) != 0) return -1;
     int n = 0;
-    for (int i = 0; i < 2000; i++) {
+    for (;;) {
         ocw_header h; ocw_rbuf r;
         int t = ui_wire_until(&p->w, 0, fr, sizeof fr, &h, &r);
         if (t < 0) return -1;
@@ -193,7 +192,6 @@ static int scheduled_of(person *p, ocw_scheduled *rows, char (*reasons)[96], int
             n++;
         }
     }
-    return -1;
 }
 
 /* scheduled:
@@ -337,7 +335,7 @@ static int saved_of(person *p, uint64_t *ids, uint64_t *at, uint64_t *remind, in
     synced(p);
     if (ocw_encode_list_saved(&w, p->w.version) != OCW_OK || ui_wire_send(&p->w, buf, w.len) != 0) return -1;
     int n = 0;
-    for (int i = 0; i < 2000; i++) {
+    for (;;) {
         ocw_header h; ocw_rbuf r;
         int t = ui_wire_until(&p->w, 0, fr, sizeof fr, &h, &r);
         if (t < 0) return -1;
@@ -348,7 +346,6 @@ static int saved_of(person *p, uint64_t *ids, uint64_t *at, uint64_t *remind, in
             n++;
         }
     }
-    return -1;
 }
 
 /* Activity entries of `kind` for `p`. */
@@ -358,7 +355,7 @@ static int activity_of(person *p, uint8_t kind, uint64_t *mid) {
     synced(p);
     if (ocw_encode_list_activity(&w, p->w.version, 0) != OCW_OK || ui_wire_send(&p->w, buf, w.len) != 0) return -1;
     int n = 0;
-    for (int i = 0; i < 2000; i++) {
+    for (;;) {
         ocw_header h; ocw_rbuf r;
         int t = ui_wire_until(&p->w, 0, fr, sizeof fr, &h, &r);
         if (t < 0) return -1;
@@ -368,7 +365,6 @@ static int activity_of(person *p, uint8_t kind, uint64_t *mid) {
             if (ocw_decode_activity_entry(&r, &a) == OCW_OK && a.kind == kind) { if (mid) *mid = a.message_id; n++; }
         }
     }
-    return -1;
 }
 
 /* saved:
@@ -476,7 +472,7 @@ static int drafts_of(person *p, uint64_t *ch, uint64_t *root, int cap) {
     synced(p);
     if (ocw_encode_list_drafts(&w, p->w.version) != OCW_OK || ui_wire_send(&p->w, buf, w.len) != 0) return -1;
     int n = 0;
-    for (int i = 0; i < 2000; i++) {
+    for (;;) {
         ocw_header h; ocw_rbuf r;
         int t = ui_wire_until(&p->w, 0, fr, sizeof fr, &h, &r);
         if (t < 0) return -1;
@@ -487,7 +483,6 @@ static int drafts_of(person *p, uint64_t *ch, uint64_t *root, int cap) {
             n++;
         }
     }
-    return -1;
 }
 
 /* drafts:
@@ -580,10 +575,10 @@ static void test_pins_app(void) {
         CHECK(ui_click_id(c, "tab.messages") == 0 && ui_sync(c) == 0);
         /* Pinned from its menu: "Pinned by carol" over it. */
         snprintf(id, sizeof id, "message.%llu", (unsigned long long)m);
-        for (int k = 0; k < 30 && !ui_tree_has(c, id, NULL, 0); k++) { ui_wheel(c, 600, 300, 3); ui_sync(c); }
+        ui_reveal(c, 600, 300, 3, id);
         CHECK(msg_menu(c, m) == 0 && ui_tree_has(c, "menu.103", nm, sizeof nm) && !strcmp(nm, "Pin to channel"));
-        CHECK(ui_click_id(c, "menu.103") == 0 && synced_soon(c, 20));
-        CHECK_SCREEN(c, shows_soon(c, "Pinned by carol", 20));
+        CHECK(ui_click_id(c, "menu.103") == 0 && online_synced(c));
+        CHECK_SCREEN(c, shows_synced(c, "Pinned by carol"));
         CHECK(ui_check(c, "keep", "pinned_message", &UI_DEFAULT) == 0);
         CHECK(msg_menu(c, m) == 0 && ui_tree_has(c, "menu.103", nm, sizeof nm) && !strcmp(nm, "Unpin from channel") && ui_key(c, "Escape", 0, 0) == 0);
         /* The Pins tab: its row; clicked, back at the message, Pins closed. */
@@ -594,13 +589,13 @@ static void test_pins_app(void) {
         CHECK(ui_check(c, "keep", "pins_tab", &UI_DEFAULT) == 0);
         CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
         snprintf(id, sizeof id, "message.%llu", (unsigned long long)m);
-        CHECK_SCREEN(c, lands_soon(c, m, 40) && !ui_tree_has(c, "pins.0", NULL, 0));
+        CHECK_SCREEN(c, lands_synced(c, m) && !ui_tree_has(c, "pins.0", NULL, 0));
         /* Unpinned from the tab. */
         CHECK(ui_click_id(c, "tab.pins") == 0 && ui_sync(c) == 0);
         snprintf(id, sizeof id, "pins.%llu.unpin", (unsigned long long)m);
         CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM pins") == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Nothing pinned yet.", 20));
+        CHECK_SCREEN(c, shows_synced(c, "Nothing pinned yet."));
     }
     if (c) CHECK(ui_check_end(c, "keep", "pins_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
@@ -638,24 +633,24 @@ static void test_later_app(void) {
                         ui_shows(c, "Channels appear here once you save something in them."));
         /* Saved from the menu: said; the band and bookmark. */
         CHECK(ui_click_id(c, "rail.home") == 0 && ui_sync(c) == 0);
-        CHECK(open_conv(c, 1) == 0 && lands_soon(c, m, 40) && msg_menu(c, m) == 0 && ui_click_id(c, "menu.104") == 0 && synced_soon(c, 20));
-        CHECK_SCREEN(c, shows_soon(c, "Saved to Later.", 20));
+        CHECK(open_conv(c, 1) == 0 && lands_synced(c, m) && msg_menu(c, m) == 0 && ui_click_id(c, "menu.104") == 0 && online_synced(c));
+        CHECK_SCREEN(c, shows_synced(c, "Saved to Later."));
         CHECK(ui_check(c, "keep", "saved_band", &UI_DEFAULT) == 0);
         /* A reminder from its menu: in 1 hour; said, and its section. */
         CHECK(flow_advance(&r.f, 10000, 1000) == 0 && msg_menu(c, m) == 0 && ui_click_id(c, "menu.114") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_shows(c, "REMIND ME") && ui_tree_has(c, "menu.115", NULL, 0) && ui_tree_has(c, "menu.117", NULL, 0) && ui_tree_has(c, "menu.118", NULL, 0));
-        CHECK(ui_click_id(c, "menu.116") == 0 && synced_soon(c, 20));
-        CHECK_SCREEN(c, shows_soon(c, "Saved. You'll be reminded", 20));
+        CHECK(ui_click_id(c, "menu.116") == 0 && online_synced(c));
+        CHECK_SCREEN(c, shows_synced(c, "Saved. You'll be reminded"));
         CHECK(flow_advance(&r.f, 10000, 1000) == 0 && msg_menu(c, m) == 0 && ui_click_id(c, "menu.114") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_shows(c, "REMINDER:") && ui_tree_has(c, "menu.120", nm, sizeof nm) && !strcmp(nm, "Clear reminder"));
-        CHECK(ui_click_id(c, "menu.120") == 0 && synced_soon(c, 20));
-        CHECK_SCREEN(c, shows_soon(c, "Reminder cleared. The message stays saved.", 20));
+        CHECK(ui_click_id(c, "menu.120") == 0 && online_synced(c));
+        CHECK_SCREEN(c, shows_synced(c, "Reminder cleared. The message stays saved."));
         /* A custom time: a past one refused; 12:30 today taken. */
         CHECK(flow_advance(&r.f, 10000, 1000) == 0 && msg_menu(c, m) == 0 && ui_click_id(c, "menu.114") == 0 && ui_click_id(c, "menu.119") == 0 && ui_sync(c) == 0);
         CHECK(ui_text(c, "2020-01-01 10:00") == 0 && ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "That is not a time to come.", 20));
+        CHECK_SCREEN(c, shows_synced(c, "That is not a time to come."));
         CHECK(flow_advance(&r.f, 10000, 1000) == 0 && msg_menu(c, m) == 0 && ui_click_id(c, "menu.114") == 0 && ui_click_id(c, "menu.119") == 0 && ui_sync(c) == 0);
-        CHECK(ui_text(c, "14:30") == 0 && ui_click_id(c, "modal.button.ok") == 0 && synced_soon(c, 20));
+        CHECK(ui_text(c, "14:30") == 0 && ui_click_id(c, "modal.button.ok") == 0 && online_synced(c));
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM saved_items WHERE remind_at_ms IS NOT NULL") == 1);
         /* Later: the channel, the row, its reminder's time, Remove. */
         CHECK(ui_click_id(c, "rail.later") == 0 && ui_sync(c) == 0);
@@ -667,11 +662,11 @@ static void test_later_app(void) {
         CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0 && ui_tree_has(c, "menu.120", NULL, 0) && ui_key(c, "Escape", 0, 0) == 0);
         /* Due at 14:30: the toast. */
         CHECK(flow_advance(&r.f, 2 * 3600000 + 29 * 60000, 60000) == 0);
-        for (int k = 0; k < 20 && !ui_db_int(r.f.d, "SELECT COALESCE(reminded_at_ms,0) FROM saved_items"); k++) CHECK(flow_advance(&r.f, 5000, 5000) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Reminder: a message you saved in #general.", 40));
+        CHECK(flow_advance(&r.f, 30000, 30000) == 0);                             /* the half minute the steps above took */
+        CHECK_SCREEN(c, shows_synced(c, "Reminder: a message you saved in #general."));
         /* Clicked: the message. Remove unsaves it. */
         snprintf(id, sizeof id, "later.%llu", (unsigned long long)m);
-        CHECK(ui_click_id(c, "rail.later") == 0 && ui_sync(c) == 0 && ui_click_id(c, id) == 0 && ui_sync(c) == 0 && lands_soon(c, m, 40));
+        CHECK(ui_click_id(c, "rail.later") == 0 && ui_sync(c) == 0 && ui_click_id(c, id) == 0 && ui_sync(c) == 0 && lands_synced(c, m));
         snprintf(id, sizeof id, "later.%llu.remove", (unsigned long long)m);
         CHECK(ui_click_id(c, "rail.later") == 0 && ui_sync(c) == 0 && ui_click_id(c, id) == 0 && ui_sync(c) == 0);
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM saved_items") == 0);
@@ -697,10 +692,10 @@ static void test_todo_app(void) {
     if (c) {
         char nm[200], id[64], tid[64];
         /* A message saved; then To-do lists it, open. */
-        CHECK(open_conv(c, 1) == 0 && lands_soon(c, m, 40) && msg_menu(c, m) == 0 && ui_click_id(c, "menu.104") == 0 && synced_soon(c, 20));
+        CHECK(open_conv(c, 1) == 0 && lands_synced(c, m) && msg_menu(c, m) == 0 && ui_click_id(c, "menu.104") == 0 && online_synced(c));
         CHECK(ui_click_id(c, "rail.later") == 0 && ui_sync(c) == 0);
         snprintf(id, sizeof id, "later.%llu.check", (unsigned long long)m);
-        for (int k = 0; k < 40 && !ui_tree_has(c, id, NULL, 0); k++) ui_sync(c);
+        ui_sync(c);
         CHECK_SCREEN(c, ui_shows(c, "To-do") && ui_shows(c, "OPEN \xC2\xB7 1") && ui_tree_has(c, id, nm, sizeof nm) && !strcmp(nm, "Mark done") &&
                         ui_tree_has(c, "todo.new", NULL, 0));
         /* New to-do: "Send the report", due tomorrow. */
@@ -712,30 +707,31 @@ static void test_todo_app(void) {
         CHECK_SCREEN(c, ui_tree_has(c, "form.1.2", nm, sizeof nm) && strstr(nm, "selected"));
         CHECK(ui_key(c, "Return", 0, 0) == 0 && ui_sync(c) == 0);
         uint64_t t = 0;
-        for (int k = 0; k < 40 && !(t = (uint64_t)ui_db_int(r.f.d, "SELECT COALESCE(MAX(id),0) FROM todo_items WHERE text='Send the report' AND due_ms IS NOT NULL")); k++) ui_sync(c);
+        ui_sync(c);
+        t = (uint64_t)ui_db_int(r.f.d, "SELECT COALESCE(MAX(id),0) FROM todo_items WHERE text='Send the report' AND due_ms IS NOT NULL");
         CHECK(t != 0);
         snprintf(tid, sizeof tid, "todo.%llu", (unsigned long long)t);
-        for (int k = 0; k < 40 && !ui_tree_has(c, tid, NULL, 0); k++) ui_sync(c);
+        ui_sync(c);
         CHECK_SCREEN(c, ui_tree_has(c, tid, nm, sizeof nm) && !strcmp(nm, "Send the report") && ui_shows(c, "Due ") && ui_shows(c, "OPEN \xC2\xB7 2"));
         CHECK(ui_check(c, "keep", "todo_open", &UI_DEFAULT) == 0);
         /* Both checked off: under Done. */
         CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && !ui_db_int(r.f.d, "SELECT COUNT(*) FROM saved_items WHERE done_at_ms IS NOT NULL"); k++) ui_sync(c);
+        ui_sync(c);
         snprintf(tid, sizeof tid, "todo.%llu.check", (unsigned long long)t);
         CHECK(ui_click_id(c, tid) == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && !ui_db_int(r.f.d, "SELECT COUNT(*) FROM todo_items WHERE done_at_ms IS NOT NULL"); k++) ui_sync(c);
-        for (int k = 0; k < 40 && !ui_shows(c, "DONE \xC2\xB7 2"); k++) ui_sync(c);
+        ui_sync(c);
+        ui_sync(c);
         CHECK_SCREEN(c, ui_shows(c, "DONE \xC2\xB7 2") && ui_shows(c, "OPEN \xC2\xB7 0") && ui_tree_has(c, id, nm, sizeof nm) && !strcmp(nm, "Done: mark not done"));
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM saved_items WHERE done_at_ms IS NOT NULL") == 1);
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM todo_items WHERE done_at_ms IS NOT NULL") == 1);
         CHECK(ui_check(c, "keep", "todo_done", &UI_DEFAULT) == 0);
         /* Unchecked: open again; deleted: gone. */
         CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && !ui_shows(c, "OPEN \xC2\xB7 1"); k++) ui_sync(c);
+        ui_sync(c);
         CHECK_SCREEN(c, ui_shows(c, "OPEN \xC2\xB7 1") && ui_shows(c, "DONE \xC2\xB7 1"));
         snprintf(tid, sizeof tid, "todo.%llu.delete", (unsigned long long)t);
         CHECK(ui_click_id(c, tid) == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM todo_items"); k++) ui_sync(c);
+        ui_sync(c);
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM todo_items") == 0);
         CHECK_SCREEN(c, !ui_shows(c, "Send the report") && ui_shows(c, "DONE \xC2\xB7 0"));
     }
@@ -775,8 +771,8 @@ static void test_send_later_app(void) {
         CHECK(open_conv(c, 1) == 0 && ui_click_id(c, "composer") == 0 && ui_text(c, "in half an hour") == 0 && ui_click_id(c, "composer.schedule") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_tree_has(c, "menu.300", NULL, 0) && ui_tree_has(c, "menu.301", NULL, 0) && ui_tree_has(c, "menu.302", nm, sizeof nm) &&
                         !strcmp(nm, "Tomorrow, 9:00") && ui_tree_has(c, "menu.303", NULL, 0));
-        CHECK(ui_click_id(c, "menu.300") == 0 && synced_soon(c, 20));
-        CHECK_SCREEN(c, shows_soon(c, "Scheduled for Thursday, January 1 at 12:30. See Drafts, scheduled & sent.", 20));
+        CHECK(ui_click_id(c, "menu.300") == 0 && online_synced(c));
+        CHECK_SCREEN(c, shows_synced(c, "Scheduled for Thursday, January 1 at 12:30. See Drafts, scheduled & sent."));
         CHECK(!ui_composer_has(c, "in half an hour") && ui_db_int(r.f.d, "SELECT COUNT(*) FROM scheduled_messages WHERE state='pending'") == 1);
         /* Custom: the card on the first half hour 30 minutes away; the past refused; a later day keeps the time. */
         CHECK(flow_advance(&r.f, 10000, 1000) == 0 && ui_text(c, "a custom time") == 0 && ui_click_id(c, "composer.schedule") == 0 && ui_click_id(c, "menu.303") == 0 && ui_sync(c) == 0);
@@ -788,22 +784,22 @@ static void test_send_later_app(void) {
         CHECK_SCREEN(c, !ui_tree_has(c, "sched.time.1100", NULL, 0) && !ui_tree_has(c, "sched.time.1200", NULL, 0) && ui_tree_has(c, "sched.time.1230", NULL, 0));
         /* Left open past its time: said, and not taken. */
         CHECK(flow_advance(&r.f, 31 * 60000, 60000) == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "That time has already passed. Pick a later one.", 20));
+        CHECK_SCREEN(c, shows_synced(c, "That time has already passed. Pick a later one."));
         CHECK(ui_key(c, "Return", 0, 0) == 0 && ui_sync(c) == 0 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM scheduled_messages") == 1);   /* (the first has gone meanwhile) */
-        CHECK(ui_click_id(c, "sched.day.20260103") == 0 && ui_key(c, "Return", 0, 0) == 0 && synced_soon(c, 20));
+        CHECK(ui_click_id(c, "sched.day.20260103") == 0 && ui_key(c, "Return", 0, 0) == 0 && online_synced(c));
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM scheduled_messages WHERE state='pending'") == 1 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM scheduled_messages") == 2);
         /* An unclosed spoiler: refused, kept. A broadcast: asked. */
         CHECK(flow_advance(&r.f, 10000, 1000) == 0 && ui_text(c, "a >!secret") == 0 && ui_click_id(c, "composer.schedule") == 0 && ui_click_id(c, "menu.301") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_shows(c, "This spoiler is never closed") && ui_composer_has(c, ">!secret"));
         CHECK(ui_key(c, "a", 1, 0) == 0 && ui_key(c, "Backspace", 0, 0) == 0 && ui_text(c, "@channel later") == 0 && ui_click_id(c, "composer.schedule") == 0 &&
               ui_click_id(c, "menu.301") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Notify 4 people?", 40));
+        CHECK_SCREEN(c, shows_synced(c, "Notify 4 people?"));
         CHECK(ui_click_id(c, "modal.button.cancel") == 0 && ui_sync(c) == 0 && ui_key(c, "a", 1, 0) == 0 && ui_key(c, "Backspace", 0, 0) == 0);
         /* In an open thread: a reply. */
         CHECK(chan_post(&r.bob, 1, "a root") == 0);
         uint64_t root = newest_in(r.f.d, 1);
-        CHECK(lands_soon(c, root, 40) && msg_menu(c, root) == 0 && ui_click_id(c, "menu.100") == 0 && ui_sync(c) == 0);
-        CHECK(ui_click_id(c, "composer") == 0 && ui_text(c, "a reply, later") == 0 && ui_click_id(c, "composer.schedule") == 0 && ui_click_id(c, "menu.301") == 0 && synced_soon(c, 20));
+        CHECK(lands_synced(c, root) && msg_menu(c, root) == 0 && ui_click_id(c, "menu.100") == 0 && ui_sync(c) == 0);
+        CHECK(ui_click_id(c, "composer") == 0 && ui_text(c, "a reply, later") == 0 && ui_click_id(c, "composer.schedule") == 0 && ui_click_id(c, "menu.301") == 0 && online_synced(c));
         CHECK(qk(r.f.d, "SELECT COUNT(*) FROM scheduled_messages WHERE thread_root=%llu AND state='pending' AND %llu>0", root, 1) == 1);
         CHECK(ui_key(c, "Escape", 0, 0) == 0);
         /* From New message, to someone she has no DM with: the DM made, the message scheduled into it. */
@@ -814,7 +810,7 @@ static void test_send_later_app(void) {
             snprintf(sql, sizeof sql, "SELECT COUNT(*) FROM scheduled_messages s JOIN channels ch ON ch.id=s.channel_id "
                      "JOIN channel_members cm ON cm.channel_id=ch.id AND cm.user_id=%llu "
                      "WHERE ch.kind='dm' AND s.state='pending' AND CAST(s.body AS TEXT)='for dave, later'", (unsigned long long)r.dave.id);
-            for (int k = 0; k < 40 && ui_db_int(r.f.d, sql) != 1; k++) { ui_sync(c); }
+            ui_sync(c);
             CHECK(ui_db_int(r.f.d, sql) == 1);
         }
         /* The Scheduled tab: rows with their times and Cancel; one cancelled. */
@@ -905,31 +901,28 @@ static void test_reminders_app(void) {
         CHECK(ui_check(c, "keep", "reminder_form", &UI_DEFAULT) == 0);
         CHECK(ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
         const char *q = "SELECT COUNT(*) FROM reminders WHERE target_channel_id=1 AND repeat='weekly' AND text='Post the standup notes'";
-        for (int k = 0; k < 40 && ui_db_int(r.f.d, q) != 1; k++) ui_sync(c);
+        ui_sync(c);
         CHECK(ui_db_int(r.f.d, q) == 1);
         long long id = ui_db_int(r.f.d, "SELECT id FROM reminders WHERE text='Post the standup notes'");
         char aid[64];
         snprintf(aid, sizeof aid, "reminder.%lld", id);
-        for (int k = 0; k < 40 && !ui_tree_has(c, aid, NULL, 0); k++) ui_sync(c);
+        ui_sync(c);
         CHECK_SCREEN(c, ui_tree_has(c, aid, nm, sizeof nm) && strstr(nm, "#general") && strstr(nm, "Weekly") &&
                         strstr(nm, "Post the standup notes"));
         CHECK(ui_check(c, "keep", "reminders_listed", &UI_DEFAULT) == 0);
         /* Deleted: gone from the list and the store. */
         snprintf(aid, sizeof aid, "reminder.%lld.delete", id);
         CHECK(ui_click_id(c, aid) == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM reminders") != 0; k++) ui_sync(c);
+        ui_sync(c);
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM reminders") == 0);
     }
     if (c) CHECK(ui_check_end(c, "keep", "reminders_app_end", &UI_DEFAULT) == 0);
     room_close(&r);
 }
 
-/* Whether `sql` counts `want` within a few synced frames. */
-static int db_count_soon(ui_daemon *d, ui_client *c, const char *sql, long long want) {
-    for (int i = 0; i < 20; i++) {
-        if (ui_db_int(d, sql) == want) return 1;
-        ui_sync(c); ui_clock_advance(c, 0);
-    }
+/* Whether `sql` counts `want` once `c` and the daemon are done. */
+static int db_count_synced(ui_daemon *d, ui_client *c, const char *sql, long long want) {
+    ui_sync(c);
     return ui_db_int(d, sql) == want;
 }
 
@@ -950,7 +943,7 @@ static void test_drafts_app(void) {
                         ui_shows(c, "Draft messages to send when you\xE2\x80\x99re ready"));
         CHECK(ui_click_id(c, "drafts.tab.scheduled") == 0 && ui_sync(c) == 0 && ui_shows(c, "Write now, send later"));
         CHECK(ui_click_id(c, "drafts.tab.sent") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Nothing sent yet", 40));
+        CHECK_SCREEN(c, shows_synced(c, "Nothing sent yet"));
         /* Typed in #general: saved two seconds after, the pencil, and the server has it. */
         CHECK(open_conv(c, 1) == 0);
         CHECK_SCREEN(c, ui_tree_has(c, "composer", NULL, 0));
@@ -979,7 +972,7 @@ static void test_drafts_app(void) {
         CHECK_SCREEN(c, ui_shows(c, "Delete draft") && ui_shows(c, "Open"));
         CHECK(ui_key(c, "Escape", 0, 0) == 0 && ui_click_id(c, "drafts.delete.0") == 0 && ui_sync(c) == 0);
         if (ui_tree_has(c, "modal.button.delete", NULL, 0)) CHECK(ui_click_id(c, "modal.button.delete") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Draft deleted.", 20));
+        CHECK_SCREEN(c, shows_synced(c, "Draft deleted."));
         long long left = ui_db_int(r.f.d, "SELECT COUNT(*) FROM drafts");
         {
             char *tr = ui_tree(c); const char *k = tr ? strstr(tr, "\"id\":\"toast.") : NULL; char tid[48] = "";
@@ -988,14 +981,14 @@ static void test_drafts_app(void) {
             free(tr);
             CHECK(tid[0] && ui_click_id(c, tid) == 0 && ui_sync(c) == 0);
         }
-        CHECK_SCREEN(c, shows_soon(c, "Draft restored.", 20) && ui_db_int(r.f.d, "SELECT COUNT(*) FROM drafts") == left + 1);
+        CHECK_SCREEN(c, shows_synced(c, "Draft restored.") && ui_db_int(r.f.d, "SELECT COUNT(*) FROM drafts") == left + 1);
         /* An addressed draft's row opens its conversation. */
         CHECK(ui_click_id(c, "drafts.row.0") == 0 && ui_sync(c) == 0 && ui_tree_has(c, "composer", nm, sizeof nm));
         /* Sent: clears the conversation's draft; the Sent tab lists it. */
-        CHECK(open_conv(c, 1) == 0 && ui_click_id(c, "composer") == 0 && ui_key(c, "Return", 0, 0) == 0 && synced_soon(c, 20));
+        CHECK(open_conv(c, 1) == 0 && ui_click_id(c, "composer") == 0 && ui_key(c, "Return", 0, 0) == 0 && online_synced(c));
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM drafts WHERE channel_id=1") == 0 && said(r.f.d, 1, "unfinished thought more") == 1);
         CHECK(ui_click_id(c, "shelf.drafts") == 0 && ui_click_id(c, "drafts.tab.sent") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "unfinished thought more", 40) && ui_shows(c, "Today"));
+        CHECK_SCREEN(c, shows_synced(c, "unfinished thought more") && ui_shows(c, "Today"));
         /* Editing a sent message is never a draft. */
         CHECK(open_conv(c, 1) == 0 && ui_click_id(c, "composer") == 0 && ui_key(c, "Up", 0, 0) == 0 && ui_text(c, "!") == 0 && flow_advance(&r.f, 3000, 500) == 0 && ui_sync(c) == 0);
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM drafts WHERE channel_id=1") == 0);
@@ -1009,48 +1002,48 @@ static void test_drafts_app(void) {
               ui_click_id(c, "composer.schedule") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_shows(c, "DRAFTS HERE") && ui_tree_has(c, "menu.310", NULL, 0));
         CHECK(ui_click_id(c, "menu.310") == 0 && ui_sync(c) == 0 && ui_text(c, "Friday") == 0 &&
-              ui_click_id(c, "modal.button.ok") == 0 && synced_soon(c, 20));
-        CHECK_SCREEN(c, shows_soon(c, "Saved as a named draft.", 20) && !ui_composer_has(c, "friday plan"));
+              ui_click_id(c, "modal.button.ok") == 0 && online_synced(c));
+        CHECK_SCREEN(c, shows_synced(c, "Saved as a named draft.") && !ui_composer_has(c, "friday plan"));
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM drafts WHERE channel_id=1 AND name='Friday' AND body='the friday plan'") == 1);
         CHECK(ui_click_id(c, "composer") == 0 && ui_text(c, "the monday plan") == 0 &&
               ui_click_id(c, "composer.schedule") == 0 && ui_sync(c) == 0 && ui_click_id(c, "menu.310") == 0 && ui_sync(c) == 0 &&
-              ui_text(c, "Monday") == 0 && ui_click_id(c, "modal.button.ok") == 0 && synced_soon(c, 20));
+              ui_text(c, "Monday") == 0 && ui_click_id(c, "modal.button.ok") == 0 && online_synced(c));
         CHECK_SCREEN(c, !ui_composer_has(c, "monday plan"));
-        CHECK(db_count_soon(r.f.d, c, "SELECT COUNT(*) FROM drafts WHERE channel_id=1 AND name='Monday' AND body='the monday plan'", 1));
+        CHECK(db_count_synced(r.f.d, c, "SELECT COUNT(*) FROM drafts WHERE channel_id=1 AND name='Monday' AND body='the monday plan'", 1));
         CHECK(ui_click_id(c, "composer.schedule") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_shows(c, "DRAFTS HERE") && ui_shows(c, "Friday") && ui_shows(c, "Monday"));
         CHECK(ui_check(c, "keep", "named_drafts", &UI_DEFAULT) == 0);
         CHECK(ui_key(c, "Escape", 0, 0) == 0 && ui_sync(c) == 0);
         CHECK(ui_click_id(c, "shelf.drafts") == 0 && ui_click_id(c, "drafts.tab.drafts") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Named draft: Friday", 20) && ui_shows(c, "Named draft: Monday"));
+        CHECK_SCREEN(c, shows_synced(c, "Named draft: Friday") && ui_shows(c, "Named draft: Monday"));
         {
             char fri[32] = "";
             CHECK(open_conv(c, 1) == 0 && ui_click_id(c, "composer.schedule") == 0 && ui_sync(c) == 0 &&
-                  menu_id_named(c, "Friday", fri, sizeof fri) && ui_click_id(c, fri) == 0 && synced_soon(c, 20));
+                  menu_id_named(c, "Friday", fri, sizeof fri) && ui_click_id(c, fri) == 0 && online_synced(c));
         }
         CHECK_BOX(c, ui_composer_has(c, "the friday plan"));
-        CHECK(ui_click_id(c, "composer") == 0 && ui_key(c, "Return", 0, 0) == 0 && synced_soon(c, 20));
+        CHECK(ui_click_id(c, "composer") == 0 && ui_key(c, "Return", 0, 0) == 0 && online_synced(c));
         CHECK(said(r.f.d, 1, "the friday plan") == 1);
-        CHECK(db_count_soon(r.f.d, c, "SELECT COUNT(*) FROM drafts WHERE channel_id=1 AND name<>''", 1));
+        CHECK(db_count_synced(r.f.d, c, "SELECT COUNT(*) FROM drafts WHERE channel_id=1 AND name<>''", 1));
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM drafts WHERE channel_id=1 AND name='Friday'") == 0 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM drafts WHERE channel_id=1 AND name='Monday'") == 1);
         CHECK(ui_click_id(c, "composer") == 0 && ui_text(c, "something else") == 0 &&
               ui_click_id(c, "composer.schedule") == 0 && ui_sync(c) == 0);
         {
             char mon[32] = "";
-            CHECK(menu_id_named(c, "Monday", mon, sizeof mon) && ui_click_id(c, mon) == 0 && synced_soon(c, 20));
+            CHECK(menu_id_named(c, "Monday", mon, sizeof mon) && ui_click_id(c, mon) == 0 && online_synced(c));
         }
         CHECK_BOX(c, ui_composer_has(c, "the monday plan") && !ui_composer_has(c, "something else"));
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM drafts WHERE channel_id=1 AND name='Monday'") == 0);
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM drafts WHERE channel_id=1 AND name='Earlier' AND body='something else'") == 1);
         CHECK(ui_click_id(c, "shelf.drafts") == 0 && ui_click_id(c, "drafts.tab.drafts") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Named draft: Earlier", 20));
+        CHECK_SCREEN(c, shows_synced(c, "Named draft: Earlier"));
         /* Deleted from its row, by its own id: the composer's draft stays. */
         CHECK(click_draft_delete(c, "named draft Earlier") == 0);
-        CHECK(db_count_soon(r.f.d, c, "SELECT COUNT(*) FROM drafts WHERE channel_id=1 AND name<>''", 0));
+        CHECK(db_count_synced(r.f.d, c, "SELECT COUNT(*) FROM drafts WHERE channel_id=1 AND name<>''", 0));
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM drafts WHERE channel_id=1 AND name='' AND body='the monday plan'") == 1);
         CHECK(click_draft_delete(c, "Delete draft in # general") == 0);
-        CHECK(db_count_soon(r.f.d, c, "SELECT COUNT(*) FROM drafts WHERE channel_id=1", 0));
-        for (int k = 0; k < 10; k++) {   /* the toasts dismissed, so the flow goes on as before */
+        CHECK(db_count_synced(r.f.d, c, "SELECT COUNT(*) FROM drafts WHERE channel_id=1", 0));
+        for (;;) {   /* every toast dismissed, so the flow goes on as before */
             char *tr = ui_tree(c); const char *t = tr ? strstr(tr, "\"id\":\"toast.") : NULL; char tid[48] = "";
             while (t && !tid[0]) {
                 const char *b = t + 6, *e = strchr(b, '"');

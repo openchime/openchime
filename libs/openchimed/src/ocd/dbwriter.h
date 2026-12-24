@@ -3016,6 +3016,7 @@ void   ocd_dbwriter_set_restore_window_ms(ocd_dbwriter *w, uint64_t ms);
  * one while any result waits in the queue: 0 only once every result of them
  * has been taken by the net thread, and so sent. */
 uint32_t ocd_dbwriter_outstanding(ocd_dbwriter *w, uint64_t conn);
+#define OCD_DBW_EVERY UINT64_MAX   /* the jobs of every connection, and the daemon's own */
 /* Run the timed sweeps now -- scheduled messages, reminders, expiring mutes --
  * as the net thread's tick would; counted as the daemon's own work, so a SYNC
  * after this is answered only once they are done. */

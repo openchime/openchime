@@ -53,7 +53,7 @@ static int64_t sql(const char *q) {
     sqlite3_stmt *st = NULL;
     int64_t v = -1;
     if (sqlite3_open(g_path, &db) == SQLITE_OK) {
-        sqlite3_busy_timeout(db, 5000);
+        oc_test_db_waits(db);
         ocd_migrate_functions(db);
         if (sqlite3_prepare_v2(db, q, -1, &st, NULL) == SQLITE_OK) v = sqlite3_step(st) == SQLITE_ROW ? sqlite3_column_int64(st, 0) : 0;
         else printf("    %s\n", sqlite3_errmsg(db));
@@ -265,7 +265,7 @@ static void test_limits(void) {
     CHECK(ocd_mail_in_take(s.in, big, n, &t) == 413 && sql("SELECT COUNT(*) FROM attachments;") == 0);
     /* Thirty a minute to one address, and another minute's again. */
     int last = 0;
-    for (int i = 0; i < 40 && last != 429; i++) last = mail_(&s, a, "x@y.example", "", "n", -1);
+    while (last != 429) last = mail_(&s, a, "x@y.example", "", "n", -1);
     CHECK(last == 429 && POSTS() == OCD_MAIL_PER_MIN);
     ocs_clock_advance(60000);
     CHECK(mail_(&s, a, "x@y.example", "", "n", -1) == 202);

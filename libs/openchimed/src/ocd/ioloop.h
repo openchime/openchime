@@ -143,6 +143,16 @@ void ocd_ioloop_close(ocd_ioloop *io, uint64_t conn_id, int fd);
  * Any thread; process-wide. */
 void ocd_ioloop_set_http_timeout_ms(uint64_t ms);
 
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+/* A test harness's barrier over the threads: each takes in all its sockets
+ * hold, and answers the requests the clock has run out on, until a turn finds
+ * nothing. A number for ocd_ioloop_settled_harness, 1 once every thread has
+ * done so and the loop has taken every event they made; the event descriptor
+ * is written as each finishes. With no threads there is nothing to wait for. */
+uint64_t ocd_ioloop_settle_harness(ocd_ioloop *io);
+int      ocd_ioloop_settled_harness(ocd_ioloop *io, uint64_t n);
+#endif
+
 /* The soft level: WRITTEN is reported each time a connection's waiting output
  * falls to or below it from above, and whenever it empties. */
 #define OCD_IO_SOFT (256u * 1024u)

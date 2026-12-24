@@ -259,10 +259,9 @@ static void tc_join(void *c, uint64_t id) {
 }
 static void tc_none(void *c, uint64_t id) { (void)c; (void)id; }
 
-/* The daemon's relay, until `done` says so or packets enough for many seconds
- * of speech have passed: each packet's token says who sent it; a keep-alive is
+/* The daemon's relay, until `done` says so: each packet's token says who sent it; a keep-alive is
  * answered to its sender. */
-typedef struct { int rs; struct sockaddr_in at[2]; int known[2]; int held; int64_t until_ms; } tc_relay;
+typedef struct { int rs; struct sockaddr_in at[2]; int known[2]; } tc_relay;
 static int tc_heard_both(void) { return g_tc[0].heard >= 3 && g_tc[1].heard >= 3; }
 static uint32_t g_tc_plis;
 static int tc_plis_reach(void) {
@@ -281,7 +280,7 @@ static int tc_other_strokes(void) {
 }
 static void tc_relay_until(tc_relay *r, int (*done)(void)) {
     int over = 0;
-    for (int n = 0; n < 4000 && !over && !(r->held && r->until_ms && tc_ms() >= r->until_ms); n++) {
+    while (!over) {
         uint8_t in[1600], out[1600]; struct sockaddr_in from; socklen_t fl = sizeof from;
         ssize_t got = recvfrom(r->rs, in, sizeof in, 0, (struct sockaddr *)&from, &fl);
         if (got < 19) continue;
@@ -290,7 +289,7 @@ static void tc_relay_until(tc_relay *r, int (*done)(void)) {
         for (int i = 0; i < 8; i++) out[i] = (uint8_t)((uint64_t)(TC_USER + k) >> (56 - 8 * i));
         memcpy(out + 8, in + 16, (size_t)got - 16);    /* seq, stream, ciphertext */
         if (r->known[to]) sendto(r->rs, out, (size_t)got - 8, 0, (struct sockaddr *)&r->at[to], sizeof r->at[to]);
-        if (r->held) ocv_media_clock_advance_us(10000);   /* held, time passes a step a packet */
+        ocv_media_clock_advance_us(10000);             /* time passes a step a packet */
         pthread_mutex_lock(&g_tc_mu);
         over = done();
         pthread_mutex_unlock(&g_tc_mu);
@@ -299,6 +298,7 @@ static void tc_relay_until(tc_relay *r, int (*done)(void)) {
 
 static void test_terminal_in_a_call(void) {
     memset(g_tc, 0, sizeof g_tc);
+    ocv_media_clock_hold();                      /* the engines' time is the test's */
     oca_model_init(&g_tc_model);
     snprintf(g_tc_model.capabilities, sizeof g_tc_model.capabilities, "%s", OCW_CAP_CALLS);
     int rs = socket(AF_INET, SOCK_DGRAM, 0);
@@ -362,12 +362,9 @@ static void test_terminal_in_a_call(void) {
      * new viewer's wait for one, and the sharer gets the ask (CALLS.md §6.5). The terminal shares, listed by the
      * daemon, from a screen it cannot open, so nothing is captured. */
     const occ_call_media *md = occ_call_engine_media();
-    ocv_media_clock_hold();                      /* from here the engines' time is the test's */
-    relay.held = 1;
     md->sharing(g_tc[TC_TERM].e, 1);
     CHECK(occ_call_engine_share_start(g_tc[TC_TERM].e, "no such screen", 0, 0) == 0);
     int64_t t0 = tc_ms();
-    relay.until_ms = t0 + 2000;                  /* past a viewer's own wait, so a missing ask shows */
     md->sharer(g_tc[TC_OTHER].e, TC_USER);
     g_tc_plis = 1;
     tc_relay_until(&relay, tc_plis_reach);
@@ -385,7 +382,6 @@ static void test_terminal_in_a_call(void) {
     occ_call_engine_stats(g_tc[TC_OTHER].e, &st);
     CHECK(st.sharer == 0 && st.view_plis == 0);                  /* each share's own count */
     t0 = tc_ms();
-    relay.until_ms = t0 + 2000;
     md->sharer(g_tc[TC_OTHER].e, TC_USER);
     g_tc_plis = 2;
     tc_relay_until(&relay, tc_plis_reach);
@@ -405,13 +401,11 @@ static void test_terminal_in_a_call(void) {
     CHECK(occ_call_engine_stroke_send(g_tc[TC_TERM].e, 1, 2, sx, sy, 2) == 0);
     CHECK(occ_call_engine_strokes(g_tc[TC_TERM].e, sk, 8, &sk_now) == 1);     /* kept where it was drawn */
     g_tc_until = tc_ms() + 300;                    /* 30 packets' worth of the held clock */
-    relay.until_ms = g_tc_until + 2000;
     tc_relay_until(&relay, tc_time_up);
     CHECK(occ_call_engine_strokes(g_tc[TC_OTHER].e, sk, 8, &sk_now) == 0);
     /* Watching that share, the next stroke on it is drawn. */
     md->sharer(g_tc[TC_OTHER].e, TC_THIRD);
     CHECK(occ_call_engine_stroke_send(g_tc[TC_TERM].e, 2, 2, sx, sy, 2) == 0);
-    relay.until_ms = tc_ms() + 2000;
     tc_relay_until(&relay, tc_other_strokes);
     CHECK(occ_call_engine_strokes(g_tc[TC_OTHER].e, sk, 8, &sk_now) == 1 && sk[0].user == TC_USER);
     /* Another share again: what was drawn on that one is gone from view. */

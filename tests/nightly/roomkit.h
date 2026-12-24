@@ -55,7 +55,7 @@ static inline int ask(person *p, const uint8_t *buf, size_t len, uint16_t want, 
     static uint8_t fr[OCW_MAX_FRAME_SIZE];
     synced(p);                                          /* what was waiting is read: the answer is this request's */
     if (ui_wire_send(&p->w, buf, len) != 0) return -1;
-    for (int i = 0; i < 400; i++) {
+    for (;;) {
         ocw_header h; ocw_rbuf r;
         int t = ui_wire_until(&p->w, 0, fr, sizeof fr, &h, &r);
         if (t < 0) return -1;
@@ -72,7 +72,6 @@ static inline int ask(person *p, const uint8_t *buf, size_t len, uint16_t want, 
         }
         return 0;
     }
-    return -1;
 }
 
 /* Then a SYNC, so anything it set off is done (a CHANNEL_INFO that answers
@@ -155,7 +154,7 @@ static inline int members_of(person *p, uint64_t ch, ocw_member_entry *e, int ca
     if (n_via) *n_via = 0;
     if (ocw_encode_list_members(&w, p->w.version, &lm) != OCW_OK || ui_wire_send(&p->w, buf, w.len) != 0) return -1;
     int n = 0, done = 0;
-    for (int i = 0; i < 2000; i++) {
+    for (;;) {
         ocw_header h; ocw_rbuf r;
         int t = ui_wire_until(&p->w, 0, fr, sizeof fr, &h, &r);
         if (t < 0) return -1;
@@ -171,7 +170,7 @@ static inline int members_of(person *p, uint64_t ch, ocw_member_entry *e, int ca
             uint8_t sb[64]; ocw_wbuf sw; ocw_wbuf_init(&sw, sb, sizeof sb);
             ocw_sync sy = { ++token };
             if (ocw_encode_sync(&sw, p->w.version, &sy) != OCW_OK || ui_wire_write(&p->w, sb, sw.len) != 0) return n;
-            for (int k = 0; k < 400; k++) {
+            for (;;) {
                 int m = ui_wire_frame(&p->w, fr, sizeof fr);
                 if (m < 0 || ocw_parse_frame(fr, (size_t)m, &h, &r) != OCW_OK) return n;
                 if (h.msg_type == OCW_MSG_SYNC_DONE) { ocw_sync dn; if (ocw_decode_sync(&r, &dn) == OCW_OK && dn.token == sy.token) return n; continue; }
@@ -216,7 +215,7 @@ static inline int description_of(person *p, uint64_t ch, char *out, size_t cap) 
     ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
     ocw_get_channel_description g = { ch };
     if (ocw_encode_get_channel_description(&w, p->w.version, &g) != OCW_OK || ui_wire_send(&p->w, buf, w.len) != 0) return -1;
-    for (int i = 0; i < 400; i++) {
+    for (;;) {
         ocw_header h; ocw_rbuf r;
         int t = ui_wire_until(&p->w, 0, fr, sizeof fr, &h, &r);
         if (t < 0) return -1;
@@ -228,7 +227,6 @@ static inline int description_of(person *p, uint64_t ch, char *out, size_t cap) 
             return 0;
         }
     }
-    return -1;
 }
 
 /* Whether `p` was sent a CHANNEL_INFO for `ch` since it last read, as the
@@ -297,14 +295,13 @@ static inline int chan_post(person *p, uint64_t ch, const char *text) {
     s.body = ocw_slice_str(text);
     if (ocw_encode_send(&w, p->w.version, &s) != OCW_OK || ui_wire_send(&p->w, buf, w.len) != 0) return -1;
     static uint8_t fr[OCW_MAX_FRAME_SIZE];
-    for (int i = 0; i < 400; i++) {
+    for (;;) {
         ocw_header h; ocw_rbuf r;
         int t = ui_wire_until(&p->w, 0, fr, sizeof fr, &h, &r);
         if (t < 0) return -1;
         if (t == OCW_MSG_SEND_ACK) return 0;
         if (t == OCW_MSG_ERROR) { ocw_error e; return ocw_decode_error(&r, &e) == OCW_OK ? (int)e.code : -1; }
     }
-    return -1;
 }
 
 /* The flow's four, signed in on the wire. */
@@ -417,7 +414,7 @@ static inline int open_conv(ui_client *c, uint64_t ch) {
     snprintf(id, sizeof id, "conv.%llu", (unsigned long long)ch);
     /* The DMs view lists only DMs: a channel is reached from Home. */
     if (!ui_tree_has(c, id, NULL, 0) && ui_tree_has(c, "dms.compose", NULL, 0)) ui_click_id(c, "rail.home");
-    for (int i = 0; i < 40 && !ui_tree_has(c, id, NULL, 0); i++) { ui_sync(c); ui_clock_advance(c, 0); }
+    ui_sync(c);
     return ui_click_id(c, id) == 0 && ui_sync(c) == 0 && ui_sync(c) == 0 ? 0 : -1;
 }
 
@@ -495,14 +492,9 @@ static inline int on_screen(ui_client *c, uint64_t mid) {
     return ui_tree_has(c, id, NULL, 0);
 }
 
-/* Up to `tries` real waits, `c`'s clock stepped, until message `mid` is on its screen. */
-static inline int lands_soon(ui_client *c, uint64_t mid, int tries) {
-    for (int i = 0; i < tries; i++) {
-        if (on_screen(c, mid)) return 1;
-        ui_sync(c);
-        ui_clock_advance(c, 0);
-    }
-    return on_screen(c, mid);
+/* Message `mid` on `c`'s screen once everything under way is done. */
+static inline int lands_synced(ui_client *c, uint64_t mid) {
+    return ui_sync(c) == 0 && on_screen(c, mid);
 }
 
 /* Right-click on message `mid` in `c`. */
@@ -579,7 +571,7 @@ static inline int download_as(person *p, uint64_t att, uint8_t *out, size_t cap,
     *n = 0;
     synced(p);
     if (ocw_encode_download_begin(&w, p->w.version, &db) != OCW_OK || ui_wire_send(&p->w, buf, w.len) != 0) return -1;
-    for (int i = 0; i < 100000; i++) {
+    for (;;) {
         ocw_header h; ocw_rbuf r;
         int t = ui_wire_until(&p->w, 0, fr, sizeof fr, &h, &r);
         if (t < 0) return -1;
@@ -594,7 +586,6 @@ static inline int download_as(person *p, uint64_t att, uint8_t *out, size_t cap,
             *n += c.data.len;
         }
     }
-    return -1;
 }
 
 /* OPEN_DM with `user`: 0 with the conversation in `info`, or the ERROR's code. */
@@ -657,7 +648,7 @@ static inline int threads_of(person *p, uint8_t filter, ocw_thread_summary *rows
     synced(p);
     if (ocw_encode_list_threads(&w, p->w.version, &lt) != OCW_OK || ui_wire_send(&p->w, buf, w.len) != 0) return -1;
     int n = 0;
-    for (int i = 0; i < 2000; i++) {
+    for (;;) {
         ocw_header h; ocw_rbuf r;
         int t = ui_wire_until(&p->w, 0, fr, sizeof fr, &h, &r);
         if (t < 0) return -1;
@@ -673,7 +664,6 @@ static inline int threads_of(person *p, uint8_t filter, ocw_thread_summary *rows
             n++;
         }
     }
-    return -1;
 }
 
 /* Whether `root` is in `p`'s Threads view; its row into `out`. */

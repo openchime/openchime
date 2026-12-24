@@ -35,6 +35,7 @@
  * named again. */
 
 #include "ocs/clock.h"
+#include "ocs/random.h"
 #include "ocd/blobstore.h"
 #include "ocd/harness.h"
 #include "ocd/blob_backend.h"
@@ -457,8 +458,8 @@ static void note_failure(cache *c, const char *what, const char *key, uint64_t n
     if (d > cap || d / f / f != base) d = cap;
     /* Up to a fifth either way, so many daemons that lost the store together
      * do not come back to it together. */
-    uint64_t j = d / 5;
-    if (j) d = d - j + (uint64_t)rand() % (2 * j + 1);
+    uint64_t j = d / 5, r = 0;
+    if (j && ocs_random_bytes((uint8_t *)&r, sizeof r) == 0) d = d - j + r % (2 * j + 1);
     c->st.next_try_ms = now + d;
     c->st.last_error_ms = now;
     snprintf(c->st.last_error, sizeof c->st.last_error, "could not %s %.64s", what, key);
@@ -754,7 +755,7 @@ static uint64_t pass(cache *c, uint64_t rnow, uint64_t mnow) {
 
 static void *uploader(void *arg) {
     cache *c = arg;
-    int seen = 0;       /* a counted kick this pass has followed */
+    int seen = 1;       /* a counted kick this pass has followed; the first, its start */
     for (;;) {
         uint64_t wait = pass(c, now_ms(), mono_ms());
         if (seen) { seen = 0; OCD_HARNESS_WORK_END(); }
@@ -824,7 +825,9 @@ void *ocd_blob_cache_open(const char *base_dir, const ocd_s3_config *s3, int thr
     adopt(c);
     tend(c);
     if (!threaded) return c;   /* the passes are ocd_blob_cache_step's */
+    OCD_HARNESS_WORK_BEGIN();   /* its first pass */
     if (pthread_create(&c->th, NULL, uploader, c) != 0) {
+        OCD_HARNESS_WORK_END();
         pthread_cond_destroy(&c->cv); pthread_mutex_destroy(&c->mu);
         ocd_blob_backend_s3.close(c->s3); ocd_blob_backend_fs.close(c->fs); free(c); return NULL;
     }

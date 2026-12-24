@@ -422,7 +422,10 @@ static int encode_turn_audio(ocv_recorder *r) {
         s->e.r = r;
         s->e.mp4 = ocm_mp4_writer_open_audio(OCM_OPUS_RATE);
         if (!s->oe || !s->e.mp4) return encode_fail(r);
-        r->t0_us = ocv_media_clock_us();       /* what was said before Record is not kept */
+        /* What was said before Record is not kept: all that is waiting now. */
+        int16_t before[960];
+        while (ocv_audio_capture_read(r->mic, before, 960, NULL) > 0) {}
+        r->t0_us = INT64_MIN;
         r->a_blocks = 0;
         s->acc_n = 0;
         s->recording = 1;

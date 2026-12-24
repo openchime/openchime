@@ -136,9 +136,7 @@ static void test_message_retention(void) {
     uint64_t chat = (uint64_t)q(r.f.d, "SELECT COALESCE((SELECT id FROM channels WHERE call_id=%llu),0)", call);
     CHECK(chat > 0 && chan_post(&r.bob, chat, "said in the call") == 0);
     CHECK(call_record(&r.bob, call, 1) == 0 && call_record(&r.bob, call, 0) == 0);
-    for (int k = 0; k < 100 && q(r.f.d, "SELECT COUNT(*) FROM call_recordings WHERE call_id=%llu AND state IN ('recording','processing')", call) != 0; k++) {
-        ui_daemon_clock(r.f.d, 100); synced(&r.bob);
-    }
+    synced(&r.bob);
     CHECK(call_end(&r.bob, call) == 0);
     uint64_t callmsg = (uint64_t)q(r.f.d, "SELECT COALESCE((SELECT id FROM messages WHERE call_id=%llu AND channel_id=1),0)", call);
     CHECK(callmsg > 0);

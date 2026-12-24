@@ -45,6 +45,7 @@ struct ocd_central_invites {
     pthread_cond_t            cv;
     onode                    *outcomes;        /* waiting to be reported */
     int                       n_outcomes;
+    int                       told;          /* an outcome counted until a step looks (harness.h) */
     uint64_t                  take_due_ms;     /* monotonic */
     uint64_t                  report_due_ms;   /* monotonic; a failed report waits */
     int                       take_failures, report_failures;
@@ -292,20 +293,23 @@ uint64_t ocd_central_invites_step(ocd_central_invites *ci, uint64_t now_ms) {
  * outcome comes in. */
 static void *worker(void *arg) {
     ocd_central_invites *ci = arg;
-    int first = 1;
+    int counted = 1;                         /* the start's step, by who started it (harness.h) */
     pthread_mutex_lock(&ci->mu);
     while (!ci->stopping) {
         pthread_mutex_unlock(&ci->mu);
         ocd_central_invites_step(ci, mono_ms());
-        if (first) { first = 0; OCD_HARNESS_WORK_END(); }   /* the start's step is done (harness.h) */
+        if (counted) { counted = 0; OCD_HARNESS_WORK_END(); }
         pthread_mutex_lock(&ci->mu);
         if (ci->stopping) break;
         uint64_t due = ci->take_due_ms;
         if (ci->outcomes && ci->report_due_ms < due) due = ci->report_due_ms;
-        wait_until(ci, due);
+        if (!ci->told) wait_until(ci, due);
+        counted = ci->told;
+        ci->told = 0;
     }
+    if (ci->told) { ci->told = 0; OCD_HARNESS_WORK_END(); }
     pthread_mutex_unlock(&ci->mu);
-    if (first) OCD_HARNESS_WORK_END();
+    if (counted) OCD_HARNESS_WORK_END();
     return NULL;
 }
 
@@ -378,6 +382,7 @@ void ocd_central_invites_outcome(ocd_central_invites *ci, const char *id, int ma
     o->next = ci->outcomes;
     ci->outcomes = o;
     ci->n_outcomes++;
+    if (ci->threaded && !ci->told) { ci->told = 1; OCD_HARNESS_WORK_BEGIN(); }   /* until a step has looked (harness.h) */
     pthread_cond_signal(&ci->cv);
     pthread_mutex_unlock(&ci->mu);
 }

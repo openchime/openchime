@@ -73,6 +73,8 @@ typedef struct thread_harness {
     uint64_t               epoch;     /* the advance it last began waiting after */
     int                    woken;     /* an advance woke it and waits for it to settle */
     int                    exempt;    /* never waited for (ocs_clock_settle_exempt_harness) */
+    void                 (*begin)(void), (*end)(void);   /* an exempt one's work, counted */
+    int                    owed;      /* begun and not ended */
     struct thread_harness *next;
 } thread_harness;
 
@@ -81,6 +83,7 @@ typedef struct waiter_harness {
     pthread_mutex_t       *mu;
     thread_harness        *th;
     int                    busy;     /* advances signalling it now */
+    uint64_t               due;      /* what it waits for */
     struct waiter_harness *next;
 } waiter_harness;
 
@@ -99,6 +102,7 @@ static void thread_harness_end(void *v) {
     pthread_mutex_lock(&g_wmu);
     for (thread_harness **pp = &g_threads; *pp; pp = &(*pp)->next)
         if (*pp == t) { *pp = t->next; break; }
+    if (t->owed) t->end();
     pthread_cond_broadcast(&g_wcv);
     pthread_mutex_unlock(&g_wmu);
     free(t);
@@ -123,11 +127,20 @@ static thread_harness *thread_harness_self(void) {
 
 void ocs_clock_settle_harness(int on) { __atomic_store_n(&g_settle, on ? 1 : 0, __ATOMIC_RELEASE); }
 
-void ocs_clock_settle_exempt_harness(void) {
+/* An exempt thread's work begun, or ended. Under the list's lock. */
+static void owe(thread_harness *t, int on) {
+    if (!t->begin || t->owed == on) return;
+    t->owed = on;
+    if (on) t->begin(); else t->end();
+}
+
+void ocs_clock_settle_exempt_harness(void (*begin)(void), void (*end)(void)) {
     thread_harness *t = thread_harness_self();
     if (!t) return;
     pthread_mutex_lock(&g_wmu);
     t->exempt = 1;
+    t->begin = begin; t->end = end;
+    t->owed = begin != NULL;             /* its first step, counted by who started it */
     pthread_cond_broadcast(&g_wcv);
     pthread_mutex_unlock(&g_wmu);
 }
@@ -137,7 +150,10 @@ static void waiter_harness_add(waiter_harness *w) {
     w->busy = 0;
     w->next = g_waiters;
     g_waiters = w;
-    if (w->th) { w->th->in_wait = 1; w->th->epoch = g_epoch; }
+    if (w->th) {
+        w->th->in_wait = 1; w->th->epoch = g_epoch;
+        if (ocs_clock_mono_ms() < w->due) owe(w->th, 0);     /* what came due is done */
+    }
     pthread_cond_broadcast(&g_wcv);      /* a thread an advance woke is waiting again */
     pthread_mutex_unlock(&g_wmu);
 }
@@ -149,7 +165,10 @@ static void waiter_harness_remove(waiter_harness *w) {
     while (w->busy) pthread_cond_wait(&g_wcv, &g_wmu);
     for (waiter_harness **pp = &g_waiters; *pp; pp = &(*pp)->next)
         if (*pp == w) { *pp = w->next; break; }
-    if (w->th) w->th->in_wait = 0;
+    if (w->th) {
+        w->th->in_wait = 0;
+        if (ocs_clock_mono_ms() >= w->due) owe(w->th, 1);
+    }
     pthread_mutex_unlock(&g_wmu);
     pthread_mutex_lock(w->mu);
 }
@@ -171,7 +190,10 @@ static void waiters_harness_wake(void) {
     for (waiter_harness *w = g_waiters; w && n < MAX; w = w->next) {
         w->busy++;
         each[n++] = w;
-        if (w->th) w->th->woken = 1;
+        if (w->th) {
+            w->th->woken = 1;
+            if (ocs_clock_mono_ms() >= w->due) owe(w->th, 1);    /* counted before the advance returns */
+        }
     }
     pthread_mutex_unlock(&g_wmu);
     for (int i = 0; i < n; i++) {
@@ -193,7 +215,7 @@ static void waiters_harness_wake(void) {
 int ocs_clock_wait_until(pthread_cond_t *cv, pthread_mutex_t *mu, clockid_t cv_clock, uint64_t due_mono_ms) {
 #if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
     if (__atomic_load_n(&g_held, __ATOMIC_ACQUIRE) == HELD_BOTH) {
-        waiter_harness me = { cv, mu, thread_harness_self(), 0, NULL };
+        waiter_harness me = { cv, mu, thread_harness_self(), 0, due_mono_ms, NULL };
         waiter_harness_add(&me);
         int rc = 0;
         if (ocs_clock_mono_ms() >= due_mono_ms) rc = ETIMEDOUT;

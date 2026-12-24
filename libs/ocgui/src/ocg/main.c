@@ -3157,8 +3157,10 @@ static int on_wheel(ocg_window *hwnd, int px_x, int px_y, float units, int notch
             if (ocg_about_scroll() < 0) ocg_about_scroll_set(0);
             if (ocg_about_scroll() > ocg_about_max()) ocg_about_scroll_set(ocg_about_max());
         } else if (ocg_ui_view() == OCG_VIEW_LATER || ocg_ui_view() == OCG_VIEW_FILES ||
+                   ocg_ui_view() == OCG_VIEW_THREADS || ocg_ui_view() == OCG_VIEW_DRAFTS ||
+                   ocg_ui_view() == OCG_VIEW_DIRECTORY ||
                    (ocg_ui_view() == OCG_VIEW_ADMIN && ocg_emoji_adm_tab() != OCG_ADM_AUDIT)) {
-            /* The Later, Files and Admin lists share the overlay offset
+            /* The Later, Files, Threads, Drafts, People and Admin lists share the overlay offset
              * (OCG_OVL_*), so the wheel has to reach it here or they scroll only by
              * the keyboard — which is to say, not at all. Admin's audit log pages
              * older entries in as well, below. */
@@ -4716,7 +4718,8 @@ static void hs_platform_reply(int clear) {
  * `notify_act` uses a notification's button (`value`, its argument) or reply
  * box (`reply`), `notify_caps` is what the notification server can do,
  * `keyring` 0 takes the keyring away, `keyring_writes` refuse makes it refuse
- * every write (take puts it back), and `focus` 0 or 1 moves the keyboard
+ * every write (take puts it back), `upload_hold` stops an upload once that
+ * many bytes of it are sent (empty lets it go), and `focus` 0 or 1 moves the keyboard
  * away from the window or back, as a person switching windows does. */
 static void hs_platform_set(const ocg_harness_cmd *c, char *err, size_t ecap) {
     static char val[60000];
@@ -4733,6 +4736,8 @@ static void hs_platform_set(const ocg_harness_cmd *c, char *err, size_t ecap) {
         ocp_secret_harness_unavailable(!strcmp(val, "0"));
     } else if (!strcmp(key, "keyring_writes")) {
         ocp_secret_harness_refuse_writes(!strcmp(val, "refuse"));
+    } else if (!strcmp(key, "upload_hold")) {     /* bytes sent before an upload stops; empty lets it go */
+        oca_net_upload_hold_harness(val[0] ? strtoull(val, NULL, 10) : UINT64_MAX);
     } else if (!strcmp(key, "focus")) {
         int on = !strcmp(val, "1");
         ocg_dispatch_harness_front_set(on);
@@ -4909,16 +4914,41 @@ static void hs_sync_signin(void) {
     return;
 }
 
+/* The workspaces open behind the one shown: what each was sent before now is in
+ * its model. One with no connection has nothing on the way. */
+static void hs_sync_behind(void) {
+    for (int i = 0; i < ocg_workspaces_n_wss(); i++) {
+        oca_client *c = ocg_workspaces_wss()[i].client;
+        if (!c || c == ocg_ui_client()) continue;
+        uint64_t tok = 0;       /* 0: to be asked on this connection */
+        for (;;) {
+            int idle = oca_client_idle_harness(c);
+            oca_client_tick(c);
+            const oca_model *m = oca_client_model(c);
+            if (!m || (tok && m->sync_done == tok) || (idle && (m->signed_out || !m->connected))) break;
+            if (!m->connected) tok = 0;
+            else if (!tok) oca_client_sync(c, tok = ++g_sync_next);
+            hs_yield();
+        }
+    }
+}
+
 /* Until everything under way is done and on the screen. It gives up on nothing:
- * a screen that never settles is a fault, and the driver waits on it. With
- * `transfers`, every upload and download is part of what is under way. */
-static void hs_sync(int transfers) {
+ * a screen that never settles is a fault, and the driver waits on it. Every
+ * upload and download is part of what is under way. */
+static void hs_sync(void) {
+    /* Remove unreachable: each workspace it asks has answered or cannot. */
+    while (ocg_workspaces_wsp_checking()) {
+        hs_yield();
+        hs_tick();
+    }
     /* A workspace just opened: where its server is, or that there is none. */
     while (ocg_ui_client() && oca_client_model(ocg_ui_client())->finding) {
         hs_yield();
         hs_tick();
     }
     if (!ocg_ui_client() || ocg_workspaces_si_looking()) { hs_sync_signin(); return; }
+    hs_sync_behind();
     hs_tick();                           /* what the screen asks for now */
     paint_rehearse();
     for (;;) {
@@ -4935,7 +4965,7 @@ static void hs_sync(int transfers) {
             if (m && m->sync_done == tok) break;
             /* Signed out, or no connection and none being made: what follows is
              * the person's, or a clock's, which the driver moves. */
-            if (!m || m->signed_out || (!m->connected && idle)) {
+            if (!m || (idle && (m->signed_out || !m->connected))) {
                 hs_tick();
                 paint_rehearse();
                 return;
@@ -4944,7 +4974,7 @@ static void hs_sync(int transfers) {
             else if (lost) break;        /* connected anew: this one's SYNC may have gone with the last */
             hs_yield();
         }
-        int moving = transfers && oca_client_transfers_harness(ocg_ui_client());
+        int moving = oca_client_transfers_harness(ocg_ui_client());
         if (moving) hs_yield();
         hs_tick();                       /* the answers, reacted to */
         paint_rehearse();
@@ -4958,7 +4988,56 @@ static void hs_sync(int transfers) {
  * in or not connected has nothing to say to anyone, and is answered at once. */
 static void hs_settle(void) {
     const oca_model *m = ocg_ui_client() ? oca_client_model(ocg_ui_client()) : NULL;
-    if (m && m->connected && !m->signed_out && !ocg_workspaces_si_looking()) hs_sync(0);
+    if (m && m->connected && !m->signed_out && !ocg_workspaces_si_looking()) hs_sync();
+}
+
+/* What the frame shows, as one number: the same when nothing on it moved. */
+static uint64_t hs_seen(void) {
+    uint64_t h = 1469598103934665603ull;
+#define SEEN(p, n) do { const uint8_t *b_ = (const uint8_t *)(p); for (size_t i_ = 0; i_ < (n); i_++) h = (h ^ b_[i_]) * 1099511628211ull; } while (0)
+    for (int i = 0; i < ocg_access_acc_last_n(); i++) {
+        const ocg_acc_item *it = &ocg_access_acc_last()[i];
+        const int at[4] = { it->l, it->t, it->r, it->b };
+        SEEN(it->aid, strlen(it->aid)); SEEN(it->name, strlen(it->name)); SEEN(at, sizeof at);
+    }
+    if (g_shot) SEEN(g_shot, (size_t)g_shot_w * (size_t)g_shot_h * 4u);
+#undef SEEN
+    return h;
+}
+
+static int hs_on_frame(const char *id, const char *text) {
+    for (int i = 0; i < ocg_access_acc_last_n(); i++) {
+        const ocg_acc_item *it = &ocg_access_acc_last()[i];
+        if (id[0] ? !strcmp(it->aid, id) : strstr(it->name, text) != NULL) return 1;
+    }
+    return 0;
+}
+
+static void hs_wheel(double x, double y, double dy) {
+    SDL_Event e;
+    memset(&e, 0, sizeof e);
+    e.type = SDL_EVENT_MOUSE_WHEEL;
+    e.wheel.windowID = SDL_GetWindowID(ocg_draw_win());
+    e.wheel.mouse_x = hs_pt(x); e.wheel.mouse_y = hs_pt(y);
+    e.wheel.y = (float)dy; e.wheel.integer_y = (int)dy;
+    on_event(&e);
+}
+
+/* The view at x, y turned by the wheel, `dy` at a time, until the control `id`
+ * (or one whose name holds `text`) is on the frame: to that way's end, then to
+ * the other's. The end is where a turn moves nothing, what it fetches included.
+ * 1 when it is on the frame. */
+static int hs_reveal(const char *id, const char *text, double x, double y, double dy) {
+    for (int way = 0; way < 2; way++, dy = -dy)
+        for (;;) {
+            if (hs_on_frame(id, text)) return 1;
+            uint64_t before = hs_seen();
+            hs_wheel(x, y, dy);
+            hs_sync();
+            ocg_ui_paint_now();
+            if (hs_seen() == before) break;
+        }
+    return 0;
 }
 
 static int harness_step(void) {
@@ -5013,7 +5092,7 @@ static int harness_step(void) {
         } else if (!strcmp(cmd, "signin")) {
             if (!hs_signin(c)) snprintf(err, sizeof err, "signin: could not start");
         } else if (!strcmp(cmd, "sync")) {
-            hs_sync(ocg_harness_cmd_num(c, "transfers", &v) && v != 0);
+            hs_sync();
         } else if (!strcmp(cmd, "settle")) {
             hs_settle();
         } else if (!strcmp(cmd, "click")) {
@@ -5128,6 +5207,13 @@ static int harness_step(void) {
                 on_event(&e);
                 if (sh != 0) ocg_ui_event_mods_set(was);
             } else snprintf(err, sizeof err, "wheel: x, y and dy");
+        } else if (!strcmp(cmd, "reveal")) {
+            char text[512] = "";
+            if (!ocg_harness_cmd_str(c, "id", sv, sizeof sv)) sv[0] = '\0';
+            if (!sv[0] && !ocg_harness_cmd_str(c, "text", text, sizeof text)) text[0] = '\0';
+            if ((!sv[0] && !text[0]) || !ocg_harness_cmd_num(c, "x", &x) || !ocg_harness_cmd_num(c, "y", &y) ||
+                !ocg_harness_cmd_num(c, "dy", &v) || v == 0) snprintf(err, sizeof err, "reveal: id or text, x, y and dy");
+            else if (!hs_reveal(sv, text, x, y, v)) snprintf(err, sizeof err, "reveal: not in the view, to either end");
         } else if (!strcmp(cmd, "platform")) {
             draw = 0;                         /* of what was asked so far */
             platform_clear = ocg_harness_cmd_num(c, "clear", &v) && v != 0;

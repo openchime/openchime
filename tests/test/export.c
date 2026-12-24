@@ -461,7 +461,7 @@ static void test_cache(void) {
     CHECK(alice && bob);
     sqlite3 *db = NULL;
     CHECK(sqlite3_open(dbp, &db) == SQLITE_OK);
-    sqlite3_busy_timeout(db, 5000);
+    oc_test_db_waits(db);
     char sql[1024];
     /* 300: a sent video message in the general channel. 301: a sent picture
      * there. 302: a video in a private channel bob is not in. 303: an unsent video. */

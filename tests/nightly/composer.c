@@ -70,14 +70,13 @@ static int in_feed(person *p, uint64_t mid) {
     synced(p);
     if (ui_wire_send(&p->w, buf, w.len) != 0) return -1;
     int seen = 0;
-    for (int i = 0; i < 2000; i++) {
+    for (;;) {
         ocw_header h; ocw_rbuf r;
         int t = ui_wire_until(&p->w, 0, fr, sizeof fr, &h, &r);
         if (t < 0) return -1;
         if (t == OCW_MSG_ACTIVITY_ENTRY) { ocw_activity_entry e; if (ocw_decode_activity_entry(&r, &e) == OCW_OK && e.message_id == mid && e.kind == OCW_ACT_MENTION) seen = 1; }
         if (t == OCW_MSG_ACTIVITY) return seen;
     }
-    return -1;
 }
 
 /* mentions:
@@ -278,14 +277,14 @@ static void test_sending_app(void) {
         /* Enter sends; Shift+Enter breaks a line; Ctrl+Enter sends. */
         CHECK(ui_text(c, "first line") == 0 && ui_key(c, "Return", 0, 1) == 0 && ui_text(c, "second line") == 0 && ui_sync(c) == 0);
         CHECK(ui_tree_has(c, "composer.send", nm, sizeof nm) && !strcmp(nm, "Send"));
-        CHECK(ui_key(c, "Return", 0, 0) == 0 && synced_soon(c, 20));
+        CHECK(ui_key(c, "Return", 0, 0) == 0 && online_synced(c));
         CHECK(said(r.f.d, 1, "first line\nsecond line") == 1);
         /* "Start a new line": Enter breaks, Ctrl+Enter sends. */
         CHECK(ui_click_id(c, "rail.you") == 0 && ui_click_id(c, "menu.70") == 0 && ui_click_id(c, "prefs.cat.messages") == 0 &&
               ui_click_id(c, "prefs.enter.1") == 0 && ui_click_id(c, "modal.button.save") == 0 && ui_sync(c) == 0);
         CHECK(ui_click_id(c, "composer") == 0 && ui_text(c, "one") == 0 && ui_key(c, "Return", 0, 0) == 0 && ui_text(c, "two") == 0 && ui_sync(c) == 0);
         CHECK(said(r.f.d, 1, "one") == 0);
-        CHECK(ui_key(c, "Return", 1, 0) == 0 && synced_soon(c, 20) && said(r.f.d, 1, "one\ntwo") == 1);
+        CHECK(ui_key(c, "Return", 1, 0) == 0 && online_synced(c) && said(r.f.d, 1, "one\ntwo") == 1);
         CHECK(ui_click_id(c, "rail.you") == 0 && ui_click_id(c, "menu.70") == 0 && ui_click_id(c, "prefs.cat.messages") == 0 &&
               ui_click_id(c, "prefs.enter.0") == 0 && ui_click_id(c, "modal.button.save") == 0 && ui_sync(c) == 0);
         /* Each cue: a DM, a thread, an edit, an archived room. */
@@ -348,8 +347,8 @@ static long long q_member(ui_daemon *d, uint64_t ch, uint64_t user) {
 static const char *msg_name_up(ui_client *c, uint64_t mid, char *out, size_t cap) {
     char id[48];
     snprintf(id, sizeof id, "message.%llu", (unsigned long long)mid);
-    for (int i = 0; i < 30 && !ui_tree_has(c, id, NULL, 0); i++) { ui_wheel(c, 600, 300, 3); ui_sync(c); }
-    for (int i = 0; i < 60 && !ui_tree_has(c, id, NULL, 0); i++) { ui_wheel(c, 600, 300, -3); ui_sync(c); }
+    ui_reveal(c, 600, 300, 3, id);
+    ui_reveal(c, 600, 300, -3, id);
     return msg_name(c, mid, out, cap);
 }
 
@@ -540,7 +539,7 @@ static void test_preview_spoilers_links_app(void) {
         CHECK(ui_text(c, "zzz") == 0 && ui_sync(c) == 0);
         CHECK_BOX(c, !strstr(box(c, nm, sizeof nm), "zzz"));                     /* read-only */
         CHECK(ui_key(c, "Escape", 0, 0) == 0 && ui_sync(c) == 0 && ui_tree_has(c, "composer.format.bold", NULL, 0));
-        CHECK(ui_click_id(c, "composer.preview") == 0 && ui_key(c, "Return", 0, 0) == 0 && synced_soon(c, 20));
+        CHECK(ui_click_id(c, "composer.preview") == 0 && ui_key(c, "Return", 0, 0) == 0 && online_synced(c));
         CHECK(said(r.f.d, 1, "*bold* and >!hid!<") == 1);                          /* sent as shown */
         /* Switching conversation leaves preview. */
         CHECK(ui_text(c, "draft words") == 0 && ui_click_id(c, "composer.preview") == 0 && ui_sync(c) == 0);
@@ -549,7 +548,7 @@ static void test_preview_spoilers_links_app(void) {
         {
             char cid[32];
             snprintf(cid, sizeof cid, "conv.%llu", (unsigned long long)other.channel_id);
-            for (int k = 0; k < 40 && !ui_tree_has(c, cid, NULL, 0); k++) { ui_sync(c); ui_clock_advance(c, 100); ui_sync(c); }
+            ui_sync(c);
         }
         CHECK(open_conv(c, other.channel_id) == 0 && open_conv(c, 1) == 0);
         CHECK_SCREEN(c, ui_tree_has(c, "composer.preview", nm, sizeof nm) && !strcmp(nm, "Preview the message"));
@@ -654,7 +653,7 @@ static void test_autocomplete_app(void) {
         CHECK(ui_key(c, "z", 1, 0) == 0 && ui_key(c, "z", 1, 0) == 0 && ui_sync(c) == 0);   /* the space, then the conversion */
         CHECK_BOX(c, !strcmp(box(c, bx, sizeof bx), ":)"));
         box_clear(c);
-        CHECK(ui_text(c, "`:)` love <3") == 0 && ui_key(c, "Return", 0, 0) == 0 && synced_soon(c, 20));
+        CHECK(ui_text(c, "`:)` love <3") == 0 && ui_key(c, "Return", 0, 0) == 0 && online_synced(c));
         CHECK(said(r.f.d, 1, "`:)` love \xE2\x9D\xA4") == 1);
         /* What was sent shows as sent. */
         CHECK_SCREEN(c, strstr(msg_name_up(c, raw, nm, sizeof nm), "sent as :) and <3") != NULL);
@@ -701,7 +700,7 @@ static void test_mentions_app(void) {
     CHECK(c != NULL);
     if (c) {
         char nm[300];
-        CHECK(open_conv(c, 1) == 0 && lands_soon(c, forme, 40));
+        CHECK(open_conv(c, 1) == 0 && lands_synced(c, forme));
         /* By id: the person's name, the unknown one as written; the message keeps the id. */
         CHECK(msg_name_up(c, idm, nm, sizeof nm)[0] != 0);                      /* drawn as "@dave", the unknown as written: in the pixels */
         CHECK(said(r.f.d, 1, "<@U") == 1);
@@ -716,16 +715,16 @@ static void test_mentions_app(void) {
         CHECK(open_conv(c, small.channel_id) == 0 && ui_click_id(c, "composer") == 0 && ui_text(c, "@bob ") == 0 && ui_sync(c) == 0);
         CHECK(ui_check(c, "composer", "mention_typed", &UI_DEFAULT) == 0);   /* highlighted as typed */
         CHECK(ui_text(c, "look here") == 0 && ui_key(c, "Return", 0, 0) == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Not in this channel", 40) && ui_shows(c, "bob is not in #small-room.") && ui_tree_has(c, "modal.button.add them", NULL, 0));
-        CHECK(ui_click_id(c, "modal.button.add them") == 0 && ui_sync(c) == 0 && synced_soon(c, 20));
+        CHECK_SCREEN(c, shows_synced(c, "Not in this channel") && ui_shows(c, "bob is not in #small-room.") && ui_tree_has(c, "modal.button.add them", NULL, 0));
+        CHECK(ui_click_id(c, "modal.button.add them") == 0 && ui_sync(c) == 0 && online_synced(c));
         CHECK(q_member(r.f.d, small.channel_id, r.bob.id) == 1);
         /* In a private room, adding shares its history: said. */
         CHECK(open_conv(c, priv.channel_id) == 0 && ui_click_id(c, "composer") == 0 && ui_text(c, "@dave secret") == 0 && ui_key(c, "Return", 0, 0) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Not in this channel", 40) && ui_shows(c, "history"));
+        CHECK_SCREEN(c, shows_synced(c, "Not in this channel") && ui_shows(c, "history"));
         CHECK(ui_key(c, "Escape", 0, 0) == 0);
         /* In a DM, nobody can be added: said so. */
         CHECK(open_conv(c, dm.channel_id) == 0 && ui_click_id(c, "composer") == 0 && ui_text(c, "@dave hello") == 0 && ui_key(c, "Return", 0, 0) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "dave is not in this conversation.", 40));
+        CHECK_SCREEN(c, shows_synced(c, "dave is not in this conversation."));
     }
     if (c) CHECK(ui_check_end(c, "composer", "mentions_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
@@ -753,29 +752,29 @@ static void test_broadcast_app(void) {
     if (c) {
         /* #general, four people, large: asked first; declined, back in the box. */
         CHECK(open_conv(c, 1) == 0 && ui_click_id(c, "composer") == 0 && ui_text(c, "@channel all hands") == 0 && ui_key(c, "Return", 0, 0) == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Notify 4 people?", 40) && ui_tree_has(c, "modal.button.send", NULL, 0));
+        CHECK_SCREEN(c, shows_synced(c, "Notify 4 people?") && ui_tree_has(c, "modal.button.send", NULL, 0));
         CHECK(ui_check(c, "composer", "broadcast_confirm", &UI_DEFAULT) == 0);
         CHECK(ui_click_id(c, "modal.button.cancel") == 0 && ui_sync(c) == 0);
         CHECK_BOX(c, ui_composer_has(c, "@channel all hands"));                  /* still in the box */
         CHECK(said(r.f.d, 1, "all hands") == 0);
         /* Asked, and sent. */
-        CHECK(ui_key(c, "Return", 0, 0) == 0 && ui_sync(c) == 0 && shows_soon(c, "Notify 4 people?", 40));
-        CHECK(ui_click_id(c, "modal.button.send") == 0 && synced_soon(c, 20) && said(r.f.d, 1, "all hands") == 1);
+        CHECK(ui_key(c, "Return", 0, 0) == 0 && ui_sync(c) == 0 && shows_synced(c, "Notify 4 people?"));
+        CHECK(ui_click_id(c, "modal.button.send") == 0 && online_synced(c) && said(r.f.d, 1, "all hands") == 1);
         /* Two people: no question. */
-        CHECK(open_conv(c, small.channel_id) == 0 && ui_click_id(c, "composer") == 0 && ui_text(c, "@here small talk") == 0 && ui_key(c, "Return", 0, 0) == 0 && synced_soon(c, 20));
+        CHECK(open_conv(c, small.channel_id) == 0 && ui_click_id(c, "composer") == 0 && ui_text(c, "@here small talk") == 0 && ui_key(c, "Return", 0, 0) == 0 && online_synced(c));
         CHECK(said(r.f.d, small.channel_id, "small talk") == 1);
         /* An edit is not asked about. */
         CHECK(ui_click_id(c, "composer") == 0 && ui_key(c, "Up", 0, 0) == 0 && ui_key(c, "End", 0, 0) == 0 && ui_text(c, "!") == 0 &&
-              ui_key(c, "Return", 0, 0) == 0 && synced_soon(c, 20));
+              ui_key(c, "Return", 0, 0) == 0 && online_synced(c));
         CHECK(said(r.f.d, small.channel_id, "small talk!") == 1);
         /* In New message too: to bob, dave and alice, a conversation it opens; declined, the
          * words come back to that conversation's box, said so. */
         CHECK(ui_click_id(c, "rail.dms") == 0 && ui_click_id(c, "dms.compose") == 0 && ui_sync(c) == 0);
         CHECK(pick(c, "bob") == 0 && pick(c, "dave") == 0 && pick(c, "alice") == 0 && ui_click_id(c, "newmsg.message") == 0);
         CHECK(ui_text(c, "@everyone from new message") == 0 && ui_click_id(c, "newmsg.send") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Notify 4 people?", 40));
+        CHECK_SCREEN(c, shows_synced(c, "Notify 4 people?"));
         CHECK(ui_click_id(c, "modal.button.cancel") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Not sent: your message is back in the box.", 20));
+        CHECK_SCREEN(c, shows_synced(c, "Not sent: your message is back in the box."));
         CHECK_BOX(c, ui_composer_has(c, "@everyone from new message"));
     }
     room_close(&r);
@@ -787,8 +786,8 @@ static void test_broadcast_app(void) {
     CHECK(c != NULL);
     if (c) {
         CHECK(open_conv(c, 1) == 0 && ui_click_id(c, "composer") == 0 && ui_text(c, "@channel nobody hears") == 0 && ui_key(c, "Return", 0, 0) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "@channel won't notify anyone here.", 40));
-        CHECK(synced_soon(c, 20) && said(r.f.d, 1, "nobody hears") == 1);
+        CHECK_SCREEN(c, shows_synced(c, "@channel won't notify anyone here."));
+        CHECK(online_synced(c) && said(r.f.d, 1, "nobody hears") == 1);
     }
     if (c) CHECK(ui_check_end(c, "composer", "broadcast_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
@@ -849,12 +848,12 @@ static void test_tables_app(void) {
         CHECK(ui_key(c, "z", 1, 0) == 0 && ui_sync(c) == 0);
         CHECK_BOX(c, strstr(box(c, bx, sizeof bx), "pears") != NULL);
         /* Sent: drawn as a grid; Copy table copies tab-separated. */
-        CHECK(ui_key(c, "Return", 0, 0) == 0 && synced_soon(c, 20));
+        CHECK(ui_key(c, "Return", 0, 0) == 0 && online_synced(c));
         uint64_t m = newest(r.f.d, 1);
         char cmd[128];
         snprintf(cmd, sizeof cmd, "{\"cmd\":\"click\",\"id\":\"message.%llu\",\"button\":\"right\"}", (unsigned long long)m);
-        CHECK(lands_soon(c, m, 40) && ui_cmd(c, cmd, NULL, 0) == 0 && ui_click_id(c, "menu.109") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Table copied.", 20) && strstr(copied(c, nm, sizeof nm), "Name\tCount"));
+        CHECK(lands_synced(c, m) && ui_cmd(c, cmd, NULL, 0) == 0 && ui_click_id(c, "menu.109") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, shows_synced(c, "Table copied.") && strstr(copied(c, nm, sizeof nm), "Name\tCount"));
         CHECK(ui_check(c, "composer", "table_sent", &UI_DEFAULT) == 0);
     }
     room_close(&r);
@@ -874,7 +873,7 @@ static void test_colors_app(void) {
     CHECK(c != NULL);
     if (c) {
         char nm[300];
-        CHECK(open_conv(c, 1) == 0 && lands_soon(c, m, 40));
+        CHECK(open_conv(c, 1) == 0 && lands_synced(c, m));
         CHECK(ui_check(c, "composer", "colors", &UI_DEFAULT) == 0);     /* two swatches, none for #12345 */
         /* The text is as typed: said, and copied. */
         CHECK(strstr(msg_name_up(c, m, nm, sizeof nm), "#3366ff, accent #f80, not #12345") != NULL);
@@ -910,7 +909,7 @@ static void test_times_app(void) {
     CHECK(c != NULL);
     if (c) {
         char nm[300];
-        CHECK(open_conv(c, 1) == 0 && lands_soon(c, bad, 40));
+        CHECK(open_conv(c, 1) == 0 && lands_synced(c, bad));
         /* UTC, 24-hour: today's bare, this year's with its day, another year's with it. A false date stays as written. */
         CHECK(strstr(msg_name_up(c, today, nm, sizeof nm), "today at 15:00") != NULL);
         CHECK(strstr(msg_name_up(c, summer, nm, sizeof nm), "Wed 1 Jul, 15:00") != NULL);
@@ -1069,7 +1068,7 @@ static void test_markdown_app(void) {
     CHECK(c != NULL);
     if (c) {
         char nm[600];
-        CHECK(open_conv(c, 1) == 0 && lands_soon(c, qt, 40));
+        CHECK(open_conv(c, 1) == 0 && lands_synced(c, qt));
         /* The names are the words as written (a screen reader's text); how each is
          * drawn, markup hidden or kept literal, is in the pixels, two screens of them. */
         CHECK(ui_check(c, "composer", "markdown_newer", &UI_DEFAULT) == 0);
@@ -1184,7 +1183,7 @@ static void test_box_app(void) {
             CHECK_SCREEN(c, ui_shows(c, "Make it a snippet?"));
             CHECK(ui_key(c, "Escape", 0, 0) == 0 && ui_sync(c) == 0);
             CHECK(ui_tree_has(c, "composer.send", nm, sizeof nm) && !strcmp(nm, "Send"));
-            CHECK(ui_key(c, "Return", 0, 0) == 0 && synced_soon(c, 20));
+            CHECK(ui_key(c, "Return", 0, 0) == 0 && online_synced(c));
             CHECK(ui_db_int(r.f.d, "SELECT length(body) FROM messages WHERE channel_id=1 ORDER BY id DESC LIMIT 1") == 4000);
         }
         CHECK(ui_platform_set(c, "clipboard_text", "") == 0);
@@ -1358,7 +1357,7 @@ static void test_tables_limits_app(void) {
         box_clear(c);
         /* An edited message's table comes back as a card. */
         CHECK(ui_platform_set(c, "clipboard_text", "K\tV\nk1\tv1") == 0 && ui_key(c, "v", 1, 0) == 0 && ui_key(c, "Return", 0, 0) == 0 && ui_sync(c) == 0);
-        CHECK(ui_key(c, "Return", 0, 0) == 0 && synced_soon(c, 20));
+        CHECK(ui_key(c, "Return", 0, 0) == 0 && online_synced(c));
         CHECK(ui_key(c, "Up", 0, 0) == 0 && ui_sync(c) == 0);
         { char cid0[32]; CHECK_SCREEN(c, card_id(c, cid0, sizeof cid0)); }
         CHECK(ui_key(c, "Escape", 0, 0) == 0);
@@ -1466,8 +1465,8 @@ static void test_formulas_app(void) {
     CHECK(c != NULL);
     if (c) {
         char bx[100];
-        CHECK(open_conv(c, 1) == 0 && lands_soon(c, last, 40));
-        CHECK(lands_soon(c, inl, 10));
+        CHECK(open_conv(c, 1) == 0 && lands_synced(c, last));
+        CHECK(lands_synced(c, inl));
         CHECK(ui_check(c, "composer", "formulas", &UI_DEFAULT) == 0);
         /* Written, it is its source. */
         CHECK(ui_click_id(c, "composer") == 0 && ui_text(c, "$$x^2$$") == 0 && ui_sync(c) == 0);
@@ -1518,10 +1517,8 @@ static void test_spelling_app(void) {
               ui_click_id(c, "menu.10") == 0 && ui_sync(c) == 0);
         CHECK(!ui_tree_has(c, "composer.spell.0", NULL, 0));
         char v[200] = "";
-        for (int i = 0; i < 40 && !strstr(v, "zorblax"); i++) {
-            ui_clock_advance(c, 50); ui_sync(c);
-            ui_db(r.f.d, "SELECT value FROM client_settings WHERE key='spell.words.0'", v, sizeof v);
-        }
+        ui_sync(c);
+        ui_db(r.f.d, "SELECT value FROM client_settings WHERE key='spell.words.0'", v, sizeof v);
         CHECK(strstr(v, "zorblax") != NULL);
         box_clear(c);
         /* Ignore: not flagged again while the app is open. */
@@ -1564,7 +1561,7 @@ static void test_spoilers_more_app(void) {
     CHECK(c != NULL);
     if (c) {
         char nm[300], bx[300], id[80];
-        CHECK(open_conv(c, 1) == 0 && lands_soon(c, line, 40));
+        CHECK(open_conv(c, 1) == 0 && lands_synced(c, line));
         /* Covered: the link and the channel inside are not controls. */
         snprintf(id, sizeof id, "message.%llu.link.0", (unsigned long long)inl);
         CHECK(!ui_tree_has(c, id, NULL, 0));
@@ -1683,7 +1680,7 @@ static void test_links_more_app(void) {
     if (c) {
         char id[64], nm[200];
         int l, t, rr, b;
-        CHECK(open_conv(c, 1) == 0 && lands_soon(c, tb, 40));
+        CHECK(open_conv(c, 1) == 0 && lands_synced(c, tb));
         /* A click opens it in the browser; a drag off it opens nothing. */
         free(ui_platform_clear(c));
         snprintf(id, sizeof id, "message.%llu.link.0", (unsigned long long)bare);
@@ -1710,7 +1707,7 @@ static void test_links_more_app(void) {
         CHECK(pl && !strstr(pl, "\"browser\""));
         free(pl);
         /* A #channel in a table cell opens it on a click: down the cell's column until it does. */
-        CHECK(open_conv(c, 1) == 0 && lands_soon(c, tb, 40));
+        CHECK(open_conv(c, 1) == 0 && lands_synced(c, tb));
         snprintf(id, sizeof id, "message.%llu", (unsigned long long)tb);
         int opened = 0;
         if (item_rect(c, id, &l, &t, &rr, &b))
@@ -1723,9 +1720,9 @@ static void test_links_more_app(void) {
         /* Writing a labelled link: its address shown in the box; sent, only the label. */
         CHECK(ui_click_id(c, "composer") == 0 && ui_text(c, "[docs](https://docs.example.com/p)") == 0 && ui_sync(c) == 0);
         CHECK(ui_check(c, "composer", "link_writing", &UI_DEFAULT) == 0);
-        CHECK(ui_key(c, "Return", 0, 0) == 0 && synced_soon(c, 20));
+        CHECK(ui_key(c, "Return", 0, 0) == 0 && online_synced(c));
         uint64_t mine = newest(r.f.d, dest.channel_id);
-        CHECK(lands_soon(c, mine, 40) && ui_check(c, "composer", "link_sent", &UI_DEFAULT) == 0);   /* the label alone, drawn */
+        CHECK(lands_synced(c, mine) && ui_check(c, "composer", "link_sent", &UI_DEFAULT) == 0);   /* the label alone, drawn */
     }
     room_close(&r);
 }
@@ -1837,7 +1834,7 @@ static void test_wide_held_app(void) {
     if (c) {
         char id[48];
         int l, t, rr, b;
-        CHECK(open_conv(c, 1) == 0 && lands_soon(c, wide, 40));
+        CHECK(open_conv(c, 1) == 0 && lands_synced(c, wide));
         /* Long, so cut: opened with Show more, then drawn as a grid. */
         snprintf(id, sizeof id, "message.%llu.expand", (unsigned long long)wide);
         CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
@@ -1865,7 +1862,7 @@ static void test_wide_held_app(void) {
         CHECK(after2 && after && memcmp(after, after2, (size_t)w0 * h0 * 4) != 0);
         free(after);
         /* Away and back: where it was scrolled to. */
-        CHECK(open_conv(c, other.channel_id) == 0 && open_conv(c, 1) == 0 && lands_soon(c, wide, 40));
+        CHECK(open_conv(c, other.channel_id) == 0 && open_conv(c, 1) == 0 && lands_synced(c, wide));
         uint8_t *back = ui_shot(c, &w1, &h1);
         int same = back && after2 && item_rect(c, id, &l, &t, &rr, &b);
         for (int y = t; same && y < b; y++)                                       /* the message's own pixels, not the caret's */
@@ -1914,7 +1911,7 @@ static void test_smart_punct_app(void) {
         CHECK(field_type(c, "") == 0);
         /* Both on. */
         CHECK(ui_click_id(c, "rail.you") == 0 && ui_click_id(c, "menu.70") == 0 && ui_click_id(c, "prefs.cat.messages") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 30 && !ui_tree_has(c, "prefs.shortlinks.1", NULL, 0); k++) { ui_wheel(c, 560, 420, -3); ui_sync(c); }
+        ui_reveal(c, 560, 420, -3, "prefs.shortlinks.1");
         CHECK(ui_click_id(c, "prefs.smartpunct.1") == 0 && ui_click_id(c, "prefs.shortlinks.1") == 0 &&
               ui_click_id(c, "modal.button.save") == 0 && ui_sync(c) == 0);
         /* Typed again: “a” — b… →; Ctrl+Z puts the arrow back as typed. */
@@ -1927,7 +1924,7 @@ static void test_smart_punct_app(void) {
         CHECK_SCREEN(c, ui_composer_has(c, "`a -- b`"));
         /* A long link, sent: drawn cut, its address whole in the message and in a copy. */
         /* Typed in two: one text event carries at most 63 bytes. */
-        CHECK(field_type(c, "see https://example.com/a/very/long/path/that/goe") == 0 && ui_text(c, "s/on/and/on/for/a/while/until/it/is/far/too/long/x") == 0 && ui_key(c, "Return", 0, 0) == 0 && synced_soon(c, 20));
+        CHECK(field_type(c, "see https://example.com/a/very/long/path/that/goe") == 0 && ui_text(c, "s/on/and/on/for/a/while/until/it/is/far/too/long/x") == 0 && ui_key(c, "Return", 0, 0) == 0 && online_synced(c));
         uint64_t mid = newest_in(r.f.d, 1);
         CHECK(said(r.f.d, 1, "https://example.com/a/very/long/path/that/goes/on/and/on/for/a/while/until/it/is/far/too/long/x") == 1);
         CHECK(ui_check(c, "composer", "short_link", &UI_DEFAULT) == 0);

@@ -52,7 +52,7 @@ typedef struct {
 static int await_joined(person *p, joined_t *j, char *why, size_t cap) {
     static uint8_t fr[OCW_MAX_FRAME_SIZE];
     if (why && cap) why[0] = 0;
-    for (int i = 0; i < 2000; i++) {
+    for (;;) {
         ocw_header h; ocw_rbuf r;
         int t = ui_wire_until(&p->w, 0, fr, sizeof fr, &h, &r);
         if (t < 0) return -1;
@@ -74,7 +74,6 @@ static int await_joined(person *p, joined_t *j, char *why, size_t cap) {
             return 0;
         }
     }
-    return -1;
 }
 
 /* CALL_START from `ch` (0: from Calls home) as `p`, asking `n` people: 0 with
@@ -318,7 +317,7 @@ static void test_joining_a_call(void) {
     person bob2;
     CHECK(person_in(&bob2, r.f.d, "bob") == 0);
     CHECK(call_join(&bob2, c2.call_id, 1, &b, why, sizeof why) == 0);
-    CHECK(q(r.f.d, "SELECT COUNT(*) FROM call_participants WHERE call_id=%llu AND left_at_ms IS NULL AND user_id=", 0) == -1 || 1);
+    CHECK(q(r.f.d, "SELECT COUNT(*) FROM call_participants p JOIN users u ON u.id=p.user_id WHERE p.call_id=%llu AND p.left_at_ms IS NULL AND u.subject='local:bob'", c2.call_id) == 1);
     {
         state_t s2;
         CHECK(states_of(&r.bob, c2.call_id, &s2) >= 1 && has_id(s2.parts, s2.st.n_parts, r.bob.id));
@@ -489,14 +488,12 @@ static void test_call_limits(void) {
     joined_t j;
     uint64_t bob[] = { r.bob.id };
     CHECK(call_start(&r.carol, 1, "Busy", bob, 1, &j, why, sizeof why) == 0);
-    /* Sixty renames in ten seconds pass; the next is refused, in its words; a leave is never. */
-    int refused = 0, at = -1;
-    for (int i = 0; i < 70 && !refused; i++) {
+    /* Sixty of a call's frames in ten seconds pass; the next is refused, in its words; a leave is never. */
+    for (int i = 0; i < 59; i++) {                                                  /* the start was the first of the sixty */
         char sb[32]; snprintf(sb, sizeof sb, "Busy %d", i);
-        int rc = call_rename(&r.carol, j.call_id, sb, why, sizeof why);
-        if (rc) { refused = rc; at = i; }
+        CHECK(call_rename(&r.carol, j.call_id, sb, why, sizeof why) == 0);
     }
-    CHECK(refused != 0 && at >= 58 && at <= 60);
+    CHECK(call_rename(&r.carol, j.call_id, "One too many", why, sizeof why) != 0);
     CHECK(strstr(why, "call signalling rate exceeded") != NULL);
     CHECK(call_end(&r.carol, j.call_id, why, sizeof why) == 0);                      /* ending: never limited */
     /* From outside a call: "not in this call". */
@@ -531,7 +528,7 @@ static int search_ids(person *p, const char *text, uint64_t *ids, int cap) {
     synced(p);
     if (ocw_encode_search(&w, p->w.version, &sq) != OCW_OK || ui_wire_send(&p->w, buf, w.len) != 0) return -1;
     ocw_header h; ocw_rbuf r;
-    for (int i = 0; i < 400; i++) {
+    for (;;) {
         int t = ui_wire_until(&p->w, 0, fr, sizeof fr, &h, &r);
         if (t < 0 || t == OCW_MSG_ERROR) return -1;
         if (t != OCW_MSG_SEARCH_RESULTS) continue;
@@ -540,7 +537,6 @@ static int search_ids(person *p, const char *text, uint64_t *ids, int cap) {
         for (int k = 0; k < n && k < cap; k++) ids[k] = e[k].message_id;
         return n;
     }
-    return -1;
 }
 
 /* A page of `p`'s call history before `before_ms`: entries into `e`
@@ -869,9 +865,7 @@ static void test_recording_wire(void) {
     /* Stopped, with nothing said (no media on the wire): processed in the background, failed, and why. */
     CHECK(call_flag(&r.bob, OCW_MSG_CALL_RECORD, j.call_id, 0, why, sizeof why) == 0);
     CHECK(q(r.f.d, "SELECT COUNT(*) FROM call_events WHERE call_id=%llu AND kind IN ('record_on','record_off')", j.call_id) == 2);
-    for (int k = 0; k < 100 && q(r.f.d, "SELECT COUNT(*) FROM call_recordings WHERE call_id=%llu AND state IN ('recording','processing')", j.call_id) != 0; k++) {
-        CHECK(ui_daemon_clock(r.f.d, 100) == 0); synced(&r.carol);
-    }
+    synced(&r.carol);
     CHECK(q(r.f.d, "SELECT COUNT(*) FROM call_recordings WHERE call_id=%llu AND state='failed'", j.call_id) == 1);
     {
         char sql[200], err[200] = "";
@@ -1074,7 +1068,7 @@ static void test_thread_call_app(void) {
     if (c) {
         char id[64], q[200];
         snprintf(id, sizeof id, "message.%llu.thread", (unsigned long long)root);
-        CHECK(open_conv(c, 1) == 0 && lands_soon(c, root, 40) && ui_click_id(c, id) == 0 && ui_sync(c) == 0);
+        CHECK(open_conv(c, 1) == 0 && lands_synced(c, root) && ui_click_id(c, id) == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_tree_has(c, "thread.call", NULL, 0));
         /* The picker: the thread's root as its subject, its people asked. */
         CHECK(ui_click_id(c, "thread.call") == 0 && ui_sync(c) == 0);
@@ -1083,7 +1077,7 @@ static void test_thread_call_app(void) {
         CHECK(ui_key(c, "Return", 0, 0) == 0 && ui_sync(c) == 0);
         /* Its card: a reply to the root, and none in the channel. */
         snprintf(q, sizeof q, "SELECT COUNT(*) FROM messages WHERE kind=1 AND parent_id=%llu", (unsigned long long)root);
-        for (int k = 0; k < 40 && ui_db_int(r.f.d, q) != 1; k++) { ui_sync(c); ui_clock_advance(c, 0); }
+        ui_sync(c);
         CHECK(ui_db_int(r.f.d, q) == 1);
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM messages WHERE kind=1 AND parent_id IS NULL AND channel_id=1") == 0);
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM calls WHERE subject='launch plan review'") == 1);
@@ -1105,9 +1099,9 @@ static void test_preferred_device_app(void) {
         /* The headset preferred, in Preferences > System. */
         CHECK(open_conv(c, 1) == 0 && ui_click_id(c, "rail.you") == 0 && ui_click_id(c, "menu.70") == 0 &&
               ui_click_id(c, "prefs.cat.system") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 20 && !ui_tree_has(c, "prefs.prefmic.1", NULL, 0); k++) { ui_wheel(c, 640, 420, -3); ui_sync(c); }
+        ui_reveal(c, 640, 420, -3, "prefs.prefmic.1");
         CHECK(ui_click_id(c, "prefs.prefmic.1") == 0 && ui_click_id(c, "modal.button.save") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM client_settings WHERE key='audio.pref_mic' AND value LIKE '%|Headset'") != 1; k++) { ui_sync(c); ui_clock_advance(c, 0); }
+        ui_sync(c);
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM client_settings WHERE key='audio.pref_mic' AND value LIKE '%|Headset'") == 1);
         /* Taken away: starting a call asks, naming both; carrying on starts it. */
         CHECK(ui_platform_set(c, "audio_inputs", "tt=Test tone") == 0);
@@ -1117,12 +1111,12 @@ static void test_preferred_device_app(void) {
         CHECK(ui_check(c, "calls", "preferred_device", &UI_DEFAULT) == 0);
         CHECK(ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);              /* Continue, the first choice */
         CHECK(ui_key(c, "Return", 0, 0) == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM calls") != 1; k++) { ui_sync(c); ui_clock_advance(c, 0); }
+        ui_sync(c);
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM calls") == 1);
         /* Back during the call: asked again, and switched to. */
         CHECK(ui_platform_set(c, "audio_inputs", "hs=Headset;tt=Test tone") == 0);
         /* A notice during a call, not a card: it would stop the call view. */
-        for (int k = 0; k < 10 && !ui_shows(c, "is here, but"); k++) { ui_clock_advance(c, 1000); ui_sync(c); }
+        CHECK(ui_clock_advance(c, 3000) == 0 && ui_sync(c) == 0);                 /* the devices, looked at again */
         CHECK_SCREEN(c, ui_shows(c, "Your preferred microphone, Headset, is here, but Test tone is in use.") && ui_shows(c, "Switch"));
         CHECK(ui_check(c, "calls", "preferred_device_back", &UI_DEFAULT) == 0);
         {
@@ -1136,7 +1130,7 @@ static void test_preferred_device_app(void) {
             free(t);
             CHECK(aid[0] && ui_click_id(c, aid) == 0 && ui_sync(c) == 0);              /* Switch */
         }
-        for (int k = 0; k < 5; k++) { ui_clock_advance(c, 1000); ui_sync(c); }
+        CHECK(ui_clock_advance(c, 5000) == 0 && ui_sync(c) == 0);
         /* In use now: the call's microphone menu has the headset ticked. */
         {
             char nm[200];
@@ -1255,11 +1249,11 @@ static void test_header_title_app(void) {
         uint64_t who[1] = { r.carol.id };
         joined_t j;
         CHECK(open_conv(c, 1) == 0 && call_start(&r.bob, 1, subj, who, 1, &j, why, sizeof why) == 0);
-        for (int k = 0; k < 40 && !ui_tree_has(c, "call.banner.join", NULL, 0); k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        ui_sync(c);
         CHECK(ui_click_id(c, "call.banner.join") == 0 && ui_sync(c) == 0 && ui_click_id(c, "modal.button.join") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 30; k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        ui_clock_advance(c, 3000); ui_sync(c);
         char nm[200];
-        for (int k = 0; k < 40 && !(ui_tree_has(c, "call.title", nm, sizeof nm) && !strcmp(nm, subj)); k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        ui_sync(c);
         int tl, tt, tr, tb, bl, bt, br, bb, cl2, ct2, cr2, cb2;
         /* Too narrow beside it with the chat open: the buttons on their own row
          * under the title, which keeps the width; none of them over it. */
@@ -1304,10 +1298,12 @@ static void test_call_status_app(void) {
         CHECK(open_conv(c, 1) == 0);
         /* No status of hers: the call shows it; leaving clears it. */
         CHECK(call_in_and_out(&r, c) == 0);
-        for (int k = 0; k < 40 && (status_of(r.f.d, st, sizeof st), strcmp(st, "In a call")); k++) { ui_sync(c); ui_clock_advance(c, 0); }
+        ui_sync(c);
+        status_of(r.f.d, st, sizeof st);
         CHECK_SCREEN(c, !strcmp(st, "In a call"));
         CHECK(ui_click_id(c, "call.leave") == 0 && ui_sync(c) == 0 && both_advance(&r, c, NULL, 2000) == 0);
-        for (int k = 0; k < 40 && (status_of(r.f.d, st, sizeof st), st[0]); k++) { ui_sync(c); ui_clock_advance(c, 0); }
+        ui_sync(c);
+        status_of(r.f.d, st, sizeof st);
         CHECK_SCREEN(c, st[0] == '\0');
         /* Her own: kept through a call. */
         {
@@ -1316,7 +1312,7 @@ static void test_call_status_app(void) {
             CHECK(ocw_encode_set_status(&w, r.carol.w.version, &ss) == OCW_OK && quiet(&r.carol, buf, w.len) == 0 && ui_sync(c) == 0);
         }
         /* Set on another device: the app has it from the roster it signs in to. */
-        CHECK(ui_client_restart(c, &UI_DEFAULT, r.f.now) == 0 && synced_soon(c, 40));
+        CHECK(ui_client_restart(c, &UI_DEFAULT, r.f.now) == 0 && online_synced(c));
         CHECK(open_conv(c, 1) == 0 && call_in_and_out(&r, c) == 0);
         status_of(r.f.d, st, sizeof st);
         CHECK(!strcmp(st, "Lunch"));
@@ -1330,7 +1326,7 @@ static void test_call_status_app(void) {
             CHECK(ocw_encode_set_status(&w, r.carol.w.version, &ss) == OCW_OK && quiet(&r.carol, buf, w.len) == 0 && ui_sync(c) == 0);
         }
         CHECK(ui_click_id(c, "rail.you") == 0 && ui_click_id(c, "menu.70") == 0 && ui_click_id(c, "prefs.cat.notifications") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 30 && !ui_tree_has(c, "prefs.statuscall.0", NULL, 0); k++) { ui_wheel(c, 560, 420, -3); ui_sync(c); }
+        ui_reveal(c, 560, 420, -3, "prefs.statuscall.0");
         CHECK(ui_click_id(c, "prefs.statuscall.0") == 0 && ui_click_id(c, "modal.button.save") == 0 && ui_sync(c) == 0);
         CHECK(open_conv(c, 1) == 0 && call_in_and_out(&r, c) == 0);
         status_of(r.f.d, st, sizeof st);
@@ -1634,7 +1630,7 @@ static void test_calls_home_app(void) {
         CHECK_SCREEN(c, ui_tree_has(c, "callpage.chat", NULL, 0) && ui_shows(c, "Going on now, and before."));
         /* The live call ends while shown: it moves to the past. */
         CHECK(call_end(&r.carol, live.call_id, NULL, 0) == 0 && both_advance(&r, c, NULL, 300) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "No calls going on.", 20));
+        CHECK_SCREEN(c, shows_synced(c, "No calls going on."));
         /* Call back on the missed one: New call with its people and subject. */
         snprintf(id, sizeof id, "calls.callback.%llu", (unsigned long long)old.call_id);
         CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
@@ -1721,14 +1717,14 @@ static void test_call_settings_app(void) {
             CHECK(ui_click_id(c, "call.blur") == 0 && ui_sync(c) == 0);
             CHECK_SCREEN(c, ui_tree_has(c, "call.blur", nm, sizeof nm) && !strcmp(nm, LEVEL[i].name));
             snprintf(q, sizeof q, BLUR, LEVEL[i].saved);
-            for (int k = 0; k < 40 && ui_db_int(r.f.d, q) != 1; k++) { ui_sync(c); ui_clock_advance(c, 0); }
+            ui_sync(c);
             CHECK(ui_db_int(r.f.d, q) == 1);
             if (i == 2) CHECK(ui_check(c, "calls", "settings_blur_on", &UI_DEFAULT) == 0);
         }
         CHECK(ui_key(c, ",", 1, 0) == 0 && ui_sync(c) == 0 && ui_click_id(c, "prefs.cat.system") == 0 &&
               ui_click_id(c, "prefs.callblur.2") == 0 && ui_click_id(c, "modal.button.save") == 0 && ui_sync(c) == 0);
         snprintf(q, sizeof q, BLUR, 3);
-        for (int k = 0; k < 40 && ui_db_int(r.f.d, q) != 1; k++) { ui_sync(c); ui_clock_advance(c, 0); }
+        ui_sync(c);
         CHECK(ui_db_int(r.f.d, q) == 1);
         CHECK(ui_click_id(c, "strip.call") == 0 && ui_sync(c) == 0);   /* back to the call, left for Preferences */
         if (!ui_tree_has(c, "call.blur", NULL, 0)) CHECK(ui_click_id(c, "call.settings") == 0 && ui_sync(c) == 0);
@@ -1803,9 +1799,9 @@ static void test_call_page_app(void) {
         CHECK(both_advance(&r, c, NULL, 300) == 0);
         /* The page still open beside the list: it follows the end. */
         CHECK(ui_click_id(c, "rail.home") == 0 && ui_click_id(c, "sidebar.calls") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && ui_shows(c, "going on now"); k++) ui_sync(c);
+        ui_sync(c);
         CHECK_SCREEN(c, !ui_shows(c, "going on now") && ui_shows(c, "1 min"));
-        for (int k = 0; k < 40 && !ui_tree_has(c, id, NULL, 0); k++) ui_sync(c);
+        ui_sync(c);
         CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, !ui_shows(c, "going on now") && !ui_tree_has(c, "callpage.join", NULL, 0));
         CHECK(ui_check(c, "calls", "call_page_ended", &UI_DEFAULT) == 0);
@@ -1941,9 +1937,8 @@ static void test_share_drawing_app(void) {
          * that says where the share is and can keep a window out of a capture. */
         CHECK(ui_platform_set(b, "share_rect", "40,30,640,360") == 0 && ui_platform_set(b, "capture_exclude", "1") == 0);
         CHECK(ui_click_id(b, "call.share") == 0 && ui_sync(b) == 0);
-        for (int k = 0; k < 40 && !ui_tree_has(b, "menu.2520", NULL, 0); k++) { ui_clock_advance(b, 50); ui_sync(b); }   /* the sources, listed */
+        ui_sync(b);   /* the sources, listed */
         CHECK(ui_click_id(b, "menu.2520") == 0 && ui_sync(b) == 0 && both_advance(&r, c, b, 1500) == 0);
-        for (int k = 0; k < 40 && !ui_tree_has(c, "call.share.stage", NULL, 0); k++) both_advance(&r, c, b, 100);
         CHECK_SCREEN(c, ui_shows(c, "Draw on it with the pointer") && ui_tree_has(c, "call.share.stage", NULL, 0));
         CHECK_SCREEN(b, ui_tree_has(b, "call.share.drawing", nm, sizeof nm) && !strcmp(nm, "Allow drawing: on"));
         CHECK_SCREEN(b, ui_tree_has(b, "shareover", nm, sizeof nm) && !strcmp(nm, "0 drawn"));
@@ -1954,7 +1949,7 @@ static void test_share_drawing_app(void) {
         CHECK(ui_drag(c, cx - 120, cy - 40, cx + 120, cy + 40) == 0 && ui_sync(c) == 0);
         CHECK(ui_check(c, "calls", "share_drawing", &UI_DEFAULT) == 0);
         CHECK(both_advance(&r, c, b, 300) == 0);
-        CHECK_SCREEN(b, shows_soon(b, "carol is drawing on it.", 20));
+        CHECK_SCREEN(b, shows_synced(b, "carol is drawing on it."));
         /* And her stroke is over his screen, where she drew it on the picture. */
         CHECK_SCREEN(b, ui_tree_has(b, "shareover", nm, sizeof nm) && !strcmp(nm, "1 drawn"));
         b->shot_of = "shareover";
@@ -1967,14 +1962,14 @@ static void test_share_drawing_app(void) {
         /* Bob turns drawing off: carol is told, and her drawing is refused. */
         CHECK(ui_click_id(b, "call.share.drawing") == 0 && ui_sync(b) == 0 && both_advance(&r, c, b, 500) == 0);
         CHECK_SCREEN(b, ui_tree_has(b, "call.share.drawing", nm, sizeof nm) && !strcmp(nm, "Allow drawing: off") && !ui_tree_has(b, "shareover", NULL, 0));
-        CHECK_SCREEN(c, shows_soon(c, "Drawing is off", 20));
+        CHECK_SCREEN(c, shows_synced(c, "Drawing is off"));
         CHECK(ui_drag(c, cx - 120, cy + 40, cx + 120, cy - 40) == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_shows(c, "the sharer turned it off"));
         CHECK(both_advance(&r, c, b, 300) == 0);
         CHECK_SCREEN(b, !ui_shows(b, "is drawing on it."));
         /* And on again. */
         CHECK(ui_click_id(b, "call.share.drawing") == 0 && ui_sync(b) == 0 && both_advance(&r, c, b, 500) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Draw on it with the pointer", 20));
+        CHECK_SCREEN(c, shows_synced(c, "Draw on it with the pointer"));
         CHECK_SCREEN(b, ui_tree_has(b, "shareover", nm, sizeof nm) && !strcmp(nm, "0 drawn"));
         /* Carol shares too, and bob watches hers: what she draws on his is still
          * over his screen, and nothing of it is on hers. */
@@ -1983,14 +1978,14 @@ static void test_share_drawing_app(void) {
         CHECK(item_rect(c, "call.share.stage", &l, &t, &rr, &bt));
         cx = (l + rr) / 2; cy = (t + bt) / 2;
         CHECK(ui_drag(c, cx - 60, cy - 20, cx + 60, cy + 20) == 0 && ui_sync(c) == 0 && both_advance(&r, c, b, 300) == 0);
-        CHECK_SCREEN(b, shows_soon(b, "carol is drawing on it.", 20) && ui_tree_has(b, "shareover", nm, sizeof nm) && !strcmp(nm, "1 drawn"));
+        CHECK_SCREEN(b, shows_synced(b, "carol is drawing on it.") && ui_tree_has(b, "shareover", nm, sizeof nm) && !strcmp(nm, "1 drawn"));
         CHECK(ui_click_id(c, "call.share.stop") == 0 && ui_sync(c) == 0 && both_advance(&r, c, b, 500) == 0);
         /* He stops, and it goes. Where his desktop cannot keep it out of the
          * capture he shares without it. */
         CHECK(ui_click_id(b, "call.share.banner.stop") == 0 && ui_sync(b) == 0 && both_advance(&r, c, b, 500) == 0);
         CHECK_SCREEN(b, !ui_tree_has(b, "shareover", NULL, 0));
         CHECK(ui_platform_set(b, "capture_exclude", "0") == 0 && ui_click_id(b, "call.share") == 0 && ui_sync(b) == 0);
-        for (int k = 0; k < 40 && !ui_tree_has(b, "menu.2520", NULL, 0); k++) { ui_clock_advance(b, 50); ui_sync(b); }
+        ui_sync(b);
         CHECK(ui_click_id(b, "menu.2520") == 0 && ui_sync(b) == 0 && both_advance(&r, c, b, 1000) == 0);
         CHECK_SCREEN(b, ui_shows(b, "You're sharing") && ui_tree_has(b, "sharebar.stop", NULL, 0) && !ui_tree_has(b, "shareover", NULL, 0));
         CHECK(ui_click_id(b, "call.share.banner.stop") == 0 && ui_sync(b) == 0 && both_advance(&r, c, b, 500) == 0);
@@ -2035,7 +2030,7 @@ static void test_hands_app(void) {
         CHECK(ui_check(b, "calls", "reaction_seen", &UI_DEFAULT) == 0);
         /* At once again: held back, and said. */
         CHECK(ui_click_id(c, "call.react") == 0 && ui_sync(c) == 0 && ui_click_id(c, "menu.2904") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "One reaction a second.", 20));
+        CHECK_SCREEN(c, shows_synced(c, "One reaction a second."));
         CHECK(both_advance(&r, c, b, 3500) == 0);
         CHECK_SCREEN(b, ui_tree_has(b, id, nm, sizeof nm) && !strstr(nm, "\xF0\x9F\x91\x8D") && strstr(nm, "Hand raised"));
         /* Be right back, then lowered hand and back: nothing left on her tile. */
@@ -2141,7 +2136,8 @@ static void test_captions_app(void) {
         /* Carol says something and pauses: bob reads it, by name; carol, who did not ask, does not. */
         CHECK(both_advance(&r, c, b, 2500) == 0 && ui_click_id(c, "call.mute") == 0 && ui_sync(c) == 0);
         int seen = 0;
-        for (int k = 0; k < 30 && !seen; k++) { CHECK(both_advance(&r, c, b, 100) == 0); seen = ui_tree_has(b, "call.caption.0", nm, sizeof nm); }
+        CHECK(both_advance(&r, c, b, 1000) == 0);                                 /* 700 ms of quiet ends what she said */
+        seen = ui_tree_has(b, "call.caption.0", nm, sizeof nm);
         CHECK_SCREEN(b, seen && !strcmp(nm, "carol: we ship on friday"));
         CHECK_SCREEN(c, !ui_tree_has(c, "call.caption.0", NULL, 0));
         CHECK(ui_check(b, "calls", "captions_on", &UI_DEFAULT) == 0);
@@ -2153,7 +2149,8 @@ static void test_captions_app(void) {
         /* The transcript stopped while one shows: it goes at once. */
         CHECK(ui_click_id(c, "call.mute") == 0 && ui_sync(c) == 0 && both_advance(&r, c, b, 2500) == 0 && ui_click_id(c, "call.mute") == 0 && ui_sync(c) == 0);
         seen = 0;
-        for (int k = 0; k < 30 && !seen; k++) { CHECK(both_advance(&r, c, b, 100) == 0); seen = ui_tree_has(b, "call.caption.0", NULL, 0) || ui_tree_has(b, "call.caption.1", NULL, 0); }
+        CHECK(both_advance(&r, c, b, 1000) == 0);
+        seen = ui_tree_has(b, "call.caption.0", NULL, 0) || ui_tree_has(b, "call.caption.1", NULL, 0);
         CHECK(seen && ui_click_id(c, "call.transcribe") == 0 && ui_sync(c) == 0 && both_advance(&r, c, b, 500) == 0);
         CHECK_SCREEN(b, !ui_tree_has(b, "call.caption.0", NULL, 0) && !ui_tree_has(b, "call.caption.1", NULL, 0));
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM client_settings s JOIN users u ON u.id=s.user_id WHERE u.subject='local:bob' AND s.value LIKE '%;T:1%'") == 1);
@@ -2180,20 +2177,6 @@ static int you_has_status(ui_client *c) {
     return tall;
 }
 
-/* Until `b` is back in the call: the clock moved `step` ms at a time, and after
- * each step the try it made let finish with the clock still, so the moment it
- * is back at is the same on every run, however long the network took. */
-static int back_in_call(ui_client *b, uint64_t step) {
-    for (int k = 0; k < 1000; k++) {
-        for (int still = 0; still < 20; still++) {
-            if (ui_shows(b, "Back in the call.")) return 1;
-            ui_clock_advance(b, 0); ui_sync(b);
-        }
-        ui_clock_advance(b, step); ui_sync(b);
-    }
-    return ui_shows(b, "Back in the call.");
-}
-
 /* rejoining_app:
  * - A call survives a front-door failover if everyone returns within the grace period. (Server)
  * - Rejoining the same call, for example after an address change, keeps the person's place in its history. (All clients)
@@ -2217,7 +2200,7 @@ static void test_rejoining_app(void) {
     if (c && b) {
         char typed[64];
         snprintf(typed, sizeof typed, "127.0.0.1:%d", x.port);
-        CHECK(card_workspace(b, typed, 1) == 0 && screen_signin(b, "bob", "pw-bob-harness") == 0 && synced_soon(b, 60));
+        CHECK(card_workspace(b, typed, 1) == 0 && screen_signin(b, "bob", "pw-bob-harness") == 0 && online_synced(b));
     }
     if (c && b && in_a_call(&r, c, b) == 0) {
         uint64_t call = (uint64_t)ui_db_int(r.f.d, "SELECT MAX(id) FROM calls");
@@ -2225,42 +2208,38 @@ static void test_rejoining_app(void) {
         /* Bob's connection fails: reconnecting, said; he is back in the same call, his place kept. */
         free(ui_platform_clear(b));
         proxy_error(&x, OCW_ERR_INTERNAL, 1);
-        CHECK_SCREEN(b, shows_soon(b, "Reconnecting to the call\xE2\x80\xA6", 200));   /* the drop taken in before the clock moves on */
+        CHECK_SCREEN(b, shows_synced(b, "Reconnecting to the call\xE2\x80\xA6"));   /* the drop taken in before the clock moves on */
         CHECK(ui_clock_advance(b, 10) == 0);
-        CHECK_SCREEN(b, shows_soon(b, "Reconnecting to the call\xE2\x80\xA6", 40) || ui_shows(b, "Back in the call."));
-        /* In small steps: the backoff counts from this rejoin, and the next
-         * drop must come within its first second to be counted down. */
-        /* The first try is at once: waited for with the clock still, so the caret's
-         * blink and the backoff are where they were. Then its steps, if it needs them. */
-        back_in_call(b, 50);
+        CHECK_SCREEN(b, shows_synced(b, "Reconnecting to the call\xE2\x80\xA6") || ui_shows(b, "Back in the call."));
+        /* Connected again half a second after the drop, and the first try at once. */
+        CHECK(ui_clock_advance(b, 490) == 0 && ui_sync(b) == 0);
         CHECK_SCREEN(b, ui_shows(b, "Back in the call."));
         CHECK(platform_has(b, "Reconnecting to the call"));
         CHECK(q(r.f.d, "SELECT COUNT(*) FROM calls WHERE id=%llu AND ended_at_ms IS NULL", call) == 1);
         CHECK(q(r.f.d, "SELECT COUNT(*) FROM call_participants WHERE call_id=%llu", call) == stays);   /* the same stay */
-        CHECK_SCREEN(b, shows_soon(b, "Invited: alice, dave", 200));   /* the call's people, come again */
+        CHECK_SCREEN(b, shows_synced(b, "Invited: alice, dave"));   /* the call's people, come again */
         /* "In a call" set again, as he joined: its emoji makes room in the rail. */
-        for (int k = 0; k < 400 && !you_has_status(b); k++) { ui_clock_advance(b, 0); ui_sync(b); }
+        ui_sync(b);
         CHECK_SCREEN(b, you_has_status(b));
         CHECK(ui_check(b, "calls", "rejoined", &UI_DEFAULT) == 0);
         /* Out again at once: the next try waits on its backoff, counted down. */
         proxy_error(&x, OCW_ERR_INTERNAL, 1);
-        CHECK_SCREEN(b, shows_soon(b, "Reconnecting to the call\xE2\x80\xA6", 200));   /* the drop taken in before the clock moves on */
+        CHECK_SCREEN(b, shows_synced(b, "Reconnecting to the call\xE2\x80\xA6"));   /* the drop taken in before the clock moves on */
         int counted = 0;
-        for (int k = 0; k < 200 && !counted; k++) {   /* inside the first second's wait */
-            ui_clock_advance(b, 4); ui_sync(b);
-            counted = ui_shows(b, "next try in");
-        }
+        CHECK(ui_clock_advance(b, 500) == 0 && ui_sync(b) == 0);   /* connected; the next try a second after the last */
+        counted = ui_shows(b, "next try in");
         CHECK_SCREEN(b, counted);
         if (counted) CHECK(ui_check(b, "calls", "rejoin_countdown", &UI_DEFAULT) == 0);
-        CHECK(back_in_call(b, 500));
+        CHECK(ui_clock_advance(b, 500) == 0 && ui_sync(b) == 0);
+        CHECK_SCREEN(b, ui_shows(b, "Back in the call.") && !ui_shows(b, "next try in"));
         CHECK(q(r.f.d, "SELECT COUNT(*) FROM calls WHERE id=%llu AND ended_at_ms IS NULL", call) == 1);
         CHECK(both_advance(&r, c, b, 1000) == 0);
         /* Out once more, his card dimmed for carol, and the call ended while he
          * is out: lost, said, when he is back. */
         proxy_error(&x, OCW_ERR_INTERNAL, 1);
-        CHECK_SCREEN(b, shows_soon(b, "Reconnecting to the call\xE2\x80\xA6", 200));   /* the drop taken in before the clock moves on */
+        CHECK_SCREEN(b, shows_synced(b, "Reconnecting to the call\xE2\x80\xA6"));   /* the drop taken in before the clock moves on */
         CHECK(ui_clock_advance(b, 10) == 0);
-        CHECK_SCREEN(b, shows_soon(b, "Reconnecting to the call\xE2\x80\xA6", 40));
+        CHECK_SCREEN(b, shows_synced(b, "Reconnecting to the call\xE2\x80\xA6"));
         CHECK(ui_tree_has(b, "call.leave", NULL, 0));
         CHECK(ui_check(b, "calls", "rejoining", &UI_DEFAULT) == 0);
         CHECK(both_advance(&r, c, NULL, 1000) == 0);
@@ -2269,7 +2248,8 @@ static void test_rejoining_app(void) {
         if (ui_tree_has(c, "modal.button.end for everyone", NULL, 0)) CHECK(ui_click_id(c, "modal.button.end for everyone") == 0);
         CHECK(both_advance(&r, c, NULL, 500) == 0);
         CHECK(q(r.f.d, "SELECT COUNT(*) FROM calls WHERE id=%llu AND ended_at_ms IS NOT NULL", call) == 1);
-        for (int k = 0; k < 100 && !ui_shows(b, "Lost the call. Join it again from the channel."); k++) { ui_clock_advance(b, 500); ui_sync(b); }
+        /* Connected again; told of no call for the five seconds it waits. */
+        CHECK(ui_clock_advance(b, 490) == 0 && ui_sync(b) == 0 && ui_clock_advance(b, 5000) == 0 && ui_sync(b) == 0);
         CHECK_SCREEN(b, ui_shows(b, "Lost the call. Join it again from the channel."));
         /* Its place, now: no call here, and the way to start one. */
         CHECK_SCREEN(b, ui_shows(b, "No call here") && ui_shows(b, "Start one, and everyone in the conversation is asked to join.") &&
@@ -2297,12 +2277,12 @@ static void test_leave_while_rejoining_app(void) {
     if (c && b) {
         char typed[64];
         snprintf(typed, sizeof typed, "127.0.0.1:%d", x.port);
-        CHECK(card_workspace(b, typed, 1) == 0 && screen_signin(b, "bob", "pw-bob-harness") == 0 && synced_soon(b, 60));
+        CHECK(card_workspace(b, typed, 1) == 0 && screen_signin(b, "bob", "pw-bob-harness") == 0 && online_synced(b));
     }
     if (c && b && in_a_call(&r, c, b) == 0) {
         proxy_stop(&x);
         CHECK(ui_clock_advance(b, 10) == 0);
-        CHECK_SCREEN(b, shows_soon(b, "Reconnecting to the call\xE2\x80\xA6", 40));
+        CHECK_SCREEN(b, shows_synced(b, "Reconnecting to the call\xE2\x80\xA6"));
         CHECK(ui_click_id(b, "call.leave") == 0 && ui_clock_advance(b, 10) == 0);
         CHECK_SCREEN(b, !ui_shows(b, "Reconnecting to the call\xE2\x80\xA6") && !ui_tree_has(b, "call.leave", NULL, 0));
         CHECK(ui_check(b, "calls", "left_while_rejoining", &UI_DEFAULT) == 0);
@@ -2350,7 +2330,7 @@ static void test_recording_app(void) {
         if (d) {
             uint64_t dv[] = { r.dave.id };
             char why[200];
-            CHECK(call_invite(&r.carol, call, dv, 1, why, sizeof why) == 0 || 1);
+            CHECK_RC(call_invite(&r.carol, call, dv, 1, why, sizeof why), OCW_ERR_NOT_IN_CALL);   /* her other connection is not the one in it */
             CHECK(open_conv(d, 1) == 0 && both_advance(&r, d, NULL, 300) == 0);
             CHECK(ui_click_id(d, "call.banner.join") == 0 && ui_sync(d) == 0);
             CHECK_SCREEN(d, ui_shows(d, "This call is being recorded.") && ui_shows(d, "Everyone in it is told it is.") &&
@@ -2363,9 +2343,9 @@ static void test_recording_app(void) {
         /* Five seconds of the tone; stopped: processed, posted in the call's chat as "Recording of general". */
         CHECK(both_advance(&r, c, b, 5000) == 0);
         CHECK(ui_click_id(c, "call.record") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 600 && q(r.f.d, "SELECT COUNT(*) FROM call_recordings WHERE call_id=%llu AND state IN ('ready','failed')", call) == 0; k++)
-            CHECK(both_advance(&r, c, b, 100) == 0);
-        CHECK(q(r.f.d, "SELECT COUNT(*) FROM call_recordings WHERE call_id=%llu AND state='ready' AND bytes > 0 AND duration_ms >= 4000", call) == 1);
+        CHECK(ui_daemon_clock(r.f.d, 0) == 0 && ui_sync(c) == 0 && ui_sync(b) == 0);
+        CHECK(q(r.f.d, "SELECT COUNT(*) FROM call_recordings WHERE call_id=%llu AND state='ready' AND bytes > 0", call) == 1);
+        CHECK_IS(q(r.f.d, "SELECT duration_ms FROM call_recordings WHERE call_id=%llu", call), 6100);   /* every advance since Record */
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM attachments WHERE filename='Recording of general.mp4' AND mime='video/mp4' AND message_id IS NOT NULL") == 1);
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM messages WHERE CAST(body AS TEXT)='Recording of general'") == 1);
         /* The page: "Recorded by carol · 0:0n", with Play. */
@@ -2390,7 +2370,7 @@ static void test_recording_app(void) {
             CHECK(q(r.f.d, "SELECT COUNT(*) FROM call_recordings WHERE call_id=%llu", call) == 1);
             ocw_wbuf_init(&w, buf, sizeof buf);
             CHECK(ocw_encode_call_delete(&w, pa.w.version, OCW_MSG_CALL_DELETE, &cd) == OCW_OK && call_say(&pa, buf, w.len, why, sizeof why) == 0);
-            for (int k = 0; k < 40 && q(r.f.d, "SELECT COUNT(*) FROM call_recordings WHERE call_id=%llu", call) != 0; k++) synced(&pa);
+            synced(&pa);
             CHECK(q(r.f.d, "SELECT COUNT(*) FROM call_recordings WHERE call_id=%llu", call) == 0);
             CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM audit_log WHERE action='call.recording.delete'") == 1);
             ui_wire_close(&pb.w); ui_wire_close(&pa.w);
@@ -2480,13 +2460,13 @@ static void test_call_cards_app(void) {
     CHECK(c != NULL);
     if (c) {
         CHECK(open_conv(c, 1) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Nobody joined", 40) && ui_shows(c, "took part \xC2\xB7 ") && ui_shows(c, "You missed a call from carol") &&
+        CHECK_SCREEN(c, shows_synced(c, "Nobody joined") && ui_shows(c, "took part \xC2\xB7 ") && ui_shows(c, "You missed a call from carol") &&
                         ui_shows(c, "Call back"));
         CHECK(ui_check(c, "calls", "call_cards", &UI_DEFAULT) == 0);               /* centred lines, faces, Details */
         /* A live one: "1 in it" with Join. */
         joined_t live;
         CHECK(call_start(&r.carol, 1, "Live now", who, 2, &live, why, sizeof why) == 0 && both_advance(&r, c, NULL, 300) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "1 in it", 40));
+        CHECK_SCREEN(c, shows_synced(c, "1 in it"));
         CHECK(ui_check(c, "calls", "call_card_live", &UI_DEFAULT) == 0);
         CHECK(call_end(&r.carol, live.call_id, NULL, 0) == 0);
         /* The talked call's page: its transcript, "0:02 bob", and more on Show more. */
@@ -2494,12 +2474,10 @@ static void test_call_cards_app(void) {
         CHECK(ui_click_id(c, "sidebar.calls") == 0 && ui_sync(c) == 0);
         snprintf(id, sizeof id, "calls.row.%llu", (unsigned long long)k.call_id);
         CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "line 1", 40) && ui_tree_has(c, "callpage.transcript.more", NULL, 0));
+        CHECK_SCREEN(c, shows_synced(c, "line 1") && ui_tree_has(c, "callpage.transcript.more", NULL, 0));
         CHECK(ui_check(c, "calls", "call_page_transcript", &UI_DEFAULT) == 0);
         CHECK(ui_click_id(c, "callpage.transcript.more") == 0 && ui_sync(c) == 0);
-        for (int i = 0; i < 40 && ui_tree_has(c, "callpage.transcript.more", NULL, 0); i++) {   /* to the end */
-            CHECK(ui_click_id(c, "callpage.transcript.more") == 0 && ui_sync(c) == 0);
-        }
+        while (ui_tree_has(c, "callpage.transcript.more", NULL, 0) && ui_click_id(c, "callpage.transcript.more") == 0 && ui_sync(c) == 0) {}   /* to the end */
         CHECK_SCREEN(c, !ui_tree_has(c, "callpage.transcript.more", NULL, 0));
     }
     if (c) CHECK(ui_check_end(c, "calls", "call_cards_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
@@ -2563,9 +2541,7 @@ static void test_recordings_resumed(void) {
              (unsigned long long)j.call_id, (unsigned long long)r.carol.id, dir);
     CHECK(db_as_left(r.f.d, sql) == 0 && room_back(&r) == 0);
     /* Started again, with no recording stopped since: each made, none left waiting. */
-    for (int k = 0; k < 100 && q(r.f.d, "SELECT COUNT(*) FROM call_recordings WHERE state IN ('recording','processing') AND id>%llu", 900) != 0; k++) {
-        CHECK(ui_daemon_clock(r.f.d, 100) == 0);
-    }
+    CHECK(ui_daemon_clock(r.f.d, 0) == 0);
     CHECK(q(r.f.d, "SELECT COUNT(*) FROM call_recordings WHERE state='failed' AND spool IS NULL AND length(error) > 0 AND id>%llu", 900) == 3);
     CHECK(q(r.f.d, "SELECT COUNT(*) FROM call_recordings WHERE stopped_at_ms IS NOT NULL AND id>%llu", 900) == 3);
     /* Oldest first. */
@@ -2598,7 +2574,7 @@ static void test_call_policy_app(void) {
         CHECK_SCREEN(c, ui_tree_has(c, "header.call", nm, sizeof nm) && !strcmp(nm, "Start a call"));
         /* Bob, who made it and runs it, keeps calls to its managers and admins. */
         CHECK(ch_update(&r.bob, an.channel_id, OCW_CHUP_CALLS_MANAGERS, "", NULL) == 0);
-        for (int k = 0; k < 40 && ui_tree_has(c, "header.call", NULL, 0); k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        ui_sync(c);
         CHECK_SCREEN(c, !ui_tree_has(c, "header.call", NULL, 0));
         CHECK(ui_check(c, "calls", "call_policy_member", &UI_DEFAULT) == 0);
         /* About says so; she has no button. */
@@ -2616,13 +2592,14 @@ static void test_call_policy_app(void) {
         CHECK(ui_click_id(a, "form.0.2") == 0 && ui_sync(a) == 0 && ui_click_id(a, "modal.button.ok") == 0 && ui_sync(a) == 0);
         snprintf(q, sizeof q, "SELECT call_policy FROM channels WHERE id=%llu", (unsigned long long)an.channel_id);
         long long cp = -1;
-        for (int k = 0; k < 40 && (cp = ui_db_int(r.f.d, q)) != 2; k++) { ui_clock_advance(a, 100); ui_sync(a); }
+        ui_sync(a);
+        cp = ui_db_int(r.f.d, q);
         CHECK(cp == 2);
         /* Now not even she has it; carol's About says nobody. */
         CHECK(ui_click_id(a, "tab.messages") == 0 && ui_sync(a) == 0);
-        for (int k = 0; k < 40 && ui_tree_has(a, "header.call", NULL, 0); k++) { ui_clock_advance(a, 100); ui_sync(a); }
+        ui_sync(a);
         CHECK_SCREEN(a, !ui_tree_has(a, "header.call", NULL, 0));
-        for (int k = 0; k < 40 && !(ui_tree_has(c, "about.call_policy.state", nm, sizeof nm) && strstr(nm, "nobody")); k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        ui_sync(c);
         CHECK_SCREEN(c, ui_tree_has(c, "about.call_policy.state", nm, sizeof nm) && strstr(nm, "nobody"));
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM calls") == 0);
     }

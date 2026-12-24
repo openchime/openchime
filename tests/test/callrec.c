@@ -135,9 +135,9 @@ static void test_render(void) {
     memset(&in, 0, sizeof in);
     CHECK(file && ocm_mp4_parse(file, len, &in) == 0);       /* the profile the clients play */
     CHECK(in.width == OCD_CALLREC_WIDTH && in.height == OCD_CALLREC_HEIGHT);
-    CHECK(in.video.n_samples >= 88 && in.video.n_samples <= 92);   /* 6 s at 15 fps */
-    CHECK(in.audio.n_samples >= 299 && in.audio.n_samples <= 300);  /* 6 s of 20 ms */
-    CHECK(dur >= 5900 && dur <= 6100);
+    CHECK_IS(in.video.n_samples, 90);                        /* 6 s at 15 fps */
+    CHECK_IS(in.audio.n_samples, 299);                       /* 6 s of 20 ms, less the block the mix ends in */
+    CHECK_IS(dur, 5973);                                     /* those, less Opus's pre-skip */
     if (file && in.video.n_samples) {
         uint8_t by, bu, bv;   /* bob's colour, as a tile without a picture shows it */
         (void)bu; (void)bv;
@@ -249,7 +249,8 @@ static void test_worker(void) {
     CHECK(ocd_callrec_worker_submit(w, 3, spool) == 0);   /* asked twice, made once */
     CHECK(ocd_callrec_worker_step(w, T) == 1);
     ocd_callrec_result r;
-    CHECK(ocd_callrec_worker_next_result(w, &r) && r.rec_id == 3 && r.status == OCD_CALLREC_OK && r.bytes > 0 && r.duration_ms >= 5900);
+    CHECK(ocd_callrec_worker_next_result(w, &r) && r.rec_id == 3 && r.status == OCD_CALLREC_OK && r.bytes > 0);
+    CHECK_IS(r.duration_ms, 5973);
     CHECK(!ocd_callrec_worker_next_result(w, &r));
     char key[OCD_CALLREC_KEY_MAX];
     ocd_callrec_blob_key(3, key, sizeof key);

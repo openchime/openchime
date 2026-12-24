@@ -97,7 +97,7 @@ void ocg_toasts_toast_tick(const oca_model *m) {
             snprintf(live, sizeof live, "Connection lost: reconnecting in %llus\u2026",
                      (unsigned long long)((left + 999) / 1000));
             why = live;
-        } else if (m->reconnect_at_ms) {
+        } else if (m->reconnect_at_ms || m->retrying) {
             why = "Reconnecting\u2026";
         }
         /* Amber while a connection is plausibly coming back, red once the core

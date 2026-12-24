@@ -60,14 +60,13 @@ static inline uint8_t *apps_package(const char *data_dir, const char *mf, const 
 /* `p`'s next frame of `want`: 0 with it in `*rr`, or the ERROR's code, or -1. */
 static inline int app_wire_until(person *p, uint16_t want, ocw_rbuf *rr) {
     static uint8_t fr[OCW_MAX_FRAME_SIZE];
-    for (int i = 0; i < 2000; i++) {
+    for (;;) {
         ocw_header h;
         int t = ui_wire_until(&p->w, 0, fr, sizeof fr, &h, rr);
         if (t < 0) return -1;
         if (t == OCW_MSG_ERROR) { ocw_error e; return ocw_decode_error(rr, &e) == OCW_OK ? (int)e.code : -1; }
         if (t == (int)want) return 0;
     }
-    return -1;
 }
 
 /* The package of `mf` (and `entry`'s `code`) uploaded by alice and approved:
@@ -95,7 +94,7 @@ static inline int app_install(room *r, const char *mf, const char *entry, const 
     ocw_wbuf_init(&w, buf, sizeof buf);
     ocw_decide_app dec = { info.id, 1 };
     if (ocw_encode_decide_app(&w, OCW_PROTOCOL_VERSION, &dec) != OCW_OK || ui_wire_send(&r->alice.w, buf, w.len) != 0) return -1;
-    for (int k = 0; k < 2000; k++) {
+    for (;;) {
         ocw_header h;
         static uint8_t fr[OCW_MAX_FRAME_SIZE];
         int t = ui_wire_until(&r->alice.w, 0, fr, sizeof fr, &h, &rr);
@@ -111,7 +110,6 @@ static inline int app_install(room *r, const char *mf, const char *entry, const 
             return *bot ? 0 : -1;
         }
     }
-    return -1;
 }
 
 /* Alice asks the app's bot into channel `ch`. 0, or -1. */
@@ -134,19 +132,16 @@ static inline int app_command(room *r, uint64_t ch, const char *text) {
     return ocw_encode_app_run(&w, OCW_PROTOCOL_VERSION, &run) == OCW_OK && ui_wire_send(&r->alice.w, buf, w.len) == 0 ? 0 : -1;
 }
 
-/* The newest message `bot` wrote in `ch` whose text starts `text`, the
- * client's clock stepped while the app's run finishes: its id, or 0. */
+/* The newest message `bot` wrote in `ch` whose text starts `text`, once the
+ * app's run is over and `c` has it: its id, or 0. */
 static inline uint64_t app_posted(ui_daemon *d, ui_client *c, uint64_t ch, uint64_t bot, const char *text) {
     char q[600];
     snprintf(q, sizeof q, "SELECT COALESCE(MAX(id),0) FROM messages WHERE channel_id=%llu AND author_id=%llu AND "
                           "substr(CAST(body AS TEXT),1,%zu)='%s' AND deleted_at_ms IS NULL",
              (unsigned long long)ch, (unsigned long long)bot, strlen(text), text);
-    for (int k = 0; k < 200; k++) {
-        long long id = ui_db_int(d, q);
-        if (id > 0) return (uint64_t)id;
-        if (c) { ui_clock_advance(c, 100); ui_sync(c); }
-    }
-    return 0;
+    if (c ? ui_sync(c) != 0 : ui_daemon_clock(d, 0) != 0) return 0;
+    long long id = ui_db_int(d, q);
+    return id > 0 ? (uint64_t)id : 0;
 }
 
 #endif /* OC_NIGHTLY_APPKIT_H */

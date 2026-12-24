@@ -712,6 +712,15 @@ static void exchange(void *arg) {
     free(x);
 }
 
+/* The codes being exchanged now, by this loop: each counted as work until what
+ * the provider said is taken (harness.h). */
+static __thread size_t g_exchanges;
+static void exchange_over(void) {
+    if (!g_exchanges) return;
+    g_exchanges--;
+    OCD_HARNESS_WORK_END();
+}
+
 static void connect_step(int ep, conn **conns, const ocd_dbres *r) {
     conn *c = ocd_nl_find_by_id(conns, r->conn_id);
     if (!c || !c->apphook) return;
@@ -789,13 +798,17 @@ static void connect_step(int ep, conn **conns, const ocd_dbres *r) {
     snprintf(x->app_name, sizeof x->app_name, "%s", aname);
     x->token_url = strdup(token_url);
     x->form = f.p;
+    g_exchanges++;
+    OCD_HARNESS_WORK_BEGIN();
     if (!x->token_url || ocd_apprt_task(rt, exchange, x) != 0) {
+        exchange_over();
         free(x->token_url); free(x->form); free(x);
         page(ep, conns, c, 500, "Not connected", "Something went wrong.");
     }
 }
 
 static void linked(int ep, conn **conns, ocd_dbwriter *dbw, qitem *q) {
+    exchange_over();
     if (q->json) {
         ocd_job *j = ocd_job_new(OCD_JOB_APP_SVC, 0);
         if (j) {
@@ -959,9 +972,15 @@ void ocd_nl_apprt_stop(int ep) {
     g_apps = NULL;
     g_napps = 0;
     for (size_t i = 0; i < g_ntks; i++) OCD_HARNESS_WORK_END();   /* runs whose end will not come */
+    while (g_exchanges) exchange_over();
     free(g_tks);
     g_tks = NULL;
     g_ntks = g_captks = 0;
     ocd_ratelimit_free(g_hook_rl);
     g_hook_rl = NULL;
 }
+
+#ifdef OC_TEST_SEAMS
+size_t ocd_nl_apprt_pending(void) { return g_ntks + g_exchanges; }
+void ocd_nl_apprt_quiet(void) { ocd_apprt_quiet_harness(__atomic_load_n(&g_rt, __ATOMIC_ACQUIRE)); }
+#endif

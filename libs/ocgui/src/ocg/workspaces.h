@@ -340,6 +340,7 @@ void ocg_workspaces_wsu_continue(ocg_window *hwnd);
  * Closing the dialog, or removing, ends it. */
 enum { OCG_WSP_CHECKING = 0, OCG_WSP_ANSWERED, OCG_WSP_GONE };
 int  ocg_workspaces_wsp_on(void);
+int  ocg_workspaces_wsp_checking(void);        /* how many have yet to answer */
 void ocg_workspaces_wsp_start(void);
 void ocg_workspaces_wsp_tick(ocg_window *hwnd);
 void ocg_workspaces_wsp_stop(void);

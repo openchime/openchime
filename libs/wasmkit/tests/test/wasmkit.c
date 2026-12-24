@@ -41,7 +41,9 @@ static wk_app *load(const wm_spec *s, int *rc, char *err, size_t cap) {
 static int ran(wk_app *w, const char *in, int want_rc, const char *want) {
     char *a = NULL;
     uint64_t used = 0;
+    wk_cpu_harness(want_rc == WK_DEADLINE ? 30 : 0);      /* what it uses, of the 30 ms it may */
     int rc = wk_run(w, in, 30, &a, &used);
+    wk_cpu_harness(0);
     int ok = rc == want_rc && (!want || (a && !strcmp(a, want)));
     if (!ok) printf("    run: rc %d answer %s\n", rc, a ? a : "(none)");
     free(a);
@@ -130,6 +132,7 @@ static void test_check(void) {
 
 int run_wasmkit_tests(void) {
     atomic_init(&g_total, 0);
+    wk_cpu_harness(0);
     test_runs_and_calls();
     test_limits();
     test_heaps_apart();

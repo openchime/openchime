@@ -365,19 +365,15 @@ uint64_t ocd_certs_step(ocd_certs *c, uint64_t now) {
 /* The thread: a step, then a sleep until the next is due, on the worker's clock. */
 static void *worker(void *p) {
     ocd_certs *c = p;
-    int first = 1;
 #if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
     /* A step can need the listener (the CA's validation dials it), which the
      * loop serves only once the advance that woke this thread returns: so an
      * advance does not wait for it, and each step counts as work instead. */
-    ocs_clock_settle_exempt_harness();
+    ocs_clock_settle_exempt_harness(ocd_harness_work_begin, ocd_harness_work_end);
 #endif
     for (;;) {
         uint64_t now = c->o.now_ms ? c->o.now_ms(c->o.ctx) : now_ms();
-        if (!first) OCD_HARNESS_WORK_BEGIN();
         uint64_t due = ocd_certs_step(c, now);
-        OCD_HARNESS_WORK_END();                  /* this step's work is done (harness.h) */
-        if (first) first = 0;
         if (due == UINT64_MAX) break;
         if (due > now && wait_ms(c, due - now)) break;
     }

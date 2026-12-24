@@ -32,14 +32,13 @@ static int send_as(person *p, uint64_t ch, const char *body, const uint8_t idem[
     if (ocw_encode_send(&w, p->w.version, &s) != OCW_OK) return -1;
     synced(p);
     if (ui_wire_send(&p->w, buf, w.len) != 0) return -1;
-    for (int i = 0; i < 400; i++) {
+    for (;;) {
         ocw_header h; ocw_rbuf r;
         int t = ui_wire_until(&p->w, 0, fr, sizeof fr, &h, &r);
         if (t < 0) return -1;
         if (t == OCW_MSG_SEND_ACK) { ocw_send_ack a; if (ocw_decode_send_ack(&r, &a) == OCW_OK && !memcmp(a.idem, idem, OCW_IDEM_SIZE)) { if (ack) *ack = a; return 0; } }
         if (t == OCW_MSG_ERROR) { ocw_error e; return ocw_decode_error(&r, &e) == OCW_OK ? (int)e.code : -1; }
     }
-    return -1;
 }
 
 static void idem_of(uint8_t idem[OCW_IDEM_SIZE], unsigned n) {
@@ -190,7 +189,8 @@ static void test_send_limits(void) {
     CHECK(send_as(&r.carol, 1, big, idem, 0, 0, NULL) == 0);                     /* exactly 64 KiB goes */
     /* The first token, a day on: a new message. */
     CHECK(ui_daemon_clock(r.f.d, 24ull * 3600 * 1000 + 60000) == 0);
-    CHECK(person_in(&r.carol, r.f.d, "carol") == 0 || 1);
+    ui_wire_close(&r.carol.w);
+    CHECK(person_in(&r.carol, r.f.d, "carol") == 0);
     idem_of(idem, 1);
     CHECK(send_as(&r.carol, 1, "said once", idem, 0, 0, &b) == 0 && b.message_id != a.message_id);
     CHECK(said(r.f.d, 1, "said once") == 2);
@@ -634,7 +634,7 @@ static int page_of(person *p, const uint8_t *buf, size_t len, uint64_t ch, uint6
     synced(p);
     if (ui_wire_send(&p->w, buf, len) != 0) return -1;
     int n = 0;
-    for (int i = 0; i < 4000; i++) {
+    for (;;) {
         ocw_header h; ocw_rbuf r;
         int t = ui_wire_until(&p->w, 0, fr, sizeof fr, &h, &r);
         if (t < 0) return -1;
@@ -647,7 +647,6 @@ static int page_of(person *p, const uint8_t *buf, size_t len, uint64_t ch, uint6
             return n;
         } else if (t == OCW_MSG_ERROR) return -1;
     }
-    return -1;
 }
 
 static int older_than(person *p, uint64_t ch, uint64_t before, uint16_t limit, uint64_t *ids, int cap, int *more) {
@@ -860,7 +859,7 @@ static void test_message_menu_app(void) {
         CHECK(ui_click_id(c, "menu.105") == 0 && ui_sync(c) == 0);
         char want[120];
         snprintf(want, sizeof want, "openchime://" WS_NAME ":%d/c/1/m/%llu", ui_daemon_port(r.f.d), (unsigned long long)mine);
-        CHECK_SCREEN(c, shows_soon(c, "Link copied.", 10) && !strcmp(copied(c, nm, sizeof nm), want));
+        CHECK_SCREEN(c, shows_synced(c, "Link copied.") && !strcmp(copied(c, nm, sizeof nm), want));
         /* The admin: Delete on anyone's. */
         CHECK(msg_menu(d, theirs) == 0);
         CHECK_SCREEN(d, ui_tree_has(d, "menu.22", NULL, 0) && !ui_tree_has(d, "menu.21", NULL, 0));
@@ -877,7 +876,7 @@ static void test_message_menu_app(void) {
         snprintf(rid, sizeof rid, "reply.%llu", (unsigned long long)reply);
         char cmd[128];
         snprintf(cmd, sizeof cmd, "{\"cmd\":\"click\",\"id\":\"%s\",\"button\":\"right\"}", rid);
-        CHECK(shows_soon(c, "a reply to carol", 20) && ui_cmd(c, cmd, NULL, 0) == 0 && ui_sync(c) == 0);
+        CHECK(shows_synced(c, "a reply to carol") && ui_cmd(c, cmd, NULL, 0) == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_tree_has(c, "menu.105", NULL, 0) && ui_tree_has(c, "menu.20", NULL, 0));
         ui_key(c, "Escape", 0, 0);
     }
@@ -913,7 +912,7 @@ static void test_edit_delete_app(void) {
         CHECK_SCREEN(c, !ui_composer_has(c, "my newest") && said(r.f.d, 1, "my newest") == 1);
         /* Up, changed, Enter: saved, and marked. */
         CHECK(ui_key(c, "Up", 0, 0) == 0 && ui_key(c, "End", 0, 0) == 0 && ui_text(c, ", changed") == 0 && ui_key(c, "Return", 0, 0) == 0);
-        CHECK_SCREEN(c, synced_soon(c, 20) && said(r.f.d, 1, "my newest, changed") == 1);
+        CHECK_SCREEN(c, online_synced(c) && said(r.f.d, 1, "my newest, changed") == 1);
         CHECK(q(r.f.d, "SELECT edited_at_ms > 0 FROM messages WHERE id=%llu%.0llu", newest, 0) == 1);   /* "(edited)": the frame below */
         CHECK(strstr(msg_name(c, newest, nm, sizeof nm), "my newest, changed") != NULL);
         CHECK(ui_check(c, "messages", "edited", &UI_DEFAULT) == 0);
@@ -924,7 +923,7 @@ static void test_edit_delete_app(void) {
         /* Deleted: a faint placeholder, "Message deleted." with Undo; Undo brings it back. */
         CHECK(msg_menu(c, older) == 0 && ui_click_id(c, "menu.22") == 0 && ui_sync(c) == 0);
         if (ui_tree_has(c, "modal.button.delete", NULL, 0)) CHECK(ui_click_id(c, "modal.button.delete") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Message deleted.", 20) && strstr(msg_name(c, older, nm, sizeof nm), "message deleted"));
+        CHECK_SCREEN(c, shows_synced(c, "Message deleted.") && strstr(msg_name(c, older, nm, sizeof nm), "message deleted"));
         CHECK(ui_check(c, "messages", "deleted", &UI_DEFAULT) == 0);
         CHECK(msg_menu(c, older) == 0);
         CHECK_SCREEN(c, !ui_tree_has(c, "menu.21", NULL, 0));                         /* not editable */
@@ -935,7 +934,7 @@ static void test_edit_delete_app(void) {
         if (k) { const char *e = strchr(k + 6, '"'); snprintf(toast, sizeof toast, "%.*s", (int)(e - k - 6), k + 6); }
         free(t);
         CHECK(toast[0] && ui_click_id(c, toast) == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, synced_soon(c, 20) && shows_soon(c, "an older one", 20) && said(r.f.d, 1, "an older one") == 1);
+        CHECK_SCREEN(c, online_synced(c) && shows_synced(c, "an older one") && said(r.f.d, 1, "an older one") == 1);
         /* Ctrl+Z in an empty box: in a conversation with nothing of hers,
          * nothing; on what she just sent, deleted, with Undo. */
         ocw_channel_info side;
@@ -944,11 +943,11 @@ static void test_edit_delete_app(void) {
         long long gone0 = ui_db_int(r.f.d, "SELECT COUNT(*) FROM messages WHERE deleted_at_ms IS NOT NULL");
         CHECK(open_conv(c, side.channel_id) == 0 && ui_click_id(c, "composer") == 0 && ui_key(c, "z", 1, 0) == 0 && ui_sync(c) == 0);
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM messages WHERE deleted_at_ms IS NOT NULL") == gone0);
-        CHECK(ui_text(c, "sent to the wrong place") == 0 && ui_key(c, "Return", 0, 0) == 0 && synced_soon(c, 20));
+        CHECK(ui_text(c, "sent to the wrong place") == 0 && ui_key(c, "Return", 0, 0) == 0 && online_synced(c));
         CHECK(said(r.f.d, side.channel_id, "sent to the wrong place") == 1);
         CHECK(ui_key(c, "z", 1, 0) == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Message deleted.", 20));
-        for (int k = 0; k < 40 && !ui_db_int(r.f.d, "SELECT COUNT(*) FROM messages WHERE deleted_at_ms IS NOT NULL AND channel_id IN (SELECT id FROM channels WHERE name='side')"); k++) ui_sync(c);
+        CHECK_SCREEN(c, shows_synced(c, "Message deleted."));
+        ui_sync(c);
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM messages WHERE deleted_at_ms IS NOT NULL AND channel_id IN (SELECT id FROM channels WHERE name='side')") == 1);
         t = ui_tree(c); toast[0] = '\0';
         k = t ? strstr(t, "\"id\":\"toast.") : NULL;
@@ -956,7 +955,7 @@ static void test_edit_delete_app(void) {
         if (k) { const char *e = strchr(k + 6, '"'); snprintf(toast, sizeof toast, "%.*s", (int)(e - k - 6), k + 6); }
         free(t);
         CHECK(toast[0] && ui_click_id(c, toast) == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, synced_soon(c, 20) && shows_soon(c, "sent to the wrong place", 20));
+        CHECK_SCREEN(c, online_synced(c) && shows_synced(c, "sent to the wrong place"));
         /* With typing to undo, Ctrl+Z undoes it, and the message stays. */
         CHECK(ui_click_id(c, "composer") == 0 && ui_text(c, "half a thought") == 0 && ui_key(c, "a", 1, 0) == 0 &&
               ui_key(c, "Backspace", 0, 0) == 0 && ui_key(c, "z", 1, 0) == 0 && ui_sync(c) == 0);
@@ -964,7 +963,7 @@ static void test_edit_delete_app(void) {
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM messages WHERE deleted_at_ms IS NOT NULL AND channel_id IN (SELECT id FROM channels WHERE name='side')") == 0);
         /* And the shortcuts sheet says so. */
         CHECK(ui_key(c, "Escape", 0, 0) == 0 && ui_key(c, "/", 1, 0) == 0 && ui_sync(c) == 0);
-        for (int j = 0; j < 30 && !ui_shows(c, "Delete your last message"); j++) { ui_wheel(c, 560, 420, -3); ui_sync(c); }
+        ui_reveal_text(c, 560, 420, -3, "Delete your last message");
         CHECK_SCREEN(c, ui_shows(c, "Ctrl+Z (in an empty message box)") && ui_shows(c, "Delete your last message"));
         CHECK(ui_click_id(c, "modal.button.close") == 0 && ui_sync(c) == 0);
     }
@@ -1022,54 +1021,54 @@ static void test_forward_move_app(void) {
         CHECK(ui_text(c, "zzzz") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_shows(c, "No matching conversation to forward to."));
         CHECK(ui_key(c, "Escape", 0, 0) == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Forward cancelled.", 10));
+        CHECK_SCREEN(c, shows_synced(c, "Forward cancelled."));
         /* Forward to #dest-room: said, and the card there names bob and what he said. */
         CHECK(msg_menu(c, theirs) == 0 && ui_click_id(c, "menu.106") == 0 && ui_sync(c) == 0);
         CHECK(palette_pick(c, "dest", "# dest-room, Forward to") == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Forwarded to #dest-room.", 20));
+        CHECK_SCREEN(c, shows_synced(c, "Forwarded to #dest-room."));
         CHECK(open_conv(c, dest.channel_id) == 0);
         char fid[48];
         snprintf(fid, sizeof fid, "forward.%llu", (unsigned long long)theirs);
-        CHECK_SCREEN(c, shows_soon(c, "Forwarded from bob", 20) && ui_shows(c, "worth passing on") && ui_tree_has(c, fid, NULL, 0));
+        CHECK_SCREEN(c, shows_synced(c, "Forwarded from bob") && ui_shows(c, "worth passing on") && ui_tree_has(c, fid, NULL, 0));
         CHECK(ui_check(c, "messages", "forward_card", &UI_DEFAULT) == 0);
         /* The card goes to the original. */
         char nm[200];
         /* The toasts that said so are gone before the card is pressed: they lie over it. */
-        CHECK(flow_advance(&r.f, 10000, 1000) == 0 && gone_soon(c, "Forwarded to #dest-room.", 20));
+        CHECK(flow_advance(&r.f, 10000, 1000) == 0 && gone_synced(c, "Forwarded to #dest-room."));
         CHECK(ui_click_id(c, fid) == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_tree_has(c, "composer", nm, sizeof nm) && !strcmp(nm, "Message #general"));
         /* To a person. */
         CHECK(msg_menu(c, theirs) == 0 && ui_click_id(c, "menu.106") == 0 && ui_sync(c) == 0);
         CHECK(palette_pick(c, "bob", "@ bob, Forward to") == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Forwarded to @bob.", 20));
+        CHECK_SCREEN(c, shows_synced(c, "Forwarded to @bob."));
         /* A card dave cannot follow: its source is a channel he is not in. */
         CHECK(open_conv(c, inner.channel_id) == 0 && msg_menu(c, secret) == 0 && ui_click_id(c, "menu.106") == 0 && ui_sync(c) == 0);
         CHECK(palette_pick(c, "dest", "# dest-room, Forward to") == 0);
         snprintf(fid, sizeof fid, "forward.%llu", (unsigned long long)secret);
         CHECK(open_conv(d, dest.channel_id) == 0);
-        CHECK_SCREEN(d, shows_soon(d, "inside only", 20) && ui_tree_has(d, fid, NULL, 0));
+        CHECK_SCREEN(d, shows_synced(d, "inside only") && ui_tree_has(d, fid, NULL, 0));
         CHECK(ui_click_id(d, fid) == 0 && ui_sync(d) == 0);
-        CHECK_SCREEN(d, shows_soon(d, "That conversation is not one you can see.", 10));
+        CHECK_SCREEN(d, shows_synced(d, "That conversation is not one you can see."));
         /* Move: nothing matching, cancelled, then to #dest-room (the toasts gone first: Escape closes them first). */
         CHECK(flow_advance(&r.f, 10000, 1000) == 0);
         CHECK(open_conv(c, 1) == 0 && msg_menu(c, mine) == 0 && ui_click_id(c, "menu.113") == 0 && ui_sync(c) == 0);
         CHECK(ui_text(c, "zzzz") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_shows(c, "No matching channel to move it to."));
         CHECK(ui_key(c, "Escape", 0, 0) == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Move cancelled.", 10));
+        CHECK_SCREEN(c, shows_synced(c, "Move cancelled."));
         CHECK(msg_menu(c, mine) == 0 && ui_click_id(c, "menu.113") == 0 && ui_sync(c) == 0);
         CHECK(palette_pick(c, "dest", "# dest-room, Move to") == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Moved to #dest-room.", 20));
+        CHECK_SCREEN(c, shows_synced(c, "Moved to #dest-room."));
         char mid[48];
         snprintf(mid, sizeof mid, "message.%llu", (unsigned long long)mine);
-        CHECK_SCREEN(c, gone_soon(c, "mine to move", 20) && !ui_tree_has(c, mid, NULL, 0));          /* off the old scroll */
+        CHECK_SCREEN(c, gone_synced(c, "mine to move") && !ui_tree_has(c, mid, NULL, 0));          /* off the old scroll */
         /* Into a private channel: asked first, naming who loses sight of it. */
         CHECK(msg_menu(c, another) == 0 && ui_click_id(c, "menu.113") == 0 && ui_sync(c) == 0);
         CHECK(palette_pick(c, "inner", "\xF0\x9F\x94\x92 inner-room, Move to") == 0);
         CHECK_SCREEN(c, ui_shows(c, "Move to a private channel?") && ui_tree_has(c, "modal.button.move", NULL, 0));
         CHECK(ui_check(c, "messages", "move_private", &UI_DEFAULT) == 0);
         CHECK(ui_click_id(c, "modal.button.move") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Moved to #inner-room.", 20));
+        CHECK_SCREEN(c, shows_synced(c, "Moved to #inner-room."));
         CHECK(q(r.f.d, "SELECT channel_id FROM messages WHERE id=%llu%.0llu", another, 0) == (long long)inner.channel_id);
         /* Refused (the room archived while she was asked): nothing says it moved. */
         CHECK(flow_advance(&r.f, 10000, 1000) == 0);
@@ -1077,7 +1076,7 @@ static void test_forward_move_app(void) {
         CHECK(palette_pick(c, "inner", "\xF0\x9F\x94\x92 inner-room, Move to") == 0);
         CHECK_SCREEN(c, ui_shows(c, "Move to a private channel?"));
         CHECK(ch_update(&r.carol, inner.channel_id, OCW_CHUP_ARCHIVE, "", NULL) == 0);
-        CHECK(ui_click_id(c, "modal.button.move") == 0 && ui_sync(c) == 0 && synced_soon(c, 20));
+        CHECK(ui_click_id(c, "modal.button.move") == 0 && ui_sync(c) == 0 && online_synced(c));
         CHECK(flow_advance(&r.f, 1000, 100) == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, !ui_shows(c, "Moved to #inner-room."));
         CHECK(q(r.f.d, "SELECT channel_id FROM messages WHERE id=%llu%.0llu", third, 0) == 1);
@@ -1092,7 +1091,7 @@ static void test_forward_move_app(void) {
 /* `url` opened in `c`, and its answers in. */
 static int follow(ui_client *c, const char *url) {
     if (ui_open_url(c, url) != 0) return -1;
-    for (int i = 0; i < 6; i++) { ui_sync(c); ui_sync(c); ui_clock_advance(c, 50); }
+    ui_clock_advance(c, 300); ui_sync(c);
     return 0;
 }
 
@@ -1163,7 +1162,7 @@ static void test_permalinks_app(void) {
         /* A line far back in #general, not loaded: fetched around, opened in Home, both sides of it there. */
         snprintf(url, sizeof url, "openchime://%s/c/1/m/%llu", host, (unsigned long long)line[50]);
         CHECK(follow(c, url) == 0 && ui_clock_advance(c, 4100) == 0);         /* not loaded: after its wait, fetched around */
-        CHECK_SCREEN(c, lands_soon(c, line[50], 60) && ui_tree_has(c, "composer", nm, sizeof nm) && !strcmp(nm, "Message #general") &&
+        CHECK_SCREEN(c, lands_synced(c, line[50]) && ui_tree_has(c, "composer", nm, sizeof nm) && !strcmp(nm, "Message #general") &&
                         on_screen(c, line[49]) && on_screen(c, line[51]));
         /* Drawn with its own text, not a longer message's: past it, the row is bare. */
         CHECK_SCREEN(c, row_bare_past(c, line[50], 160));
@@ -1171,17 +1170,17 @@ static void test_permalinks_app(void) {
         /* Nothing by that number: said so. */
         snprintf(url, sizeof url, "openchime://%s/c/1/m/%llu", host, (unsigned long long)line[399] + 9999);
         CHECK(follow(c, url) == 0 && ui_clock_advance(c, 4100) == 0 && ui_sync(c) == 0 && ui_clock_advance(c, 4100) == 0);  /* asked, then given up */
-        CHECK_SCREEN(c, shows_soon(c, "Could not find that message.", 40));
+        CHECK_SCREEN(c, shows_synced(c, "Could not find that message."));
         /* Moved since: opened where it is now. */
         snprintf(url, sizeof url, "openchime://%s/c/%llu/m/%llu", host, (unsigned long long)from.channel_id, (unsigned long long)wander);
         CHECK(follow(c, url) == 0 && ui_clock_advance(c, 4100) == 0);
-        CHECK_SCREEN(c, lands_soon(c, wander, 60) && ui_tree_has(c, "composer", nm, sizeof nm) && !strcmp(nm, "Message #to-room"));
+        CHECK_SCREEN(c, lands_synced(c, wander) && ui_tree_has(c, "composer", nm, sizeof nm) && !strcmp(nm, "Message #to-room"));
         /* Another workspace's; a conversation she cannot see; other schemes and broken links: refused, and nothing asked of the system. */
         CHECK(follow(c, "openchime://elsewhere.example/c/1/m/3") == 0);
-        CHECK_SCREEN(c, shows_soon(c, "That link is for elsewhere.example. Switch workspace first.", 20));
+        CHECK_SCREEN(c, shows_synced(c, "That link is for elsewhere.example. Switch workspace first."));
         snprintf(url, sizeof url, "openchime://%s/c/%llu/m/%llu", host, (unsigned long long)secret.channel_id, (unsigned long long)hidden);
         CHECK(follow(c, url) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "That conversation is not one you can see.", 20));
+        CHECK_SCREEN(c, shows_synced(c, "That conversation is not one you can see."));
         free(ui_platform_clear(c));
         CHECK(ui_tree_has(c, "composer", nm, sizeof nm));
         char before[200];
@@ -1196,11 +1195,11 @@ static void test_permalinks_app(void) {
         CHECK(audience[0] != 0);
         snprintf(url, sizeof url, "openchime://w/%s/c/1/m/%llu/t/%llu", audience, (unsigned long long)reply, (unsigned long long)root);
         CHECK(follow(c, url) == 0 && ui_clock_advance(c, 4100) == 0);
-        CHECK_SCREEN(c, lands_soon(c, root, 60) && ui_tree_has(c, "composer", nm, sizeof nm) && !strcmp(nm, "Message #general"));
+        CHECK_SCREEN(c, lands_synced(c, root) && ui_tree_has(c, "composer", nm, sizeof nm) && !strcmp(nm, "Message #general"));
         /* One this device does not know: refused, and nothing dialled. */
         int asked = stub_central_count(cen, "");
         CHECK(follow(c, "openchime://w/ws_unknownworkspace/c/1/m/1") == 0);
-        CHECK_SCREEN(c, shows_soon(c, "This link is for a workspace you're not signed into", 20));
+        CHECK_SCREEN(c, shows_synced(c, "This link is for a workspace you're not signed into"));
         CHECK(stub_central_count(cen, "") == asked);
     }
     /* Signed out: "Sign in to open a link." */
@@ -1210,7 +1209,7 @@ static void test_permalinks_app(void) {
         char url[300];
         snprintf(url, sizeof url, "openchime://" WS_NAME ":%d/c/1/m/%llu", ui_daemon_port(r.f.d), (unsigned long long)line[1]);
         CHECK(follow(o, url) == 0);
-        CHECK_SCREEN(o, shows_soon(o, "Sign in to open a link.", 20));
+        CHECK_SCREEN(o, shows_synced(o, "Sign in to open a link."));
     }
     if (c) CHECK(ui_check_end(c, "messages", "permalinks_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
@@ -1250,7 +1249,7 @@ static void test_history_app(void) {
         CHECK_SCREEN(c, ui_shows(c, "No messages yet: say hello, or set it up first."));
         /* First opened: its newest, at the bottom. */
         CHECK(open_conv(c, deep.channel_id) == 0);
-        CHECK_SCREEN(c, lands_soon(c, line[299], 40) && !on_screen(c, line[0]));
+        CHECK_SCREEN(c, lands_synced(c, line[299]) && !on_screen(c, line[0]));
         int l, t, rr, b, l2, t2, r2, b2;
         CHECK(item_rect(c, "composer", &l, &t, &rr, &b));
         {
@@ -1260,17 +1259,18 @@ static void test_history_app(void) {
         CHECK(strstr(msg_name(c, line[299], nm, sizeof nm), "Robert Builder") || strstr(nm, "bob"));
         /* Up to the top, page by page: "Loading older messages…", then the very first. */
         int saw_loading = 0;
-        for (int i = 0; i < 200 && !on_screen(c, line[0]); i++) {
-            ui_wheel(c, 560, 300, 10);
-            if (!saw_loading) saw_loading = ui_shows(c, "Loading older messages…");
-            ui_sync(c);
-            ui_clock_advance(c, 20);
-        }
+        /* Held still, the server cannot answer the first page asked for before it is looked at. */
+        CHECK(kill(r.f.d->pid, SIGSTOP) == 0);
+        ui_wheel(c, 560, 300, 400); ui_wheel(c, 560, 300, 1);
+        saw_loading = ui_shows(c, "Loading older messages…");
+        CHECK(kill(r.f.d->pid, SIGCONT) == 0);
+        ui_sync(c);
+        while (!on_screen(c, line[0])) { ui_wheel(c, 560, 300, 10); ui_sync(c); }
         CHECK(on_screen(c, line[0]) && saw_loading);
         /* Read here, restarted: nothing of it kept on the device, and the server says it is read. */
         char home[512];
         snprintf(home, sizeof home, "%s", c->home);
-        CHECK(ui_client_restart(c, &UI_DEFAULT, r.f.now) == 0 && synced_soon(c, 40));
+        CHECK(ui_client_restart(c, &UI_DEFAULT, r.f.now) == 0 && online_synced(c));
         CHECK(!dir_holds_text(home, "deep 150"));
         ocw_channel_list_entry le;
         CHECK(listed(&r.carol, deep.channel_id, &le) && le.unread == 0);
@@ -1279,7 +1279,7 @@ static void test_history_app(void) {
         CHECK(ch_create(&r.alice, "inner-circle", 0, &priv) == 0 && ch_member(&r.alice, OCW_MSG_INVITE_TO_CHANNEL, priv.channel_id, r.carol.id, NULL) == 0);
         CHECK(open_conv(c, priv.channel_id) == 0);
         CHECK(ch_member(&r.alice, OCW_MSG_REMOVE_FROM_CHANNEL, priv.channel_id, r.carol.id, NULL) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Select a channel to start reading.", 40));
+        CHECK_SCREEN(c, shows_synced(c, "Select a channel to start reading."));
     }
     if (c) CHECK(ui_check_end(c, "messages", "history_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
@@ -1311,18 +1311,18 @@ static void test_dlp_refused_app(void) {
         CHECK(open_conv(c, 1) == 0);
         /* Refused: said at the composer, the words kept there. */
         CHECK(ui_click_id(c, "composer") == 0 && ui_text(c, "account 4411-0937") == 0 && ui_key(c, "Return", 0, 0) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Not sent: Customer account numbers can't be posted here", 40) &&
+        CHECK_SCREEN(c, shows_synced(c, "Not sent: Customer account numbers can't be posted here") &&
                         ui_composer_has(c, "account 4411-0937"));
         CHECK(said(r.f.d, 1, "account 4411-0937") == 0);
         /* Unavailable: said, and kept. */
         stub_web_route(web, "/scan", 503, "text/plain", NULL, "down", 0);
         CHECK(ui_click_id(c, "composer") == 0 && ui_key(c, "Return", 0, 0) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Not sent: content checking is unavailable, try again", 40) &&
+        CHECK_SCREEN(c, shows_synced(c, "Not sent: content checking is unavailable, try again") &&
                         ui_composer_has(c, "account 4411-0937"));
         /* Changed and allowed: sent as written, the box empty. */
         stub_web_route(web, "/scan", 200, "application/json", NULL, "{\"version\":1,\"verdict\":\"allow\"}", 0);
         CHECK(ui_click_id(c, "composer") == 0 && ui_key(c, "a", 1, 0) == 0 && ui_key(c, "Backspace", 0, 0) == 0 && ui_text(c, "Sending the account by phone") == 0 &&
-              ui_key(c, "Return", 0, 0) == 0 && synced_soon(c, 40));
+              ui_key(c, "Return", 0, 0) == 0 && online_synced(c));
         CHECK_SCREEN(c, said(r.f.d, 1, "Sending the account by phone") == 1 && !ui_composer_has(c, "Sending the account by phone"));
     }
     room_close(&r);
@@ -1355,11 +1355,11 @@ static void test_refused_reply(void) {
     if (c) {
         char sql[200], conv[40];
         snprintf(conv, sizeof conv, "conv.%llu", (unsigned long long)side.channel_id);
-        CHECK(open_conv(c, 1) == 0 && lands_soon(c, root, 40) && msg_menu(c, root) == 0 && ui_click_id(c, "menu.100") == 0 && ui_sync(c) == 0);
+        CHECK(open_conv(c, 1) == 0 && lands_synced(c, root) && msg_menu(c, root) == 0 && ui_click_id(c, "menu.100") == 0 && ui_sync(c) == 0);
         /* Refused with its thread open: there, and the box holds it to change. */
         stub_web_route(web, "/scan", 200, "application/json", NULL, BLOCK, 0);
         CHECK(ui_click_id(c, "composer") == 0 && ui_text(c, "it is 4411") == 0 && ui_key(c, "Return", 0, 0) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Not sent: Not in a thread", 40) && ui_composer_has(c, "it is 4411"));
+        CHECK_SCREEN(c, shows_synced(c, "Not sent: Not in a thread") && ui_composer_has(c, "it is 4411"));
         CHECK(said(r.f.d, 1, "it is 4411") == 0);
         /* Refused once she is elsewhere: not in that box, and that thread's draft. The check answers when its lock is let
          * go, and nothing here may sync until then, since a sync waits for that answer. */
@@ -1370,7 +1370,7 @@ static void test_refused_reply(void) {
         snprintf(sql, sizeof sql, "SELECT COUNT(*) FROM drafts WHERE channel_id=1 AND thread_root=%llu AND CAST(body AS TEXT)='it is 4411'", (unsigned long long)root);
         CHECK(ui_db_int(r.f.d, sql) == 0);
         pthread_mutex_unlock(&web->mu);
-        for (int k = 0; k < 400 && ui_db_int(r.f.d, sql) == 0; k++) { ui_sync(c); ui_clock_advance(c, 0); }
+        ui_sync(c);
         CHECK(ui_db_int(r.f.d, sql) == 1 && stub_web_count(web, "/scan") == asked + 1);
         CHECK_SCREEN(c, !ui_composer_has(c, "it is 4411"));
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM messages WHERE CAST(body AS TEXT)='it is 4411'") == 0);
@@ -1398,35 +1398,36 @@ static void test_offline_app(void) {
     CHECK(c != NULL);
     if (c) {
         char nm[200];
-        CHECK(open_conv(c, 1) == 0 && lands_soon(c, said_before, 40));
+        CHECK(open_conv(c, 1) == 0 && lands_synced(c, said_before));
         /* A channel she joins now, after its words were said: listed, none of it loaded. */
         ocw_channel_info late;
         CHECK(ch_create(&r.bob, "late-room", 1, &late) == 0 && post(&r.bob, late.channel_id, "said before she came") != 0);
         CHECK(ch_ref(&r.carol, OCW_MSG_JOIN_CHANNEL, late.channel_id, NULL) == 0 && ui_sync(c) == 0);
         /* The server goes away: what was loaded stays; what was not says so; a send stays in the box. */
         ui_wire_close(&r.alice.w); ui_wire_close(&r.bob.w); ui_wire_close(&r.carol.w); ui_wire_close(&r.dave.w);
-        CHECK(ui_daemon_end(r.f.d) == 0 || 1);
-        for (int i = 0; i < 40 && ui_tree_has(c, "banner.action", NULL, 0) == 0; i++) { ui_sync(c); ui_clock_advance(c, 100); }
+        CHECK(ui_daemon_end(r.f.d) == 0);
+        ui_sync(c);
+        CHECK_SCREEN(c, ui_tree_has(c, "banner.action", NULL, 0));
         CHECK_SCREEN(c, on_screen(c, said_before));
         CHECK(ui_click_id(c, "composer") == 0 && ui_text(c, "typed while away") == 0 && ui_key(c, "Return", 0, 0) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "You are offline. Your message stays here; send it once you are back.", 20) && ui_composer_has(c, "typed while away"));
-        CHECK(ui_click_id(c, "rail.home") == 0 || 1);
+        CHECK_SCREEN(c, shows_synced(c, "You are offline. Your message stays here; send it once you are back.") && ui_composer_has(c, "typed while away"));
+        CHECK(ui_click_id(c, "rail.home") == 0);
         char cid[40];
         snprintf(cid, sizeof cid, "conv.%llu", (unsigned long long)late.channel_id);
         CHECK(ui_click_id(c, cid) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Nothing loaded for this conversation yet. It appears once you are back online.", 20));
+        CHECK_SCREEN(c, shows_synced(c, "Nothing loaded for this conversation yet. It appears once you are back online."));
         /* Back to #general, still offline: the words wait there, kept as its draft. */
         CHECK(ui_click_id(c, "conv.1") == 0);
-        for (int i = 0; i < 5; i++) { ui_sync(c); ui_clock_advance(c, 10); }
+        ui_sync(c);
         CHECK_BOX(c, ui_composer_has(c, "typed while away"));
         /* Back: the words still in the box go once. */
         CHECK(ui_daemon_restart(r.f.d, NULL) == 0 && room_back(&r) == 0);
-        CHECK(ui_clock_advance(c, 5000) == 0 && synced_soon(c, 200));                /* its retry, on its clock */
+        CHECK(ui_clock_advance(c, 5000) == 0 && online_synced(c));                /* its retry, on its clock */
         CHECK_BOX(c, ui_composer_has(c, "typed while away"));
-        CHECK(open_conv(c, 1) == 0 && ui_click_id(c, "composer") == 0 && ui_key(c, "Return", 0, 0) == 0 && synced_soon(c, 40));
+        CHECK(open_conv(c, 1) == 0 && ui_click_id(c, "composer") == 0 && ui_key(c, "Return", 0, 0) == 0 && online_synced(c));
         CHECK_SCREEN(c, said(r.f.d, 1, "typed while away") == 1 && !ui_composer_has(c, "typed while away"));
         /* Unconfirmed at a drop: the server stops answering with a message and a forward in flight, and dies. */
-        CHECK(open_conv(c, unseen.channel_id) == 0 && lands_soon(c, src, 40));
+        CHECK(open_conv(c, unseen.channel_id) == 0 && lands_synced(c, src));
         CHECK(kill(r.f.d->pid, SIGSTOP) == 0);
         CHECK(ui_click_id(c, "composer") == 0 && ui_text(c, "in flight") == 0 && ui_key(c, "Return", 0, 0) == 0);
         {   /* the menu, without a SYNC: the server cannot answer one now */
@@ -1435,14 +1436,14 @@ static void test_offline_app(void) {
             CHECK(ui_cmd(c, cmd, NULL, 0) == 0 && ui_click_id(c, "menu.106") == 0);
         }
         CHECK(ui_text(c, "general") == 0);
-        for (int i = 0; i < 4; i++) ui_clock_advance(c, 10);                  /* the server is held: no sync, only the app's clock */
+        ui_clock_advance(c, 40);                  /* the server is held: no sync, only the app's clock */
         CHECK(ui_key(c, "Return", 0, 0) == 0);
-        for (int i = 0; i < 4; i++) ui_clock_advance(c, 10);
+        ui_clock_advance(c, 40);
         kill(r.f.d->pid, SIGKILL);
         ui_wire_close(&r.alice.w); ui_wire_close(&r.bob.w); ui_wire_close(&r.carol.w); ui_wire_close(&r.dave.w);
         CHECK(ui_daemon_restart(r.f.d, NULL) == 0 && room_back(&r) == 0);
-        CHECK(ui_clock_advance(c, 5000) == 0 && synced_soon(c, 200));
-        for (int i = 0; i < 40 && said(r.f.d, unseen.channel_id, "in flight") < 1; i++) { ui_sync(c); ui_clock_advance(c, 100); }
+        CHECK(ui_clock_advance(c, 5000) == 0 && online_synced(c));
+        ui_sync(c);
         /* Each once; the forward with its source; and once on the screen. */
         CHECK(said(r.f.d, unseen.channel_id, "in flight") == 1);
         CHECK(q(r.f.d, "SELECT COUNT(*) FROM forwards f JOIN messages m ON m.id=f.message_id WHERE f.src_message=%llu AND m.channel_id=1%.0llu", src, 0) == 1);
@@ -1514,13 +1515,13 @@ static void test_jump_date_app(void) {
         CHECK(ui_text(c, "2 Jan") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_shows(c, "Opens at the first message on") && ui_tree_has(c, "modal.button.jump", NULL, 0));
         CHECK(ui_key(c, "Return", 0, 0) == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "No messages on", 40) && ui_shows(c, "showing the next") && lands_soon(c, d3, 40));
+        CHECK_SCREEN(c, shows_synced(c, "No messages on") && ui_shows(c, "showing the next") && lands_synced(c, d3));
         /* Picked on the calendar: the first. */
-        CHECK(ui_click_id(c, "datesep.0") == 0 || 1);
+        CHECK(ui_click_id(c, "datesep.0") == 0);
         CHECK(ui_sync(c) == 0 && ui_key(c, "Escape", 0, 0) == 0);
         CHECK(ui_click_id(c, "datesep.0") == 0 && ui_click_id(c, "menu.45") == 0 && ui_click_id(c, "jumpcal.day.20260101") == 0 && ui_sync(c) == 0);
         CHECK(ui_click_id(c, "modal.button.jump") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, lands_soon(c, d1, 40));
+        CHECK_SCREEN(c, lands_synced(c, d1));
         /* Esc closes it. */
         CHECK(ui_click_id(c, "datesep.0") == 0 && ui_click_id(c, "menu.45") == 0 && ui_sync(c) == 0 && ui_key(c, "Escape", 0, 0) == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, !ui_shows(c, "Pick a day, or type it."));
@@ -1529,13 +1530,13 @@ static void test_jump_date_app(void) {
               ui_click_id(c, "menu.40") == 0 && ui_sync(c) == 0);
         if (ui_tree_has(c, "menu.41", NULL, 0)) CHECK(ui_click_id(c, "menu.41") == 0 && ui_sync(c) == 0);
         else CHECK(ui_click_id(c, "jumpcal.day.20260103") == 0 && ui_click_id(c, "modal.button.jump") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "There are no messages here yet.", 40));
+        CHECK_SCREEN(c, shows_synced(c, "There are no messages here yet."));
         /* In a thread: within it, and the thread stays open (its root is where it begins). */
         CHECK(flow_advance(&r.f, 10000, 1000) == 0);
         CHECK(open_conv(c, 1) == 0 && msg_menu(c, lone) == 0 && ui_click_id(c, "menu.100") == 0 && ui_sync(c) == 0);
         CHECK(ui_click_id(c, "thread.jumpdate") == 0 && ui_sync(c) == 0 && ui_click_id(c, "menu.45") == 0 && ui_sync(c) == 0);
         CHECK(ui_click_id(c, "jumpcal.day.20260101") == 0 && ui_click_id(c, "modal.button.jump") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "No messages on 1 January; showing the next, 3 January.", 40) && ui_tree_has(c, "thread.jumpdate", NULL, 0));
+        CHECK_SCREEN(c, shows_synced(c, "No messages on 1 January; showing the next, 3 January.") && ui_tree_has(c, "thread.jumpdate", NULL, 0));
         /* A thread longer than its pane, begun on the third, its last replies a day
          * later. The pane opens at the newest; the day it began lands on its
          * first message, the replies at their top; the later day on that day's first. */
@@ -1549,16 +1550,16 @@ static void test_jump_date_app(void) {
             CHECK(chan_reply(&r.bob, 1, lone, 0, "said on the fourth") == 0);
             if (!i) next = (uint64_t)q(r.f.d, "SELECT MAX(id) FROM messages WHERE parent_id=%llu%.0llu", lone, 0);
         }
-        CHECK(first && next && ui_sync(c) == 0 && synced_soon(c, 40));
-        CHECK(ui_key(c, "Escape", 0, 0) == 0 && open_conv(c, 1) == 0 && msg_menu(c, lone) == 0 && ui_click_id(c, "menu.100") == 0 && ui_sync(c) == 0 && synced_soon(c, 40));
+        CHECK(first && next && ui_sync(c) == 0 && online_synced(c));
+        CHECK(ui_key(c, "Escape", 0, 0) == 0 && open_conv(c, 1) == 0 && msg_menu(c, lone) == 0 && ui_click_id(c, "menu.100") == 0 && ui_sync(c) == 0 && online_synced(c));
         CHECK_SCREEN(c, !on_screen(c, first) && !on_screen(c, next));
         CHECK(ui_click_id(c, "thread.jumpdate") == 0 && ui_click_id(c, "menu.45") == 0 && ui_click_id(c, "jumpcal.day.20260103") == 0 &&
               ui_click_id(c, "modal.button.jump") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, lands_soon(c, first, 40) && !on_screen(c, next));
+        CHECK_SCREEN(c, lands_synced(c, first) && !on_screen(c, next));
         CHECK(ui_check(c, "messages", "thread_first_landed", &UI_DEFAULT) == 0);       /* at the top, the first message lit */
         CHECK(ui_click_id(c, "thread.jumpdate") == 0 && ui_click_id(c, "menu.45") == 0 && ui_click_id(c, "jumpcal.day.20260104") == 0 &&
               ui_click_id(c, "modal.button.jump") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, lands_soon(c, next, 40) && !on_screen(c, first));
+        CHECK_SCREEN(c, lands_synced(c, next) && !on_screen(c, first));
         CHECK(ui_check(c, "messages", "thread_reply_landed", &UI_DEFAULT) == 0);
     }
     if (c) CHECK(ui_check_end(c, "messages", "jump_date_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
@@ -1598,7 +1599,7 @@ static void test_message_focus_app(void) {
     CHECK(c != NULL);
     if (c) {
         char nm[200];
-        CHECK(open_conv(c, 1) == 0 && lands_soon(c, m[39], 40));
+        CHECK(open_conv(c, 1) == 0 && lands_synced(c, m[39]));
         /* No message focused: Shift+F10 is the conversation's own menu. */
         CHECK(ui_key(c, "F10", 0, 1) == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_tree_has(c, "menu.30", NULL, 0) && ui_tree_has(c, "menu.40", NULL, 0));
@@ -1621,9 +1622,9 @@ static void test_message_focus_app(void) {
         char want[160];
         snprintf(want, sizeof want, "/c/1/m/%llu", (unsigned long long)m[38]);
         CHECK(strstr(copied(c, nm, sizeof nm), want) != NULL);
-        CHECK(ui_key(c, "p", 0, 0) == 0 && ui_sync(c) == 0 && synced_soon(c, 20));
+        CHECK(ui_key(c, "p", 0, 0) == 0 && ui_sync(c) == 0 && online_synced(c));
         CHECK(q(r.f.d, "SELECT COUNT(*) FROM pins WHERE message_id=%llu%.0llu", m[38], 0) == 1);
-        CHECK(ui_key(c, "s", 0, 0) == 0 && ui_sync(c) == 0 && synced_soon(c, 20));
+        CHECK(ui_key(c, "s", 0, 0) == 0 && ui_sync(c) == 0 && online_synced(c));
         CHECK(q(r.f.d, "SELECT COUNT(*) FROM saved_items WHERE message_id=%llu AND user_id=%llu", m[38], r.carol.id) == 1);
         CHECK(flow_advance(&r.f, 10000, 1000) == 0 && focus_is(c, m[38]));     /* its toasts gone: Escape would close them first */
         CHECK(ui_key(c, "m", 0, 0) == 0 && ui_sync(c) == 0);
@@ -1636,13 +1637,13 @@ static void test_message_focus_app(void) {
         CHECK_SCREEN(c, ui_shows(c, "Forward to"));
         CHECK(ui_key(c, "Escape", 0, 0) == 0 && ui_sync(c) == 0 && flow_advance(&r.f, 10000, 1000) == 0);
         CHECK(focus_is(c, m[38]));
-        CHECK(ui_key(c, "u", 0, 0) == 0 && ui_sync(c) == 0 && synced_soon(c, 20));
+        CHECK(ui_key(c, "u", 0, 0) == 0 && ui_sync(c) == 0 && online_synced(c));
         CHECK_SCREEN(c, ui_shows(c, "New"));                                      /* the "New" line where reading resumes */
         CHECK(ui_key(c, "t", 0, 0) == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_tree_has(c, "thread.jumpdate", NULL, 0));
         CHECK(ui_key(c, "Escape", 0, 0) == 0 && ui_sync(c) == 0);
         /* Walked up past what is shown: the view follows, to the first. */
-        for (int i = 0; i < 80 && !focus_is(c, m[0]); i++) { ui_key(c, "Up", 1, 0); ui_sync(c); }
+        while (!focus_is(c, m[0])) { ui_key(c, "Up", 1, 0); ui_sync(c); }
         CHECK_SCREEN(c, focus_is(c, m[0]) && on_screen(c, m[0]));
     }
     if (c) CHECK(ui_check_end(c, "messages", "message_focus_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
@@ -1669,13 +1670,13 @@ static void test_emoji_size_app(void) {
     ui_client *c = app_as(&r, "carol");
     CHECK(c != NULL);
     if (c) {
-        CHECK(open_conv(c, 1) == 0 && lands_soon(c, mixed, 40));
+        CHECK(open_conv(c, 1) == 0 && lands_synced(c, mixed));
         CHECK(ui_check(c, "messages", "emoji_large", &UI_DEFAULT) == 0);     /* the pair large, the line as it was */
         /* Emoji as text: names, and nothing large. */
         CHECK(ui_click_id(c, "rail.you") == 0 && ui_click_id(c, "menu.70") == 0 && ui_click_id(c, "prefs.cat.appearance") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 20 && !ui_tree_has(c, "prefs.emojitext.1", NULL, 0); k++) { ui_wheel(c, 640, 420, -3); ui_sync(c); }
+        ui_reveal(c, 640, 420, -3, "prefs.emojitext.1");
         CHECK(ui_click_id(c, "prefs.emojitext.1") == 0 && ui_click_id(c, "modal.button.save") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, ":tada::tada:", 40) && ui_shows(c, ":tada: done"));
+        CHECK_SCREEN(c, shows_synced(c, ":tada::tada:") && ui_shows(c, ":tada: done"));
         CHECK(ui_check(c, "messages", "emoji_as_text", &UI_DEFAULT) == 0);
         char v[16] = "";
         ui_db(r.f.d, "SELECT value FROM client_settings WHERE key='emoji_text'", v, sizeof v);
@@ -1706,7 +1707,7 @@ static void test_long_table_app(void) {
     CHECK(c != NULL);
     if (c) {
         char nm[4000], id[80], row[80];
-        CHECK(open_conv(c, tr.channel_id) == 0 && lands_soon(c, mb, 40) && lands_soon(c, mf, 40));
+        CHECK(open_conv(c, tr.channel_id) == 0 && lands_synced(c, mb) && lands_synced(c, mf));
         /* Cut before the table: the text before it, "Show more", and no table source or grid. */
         snprintf(id, sizeof id, "message.%llu.expand", (unsigned long long)mb);
         snprintf(row, sizeof row, "message.%llu.table.0", (unsigned long long)mb);
@@ -1761,7 +1762,7 @@ static void test_display_app(void) {
     if (c && c2) {
         char nm[300], id[64];
         CHECK(open_conv(c, 1) == 0 && open_conv(c2, 1) == 0);
-        CHECK(lands_soon(c, g1, 40));
+        CHECK(lands_synced(c, g1));
         /* Grouped: the second of bob's sits under the first, no header of its own; an action never groups. */
         int h1 = row_height(c, g1), h2 = row_height(c, g2), ha = row_height(c, act), hb = row_height(c, after);
         CHECK(h1 > 0 && h2 > 0 && h2 < h1 && ha >= h1 - 2 && hb >= h1 - 2);
@@ -1772,7 +1773,7 @@ static void test_display_app(void) {
         /* Long ones: ten lines and "Show more", the spoiler at the cut still covered; Show more opens it. */
         CHECK(open_conv(c, lr.channel_id) == 0);
         snprintf(id, sizeof id, "message.%llu.expand", (unsigned long long)longm);
-        CHECK_SCREEN(c, lands_soon(c, longm, 40) && ui_tree_has(c, id, nm, sizeof nm) && !strcmp(nm, "Show more"));
+        CHECK_SCREEN(c, lands_synced(c, longm) && ui_tree_has(c, id, nm, sizeof nm) && !strcmp(nm, "Show more"));
         snprintf(id, sizeof id, "message.%llu.expand", (unsigned long long)widem);
         CHECK_SCREEN(c, ui_tree_has(c, id, NULL, 0));
         CHECK(ui_check(c, "messages", "long_cut", &UI_DEFAULT) == 0);
@@ -1785,11 +1786,11 @@ static void test_display_app(void) {
         /* Collapsed from the menu: its first line, on her other device too; Expand there opens it on both. */
         CHECK(open_conv(c, 1) == 0);
         int hg = row_height(c, after);
-        CHECK(msg_menu(c, after) == 0 && ui_click_id(c, "menu.112") == 0 && ui_sync(c) == 0 && synced_soon(c, 20));
+        CHECK(msg_menu(c, after) == 0 && ui_click_id(c, "menu.112") == 0 && ui_sync(c) == 0 && online_synced(c));
         CHECK(ui_sync(c2) == 0 && msg_menu(c2, after) == 0);
         CHECK_SCREEN(c2, ui_tree_has(c2, "menu.111", NULL, 0));
-        CHECK(ui_click_id(c2, "menu.111") == 0 && ui_sync(c2) == 0 && synced_soon(c2, 20));
-        CHECK(ui_sync(c) == 0 && synced_soon(c, 20) && row_height(c, after) == hg);
+        CHECK(ui_click_id(c2, "menu.111") == 0 && ui_sync(c2) == 0 && online_synced(c2));
+        CHECK(ui_sync(c) == 0 && online_synced(c) && row_height(c, after) == hg);
         /* A row with its menu open is lit. */
         CHECK(msg_menu(c, g1) == 0);
         CHECK(ui_check(c, "messages", "menu_row_lit", &UI_DEFAULT) == 0);
@@ -1891,31 +1892,31 @@ static void test_error_words_app(void) {
         CHECK(ui_click_id(c, "rail.dms") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_tree_has(c, row, nm, sizeof nm) && strstr(nm, "Table: 1 row \xC3\x97 2 columns"));
         CHECK(post(&r.bob, dm.channel_id, "look >!the ending!< at <time:2026-01-01T13:00Z>") != 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "[spoiler]", 40) && ui_tree_has(c, row, nm, sizeof nm) && strstr(nm, "[spoiler]") && !strstr(nm, "the ending"));
+        CHECK_SCREEN(c, shows_synced(c, "[spoiler]") && ui_tree_has(c, row, nm, sizeof nm) && strstr(nm, "[spoiler]") && !strstr(nm, "the ending"));
         CHECK(strstr(nm, "13:00") != NULL);                                        /* the reader's zone: UTC */
         /* Forwarded, a table reads as one line there too. */
-        CHECK(ui_click_id(c, row) == 0 && ui_sync(c) == 0 && lands_soon(c, table, 40));
+        CHECK(ui_click_id(c, row) == 0 && ui_sync(c) == 0 && lands_synced(c, table));
         CHECK(msg_menu(c, table) == 0 && ui_click_id(c, "menu.106") == 0 && ui_sync(c) == 0 && palette_pick(c, "dst", "# dst-room, Forward to") == 0);
         CHECK(open_conv(c, dst.channel_id) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Table: 1 row \xC3\x97 2 columns", 40));
+        CHECK_SCREEN(c, shows_synced(c, "Table: 1 row \xC3\x97 2 columns"));
         /* Edited while someone else deleted it: "that message no longer exists". */
-        CHECK(flow_advance(&r.f, 10000, 1000) == 0 && open_conv(c, 1) == 0 && lands_soon(c, mine, 40));
+        CHECK(flow_advance(&r.f, 10000, 1000) == 0 && open_conv(c, 1) == 0 && lands_synced(c, mine));
         CHECK(ui_click_id(c, "composer") == 0 && ui_key(c, "Up", 0, 0) == 0 && ui_sync(c) == 0);
         CHECK_BOX(c, ui_composer_has(c, "mine to edit"));
         CHECK(delete_msg(&r.alice, 1, mine) == 0);
         CHECK(ui_text(c, ", again") == 0 && ui_key(c, "Return", 0, 0) == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "that message no longer exists", 40));
+        CHECK_SCREEN(c, shows_synced(c, "that message no longer exists"));
         /* Moved out of a room archived meanwhile: refused, and said. */
-        CHECK(flow_advance(&r.f, 10000, 1000) == 0 && open_conv(c, src.channel_id) == 0 && lands_soon(c, movable, 40));
+        CHECK(flow_advance(&r.f, 10000, 1000) == 0 && open_conv(c, src.channel_id) == 0 && lands_synced(c, movable));
         CHECK(msg_menu(c, movable) == 0 && ui_click_id(c, "menu.113") == 0 && ui_sync(c) == 0);
         CHECK(ch_update(&r.alice, src.channel_id, OCW_CHUP_ARCHIVE, "", NULL) == 0);
         CHECK(palette_pick(c, "dst", "# dst-room, Move to") == 0);
-        CHECK_SCREEN(c, shows_soon(c, "this channel is archived and read-only", 40));
+        CHECK_SCREEN(c, shows_synced(c, "this channel is archived and read-only"));
         /* Four in a moment, where three are allowed: "slow down". */
         CHECK(flow_advance(&r.f, 10000, 1000) == 0 && open_conv(c, 1) == 0);
         for (int i = 0; i < 4; i++) { char t[24]; snprintf(t, sizeof t, "quick %d", i); CHECK(ui_click_id(c, "composer") == 0 && ui_text(c, t) == 0 && ui_key(c, "Return", 0, 0) == 0); }
-        CHECK_SCREEN(c, shows_soon(c, "slow down: too many messages at once", 40));
-        CHECK(ui_tree_has(c, "composer", NULL, 0) && synced_soon(c, 20));                  /* still connected */
+        CHECK_SCREEN(c, shows_synced(c, "slow down: too many messages at once"));
+        CHECK(ui_tree_has(c, "composer", NULL, 0) && online_synced(c));                  /* still connected */
     }
     /* A newcomer, in the workspace's DM: no reply. */
     person nu;
@@ -1929,7 +1930,7 @@ static void test_error_words_app(void) {
         uint64_t wsdm = (uint64_t)ui_db_int(r.f.d, sql);
         CHECK(ui_click_id(n, "rail.dms") == 0 && open_conv(n, wsdm) == 0);
         CHECK(ui_click_id(n, "composer") == 0 && ui_text(n, "thank you") == 0 && ui_key(n, "Return", 0, 0) == 0 && ui_sync(n) == 0);
-        CHECK_SCREEN(n, shows_soon(n, "Messages from the workspace take no replies.", 20));
+        CHECK_SCREEN(n, shows_synced(n, "Messages from the workspace take no replies."));
     }
     ui_wire_close(&nu.w);
     if (c) CHECK(ui_check_end(c, "messages", "error_words_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
@@ -1941,7 +1942,8 @@ static void test_error_words_app(void) {
 /* Message `mid` brought into view, from the newest up: 1 when on screen. */
 static int bring(ui_client *c, uint64_t mid) {
     ui_wheel(c, 600, 400, -60); ui_sync(c);
-    for (int k = 0; k < 60 && !on_screen(c, mid); k++) { ui_wheel(c, 600, 400, 2); ui_sync(c); }
+    char id[48]; snprintf(id, sizeof id, "message.%llu", (unsigned long long)mid);
+    ui_reveal(c, 600, 400, 2, id);
     return on_screen(c, mid);
 }
 
@@ -1952,7 +1954,7 @@ static int whole_height(ui_client *c, uint64_t mid) {
     int tall = 0, l, t, rr, b;
     snprintf(id, sizeof id, "message.%llu", (unsigned long long)mid);
     if (!bring(c, mid)) return 0;
-    for (int k = 0; k < 60 && item_rect(c, id, &l, &t, &rr, &b) && b - t > tall; k++) { tall = b - t; ui_wheel(c, 600, 400, 1); ui_sync(c); }
+    while (item_rect(c, id, &l, &t, &rr, &b) && b - t > tall) { tall = b - t; ui_wheel(c, 600, 400, 1); ui_sync(c); }
     return tall;
 }
 
@@ -2053,25 +2055,23 @@ static void test_linkifiers_app(void) {
         CHECK(ui_click_id(c, "admin.linkifiers.new") == 0 && ui_sync(c) == 0);
         CHECK(field_type(c, "ENG-(\\d+)") == 0 && ui_key(c, "Tab", 0, 0) == 0 && field_type(c, "https://tracker.example/ENG-{1}") == 0 &&
               ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM linkifiers") != 1; k++) ui_sync(c);
+        ui_sync(c);
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM linkifiers WHERE address='https://tracker.example/ENG-{1}'") == 1);
-        CHECK_SCREEN(c, shows_soon(c, "https://tracker.example/ENG-{1}", 20));
+        CHECK_SCREEN(c, shows_synced(c, "https://tracker.example/ENG-{1}"));
         /* Try: what it makes of a sample. */
         CHECK(ui_click_id(c, "admin.linkifiers.try") == 0 && ui_sync(c) == 0 && field_type(c, "see ENG-9") == 0 &&
               ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "https://tracker.example/ENG-9", 20));
+        CHECK_SCREEN(c, shows_synced(c, "https://tracker.example/ENG-9"));
         CHECK(ui_check(c, "messages", "linkifiers_admin", &UI_DEFAULT) == 0);
         /* The message: ENG-42 links to its issue; the one in code does not. */
         CHECK(ui_click_id(c, "rail.home") == 0 && open_conv(c, 1) == 0);
         int found = 0, coded = 0;
-        for (int tries = 0; tries < 40 && !found; tries++) {
-            for (int k = 0; k < 4; k++) {
-                snprintf(id, sizeof id, "message.%llu.link.%d", (unsigned long long)mid, k);
-                if (!ui_tree_has(c, id, nm, sizeof nm)) continue;
-                if (strstr(nm, "https://tracker.example/ENG-42")) found = 1;
-                if (strstr(nm, "ENG-7")) coded = 1;
-            }
-            if (!found) ui_sync(c);
+        ui_sync(c);
+        for (int k = 0; k < 4; k++) {
+            snprintf(id, sizeof id, "message.%llu.link.%d", (unsigned long long)mid, k);
+            if (!ui_tree_has(c, id, nm, sizeof nm)) continue;
+            if (strstr(nm, "https://tracker.example/ENG-42")) found = 1;
+            if (strstr(nm, "ENG-7")) coded = 1;
         }
         CHECK_SCREEN(c, found && !coded);
         CHECK(ui_check(c, "messages", "linkifiers_message", &UI_DEFAULT) == 0);
@@ -2099,10 +2099,10 @@ static void test_edit_history_app(void) {
         char id[64], nm[600];
         CHECK(open_conv(c, 1) == 0);
         snprintf(id, sizeof id, "message.%llu.versions", (unsigned long long)mid);
-        for (int k = 0; k < 20 && !ui_tree_has(c, id, NULL, 0); k++) ui_sync(c);
+        ui_sync(c);
         CHECK_SCREEN(c, ui_tree_has(c, id, nm, sizeof nm) && strstr(nm, "Edited"));   /* its "(edited)", after a reload too */
         CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Earlier versions", 20) && shows_soon(c, "Now", 20));
+        CHECK_SCREEN(c, shows_synced(c, "Earlier versions") && shows_synced(c, "Now"));
         /* Newest first: the Friday one replaced last, then the first words. */
         CHECK_SCREEN(c, ui_tree_has(c, "versions.0", nm, sizeof nm) && strstr(nm, "Replaced") && strstr(nm, "at one on Friday"));
         CHECK_SCREEN(c, ui_tree_has(c, "versions.1", nm, sizeof nm) && strstr(nm, "at noon on Friday"));
@@ -2137,7 +2137,7 @@ static void test_catch_up(void) {
         CHECK_SCREEN(c, ui_shows(c, "Friday works for me."));
         /* Away: the daemon gone while all of it is said and done. */
         ui_daemon_end(r.f.d);
-        CHECK_SCREEN(c, shows_soon(c, "Connection lost: reconnecting in", 60));
+        CHECK_SCREEN(c, shows_synced(c, "Connection lost: reconnecting in"));
         CHECK(ui_daemon_restart(r.f.d, NULL) == 0 && room_back(&r) == 0);
         cu_ids m; memset(&m, 0, sizeof m);
         m.root = post(&r.bob, 1, "cu root");
@@ -2180,7 +2180,8 @@ static void test_catch_up(void) {
             ocw_wbuf_init(&w, buf, sizeof buf);
             ocw_call_leave lv = { call };
             CHECK(call && ocw_encode_call_leave(&w, r.bob.w.version, &lv) == OCW_OK && quiet(&r.bob, buf, w.len) == 0);
-            for (int k = 0; k < 40 && !(m.call = (uint64_t)ui_db_int(r.f.d, "SELECT MAX(id) FROM messages WHERE kind=1")); k++) synced(&r.bob);
+            synced(&r.bob);
+            m.call = (uint64_t)ui_db_int(r.f.d, "SELECT MAX(id) FROM messages WHERE kind=1");
             CHECK(m.call != 0);
         }
         m.kept = post(&r.bob, 1, "cu kept for later");
@@ -2235,23 +2236,23 @@ static void test_catch_up(void) {
         }
         /* Back: Retry now, and all of it caught up. */
         CHECK(ui_click_id(c, "banner.action") == 0);
-        CHECK_SCREEN(c, synced_soon(c, 60) && !ui_shows(c, "Connection lost"));
+        CHECK_SCREEN(c, online_synced(c) && !ui_shows(c, "Connection lost"));
         cu_check(c, &m, 0);
         CHECK(ui_check(c, "messages", "caught_up", &UI_DEFAULT) == 0);
         /* Started again, with no history: the same, reloaded. */
-        CHECK(ui_client_restart(c, &UI_DEFAULT, r.f.now) == 0 && synced_soon(c, 40) && open_conv(c, 1) == 0);
-        CHECK_SCREEN(c, synced_soon(c, 60));
+        CHECK(ui_client_restart(c, &UI_DEFAULT, r.f.now) == 0 && online_synced(c) && open_conv(c, 1) == 0);
+        CHECK_SCREEN(c, online_synced(c));
         cu_check(c, &m, 1);
         CHECK(ui_check(c, "messages", "reloaded", &UI_DEFAULT) == 0);
         /* What was open is asked for again: who reacted, and a summary being made. */
         CHECK(bring(c, m.pinned) && msg_menu(c, m.pinned) == 0 && ui_click_id(c, "menu.102") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "alice", 20) && ui_tree_has(c, "reactors.chip.0", NULL, 0));
+        CHECK_SCREEN(c, shows_synced(c, "alice") && ui_tree_has(c, "reactors.chip.0", NULL, 0));
         char sql[300];
         snprintf(sql, sizeof sql, "INSERT INTO reactions(message_id, user_id, emoji, created_at_ms) VALUES(%llu, %llu, '\xF0\x9F\x91\x8D', (SELECT MAX(created_at_ms) FROM messages))",
                  (unsigned long long)m.pinned, (unsigned long long)r.dave.id);
         CHECK(db_as_left(r.f.d, sql) == 0 && room_back(&r) == 0);
         CHECK(ui_clock_advance(c, 1500) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "dave", 60) && !ui_shows(c, "Connection lost"));
+        CHECK_SCREEN(c, shows_synced(c, "dave") && !ui_shows(c, "Connection lost"));
         CHECK(ui_key(c, "Escape", 0, 0) == 0 && ui_sync(c) == 0);
         stub_summary_hold(st, 1);
         {
@@ -2264,10 +2265,10 @@ static void test_catch_up(void) {
          * up and exits cleanly, and the app has lost its connection. */
         CHECK(ui_daemon_end(r.f.d) == 0);
         stub_summary_hold(st, 0);
-        CHECK_SCREEN(c, shows_soon(c, "Connection lost: reconnecting in", 60));
+        CHECK_SCREEN(c, shows_synced(c, "Connection lost: reconnecting in"));
         CHECK(ui_daemon_restart(r.f.d, NULL) == 0 && room_back(&r) == 0);
         CHECK(ui_clock_advance(c, 1500) == 0);
-        for (int k = 0; k < 80 && !ui_shows(c, "The launch was planned for Friday."); k++) { ui_daemon_clock(r.f.d, 100); ui_clock_advance(c, 100); ui_sync(c); }
+        ui_sync(c);
         CHECK_SCREEN(c, ui_shows(c, "The launch was planned for Friday.") && stub_summary_count(st) > asked);
         CHECK(ui_check_end(c, "messages", "catch_up_end", &UI_DEFAULT) == 0);
     }

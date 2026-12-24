@@ -114,7 +114,7 @@ static void test_sidebar_app(void) {
             CHECK(c2 != NULL);
             if (c2) {
                 char id2[64];
-                for (int k = 0; k < 40 && !(section_id(c2, "Channels", id2, sizeof id2) && name_has(c2, id2, "collapsed")); k++) ui_sync(c2);
+                ui_sync(c2);
                 CHECK_SCREEN(c2, section_id(c2, "Channels", id2, sizeof id2) && name_has(c2, id2, "collapsed"));
                 flow_end_client(&r.f, c2);
             }
@@ -226,7 +226,7 @@ static void test_multi_select_app(void) {
         char sql[256];
         snprintf(sql, sizeof sql, "SELECT COUNT(*) FROM notification_prefs WHERE muted=1 AND channel_id IN (%llu,%llu,%llu)",
                  (unsigned long long)a[0], (unsigned long long)a[1], (unsigned long long)a[2]);
-        for (int k = 0; k < 40 && ui_db_int(r.f.d, sql) != 3; k++) { ui_sync(c); ui_clock_advance(c, 0); }
+        ui_sync(c);
         CHECK(ui_db_int(r.f.d, sql) == 3);
         /* A plain click: one again. Then Shift from ms2 to ms4, moved to "Work". */
         CHECK(new_section(c, "Work") == 0);
@@ -270,7 +270,7 @@ static void test_suggested_sections_app(void) {
     CHECK(c != NULL);
     if (c) {
         char nm[500], id[64], id2[64], q[300];
-        for (int k = 0; k < 40 && !ui_tree_has(c, "suggest", NULL, 0); k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        ui_sync(c);
         CHECK_SCREEN(c, ui_shows(c, "Organise your sidebar?") && name_has(c, "suggest.2", "Quiet, ticked: #old-plans, #old-tests, #old-venue") &&
                         name_has(c, "suggest.1", "Announcements, ticked: #news-a, #news-b") && !ui_tree_has(c, "suggest.0", NULL, 0));
         CHECK(ui_check(c, "shell", "suggest_card", &UI_DEFAULT) == 0);
@@ -283,14 +283,15 @@ static void test_suggested_sections_app(void) {
         CHECK_SCREEN(c, section_id(c, "Quiet", id, sizeof id) && !section_id(c, "Announcements", id2, sizeof id2) && !ui_tree_has(c, "suggest", NULL, 0));
         snprintf(q, sizeof q, "SELECT COUNT(*) FROM client_settings WHERE key='sidebar' AND value LIKE '%%Quiet%%'");
         long long v = 0;
-        for (int k = 0; k < 40 && (v = ui_db_int(r.f.d, q)) != 1; k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        ui_sync(c);
+        v = ui_db_int(r.f.d, q);
         CHECK(v == 1);
         CHECK(ui_check(c, "shell", "suggest_created", &UI_DEFAULT) == 0);
         /* Another as quiet, joined now: among the channels, moved nowhere. With Quiet folded, it shows. */
         CHECK(ch_ref(&r.carol, OCW_MSG_JOIN_CHANNEL, ci[5].channel_id, NULL) == 0);
         snprintf(id2, sizeof id2, "conv.%llu", (unsigned long long)ci[5].channel_id);
         CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0 && name_has(c, id, "collapsed"));
-        for (int k = 0; k < 40 && !ui_tree_has(c, id2, NULL, 0); k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        ui_sync(c);
         CHECK_SCREEN(c, ui_tree_has(c, id2, NULL, 0) && !ui_shows(c, "old-plans"));
     }
     /* Dave, an admin, has the setup checklist first; with it put away he is asked, and says not now, for good. */
@@ -301,17 +302,18 @@ static void test_suggested_sections_app(void) {
     if (d) {
         CHECK_SCREEN(d, ui_tree_has(d, "checklist", NULL, 0) && !ui_tree_has(d, "suggest", NULL, 0));
         CHECK(ui_click_id(d, "checklist.dismiss") == 0 && ui_sync(d) == 0);
-        for (int k = 0; k < 40 && !ui_tree_has(d, "suggest.later", NULL, 0); k++) { ui_clock_advance(d, 100); ui_sync(d); }
+        ui_sync(d);
         CHECK(ui_click_id(d, "suggest.later") == 0 && ui_sync(d) == 0);
         CHECK_SCREEN(d, !ui_tree_has(d, "suggest", NULL, 0));
         long long v = 0;
-        for (int k = 0; k < 40 && (v = ui_db_int(r.f.d, "SELECT COUNT(*) FROM client_settings WHERE key='sb.suggest_dismissed' AND value='1'")) != 1; k++) { ui_clock_advance(d, 100); ui_sync(d); }
+        ui_sync(d);
+        v = ui_db_int(r.f.d, "SELECT COUNT(*) FROM client_settings WHERE key='sb.suggest_dismissed' AND value='1'");
         CHECK(v == 1);
         flow_end_client(&r.f, d);
         d = app_as(&r, "dave");
         CHECK(d && ui_sync(d) == 0);
         if (d) {
-            for (int k = 0; k < 10; k++) { ui_clock_advance(d, 100); ui_sync(d); }
+            ui_clock_advance(d, 1000); ui_sync(d);
             CHECK_SCREEN(d, !ui_tree_has(d, "suggest", NULL, 0));
         }
     }
@@ -402,7 +404,7 @@ static void test_pinned_app(void) {
         snprintf(an, sizeof an, "conv.%llu", (unsigned long long)a.channel_id);
         snprintf(zz, sizeof zz, "conv.%llu", (unsigned long long)z.channel_id);
         CHECK(open_conv(c, 1) == 0);
-        for (int k = 0; k < 40 && !section_id(c, "Pinned", pid, sizeof pid); k++) { ui_sync(c); ui_clock_advance(c, 0); }
+        ui_sync(c);
         CHECK(section_id(c, "Pinned", pid, sizeof pid) && section_id(c, "Channels", sid, sizeof sid));
         /* Pinned first, in its order, above Channels; the rest below. */
         CHECK(top_of(c, pid) < top_of(c, ha) && top_of(c, ha) < top_of(c, an) && top_of(c, an) < top_of(c, sid) &&
@@ -411,12 +413,12 @@ static void test_pinned_app(void) {
         /* Closed, and closed for her elsewhere too: it is kept with her sidebar. */
         CHECK(ui_click_id(c, pid) == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, !ui_tree_has(c, ha, NULL, 0) && !ui_tree_has(c, an, NULL, 0));
-        for (int k = 0; k < 40 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM client_settings WHERE key='sidebar' AND value LIKE '%;pc:1%'") != 1; k++) { ui_sync(c); ui_clock_advance(c, 0); }
+        ui_sync(c);
         ui_client *c2 = app_as(&r, "carol");
         CHECK(c2 != NULL);
         if (c2) {
             CHECK(open_conv(c2, 1) == 0);
-            for (int k = 0; k < 40 && !section_id(c2, "Pinned", pid, sizeof pid); k++) { ui_sync(c2); ui_clock_advance(c2, 1); }
+            ui_sync(c2);
             CHECK_SCREEN(c2, section_id(c2, "Pinned", pid, sizeof pid) && !ui_tree_has(c2, ha, NULL, 0) && !ui_tree_has(c2, an, NULL, 0));
         }
     }
@@ -487,7 +489,7 @@ static void test_sections_app(void) {
             ui_client *c2 = app_as(&r, "carol");
             CHECK(c2 != NULL);
             if (c2) {
-                for (int k = 0; k < 40 && !section_id(c2, "Full", id, sizeof id); k++) { ui_clock_advance(c2, 100); ui_sync(c2); }
+                ui_sync(c2);
                 CHECK_SCREEN(c2, section_id(c2, "Starred", id, sizeof id) && section_id(c2, "Full", id, sizeof id));
                 CHECK(conv_menu(c2, ids[33]) == 0 || (ui_click_id(c2, "sidebar.find") == 0 && ui_text(c2, "c33") == 0 && ui_sync(c2) == 0 && conv_menu(c2, ids[33]) == 0));
                 CHECK(ui_click_id(c2, "menu.30") == 0 && ui_sync(c2) == 0);
@@ -548,7 +550,7 @@ static void test_sections_app(void) {
         CHECK(ui_click_id(c, "menu.3") == 0 && ui_sync(c) == 0);
         char in[120];
         snprintf(in, sizeof in, "SELECT COUNT(*) FROM channel_members WHERE channel_id=%llu", (unsigned long long)ids[33]);
-        for (int k = 0; k < 40 && ui_db_int(r.f.d, in) != 0; k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        ui_sync(c);
         CHECK(ui_db_int(r.f.d, in) == 0);   /* she left it */
         CHECK(ui_check_end(c, "shell", "sections_app_end", &UI_DEFAULT) == 0);
     }
@@ -832,7 +834,7 @@ static void test_keyboard_app(void) {
             char sql[200];
             snprintf(sql, sizeof sql, "SELECT COUNT(*) FROM delivery_cursors WHERE user_id=%llu AND channel_id=%llu AND message_id=%llu",
                      (unsigned long long)r.carol.id, (unsigned long long)dev.channel_id, (unsigned long long)newest_in(r.f.d, dev.channel_id));
-            for (int k = 0; k < 40 && ui_db_int(r.f.d, sql) == 0; k++) ui_sync(c);
+            ui_sync(c);
             CHECK(ui_db_int(r.f.d, sql) == 1);
         }
         CHECK(ui_check_end(c, "shell", "keyboard_app_end", &UI_DEFAULT) == 0);
@@ -921,7 +923,7 @@ static void test_prefs_app(void) {
             CHECK(c2 != NULL);
             if (c2) {
                 CHECK(ui_key(c2, ",", 1, 0) == 0 && ui_sync(c2) == 0 && ui_click_id(c2, "prefs.cat.appearance") == 0 && ui_sync(c2) == 0);
-                for (int k = 0; k < 40 && !selected(c2, "prefs.scheme.2"); k++) ui_sync(c2);
+                ui_sync(c2);
                 CHECK_SCREEN(c2, selected(c2, "prefs.scheme.2") && selected(c2, "prefs.font.1"));
                 CHECK(ui_key(c2, "Escape", 0, 0) == 0);
                 flow_end_client(&r.f, c2);
@@ -929,7 +931,7 @@ static void test_prefs_app(void) {
         }
         /* Reset: every default, on Save. */
         CHECK(ui_key(c, ",", 1, 0) == 0 && ui_sync(c) == 0 && ui_click_id(c, "prefs.cat.system") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 12 && !ui_tree_has(c, "prefs.reset.0", NULL, 0); k++) { ui_wheel(c, 560, 420, -3); ui_sync(c); }   /* the last row, below the fold */
+        ui_reveal(c, 560, 420, -3, "prefs.reset.0");   /* the last row, below the fold */
         CHECK(ui_click_id(c, "prefs.reset.0") == 0 && ui_sync(c) == 0);
         if (ui_tree_has(c, "modal.button.reset", NULL, 0)) CHECK(ui_click_id(c, "modal.button.reset") == 0 && ui_sync(c) == 0);
         CHECK(ui_click_id(c, "prefs.cat.appearance") == 0 && ui_sync(c) == 0);
@@ -999,7 +1001,7 @@ static int notes_of(person *p, const char *id, int *status, char *body, size_t c
     ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
     ocw_release_notes_get g = { ocw_slice_str(id) };
     if (ocw_encode_release_notes_get(&w, p->w.version, &g) != OCW_OK || ui_wire_send(&p->w, buf, w.len) != 0) return -1;
-    for (int i = 0; i < 400; i++) {
+    for (;;) {
         ocw_header h; ocw_rbuf rr;
         int t = ui_wire_until(&p->w, 0, fr, sizeof fr, &h, &rr);
         if (t < 0) return -1;
@@ -1017,7 +1019,6 @@ static int notes_of(person *p, const char *id, int *status, char *body, size_t c
             return 0;
         }
     }
-    return -1;
 }
 
 /* whats_new:
@@ -1145,7 +1146,7 @@ static void test_help_app(void) {
     CHECK(t != NULL);
     if (t) {
         char nm[300];
-        CHECK_SCREEN(t, shows_soon(t, "Your conversations", 80) && ui_tree_has(t, "tour.next", NULL, 0) && ui_tree_has(t, "tour.skip", NULL, 0));
+        CHECK_SCREEN(t, shows_synced(t, "Your conversations") && ui_tree_has(t, "tour.next", NULL, 0) && ui_tree_has(t, "tour.skip", NULL, 0));
         CHECK(ui_check(t, "shell", "tour_first", &UI_DEFAULT) == 0);
         CHECK(ui_click_id(t, "tour.next") == 0 && ui_sync(t) == 0);
         CHECK_SCREEN(t, ui_tree_has(t, "tour.card", nm, sizeof nm) && strstr(nm, "The message box"));
@@ -1159,7 +1160,7 @@ static void test_help_app(void) {
     if (t2) (void)card_signin(t2, r.f.d, "dave", "pw-dave-harness");
     CHECK(t2 != NULL);
     if (t2) {
-        for (int k = 0; k < 60 && !ui_tree_has(t2, "composer", NULL, 0); k++) { ui_sync(t2); ui_clock_advance(t2, 1); }
+        ui_sync(t2);
         CHECK(flow_advance(&r.f, 1000, 200) == 0 && ui_sync(t2) == 0);
         CHECK_SCREEN(t2, !ui_tree_has(t2, "tour.card", NULL, 0) && !ui_shows(t2, "Your conversations"));
         /* ...until asked for, from Help. */
@@ -1242,12 +1243,12 @@ static void test_dialogs_app(void) {
             char tid[40] = "";
             for (int k = 1; k < 9 && !tid[0]; k++) { snprintf(tid, sizeof tid, "toast.%d.close", k); if (!ui_tree_has(c, tid, NULL, 0)) tid[0] = '\0'; }
             CHECK(tid[0] && ui_center(c, tid, &tx, &ty) && ui_move(c, tx - 60, ty) == 0);
-            for (int k = 0; k < 12; k++) ui_clock_advance(c, 1000);
+            ui_clock_advance(c, 12000);
             CHECK(ui_sync(c) == 0);
             CHECK_SCREEN(c, ui_shows(c, "Link copied."));
             CHECK(ui_move(c, 4, 4) == 0);
         }
-        for (int k = 0; k < 12; k++) ui_clock_advance(c, 1000);
+        ui_clock_advance(c, 12000);
         CHECK(ui_sync(c) == 0);
         CHECK_SCREEN(c, !ui_shows(c, "Link copied."));
         /* Undo: her message deleted, the toast offering it back, gone in ten seconds. */
@@ -1256,10 +1257,10 @@ static void test_dialogs_app(void) {
             uint64_t own = newest_in(r.f.d, dev.channel_id);
             CHECK(msg_menu(c, own) == 0 && ui_click_id(c, "menu.22") == 0 && ui_sync(c) == 0 && ui_move(c, 4, 4) == 0);
             CHECK_SCREEN(c, ui_shows(c, "Message deleted.") && ui_shows(c, "Undo"));
-            for (int k = 0; k < 9; k++) ui_clock_advance(c, 1000);
+            ui_clock_advance(c, 9000);
             CHECK(ui_sync(c) == 0);
             CHECK_SCREEN(c, ui_shows(c, "Message deleted."));                           /* still offered at nine seconds */
-            for (int k = 0; k < 2; k++) ui_clock_advance(c, 1000);
+            ui_clock_advance(c, 2000);
             CHECK(ui_sync(c) == 0);
             CHECK_SCREEN(c, !ui_shows(c, "Message deleted."));
         }
@@ -1379,10 +1380,10 @@ static void test_window_app(void) {
             CHECK(chan_reply(&r.bob, 1, root, 0, "its reply") == 0);
             char thr[48];
             snprintf(thr, sizeof thr, "message.%llu.thread", (unsigned long long)root);
-            CHECK(open_conv(c, 1) == 0 && lands_soon(c, root, 40));
-            for (int k = 0; k < 40 && !ui_tree_has(c, thr, NULL, 0); k++) { ui_sync(c); ui_clock_advance(c, 0); }
+            CHECK(open_conv(c, 1) == 0 && lands_synced(c, root));
+            ui_sync(c);
             CHECK(ui_click_id(c, thr) == 0 && ui_sync(c) == 0);
-            for (int k = 0; k < 40 && !tree_has_prefix(c, "reply."); k++) { ui_sync(c); ui_clock_advance(c, 0); }
+            ui_sync(c);
             CHECK_SCREEN(c, tree_has_prefix(c, "reply."));                      /* the thread open: a place */
             CHECK(open_conv(c, ops.channel_id) == 0);
             CHECK(ui_click_id(c, "header.history") == 0 && ui_sync(c) == 0);
@@ -1392,13 +1393,13 @@ static void test_window_app(void) {
             /* The oldest: there, and the history whole: Forward walks back to #ops. */
             CHECK(ui_click_id(c, "menu.2772") == 0 && ui_sync(c) == 0);
             CHECK_SCREEN(c, ui_shows(c, "# dev"));
-            for (int k = 0; k < 5 && !ui_shows(c, "# ops"); k++) { CHECK(ui_click_id(c, "header.forward") == 0 && ui_sync(c) == 0); }
+            while (!ui_shows(c, "# ops") && ui_click_id(c, "header.forward") == 0 && ui_sync(c) == 0) {}
             CHECK_SCREEN(c, ui_shows(c, "# ops"));
             /* Ctrl+Shift+Y opens it too; the shortcuts sheet names it. */
             CHECK(ui_key(c, "Y", 1, 1) == 0 && ui_sync(c) == 0);
             CHECK_SCREEN(c, ui_tree_has(c, "menu.2770", NULL, 0));
             CHECK(ui_key(c, "Escape", 0, 0) == 0 && ui_key(c, "/", 1, 0) == 0 && ui_sync(c) == 0);
-            for (int k = 0; k < 30 && !ui_shows(c, "Recent places"); k++) { ui_wheel(c, 560, 420, -3); ui_sync(c); }
+            ui_reveal_text(c, 560, 420, -3, "Recent places");
             CHECK_SCREEN(c, ui_shows(c, "Ctrl+Shift+Y") && ui_shows(c, "Recent places"));
             CHECK(ui_click_id(c, "modal.button.close") == 0 && ui_sync(c) == 0);
         }
@@ -1413,8 +1414,8 @@ static void test_window_app(void) {
             CHECK(ui_drag(c, mid, y, mid + 100, y) == 0 && ui_sync(c) == 0);
             CHECK(item_rect(c, "sidebar.resize", &l, &t, &rr, &b) && (l + rr) / 2 >= 418 && (l + rr) / 2 <= 422);
             CHECK(ui_check(c, "shell", "sidebar_wide", &UI_DEFAULT) == 0);
-            CHECK(ui_client_restart(c, &UI_DEFAULT, r.f.now) == 0 && synced_soon(c, 40));
-            for (int k = 0; k < 40 && !item_rect(c, "sidebar.resize", &l, &t, &rr, &b); k++) { ui_sync(c); ui_clock_advance(c, 0); }
+            CHECK(ui_client_restart(c, &UI_DEFAULT, r.f.now) == 0 && online_synced(c));
+            ui_sync(c);
             CHECK_SCREEN(c, item_rect(c, "sidebar.resize", &l, &t, &rr, &b) && (l + rr) / 2 >= 418 && (l + rr) / 2 <= 422);
             CHECK(ui_cmd(c, "{\"cmd\":\"click\",\"id\":\"sidebar.resize\",\"clicks\":2,\"fx\":0.5,\"fy\":0.5}", NULL, 0) == 0 && ui_sync(c) == 0);
             CHECK(item_rect(c, "sidebar.resize", &l, &t, &rr, &b) && (l + rr) / 2 >= 318 && (l + rr) / 2 <= 322);
@@ -1475,7 +1476,7 @@ static void test_sidebar_folders_app(void) {
     ui_client *c = app_as(&r, "carol");
     CHECK(c != NULL);
     if (c) {
-        for (int k = 0; k < 40 && !ui_tree_has(c, "sidebar.section.24", NULL, 0); k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        ui_sync(c);
         int ft = 0, ct = 0, bt = 0, dt = 0, l, rr, bb;
         CHECK_SCREEN(c, ui_tree_has(c, "sidebar.section.24", nm, sizeof nm) && !strcmp(nm, "Engineering, expanded") &&
                         item_rect(c, "sidebar.section.24", &l, &ft, &rr, &bb) && item_rect(c, "sidebar.section.0", &l, &ct, &rr, &bb) &&
@@ -1486,9 +1487,9 @@ static void test_sidebar_folders_app(void) {
         CHECK(ui_click_id(c, "sidebar.section.24") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_tree_has(c, "sidebar.section.24", nm, sizeof nm) && !strcmp(nm, "Engineering, collapsed") &&
                         !ui_tree_has(c, bid, NULL, 0) && !ui_tree_has(c, did, NULL, 0));
-        for (int k = 0; k < 20; k++) { ui_clock_advance(c, 100); ui_sync(c); }   /* the setting, saved */
+        ui_clock_advance(c, 2000); ui_sync(c);   /* the setting, saved */
         CHECK(ui_client_restart(c, &UI_DEFAULT, r.f.now) == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && !ui_tree_has(c, "sidebar.section.24", NULL, 0); k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        ui_sync(c);
         CHECK_SCREEN(c, ui_tree_has(c, "sidebar.section.24", nm, sizeof nm) && !strcmp(nm, "Engineering, collapsed"));
     }
     if (c) CHECK(ui_check_end(c, "shell", "sidebar_folders_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */

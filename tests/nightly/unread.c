@@ -69,7 +69,7 @@ static int set_cursor(person *p, uint64_t ch, uint64_t mid) {
 /* A choice in Preferences > Messages, made and saved: `id` scrolled to first. */
 static int messages_pref(ui_client *c, const char *id) {
     if (ui_click_id(c, "rail.you") != 0 || ui_click_id(c, "menu.70") != 0 || ui_click_id(c, "prefs.cat.messages") != 0) return -1;
-    for (int k = 0; k < 30 && !ui_tree_has(c, id, NULL, 0); k++) { ui_wheel(c, 560, 420, -3); ui_sync(c); }
+    ui_reveal(c, 560, 420, -3, id);
     return ui_click_id(c, id) == 0 && ui_click_id(c, "modal.button.save") == 0 && ui_sync(c) == 0 ? 0 : -1;
 }
 
@@ -438,8 +438,8 @@ static void test_badges_app(void) {
         CHECK_SCREEN(c, !strcmp(conv_name(c, hush.channel_id, nm, sizeof nm), "hush"));
         /* Plain chatter where everything notifies: a dot ("unread"), no number. */
         CHECK(chan_post(&r.bob, plain.channel_id, "just talk") == 0);
-        for (int k = 0; k < 40 && strcmp(conv_name(c, plain.channel_id, nm, sizeof nm), "plain, unread"); k++) { ui_sync(c); ui_clock_advance(c, 0); }
-        CHECK_SCREEN(c, !strcmp(nm, "plain, unread"));
+        ui_sync(c);
+        CHECK_SCREEN(c, !strcmp(conv_name(c, plain.channel_id, nm, sizeof nm), "plain, unread"));
         CHECK(ui_check(c, "unread", "badges", &UI_DEFAULT) == 0);       /* the count, the bold, the muted plain */
         /* Next unread from #general, twice: #plain and #quiet, never #hush. */
         CHECK(open_conv(c, 1) == 0);
@@ -454,24 +454,24 @@ static void test_badges_app(void) {
         CHECK(chan_post(&r.carol, 1, "my root") == 0);
         uint64_t root = newest_in(r.f.d, 1);
         CHECK(chan_reply(&r.bob, 1, root, 0, "a reply to carol") == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Threads", 20));
+        CHECK_SCREEN(c, shows_synced(c, "Threads"));
         /* Back in #general; more arrives in the two she has read. */
         CHECK(open_conv(c, 1) == 0 && chan_post(&r.bob, plain.channel_id, "more talk") == 0 && chan_post(&r.bob, quiet.channel_id, "@carol again") == 0);
-        for (int k = 0; k < 40 && strcmp(conv_name(c, quiet.channel_id, nm, sizeof nm), "quiet, 1 for you"); k++) { ui_sync(c); ui_clock_advance(c, 0); }
+        ui_sync(c);
         /* Asked first, when she wants it: Cancel leaves them; Mark read clears them. */
         CHECK(messages_pref(c, "prefs.confirmall.1") == 0);
         CHECK(ui_key(c, "Escape", 0, 1) == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Mark 2 conversations as read?", 20) && ui_tree_has(c, "modal.button.cancel", NULL, 0));
+        CHECK_SCREEN(c, shows_synced(c, "Mark 2 conversations as read?") && ui_tree_has(c, "modal.button.cancel", NULL, 0));
         CHECK(ui_check(c, "unread", "mark_all_asked", &UI_DEFAULT) == 0);
         CHECK(ui_click_id(c, "modal.button.cancel") == 0 && ui_sync(c) == 0);
         CHECK(!strcmp(conv_name(c, quiet.channel_id, nm, sizeof nm), "quiet, 1 for you"));
         /* Shift+Esc: everything read, said with the count; again: nothing. */
         CHECK(ui_key(c, "Escape", 0, 1) == 0 && ui_sync(c) == 0);
         CHECK(ui_click_id(c, "modal.button.mark read") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Marked 2 conversations read.", 20));
+        CHECK_SCREEN(c, shows_synced(c, "Marked 2 conversations read."));
         CHECK(!strcmp(conv_name(c, quiet.channel_id, nm, sizeof nm), "quiet"));
         CHECK(ui_key(c, "Escape", 0, 1) == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Nothing unread.", 20));
+        CHECK_SCREEN(c, shows_synced(c, "Nothing unread."));
     }
     if (c) CHECK(ui_check_end(c, "unread", "badges_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
@@ -505,21 +505,21 @@ static void test_divider_app(void) {
     if (c) {
         char id[48], nm[64];
         /* Started with it read: shown read, though its history is replayed. */
-        for (int k = 0; k < 40 && strcmp(conv_name(c, S, nm, sizeof nm), "side"); k++) { ui_sync(c); ui_clock_advance(c, 0); }
-        CHECK_SCREEN(c, !strcmp(nm, "side"));
+        ui_sync(c);
+        CHECK_SCREEN(c, !strcmp(conv_name(c, S, nm, sizeof nm), "side"));
         /* Three more, and a new start of the app: unread, and its first visit
          * has the New rule and the pill. */
         CHECK(chan_post(&r.bob, S, "away 1") == 0 && chan_post(&r.bob, S, "away 2") == 0 && chan_post(&r.bob, S, "away 3") == 0);
-        CHECK(ui_client_restart(c, &UI_DEFAULT, r.f.now) == 0 && synced_soon(c, 40));
-        for (int k = 0; k < 40 && strcmp(conv_name(c, S, nm, sizeof nm), "side, unread"); k++) { ui_sync(c); ui_clock_advance(c, 0); }
-        CHECK_SCREEN(c, !strcmp(nm, "side, unread"));
+        CHECK(ui_client_restart(c, &UI_DEFAULT, r.f.now) == 0 && online_synced(c));
+        ui_sync(c);
+        CHECK_SCREEN(c, !strcmp(conv_name(c, S, nm, sizeof nm), "side, unread"));
         CHECK(open_conv(c, S) == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 60 && !ui_tree_has(c, "header.unread", NULL, 0); k++) { ui_sync(c); ui_clock_advance(c, 0); }
+        ui_sync(c);
         CHECK_SCREEN(c, ui_shows(c, "New") && ui_tree_has(c, "header.unread", NULL, 0));
         CHECK(ui_check(c, "unread", "first_visit", &UI_DEFAULT) == 0);
         seen0 = newest_in(r.f.d, S);
         /* Visited, read, left; 40 arrive while she is elsewhere. */
-        CHECK(open_conv(c, S) == 0 && lands_soon(c, seen0, 40) && open_conv(c, 1) == 0);
+        CHECK(open_conv(c, S) == 0 && lands_synced(c, seen0) && open_conv(c, 1) == 0);
         uint64_t first = 0;
         for (int k = 0; k < 40; k++) {
             char t[32]; snprintf(t, sizeof t, "new %d", k);
@@ -529,30 +529,30 @@ static void test_divider_app(void) {
         CHECK(ui_sync(c) == 0);
         /* Opened again: the New rule over the first unread, the pill, and read. */
         CHECK(open_conv(c, S) == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 60 && !ui_tree_has(c, "header.unread", NULL, 0); k++) { ui_sync(c); ui_clock_advance(c, 0); }
+        ui_sync(c);
         CHECK_SCREEN(c, ui_shows(c, "New") && ui_tree_has(c, "header.unread", NULL, 0));
         CHECK(ui_check(c, "unread", "new_pill", &UI_DEFAULT) == 0);
-        for (int k = 0; k < 40 && cursor_of(r.f.d, r.carol.id, S) != (long long)newest_in(r.f.d, S); k++) { ui_sync(c); ui_clock_advance(c, 0); ui_sync(c); }
+        ui_sync(c);
         CHECK(cursor_of(r.f.d, r.carol.id, S) == (long long)newest_in(r.f.d, S));
         /* The pill: at the first unread, the rule above it. */
-        CHECK(ui_click_id(c, "header.unread") == 0 && ui_sync(c) == 0 && lands_soon(c, first, 40));
+        CHECK(ui_click_id(c, "header.unread") == 0 && ui_sync(c) == 0 && lands_synced(c, first));
         CHECK(ui_check(c, "unread", "new_rule", &UI_DEFAULT) == 0);
         /* Her own message: the rule gone. */
-        CHECK(ui_click_id(c, "composer") == 0 && ui_text(c, "caught up") == 0 && ui_key(c, "Return", 0, 0) == 0 && synced_soon(c, 20));
+        CHECK(ui_click_id(c, "composer") == 0 && ui_text(c, "caught up") == 0 && ui_key(c, "Return", 0, 0) == 0 && online_synced(c));
         CHECK_SCREEN(c, !ui_tree_has(c, "header.unread", NULL, 0));
         /* Unread from a message: said, the server's position before it. */
         uint64_t mid = newest_in(r.f.d, S);
         CHECK(chan_post(&r.bob, S, "mark me") == 0);
         uint64_t mark = newest_in(r.f.d, S);
-        CHECK(lands_soon(c, mark, 40) && msg_menu(c, mark) == 0 && ui_click_id(c, "menu.107") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Marked unread.", 20));
-        for (int k = 0; k < 40 && cursor_of(r.f.d, r.carol.id, S) >= (long long)mark; k++) { ui_sync(c); }
+        CHECK(lands_synced(c, mark) && msg_menu(c, mark) == 0 && ui_click_id(c, "menu.107") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, shows_synced(c, "Marked unread."));
+        ui_sync(c);
         CHECK(cursor_of(r.f.d, r.carol.id, S) == (long long)mid);
         /* And it stays so while she is in it, at its end, in front. */
         CHECK(flow_advance(&r.f, 3000, 500) == 0 && ui_sync(c) == 0 && cursor_of(r.f.d, r.carol.id, S) == (long long)mid);
         /* Left and come back to: read. */
         CHECK(open_conv(c, 1) == 0 && open_conv(c, S) == 0);
-        for (int k = 0; k < 40 && cursor_of(r.f.d, r.carol.id, S) != (long long)mark; k++) { ui_sync(c); ui_clock_advance(c, 0); ui_sync(c); }
+        ui_sync(c);
         CHECK(cursor_of(r.f.d, r.carol.id, S) == (long long)mark);
         /* While previewing, what arrives is not marked read. */
         CHECK(ui_click_id(c, "composer") == 0 && ui_text(c, "a *draft*") == 0 && ui_key(c, "P", 1, 1) == 0 && ui_sync(c) == 0);
@@ -562,7 +562,7 @@ static void test_divider_app(void) {
         CHECK(ui_key(c, "P", 1, 1) == 0 && ui_sync(c) == 0);
         /* Back at the end: read. */
         CHECK(ui_key(c, "a", 1, 0) == 0 && ui_key(c, "Backspace", 0, 0) == 0 && ui_wheel(c, 600, 400, -50) == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && cursor_of(r.f.d, r.carol.id, S) != (long long)newest_in(r.f.d, S); k++) { ui_sync(c); ui_clock_advance(c, 0); ui_sync(c); }
+        ui_sync(c);
         CHECK(cursor_of(r.f.d, r.carol.id, S) == (long long)newest_in(r.f.d, S));
         (void)id;
         /* "Leave what I haven't seen unread": fifty unread in #long; opened,
@@ -573,12 +573,10 @@ static void test_divider_app(void) {
         for (int k = 0; k < 50; k++) { char t[32]; snprintf(t, sizeof t, "long %d", k); CHECK(chan_post(&r.bob, lg.channel_id, t) == 0); }
         uint64_t last = newest_in(r.f.d, lg.channel_id);
         CHECK(ui_sync(c) == 0 && open_conv(c, lg.channel_id) == 0);
-        for (int k = 0; k < 40; k++) { ui_sync(c); ui_clock_advance(c, 0); }
+        ui_sync(c);
         long long part = cursor_of(r.f.d, r.carol.id, lg.channel_id);
         CHECK_SCREEN(c, part > 0 && part < (long long)last && ui_shows(c, "long 0"));
-        for (int k = 0; k < 60 && cursor_of(r.f.d, r.carol.id, lg.channel_id) != (long long)last; k++) {
-            ui_wheel(c, 560, 400, -10); ui_sync(c); ui_clock_advance(c, 0); ui_sync(c);
-        }
+        while (cursor_of(r.f.d, r.carol.id, lg.channel_id) != (long long)last) { ui_wheel(c, 560, 400, -10); ui_sync(c); }
         CHECK(cursor_of(r.f.d, r.carol.id, lg.channel_id) == (long long)last);
     }
     if (c) CHECK(ui_check_end(c, "unread", "divider_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
@@ -588,7 +586,7 @@ static void test_divider_app(void) {
 /* Preferences > Notifications' "levels" button, scrolled to: the sound rows
  * above it take more than the page shows. 0, or -1 when it never shows. */
 static int prefs_levels_reach(ui_client *c) {
-    for (int k = 0; k < 30 && !ui_tree_has(c, "prefs.levels.0", NULL, 0); k++) { ui_wheel(c, 560, 500, -3); ui_sync(c); }
+    ui_reveal(c, 560, 500, -3, "prefs.levels.0");
     return ui_tree_has(c, "prefs.levels.0", NULL, 0) ? 0 : -1;
 }
 
@@ -609,14 +607,14 @@ static void test_receipts_app(void) {
     ui_client *c = app_as(&r, "carol");
     CHECK(c != NULL);
     if (c) {
-        CHECK(open_conv(c, 1) == 0 && ui_click_id(c, "composer") == 0 && ui_text(c, "who has seen this") == 0 && ui_key(c, "Return", 0, 0) == 0 && synced_soon(c, 20));
+        CHECK(open_conv(c, 1) == 0 && ui_click_id(c, "composer") == 0 && ui_text(c, "who has seen this") == 0 && ui_key(c, "Return", 0, 0) == 0 && online_synced(c));
         uint64_t m = newest_in(r.f.d, 1);
         /* Bob reads it: named; never carol herself. */
         CHECK(ack(&r.bob, 1, m) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "\xE2\x9C\x93 Seen by bob", 40) && !ui_shows(c, "Seen by carol"));
+        CHECK_SCREEN(c, shows_synced(c, "\xE2\x9C\x93 Seen by bob") && !ui_shows(c, "Seen by carol"));
         /* Five: three names, then +2. */
         CHECK(ack(&r.dave, 1, m) == 0 && ack(&r.alice, 1, m) == 0 && ack(&erin, 1, m) == 0 && ack(&frank, 1, m) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "+2", 40));
+        CHECK_SCREEN(c, shows_synced(c, "+2"));
         CHECK(ui_check(c, "unread", "seen_by", &UI_DEFAULT) == 0);
         /* The switch, in Notifications: on; off, and stored. */
         CHECK(ui_click_id(c, "rail.you") == 0 && ui_click_id(c, "menu.70") == 0 && ui_click_id(c, "prefs.cat.notifications") == 0 && prefs_levels_reach(c) == 0 && ui_click_id(c, "prefs.levels.0") == 0 && ui_sync(c) == 0);
@@ -642,7 +640,7 @@ static void test_receipts_off_app(void) {
     ui_client *c = app_as(&r, "carol");
     CHECK(c != NULL);
     if (c) {
-        CHECK(open_conv(c, 1) == 0 && ui_click_id(c, "composer") == 0 && ui_text(c, "who has seen this") == 0 && ui_key(c, "Return", 0, 0) == 0 && synced_soon(c, 20));
+        CHECK(open_conv(c, 1) == 0 && ui_click_id(c, "composer") == 0 && ui_text(c, "who has seen this") == 0 && ui_key(c, "Return", 0, 0) == 0 && online_synced(c));
         CHECK(ack(&r.bob, 1, newest_in(r.f.d, 1)) == 0 && flow_advance(&r.f, 2000, 500) == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, !ui_shows(c, "Seen by"));
         CHECK(ui_click_id(c, "rail.you") == 0 && ui_click_id(c, "menu.70") == 0 && ui_click_id(c, "prefs.cat.notifications") == 0 && prefs_levels_reach(c) == 0 && ui_click_id(c, "prefs.levels.0") == 0 && ui_sync(c) == 0);
@@ -672,7 +670,7 @@ static void test_unread_view_app(void) {
             synced(&r.carol);
             int n = 0, other = 0;
             if (ocw_encode_list_activity(&w, r.carol.w.version, f) == OCW_OK && ui_wire_send(&r.carol.w, buf, w.len) == 0)
-                for (int i = 0; i < 2000; i++) {
+                for (;;) {
                     ocw_header h; ocw_rbuf rb;
                     int t = ui_wire_until(&r.carol.w, 0, fr, sizeof fr, &h, &rb);
                     if (t < 0 || t == OCW_MSG_ACTIVITY) break;
@@ -685,12 +683,12 @@ static void test_unread_view_app(void) {
     CHECK(c != NULL);
     if (c) {
         CHECK(ui_click_id(c, "rail.activity") == 0 && ui_click_id(c, "activity.filter.unreads") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "a direct word", 40) && ui_shows(c, "a channel word"));
+        CHECK_SCREEN(c, shows_synced(c, "a direct word") && ui_shows(c, "a channel word"));
         CHECK(ui_check(c, "unread", "unread_view", &UI_DEFAULT) == 0);
         CHECK(ui_click_id(c, "activity.filter.dms") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "a direct word", 40) && !ui_shows(c, "a channel word"));
+        CHECK_SCREEN(c, shows_synced(c, "a direct word") && !ui_shows(c, "a channel word"));
         CHECK(ui_click_id(c, "activity.filter.channels") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "a channel word", 40) && !ui_shows(c, "a direct word"));
+        CHECK_SCREEN(c, shows_synced(c, "a channel word") && !ui_shows(c, "a direct word"));
         /* Read in the view, read nowhere. */
         CHECK(cursor_of(r.f.d, r.carol.id, side.channel_id) == 0 && cursor_of(r.f.d, r.carol.id, di.channel_id) == 0);
     }

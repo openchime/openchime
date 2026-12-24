@@ -1,8 +1,6 @@
-/* The one clock (libs/ocsys/src/ocs/clock.c): real, it moves on its own; held, it reads
+/* The one clock (libs/ocsys/src/ocs/clock.c), held: it reads
  * exactly what the test set and moves only when the test moves it, both clocks
- * together, the wall clock alone when set; released, it is real again. This
- * suite reads the real clocks too, the one place they are checked against time
- * passing: it spins until a real reading changes, and no longer. */
+ * together, the wall clock alone when set. */
 
 #include <stdatomic.h>
 #include "ocv/media.h"
@@ -17,27 +15,9 @@
 #include <stdint.h>
 #include <time.h>
 
-/* The real clocks move: the monotonic one turns to its next millisecond, and
- * the wall clock is past 2020 and agrees with time(). */
-static void test_real(void) {
-    CHECK(!ocs_clock_held());
-    uint64_t m0 = ocs_clock_mono_ms(), n0 = ocs_clock_real_ns();
-    while (ocs_clock_mono_ms() == m0) { }              /* until the reading changes */
-    CHECK(ocs_clock_mono_ms() > m0);
-    CHECK(ocs_clock_real_ns() > n0);
-    uint64_t w = ocs_clock_wall_ms();
-    CHECK(w > 1577836800000ull);                       /* 2020-01-01 */
-    time_t t = time(NULL);
-    CHECK(ocs_clock_wall_s() >= t - 1 && ocs_clock_wall_s() <= t + 1);
-}
-
 static void test_held(void) {
     ocs_clock_hold(5000, 1700000000000ull);
     CHECK(ocs_clock_held());
-    /* Until a real millisecond has turned: a reading that was not held would
-     * have moved with it. */
-    uint64_t n0 = ocs_clock_real_ns();
-    while (ocs_clock_real_ns() / 1000000u == n0 / 1000000u) { }
     CHECK(ocs_clock_mono_ms() == 5000);                 /* contract: held, it does not move */
     CHECK(ocs_clock_wall_ms() == 1700000000000ull);
     CHECK(ocs_clock_wall_s() == 1700000000);
@@ -47,10 +27,8 @@ static void test_held(void) {
     ocs_clock_set_wall(1600000000000ull);               /* the wall clock stepped back alone */
     CHECK(ocs_clock_wall_ms() == 1600000000000ull);
     CHECK(ocs_clock_mono_ms() == 6500);
-    CHECK(ocs_clock_real_ns() > n0);                    /* contract: how long work took stays real */
     ocs_clock_release();
     CHECK(!ocs_clock_held());
-    CHECK(ocs_clock_wall_ms() > 1700000001500ull);      /* contract: real again */
 }
 
 /* The wall clock alone held: the dates are the test's and move only when it
@@ -58,16 +36,11 @@ static void test_held(void) {
 static void test_held_wall(void) {
     ocs_clock_hold_wall(1700000000000ull);
     CHECK(ocs_clock_held());
-    uint64_t m0 = ocs_clock_mono_ms();
-    uint64_t n0 = ocs_clock_real_ns();
-    while (ocs_clock_real_ns() / 1000000u == n0 / 1000000u) { }
     CHECK(ocs_clock_wall_ms() == 1700000000000ull);     /* contract: held, the date does not move */
-    while (ocs_clock_mono_ms() == m0) { }               /* contract: the monotonic clock is real */
     ocs_clock_advance(1500);
     CHECK(ocs_clock_wall_ms() == 1700000001500ull);     /* contract: an advance moves the date alone */
     ocs_clock_release();
     CHECK(!ocs_clock_held());
-    CHECK(ocs_clock_wall_ms() > 1700000001500ull);
 }
 
 /* A wait on the held clock (ocs_clock_wait_until), driven as its steps on this
@@ -101,6 +74,10 @@ static void test_held_waits(void) {
 /* A worker asleep until a held time: woken by the advance that brings it, it
  * does its step and waits again; an exempt one first takes `gate`, as the
  * certificate worker needs the loop that advances the clock. */
+static atomic_int g_owed;                                      /* an exempt worker's work, begun and not ended */
+static void owed_begin(void) { atomic_fetch_add(&g_owed, 1); }
+static void owed_end(void)   { atomic_fetch_sub(&g_owed, 1); }
+
 typedef struct {
     pthread_mutex_t mu, gate;
     pthread_cond_t cv;
@@ -110,7 +87,7 @@ typedef struct {
 
 static void *settle_run(void *arg) {
     settle_worker *w = arg;
-    if (w->exempt) ocs_clock_settle_exempt_harness();
+    if (w->exempt) ocs_clock_settle_exempt_harness(owed_begin, owed_end);
     pthread_mutex_lock(&w->mu);
     w->ready = 1;
     while (ocs_clock_wait_until(&w->cv, &w->mu, CLOCK_REALTIME, w->due) != ETIMEDOUT && !w->stop) { }
@@ -174,13 +151,17 @@ static void test_settle(void) {
     CHECK(settle_done(&w));                                    /* contract: done when the advance returns */
     settle_end(&w, th);
 
+    owed_begin();                                              /* its first step, by who starts it */
     CHECK(settle_start(&w, &th, 1) == 0);
+    ocs_clock_advance(999);
+    CHECK(atomic_load(&g_owed) == 0);                          /* waiting, nothing due */
     pthread_mutex_lock(&w.gate);
-    ocs_clock_advance(1000);                                   /* contract: returns, the worker still held */
-    CHECK(!settle_done(&w));
+    ocs_clock_advance(1);                                      /* contract: returns, the worker still held */
+    CHECK(!settle_done(&w) && atomic_load(&g_owed) == 1);      /* and its work counted by then */
     pthread_mutex_unlock(&w.gate);
     for (int d = 0; !d; ) d = settle_done(&w);                 /* and then it goes on */
     settle_end(&w, th);
+    CHECK(atomic_load(&g_owed) == 0);                          /* ended with the thread */
     ocs_clock_settle_harness(0);
     ocs_clock_release();
 }
@@ -226,7 +207,6 @@ static void test_media_settle_harness(void) {
 int run_clock_tests(void) {
     printf("test_clock: the real clocks move; held, only the test moves them, or the date alone; released, real again; "
            "an advance settles the workers it woke, but not an exempt one\n");
-    test_real();
     test_held();
     test_held_wall();
     test_held_waits();

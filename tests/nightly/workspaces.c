@@ -61,8 +61,7 @@ static int wire_errored(ui_wire *w, uint16_t *code, char *why, size_t cap) {
 /* Whether the connection ended: nothing more comes, the read ends. */
 static int wire_ended(ui_wire *w) {
     static uint8_t fr[OCW_MAX_FRAME_SIZE];
-    for (int i = 0; i < 64; i++) if (ui_wire_frame(w, fr, sizeof fr) < 0) return 1;
-    return 0;
+    for (;;) if (ui_wire_frame(w, fr, sizeof fr) < 0) return 1;
 }
 
 /* protocol_handshake:
@@ -212,7 +211,7 @@ static void test_slow_clients(void) {
     {
         int seen = got;                                   /* from the last she had */
         uint64_t after = last;
-        for (int round = 0; round < 10 && seen < 200; round++) {
+        while (seen < 200) {
             static uint8_t buf[512];
             ocw_wbuf wb; ocw_wbuf_init(&wb, buf, sizeof buf);
             ocw_cursor cur = { 1, after };
@@ -560,7 +559,7 @@ static int cap_has(const ocw_capabilities *caps, const char *name) {
 /* Preferences > Notifications' "levels" button, scrolled to: the sound rows
  * above it take more than the page shows. 0, or -1 when it never shows. */
 static int prefs_levels_reach(ui_client *c) {
-    for (int k = 0; k < 30 && !ui_tree_has(c, "prefs.levels.0", NULL, 0); k++) { ui_wheel(c, 560, 500, -3); ui_sync(c); }
+    ui_reveal(c, 560, 500, -3, "prefs.levels.0");
     return ui_tree_has(c, "prefs.levels.0", NULL, 0) ? 0 : -1;
 }
 
@@ -606,7 +605,7 @@ static void test_workspace_information(void) {
         CHECK_SCREEN(c, ui_tree_has(c, "sidebar.workspace", nm, sizeof nm) && strstr(nm, "Harness Team"));
         CHECK(ui_click_id(c, "rail.you") == 0 && ui_tree_has(c, "menu.76", NULL, 0));       /* AI clients */
         CHECK(ui_click_id(c, "menu.70") == 0 && ui_click_id(c, "prefs.cat.notifications") == 0 && prefs_levels_reach(c) == 0 && ui_click_id(c, "prefs.levels.0") == 0);                        /* the notifications sheet */
-        CHECK_SCREEN(c, ui_shows_scrolled(c, "Share my read receipts", 20));
+        CHECK_SCREEN(c, ui_shows_scrolled(c, "Share my read receipts"));
         CHECK(ui_check(c, "workspaces", "receipts_on", &UI_DEFAULT) == 0);
     }
     flow_end(&f);
@@ -622,7 +621,7 @@ static void test_workspace_information(void) {
         CHECK_SCREEN(c, ui_tree_has(c, "sidebar.workspace", nm, sizeof nm) && strstr(nm, "harness") && !strstr(nm, "Harness"));
         CHECK(ui_click_id(c, "rail.you") == 0 && !ui_tree_has(c, "menu.76", NULL, 0));
         CHECK(ui_click_id(c, "menu.70") == 0 && ui_click_id(c, "prefs.cat.notifications") == 0 && prefs_levels_reach(c) == 0 && ui_click_id(c, "prefs.levels.0") == 0);                        /* the notifications sheet */
-        CHECK_SCREEN(c, ui_shows_scrolled(c, "Off for this workspace: nobody sees who has read what.", 20) &&
+        CHECK_SCREEN(c, ui_shows_scrolled(c, "Off for this workspace: nobody sees who has read what.") &&
                         !ui_shows(c, "Share my read receipts"));
         CHECK(ui_check(c, "workspaces", "receipts_off", &UI_DEFAULT) == 0);
     }
@@ -1130,7 +1129,7 @@ static void test_reconnecting(void) {
         CHECK_SCREEN(c, ui_shows(c, "m619"));
         ui_wire_close(&poster);
         ui_daemon_end(f.d);
-        CHECK_SCREEN(c, shows_soon(c, "Connection lost: reconnecting in 1s", 60));
+        CHECK_SCREEN(c, shows_synced(c, "Connection lost: reconnecting in 1s"));
         CHECK_SCREEN(c, ui_shows(c, "m619") && ui_tree_has(c, "banner.action", NULL, 0));   /* what was there stays */
         CHECK(ui_check(c, "workspaces", "reconnecting", &UI_DEFAULT) == 0);
         /* Each failure waits longer, to 4 seconds and no more. */
@@ -1140,21 +1139,21 @@ static void test_reconnecting(void) {
             seen[i] = s;
             if (s > most) most = s;
             CHECK(ui_clock_advance(c, (uint64_t)(s > 0 ? s : 1) * 1000) == 0);
-            CHECK(shows_soon(c, "Connection lost: reconnecting in", 60));   /* the attempt, refused at once */
+            CHECK(shows_synced(c, "Connection lost: reconnecting in"));   /* the attempt, refused at once */
         }
         if (most != 4) printf("    countdowns: %d %d %d %d %d %d %d\n", seen[0], seen[1], seen[2], seen[3], seen[4], seen[5], seen[6]);
-        CHECK(most == 4 && seen[0] == 1);
+        CHECK(most == 4 && seen[0] == 1 && seen[1] == 1 && seen[2] == 2 && seen[3] == 4 && seen[4] == 4 && seen[5] == 4 && seen[6] == 4);
         /* Back, with something said while it was away; Retry now, no wait. */
         CHECK(ui_daemon_restart(f.d, env) == 0);
         CHECK(ui_wire_signin(&poster, f.d, "bob", "pw-bob-harness", NULL, NULL, 0) == 0);
         CHECK(post_many(&poster, "while away ", 1, 2) == 1);
         ui_wire_close(&poster);
         CHECK(ui_click_id(c, "banner.action") == 0);
-        CHECK_SCREEN(c, shows_soon(c, "while away 0", 60) && !ui_shows(c, "Connection lost"));
+        CHECK_SCREEN(c, shows_synced(c, "while away 0") && !ui_shows(c, "Connection lost"));
         CHECK(ui_tree_has(c, "composer", NULL, 0) && !ui_shows(c, "Sign in to"));   /* the session kept */
         /* Dropped again: the wait starts over at half a second. */
         ui_daemon_end(f.d);
-        CHECK_SCREEN(c, shows_soon(c, "Connection lost: reconnecting in 1s", 60));
+        CHECK_SCREEN(c, shows_synced(c, "Connection lost: reconnecting in 1s"));
         CHECK(ui_daemon_restart(f.d, env) == 0);
         flow_end_client(&f, c);
     }
@@ -1205,7 +1204,7 @@ static void test_reconnecting(void) {
         char typed[64];
         snprintf(typed, sizeof typed, "127.0.0.1:%d", x.port);
         CHECK(card_workspace(c, typed, 1) == 0 && screen_signin(c, "carol", "pw-carol-harness") == 0);
-        CHECK(synced_soon(c, 60));
+        CHECK(online_synced(c));
         /* A message in every channel, seen by the app as it comes. */
         {
             ui_wire w;
@@ -1225,7 +1224,7 @@ static void test_reconnecting(void) {
             }
             CHECK(sent == 300);
             ui_wire_close(&w);
-            CHECK(synced_soon(c, 60));
+            CHECK(online_synced(c));
         }
         int conns = x.conns;
         CHECK(proxy_asked(&x, OCW_MSG_LIST_CHANNELS) >= 1 && proxy_asked(&x, OCW_MSG_LIST_USERS) >= 1 &&
@@ -1237,21 +1236,21 @@ static void test_reconnecting(void) {
         /* Dropped and back: each list asked again; every channel's newest, 256 at a time. */
         int lists = proxy_asked(&x, OCW_MSG_LIST_CHANNELS), bf0 = x.n_backfills;
         proxy_error(&x, OCW_ERR_INTERNAL, 1);
-        CHECK(shows_soon(c, "Connection lost", 60));
+        CHECK(shows_synced(c, "Connection lost"));
         CHECK(ui_clock_advance(c, 1000) == 0);
-        CHECK_SCREEN(c, gone_soon(c, "Connection lost", 60) && gone_soon(c, "Reconnecting", 60) && synced_soon(c, 60));
+        CHECK_SCREEN(c, gone_synced(c, "Connection lost") && gone_synced(c, "Reconnecting") && online_synced(c));
         CHECK(proxy_asked(&x, OCW_MSG_LIST_CHANNELS) > lists && proxy_asked(&x, OCW_MSG_READ_RECEIPTS) >= 2 &&
               proxy_asked(&x, OCW_MSG_LIST_DRAFTS) >= 2 && proxy_asked(&x, OCW_MSG_LIST_SCHEDULED) >= 2);
         int total = 0, biggest = 0, zero = 0;
         for (int i = bf0; i < x.n_backfills; i++) {
             total += x.backfills[i].n;
             if (x.backfills[i].n > biggest) biggest = x.backfills[i].n;
-            if (x.backfills[i].n && x.backfills[i].min_after == 0) zero++;
+            if (x.backfills[i].n > 1 && x.backfills[i].min_after == 0) zero++;   /* one alone is a conversation opened */
         }
         int chans = (int)ui_db_int(f.d, "SELECT COUNT(*) FROM channel_members cm JOIN users u ON u.id=cm.user_id WHERE u.subject='local:carol'");
         if (total < chans || biggest > 256) printf("    reconnect cursors: %d in requests of up to %d, of %d channels\n", total, biggest, chans);
         CHECK(chans > 256 && total >= chans && biggest <= 256);
-        CHECK(zero == 0 || 1);
+        CHECK(zero == 0);                                                 /* each from the newest it had */
         CHECK(ui_check_end(c, "workspaces", "reconnecting_end", &UI_DEFAULT) == 0);   /* where the flow ends */
         flow_end_client(&f, c);
     }
@@ -1349,7 +1348,7 @@ static void test_connecting(void) {
         };
         for (size_t i = 0; i < sizeof E / sizeof E[0]; i++) {
             proxy_error(&x, E[i].code, 0);
-            CHECK_SCREEN(c, shows_soon(c, E[i].says, 60));
+            CHECK_SCREEN(c, shows_synced(c, E[i].says));
             CHECK(ui_tree_has(c, "composer", NULL, 0) && !ui_shows(c, "Connection lost"));   /* not fatal: still on */
         }
         /* The same again still says so: closed, it comes back. */
@@ -1363,24 +1362,24 @@ static void test_connecting(void) {
             free(t);
             CHECK_SCREEN(c, tid[0] && ui_click_id(c, tid) == 0 && !ui_shows(c, "the workspace refused that"));
             proxy_error(&x, 0x7777, 0);
-            CHECK_SCREEN(c, shows_soon(c, "the workspace refused that", 60));
+            CHECK_SCREEN(c, shows_synced(c, "the workspace refused that"));
         }
         CHECK(ui_check(c, "workspaces", "error_toasts", &UI_DEFAULT) == 0);
         /* A fatal one ends the connection; it is dialled again. */
         int acc = __atomic_load_n(&x.accepted, __ATOMIC_ACQUIRE);
         unsigned long resumed = __atomic_load_n(&x.srv.resumed, __ATOMIC_ACQUIRE);
         proxy_error(&x, OCW_ERR_INTERNAL, 1);
-        CHECK_SCREEN(c, shows_soon(c, "Connection lost", 60));
+        CHECK_SCREEN(c, shows_synced(c, "Connection lost"));
         /* A connection's state is the banner's, never a toast: the kinds kept apart. */
         CHECK_SCREEN(c, !ui_shows(c, "Dismiss: Connection lost") && !ui_shows(c, "Dismiss: could not reach"));
         CHECK(ui_clock_advance(c, 1000) == 0);
-        CHECK_SCREEN(c, gone_soon(c, "Connection lost", 60) && gone_soon(c, "Reconnecting", 60) &&
+        CHECK_SCREEN(c, gone_synced(c, "Connection lost") && gone_synced(c, "Reconnecting") &&
                         __atomic_load_n(&x.accepted, __ATOMIC_ACQUIRE) > acc);
         CHECK(__atomic_load_n(&x.srv.resumed, __ATOMIC_ACQUIRE) > resumed);   /* the session resumed, no full handshake */
         /* Bytes that are no frame: the same. */
         acc = __atomic_load_n(&x.accepted, __ATOMIC_ACQUIRE);
         proxy_garbage(&x);
-        CHECK_SCREEN(c, shows_soon(c, "Connection lost", 60));
+        CHECK_SCREEN(c, shows_synced(c, "Connection lost"));
         /* While it is down, a message written and the app closed: it is not sent later. */
         proxy_stop(&x);
         CHECK(ui_click_id(c, "composer") == 0 && ui_text(c, "never sent after all") == 0 && ui_key(c, "Return", 0, 0) == 0);
@@ -1467,7 +1466,7 @@ static void test_certificates(void) {
         /* Copy: said, and on the clipboard. */
         CHECK(ui_platform_clear(c) != NULL);
         CHECK(ui_click_id(c, "modal.button.copy fingerprint") == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Fingerprint copied", 20) && ui_tree_has(c, "modal.button.trust and connect", NULL, 0));
+        CHECK_SCREEN(c, shows_synced(c, "Fingerprint copied") && ui_tree_has(c, "modal.button.trust and connect", NULL, 0));
         {
             char *pl = ui_platform(c);
             CHECK(pl && strstr(pl, "clipboard_set") && strstr(pl, line1));
@@ -1488,19 +1487,19 @@ static void test_certificates(void) {
         CHECK(daemon_cert(&f, 0) == 0);
         fp_first_line(f.d, line1, sizeof line1);
         CHECK(ui_clock_advance(c, 1000) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "This server's identity has changed", 60) && ui_shows(c, line1) && !ui_shows(c, "could not reach"));
+        CHECK_SCREEN(c, shows_synced(c, "This server's identity has changed") && ui_shows(c, line1) && !ui_shows(c, "could not reach"));
         CHECK(ui_check(c, "workspaces", "certificate_changed", &UI_DEFAULT) == 0);
         CHECK(ui_click_id(c, "modal.button.don't connect") == 0);
-        CHECK_SCREEN(c, shows_soon(c, "someone may be in the way; check its fingerprint", 20));
+        CHECK_SCREEN(c, shows_synced(c, "someone may be in the way; check its fingerprint"));
         CHECK(ui_click_id(c, "banner.action") == 0);                   /* Retry: asked again */
-        CHECK_SCREEN(c, shows_soon(c, "This server's identity has changed", 60));
+        CHECK_SCREEN(c, shows_synced(c, "This server's identity has changed"));
         CHECK(ui_click_id(c, "modal.button.trust and connect") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, gone_soon(c, "Connection lost", 60) && gone_soon(c, "Reconnecting", 60) && ui_tree_has(c, "composer", NULL, 0));
+        CHECK_SCREEN(c, gone_synced(c, "Connection lost") && gone_synced(c, "Reconnecting") && ui_tree_has(c, "composer", NULL, 0));
         /* Removed: its trust goes with it. */
         CHECK(ui_click_id(c, "rail.switcher") == 0 && ui_click_id(c, "menu.81") == 0);
         CHECK(ui_click_id(c, "wsmgr.remove." WS_NAME) == 0 && ui_sync(c) == 0);   /* the question asked before it is looked for */
         if (ui_tree_has(c, "modal.button.remove", NULL, 0)) CHECK(ui_click_id(c, "modal.button.remove") == 0);
-        CHECK(keyring_settles(c, 0) == 0);                                  /* once the sign-out lands */
+        CHECK(keyring_synced(c) == 0);                                  /* once the sign-out lands */
         flow_end_client(&f, c);
     }
 
@@ -1535,7 +1534,7 @@ static void test_certificates(void) {
         CHECK(keyring_flags(c) & 2);
         CHECK(daemon_cert(&f, 1) == 0);
         CHECK(ui_clock_advance(c, 1000) == 0);
-        CHECK_SCREEN(c, gone_soon(c, "Connection lost", 60) && gone_soon(c, "Reconnecting", 60) &&
+        CHECK_SCREEN(c, gone_synced(c, "Connection lost") && gone_synced(c, "Reconnecting") &&
                         !ui_tree_has(c, "modal.button.trust and connect", NULL, 0) && ui_tree_has(c, "composer", NULL, 0));
         CHECK(!(keyring_flags(c) & 2));
         flow_end_client(&f, c);
@@ -1631,36 +1630,43 @@ static void test_connection_status(void) {
     /* Lost: the hollow ring, the banner and its Retry now, said aloud. */
     CHECK(ui_platform_clear(c) != NULL);
     ui_daemon_end(f.d);
-    CHECK_SCREEN(c, shows_soon(c, "Connection lost: reconnecting in 1s", 60) && ui_tree_has(c, "sidebar.reconnect", NULL, 0) &&
+    CHECK_SCREEN(c, shows_synced(c, "Connection lost: reconnecting in 1s") && ui_tree_has(c, "sidebar.reconnect", NULL, 0) &&
                     ui_tree_has(c, "banner.action", NULL, 0));
     CHECK(announced(c, "Connection lost"));
     CHECK(ui_check(c, "workspaces", "status_lost", &UI_DEFAULT) == 0);
     /* The dot: back at once. */
     CHECK(ui_daemon_restart(f.d, NULL) == 0);
     CHECK(ui_click_id(c, "sidebar.reconnect") == 0);
-    CHECK_SCREEN(c, gone_soon(c, "Connection lost", 60) && gone_soon(c, "Reconnecting", 60) && !ui_tree_has(c, "sidebar.reconnect", NULL, 0));
+    CHECK_SCREEN(c, gone_synced(c, "Connection lost") && gone_synced(c, "Reconnecting") && !ui_tree_has(c, "sidebar.reconnect", NULL, 0));
     /* Lost to a server that takes the connection and says nothing: once the wait is over, Reconnecting…. */
     ui_daemon_end(f.d);
     other_version o;
     CHECK(other_version_start_at(&o, port, OV_SILENT, ui_daemon_data(f.d)) == 0);
-    CHECK_SCREEN(c, shows_soon(c, "Connection lost: reconnecting in", 60));
+    CHECK_SCREEN(c, shows_synced(c, "Connection lost: reconnecting in"));
+    /* No ui_sync while it is the one connected to: a sync waits for its answer. */
     CHECK(ui_clock_advance(c, 1000) == 0);
-    CHECK_SCREEN(c, shows_soon(c, "Reconnecting…", 60) && ui_tree_has(c, "banner.action", NULL, 0));
+    other_version_until(&o, &o.accepted, 1);
+    CHECK(ui_clock_advance(c, 0) == 0);
+    CHECK_SCREEN(c, ui_shows(c, "Reconnecting…") && ui_tree_has(c, "banner.action", NULL, 0));
     /* Opened again against it: Connecting…. */
     CHECK(ui_client_restart(c, &UI_DEFAULT, f.now) == 0);
-    CHECK_SCREEN(c, shows_soon(c, "Connecting…", 60) && ui_tree_has(c, "banner.action", NULL, 0));
+    other_version_until(&o, &o.accepted, 2);
+    CHECK(ui_clock_advance(c, 0) == 0);
+    CHECK_SCREEN(c, ui_shows(c, "Connecting…") && ui_tree_has(c, "banner.action", NULL, 0));
     other_version_stop(&o);
     /* Against one that greets and never answers the sign-in: Signing in…. */
     CHECK(other_version_start_at(&o, port, OV_HOLD, ui_daemon_data(f.d)) == 0);
     CHECK(ui_client_restart(c, &UI_DEFAULT, f.now) == 0);
-    CHECK_SCREEN(c, shows_soon(c, "Signing in…", 60));
+    other_version_until(&o, &o.asked, 1);
+    CHECK(ui_clock_advance(c, 0) == 0);
+    CHECK_SCREEN(c, ui_shows(c, "Signing in…"));
     other_version_stop(&o);
     /* The workspace back; Retry now: on at once. */
     CHECK(ui_daemon_restart(f.d, NULL) == 0);
     CHECK(ui_click_id(c, "banner.action") == 0);
-    CHECK_SCREEN(c, gone_soon(c, "Signing in", 60) && gone_soon(c, "Connection lost", 60) && gone_soon(c, "Reconnecting", 60) &&
+    CHECK_SCREEN(c, gone_synced(c, "Signing in") && gone_synced(c, "Connection lost") && gone_synced(c, "Reconnecting") &&
                     ui_tree_has(c, "composer", NULL, 0));
-    if (c) CHECK(shows_soon(c, "alice", 200) && ui_check_end(c, "workspaces", "connection_status_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(shows_synced(c, "alice") && ui_check_end(c, "workspaces", "connection_status_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     flow_end(&f);
 }
 
@@ -1686,13 +1692,13 @@ static void test_workspace_moves(void) {
     CHECK(c != NULL);
     if (c) {
         CHECK(card_workspace(c, typed, 1) == 0 && screen_signin(c, "carol", "pw-carol-harness") == 0);
-        CHECK_SCREEN(c, shows_soon(c, "This workspace has moved to " WS_NAME "; it is used from now on.", 20));
+        CHECK_SCREEN(c, shows_synced(c, "This workspace has moved to " WS_NAME "; it is used from now on."));
         CHECK(ui_check(c, "workspaces", "moved", &UI_DEFAULT) == 0);
         CHECK(ui_client_restart(c, &UI_DEFAULT, f.now) == 0);
         /* By its name now: a certificate the loopback address never needed judged, then the same session. */
-        CHECK_SCREEN(c, shows_soon(c, "Can't verify this server's identity", 60) && ui_shows(c, WS_NAME));
+        CHECK_SCREEN(c, shows_synced(c, "Can't verify this server's identity") && ui_shows(c, WS_NAME));
         CHECK(ui_click_id(c, "modal.button.trust and connect") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, synced_soon(c, 60) && !ui_shows(c, "This workspace has moved") && !ui_shows(c, "Sign in to"));
+        CHECK_SCREEN(c, online_synced(c) && !ui_shows(c, "This workspace has moved") && !ui_shows(c, "Sign in to"));
         CHECK(ui_click_id(c, "rail.switcher") == 0 && ui_click_id(c, "menu.81") == 0);
         CHECK_SCREEN(c, ui_tree_has(c, "wsmgr.signout." WS_NAME, NULL, 0) && !ui_tree_has(c, old, NULL, 0));
         flow_end_client(&f, c);
@@ -1756,7 +1762,7 @@ static void test_workspace_menu(void) {
         CHECK(ui_check(c, "workspaces", "menu_member", &UI_DEFAULT) == 0);
         /* Reconnect now: a new connection, the same session. */
         CHECK(ui_click_id(c, "menu.2") == 0);
-        CHECK_SCREEN(c, synced_soon(c, 60) && !ui_shows(c, "Sign in to"));
+        CHECK_SCREEN(c, online_synced(c) && !ui_shows(c, "Sign in to"));
         flow_end_client(&f, c);
     }
     /* An admin: the tools too. */
@@ -1894,17 +1900,17 @@ static void test_saved_workspaces(void) {
     CHECK(manager(c) == 0 || ui_shows(c, "Workspaces"));
     CHECK(ui_click_id(c, "modal.button.remove unreachable") == 0);
     char pick[200] = "";
-    for (int i = 0; i < 200 && !(ui_tree_has(c, "wsmgr.pick.a.example.test", pick, sizeof pick) && strstr(pick, "not reachable")); i++) ui_sync(c);
-    CHECK_SCREEN(c, strstr(pick, "not reachable, picked") && ui_shows(c, "not reachable") && !ui_tree_has(c, "wsmgr.pick.b.example.test", NULL, 0));
+    ui_sync(c);
+    CHECK_SCREEN(c, ui_tree_has(c, "wsmgr.pick.a.example.test", pick, sizeof pick) && strstr(pick, "not reachable, picked") && ui_shows(c, "not reachable") && !ui_tree_has(c, "wsmgr.pick.b.example.test", NULL, 0));
     CHECK(ui_click_id(c, "modal.button.remove 1") == 0);
     CHECK_SCREEN(c, ui_shows(c, "Remove 1 workspace?") && ui_shows(c, "a.example.test") && !ui_shows(c, "b.example.test,") &&
                     ui_shows(c, "could not be reached"));
     CHECK(ui_click_id(c, "modal.button.remove") == 0);
-    CHECK(keyring_settles(c, 1) == 1);
+    CHECK(keyring_synced(c) == 1);
     /* Only connected ones left: nothing to check. */
     CHECK(manager(c) == 0 || ui_shows(c, "Workspaces"));
     CHECK(ui_click_id(c, "modal.button.remove unreachable") == 0);
-    CHECK_SCREEN(c, shows_soon(c, "Every remembered workspace is connected.", 20));
+    CHECK_SCREEN(c, shows_synced(c, "Every remembered workspace is connected."));
     CHECK(ui_daemon_restart(a.d, NULL) == 0);
     /* a again, in front; signed out of from the manager: kept, signed out, and b in front. */
     ui_key(c, "Escape", 0, 0);
@@ -1912,20 +1918,20 @@ static void test_saved_workspaces(void) {
     CHECK(signin_to(c, "a.example.test", "carol") == 0);
     CHECK(manager(c) == 0 && ui_click_id(c, "wsmgr.signout.a.example.test") == 0);
     if (ui_tree_has(c, "modal.button.sign out", NULL, 0)) CHECK(ui_click_id(c, "modal.button.sign out") == 0);
-    CHECK_SCREEN(c, shows_soon(c, "Signed out of", 40));
+    CHECK_SCREEN(c, shows_synced(c, "Signed out of"));
     CHECK(keyring_entries(c) == 2);
     /* a, signed out but there, answers. */
     CHECK(manager(c) == 0 || ui_shows(c, "Workspaces"));
     CHECK_SCREEN(c, ui_tree_has(c, "wsmgr.go.a.example.test", NULL, 0));
     CHECK(ui_click_id(c, "modal.button.remove unreachable") == 0);
-    for (int i = 0; i < 200 && !ui_shows(c, "Every remembered workspace answered."); i++) { ui_sync(c); ui_clock_advance(c, 100); }
+    ui_sync(c);
     CHECK_SCREEN(c, ui_shows(c, "Every remembered workspace answered.") && !ui_tree_has(c, "wsmgr.pick.a.example.test", NULL, 0));
     /* a's server paused: it takes the connection and says nothing. Checking, however long, and removable from there. */
     CHECK(kill(a.d->pid, SIGSTOP) == 0);
     CHECK(ui_click_id(c, "modal.button.remove unreachable") == 0);
     CHECK_SCREEN(c, ui_tree_has(c, "wsmgr.pick.a.example.test", pick, sizeof pick) && strstr(pick, "checking, not picked") &&
                     ui_shows(c, "checking\u2026") && ui_shows(c, "Remove 0") && !ui_tree_has(c, "modal.button.remove 0", NULL, 0));
-    CHECK(ui_clock_advance(c, 10 * 60000) == 0 && ui_sync(c) == 0 && ui_clock_advance(c, 10 * 60000) == 0 && ui_sync(c) == 0);
+    CHECK(ui_clock_advance(c, 10 * 60000) == 0 && ui_clock_advance(c, 10 * 60000) == 0);   /* no ui_sync: it waits for the check */
     CHECK_SCREEN(c, ui_tree_has(c, "wsmgr.pick.a.example.test", pick, sizeof pick) && strstr(pick, "checking, not picked") &&
                     !ui_shows(c, "Every remembered workspace answered."));
     CHECK(ui_click_id(c, "wsmgr.pick.a.example.test") == 0);
@@ -1942,7 +1948,7 @@ static void test_saved_workspaces(void) {
     /* Signed in to a from its row; b put in front again; reopened: b, the last, in front, a connected behind it. */
     CHECK(ui_click_id(c, "wsmgr.go.a.example.test") == 0);                 /* Sign in: on to the browser */
     CHECK_SCREEN(c, screen_signin(c, "carol", "pw-carol-harness") == 0);
-    CHECK_SCREEN(c, synced_soon(c, 60));
+    CHECK_SCREEN(c, online_synced(c));
     CHECK(ui_clock_advance(c, 60000) == 0);                                  /* b used after a */
     CHECK(ui_click_id(c, "rail.switcher") == 0);
     {
@@ -1955,9 +1961,9 @@ static void test_saved_workspaces(void) {
         free(t);
         CHECK(mid[0] && ui_click_id(c, mid) == 0);
     }
-    CHECK_SCREEN(c, synced_soon(c, 60));
+    CHECK_SCREEN(c, online_synced(c));
     CHECK(ui_client_restart(c, &UI_DEFAULT, UI_T0 + 30 * DAY_MS + HOUR_MS) == 0);
-    CHECK_SCREEN(c, synced_soon(c, 60));
+    CHECK_SCREEN(c, online_synced(c));
     CHECK(ui_click_id(c, "rail.switcher") == 0);
     CHECK_SCREEN(c, ui_shows(c, "Ctrl+2") && !ui_shows(c, "(signed out)"));
     CHECK_SCREEN(c, ui_shows(c, "b.example.test  \u2713"));   /* b, the last used, in front */
@@ -1968,14 +1974,14 @@ static void test_saved_workspaces(void) {
     CHECK(ui_key(c, "Down", 0, 0) == 0 && ui_key(c, "Delete", 0, 0) == 0);
     CHECK_SCREEN(c, ui_shows(c, "Remove workspace?"));
     CHECK(ui_click_id(c, "modal.button.remove") == 0);
-    CHECK(keyring_settles(c, 1) == 1);
+    CHECK(keyring_synced(c) == 1);
     /* Remove all: the rest, signed out, asked first with the warning. */
     if (!ui_shows(c, "Workspaces")) CHECK(manager(c) == 0);
     CHECK(ui_click_id(c, "modal.button.remove all workspaces") == 0);
     CHECK_SCREEN(c, ui_shows(c, "Remove all workspaces?") || ui_shows(c, "Remove 1 workspace?"));
     CHECK(ui_tree_has(c, "modal.button.remove all", NULL, 0) ? ui_click_id(c, "modal.button.remove all") == 0
                                                              : ui_click_id(c, "modal.button.remove") == 0);
-    CHECK_SCREEN(c, shows_soon(c, "Sign in to OpenChime", 40) && keyring_settles(c, 0) == 0);   /* the keyring, emptied as the app finishes */
+    CHECK_SCREEN(c, shows_synced(c, "Sign in to OpenChime") && keyring_synced(c) == 0);   /* the keyring, emptied as the app finishes */
     CHECK(ui_check_end(c, "workspaces", "saved_workspaces_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     flow_end_client(&a, c);
     flow_end(&a);
@@ -2056,7 +2062,7 @@ static void test_switching_workspaces(void) {
     ui_key(c, "Escape", 0, 0);
     /* a, behind, keeps running: what is said there is counted, and shown on the tile. */
     CHECK(wire_post(a.d, "dave", "behind you ") == 0);
-    for (int i = 0; i < 40 && !ui_shows(c, "a.example.test  • 1"); i++) { ui_sync(c); ui_clock_advance(c, 0); ui_click_id(c, "rail.switcher"); if (!ui_shows(c, "• 1")) ui_key(c, "Escape", 0, 0); }
+    CHECK(ui_sync(c) == 0 && ui_click_id(c, "rail.switcher") == 0 && ui_sync(c) == 0);
     CHECK_SCREEN(c, ui_shows(c, "a.example.test  • 1"));
     ui_key(c, "Escape", 0, 0);
     CHECK(ui_check(c, "workspaces", "tile_badge", &UI_DEFAULT) == 0);
@@ -2075,7 +2081,7 @@ static void test_switching_workspaces(void) {
     CHECK_SCREEN(c, ui_shows(c, "a.example.test  ✓"));
     ui_key(c, "Escape", 0, 0);
     CHECK(ui_open_url(c, "openchime://w/ws_zzzzzzzz/c/1") == 0);
-    CHECK_SCREEN(c, shows_soon(c, "This link is for a workspace you're not signed into", 20));
+    CHECK_SCREEN(c, shows_synced(c, "This link is for a workspace you're not signed into"));
     /* Two that have it: the one used last. */
     CHECK(ui_clock_advance(c, 60000) == 0);
     CHECK(ui_click_id(c, "rail.switcher") == 0 && ui_click_id(c, "menu.80") == 0);
@@ -2089,7 +2095,7 @@ static void test_switching_workspaces(void) {
     CHECK(switch_to(c, "b.example.test") == 0);
     CHECK(ui_click_id(c, "rail.you") == 0 && ui_click_id(c, "menu.3") == 0);
     if (ui_tree_has(c, "modal.button.sign out", NULL, 0)) CHECK(ui_click_id(c, "modal.button.sign out") == 0);
-    CHECK_SCREEN(c, shows_soon(c, "Signed out of", 20) && ui_tree_has(c, "composer", NULL, 0));
+    CHECK_SCREEN(c, shows_synced(c, "Signed out of") && ui_tree_has(c, "composer", NULL, 0));
     CHECK(ui_click_id(c, "rail.switcher") == 0);
     CHECK_SCREEN(c, ui_shows(c, "b.example.test  (signed out)"));
     /* From the switcher: signed in again; its address and account as they were. */
@@ -2131,7 +2137,7 @@ static void test_switching_workspaces(void) {
     CHECK(ui_check(c, "workspaces", "ninth", &UI_DEFAULT) == 0);
     /* Chosen again: back without a sign-in, its session kept. */
     CHECK(switch_to(c, "a.example.test") == 0);
-    CHECK_SCREEN(c, synced_soon(c, 60) && !ui_shows(c, "Sign in to"));
+    CHECK_SCREEN(c, online_synced(c) && !ui_shows(c, "Sign in to"));
     flow_end_client(&a, c);
     flow_end(&a);
     flow_end(&b);

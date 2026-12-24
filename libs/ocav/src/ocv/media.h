@@ -47,8 +47,7 @@ int  ocv_media_thread_create_harness(ocs_thread *t, ocs_thread_fn fn, void *arg)
  * ocv_media_clock_wait_until, which says it by itself. */
 void ocv_media_idle_harness(void);
 /* Return once each has looked at the clock as it stands and found nothing left
- * to do, a picture handed from one to the next included; after five seconds
- * whatever they do. */
+ * to do, a picture handed from one to the next included. */
 void ocv_media_clock_settle_harness(void);
 /* Hold the clock at `us`, not where this machine's reads, which is another
  * time on every run. Before anything reads it; nothing when it is held. */

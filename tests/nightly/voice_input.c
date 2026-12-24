@@ -95,7 +95,7 @@ static int segment_ex(person *p, uint8_t mode, uint64_t ch, uint64_t root, uint3
     }
     if (send_only) { out->message_id = sid; return 0; }
 answer:
-    for (int i = 0; i < 100000; i++) {
+    for (;;) {
         ocw_header hd; ocw_rbuf r;
         int t = ui_wire_until(&p->w, 0, fr, sizeof fr, &hd, &r);
         if (t < 0) return -1;
@@ -115,7 +115,6 @@ answer:
             return 0;
         }
     }
-    return -1;
 }
 
 static int segment(person *p, uint8_t mode, uint64_t ch, uint64_t root, uint32_t ms, said_t *out) {
@@ -236,7 +235,7 @@ static void test_push_to_talk(void) {
         CHECK(segment_ex(&r.dave, OCW_STT_MODE_PTT, 1, 0, 500, 0, SEND_OK, 1, &c3) == 0); ids[2] = (uint32_t)c3.message_id;
         static uint8_t fr[OCW_MAX_FRAME_SIZE];
         uint32_t got[3]; char words[3][32]; int n = 0;
-        for (int i = 0; i < 1000 && n < 3; i++) {
+        while (n < 3) {
             ocw_header hd; ocw_rbuf rr;
             int t = ui_wire_until(&r.dave.w, 0, fr, sizeof fr, &hd, &rr);
             if (t < 0) break;
@@ -401,14 +400,14 @@ static void test_dictation_app(void) {
         CHECK(step(&r, c, 1500) == 0);
         CHECK(ui_check(c, "voice_input", "push_to_talk_held", &UI_DEFAULT) == 0);
         CHECK(ui_click_id(c, "composer.mic") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 60 && !box_has(c, "hello from the microphone"); k++) step(&r, c, 100);
+        CHECK(step(&r, c, 1000) == 0);
         CHECK_BOX(c, box_has(c, "hello from the microphone"));
         CHECK(name_is(c, "composer.mic", "Talk") && ui_db_int(r.f.d, "SELECT COUNT(*) FROM messages") == msgs);
         /* Again, after typed words: spaced from them. */
         CHECK(ui_text(c, " and") == 0);
         CHECK(ui_click_id(c, "composer.mic") == 0 && ui_sync(c) == 0 && step(&r, c, 1500) == 0);
         CHECK(ui_click_id(c, "composer.mic") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 60 && !box_has(c, "and and some more"); k++) step(&r, c, 100);
+        CHECK(step(&r, c, 1000) == 0);
         CHECK_BOX(c, box_has(c, "hello from the microphone and and some more"));
         /* Undone: the last piece goes, the first stays. */
         CHECK(ui_key(c, "z", 1, 0) == 0 && ui_sync(c) == 0);
@@ -420,7 +419,7 @@ static void test_dictation_app(void) {
         CHECK(ui_check(c, "voice_input", "free_talk_on", &UI_DEFAULT) == 0);       /* the accent, ringed while it hears */
         CHECK(ui_click_id(c, "composer.freetalk") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, name_is(c, "composer.freetalk", "Free talk, off"));
-        for (int k = 0; k < 60 && said(r.f.d, 1, "said in free talk") == 0; k++) step(&r, c, 100);
+        CHECK(step(&r, c, 1000) == 0);
         CHECK(said(r.f.d, 1, "said in free talk") != 0);
         /* Not in New message; not free talk in an archived channel. */
         CHECK(ui_click_id(c, "rail.dms") == 0 && ui_click_id(c, "dms.compose") == 0 && ui_sync(c) == 0);

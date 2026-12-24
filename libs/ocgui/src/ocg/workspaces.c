@@ -687,6 +687,12 @@ void ocg_workspaces_wsu_continue(ocg_window *hwnd) {
 
 int ocg_workspaces_wsp_on(void) { return g_wsp.on; }
 
+int ocg_workspaces_wsp_checking(void) {
+    int n = 0;
+    for (int k = 0; g_wsp.on && k < g_wsp.n; k++) n += g_wsp.it[k].state == OCG_WSP_CHECKING;
+    return n;
+}
+
 /* The check given up: every lookup let go, the rows as they were. */
 void ocg_workspaces_wsp_stop(void) {
     for (int k = 0; k < g_wsp.n; k++) { oca_lookup_end(g_wsp.it[k].l); g_wsp.it[k].l = NULL; }

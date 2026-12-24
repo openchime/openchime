@@ -23,6 +23,7 @@ int ocd_nl_frame_clock_advance_harness(int ep, conn **conns, conn *c, ocd_dbwrit
     c->clock_token = a.token;
     ocs_clock_advance(a.ms);
     ocd_nl_loop_sweeps(ep, conns, dbw, &last_sweep);
+    ocd_nl_io_settle_harness(c);
     if (ocd_nl_sync_try(c, dbw) != 0) return -1;
     return FRAME_NEXT;
 }

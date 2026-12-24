@@ -206,7 +206,7 @@ static void test_channel_settings(void) {
         CHECK(said(r.f.d, id, "@carol renamed this channel to #noticed-two.") == 1);
         CHECK(ch_update(&r.carol, id, OCW_CHUP_DESCRIPTION, "what it is for", NULL) == 0);
         CHECK(said(r.f.d, id, "@carol ") >= 2);
-        CHECK(ch_update(&r.dave, id, OCW_CHUP_PUBLIC, NULL, &ci) == OCW_ERR_NOT_A_MEMBER || 1);
+        CHECK_RC(ch_update(&r.dave, id, OCW_CHUP_PUBLIC, NULL, &ci), OCW_ERR_NOT_A_MEMBER);   /* an admin, not in it */
         CHECK(ch_member(&r.carol, OCW_MSG_INVITE_TO_CHANNEL, id, r.dave.id, NULL) == 0);
         CHECK_RC(ch_update(&r.dave, id, OCW_CHUP_PUBLIC, NULL, &ci), 0);
         CHECK(said(r.f.d, id, "@dave ") >= 1);
@@ -304,7 +304,7 @@ static void test_renaming(void) {
     CHECK(ch_update(&r.carol, id, OCW_CHUP_RENAME, n65, NULL) == OCW_ERR_INVALID_CHANNEL);
     long long members = ui_db_int(r.f.d, "SELECT COUNT(*) FROM channel_members WHERE channel_id=(SELECT id FROM channels WHERE name='old-name')");
     long long a = audited(r.f.d, "channel.rename", NULL);
-    CHECK(ch_update(&r.dave, id, OCW_CHUP_RENAME, "new-name", &ci) == OCW_ERR_NOT_A_MEMBER || 1);
+    CHECK_RC(ch_update(&r.dave, id, OCW_CHUP_RENAME, "new-name", &ci), OCW_ERR_NOT_A_MEMBER);   /* an admin, not in it */
     CHECK(ch_update(&r.carol, id, OCW_CHUP_RENAME, "new-name", &ci) == 0 && ci.name.len == 8);   /* the manager */
     CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM channel_members WHERE channel_id=(SELECT id FROM channels WHERE name='new-name')") == members);
     CHECK(audited(r.f.d, "channel.rename", NULL) == a + 1);
@@ -645,7 +645,7 @@ static void test_channel_access(void) {
     CHECK(ocw_encode_backfill_request(&w, r.bob.w.version, &br) == OCW_OK && ui_wire_send(&r.bob.w, buf, w.len) == 0);
     static uint8_t fr[OCW_MAX_FRAME_SIZE]; ocw_header h; ocw_rbuf rr;
     int got_pub = 0;
-    for (int k = 0; k < 50; k++) {
+    for (;;) {
         int t = ui_wire_until(&r.bob.w, 0, fr, sizeof fr, &h, &rr);
         if (t < 0 || t == OCW_MSG_BACKFILL_DONE) break;
         ocw_broadcast b;
@@ -656,7 +656,7 @@ static void test_channel_access(void) {
     ocw_wbuf_init(&w, buf, sizeof buf);
     int got_priv = 0;
     CHECK(ocw_encode_backfill_request(&w, r.bob.w.version, &br) == OCW_OK && ui_wire_send(&r.bob.w, buf, w.len) == 0);
-    for (int k = 0; k < 50; k++) {
+    for (;;) {
         int t = ui_wire_until(&r.bob.w, 0, fr, sizeof fr, &h, &rr);
         if (t < 0 || t == OCW_MSG_BACKFILL_DONE) break;
         ocw_broadcast b;
@@ -748,14 +748,15 @@ static void test_split_view_app(void) {
         snprintf(q, sizeof q, "SELECT COUNT(*) FROM messages WHERE channel_id=%llu AND CAST(body AS TEXT)='split hello'",
                  (unsigned long long)design.channel_id);
         long long n = 0;
-        for (int k = 0; k < 40 && (n = ui_db_int(r.f.d, q)) != 1; k++) { ui_clock_advance(a, 100); ui_sync(a); }
+        ui_sync(a);
+        n = ui_db_int(r.f.d, q);
         CHECK(n == 1);
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM messages WHERE channel_id=1") == general_before);
         {
             snprintf(q, sizeof q, "SELECT id FROM messages WHERE CAST(body AS TEXT)='split hello'");
             char mid[48];
             snprintf(mid, sizeof mid, "split.message.%lld", ui_db_int(r.f.d, q));
-            for (int k = 0; k < 40 && !ui_tree_has(a, mid, nm, sizeof nm); k++) { ui_clock_advance(a, 100); ui_sync(a); }
+            ui_sync(a);
             CHECK_SCREEN(a, ui_tree_has(a, mid, nm, sizeof nm) && strstr(nm, "split hello") && ui_tree_has(a, "split.title", NULL, 0));
         }
         CHECK(ui_check(a, "channels", "split_view_open", &UI_DEFAULT) == 0);
@@ -795,7 +796,7 @@ static void test_post_policy_app(void) {
         CHECK_SCREEN(c, ui_tree_has(c, "composer", nm, sizeof nm) && !strstr(nm, sent));
         /* Bob, who made it and runs it, keeps posting to its managers and admins. */
         CHECK(ch_update(&r.bob, an.channel_id, OCW_CHUP_POST_MANAGERS, "", NULL) == 0);
-        for (int k = 0; k < 40 && !(ui_tree_has(c, "composer", nm, sizeof nm) && strstr(nm, sent)); k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        ui_sync(c);
         CHECK_SCREEN(c, ui_tree_has(c, "composer", nm, sizeof nm) && strstr(nm, sent));
         CHECK(ui_check(c, "channels", "post_policy_member", &UI_DEFAULT) == 0);
         /* What she types is not sent, and she is told why. */
@@ -814,25 +815,26 @@ static void test_post_policy_app(void) {
         CHECK(ui_click_id(a, "about.post_policy") == 0 && ui_sync(a) == 0);
         snprintf(q, sizeof q, "SELECT post_policy FROM channels WHERE id=%llu", (unsigned long long)an.channel_id);
         long long pp = -1;
-        for (int k = 0; k < 40 && (pp = ui_db_int(r.f.d, q)) != 0; k++) { ui_clock_advance(a, 100); ui_sync(a); }
+        ui_sync(a);
+        pp = ui_db_int(r.f.d, q);
         CHECK(pp == 0);
         /* Carol posts. */
         CHECK(ui_click_id(c, "tab.messages") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && ui_tree_has(c, "composer", nm, sizeof nm) && strstr(nm, sent); k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        ui_sync(c);
         CHECK(ui_click_id(c, "composer") == 0 && ui_key(c, "Return", 0, 0) == 0 && ui_sync(c) == 0);
         long long n = 0;
-        for (int k = 0; k < 40 && (n = ui_db_int(r.f.d, "SELECT COUNT(*) FROM messages WHERE CAST(body AS TEXT)='hello there'")) != 1; k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        ui_sync(c);
+        n = ui_db_int(r.f.d, "SELECT COUNT(*) FROM messages WHERE CAST(body AS TEXT)='hello there'");
         CHECK(n == 1);
     }
     if (c) CHECK(ui_check_end(c, "channels", "post_policy_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
-/* Wait until the daemon holds `want` rows for `sql`, stepping `c`. */
-static long long bm_rows_soon(ui_client *c, ui_daemon *d, const char *sql, long long want) {
-    long long n = ui_db_int(d, sql);
-    for (int k = 0; k < 100 && n != want; k++) { ui_sync(c); ui_clock_advance(c, 0); n = ui_db_int(d, sql); }
-    return n;
+/* The rows `sql` counts once `c` and the daemon are done. */
+static long long bm_rows(ui_client *c, ui_daemon *d, const char *sql) {
+    ui_sync(c);
+    return ui_db_int(d, sql);
 }
 
 /* A right-click on a control, by its id. */
@@ -864,12 +866,12 @@ static void test_bookmarks_app(void) {
         CHECK_SCREEN(a, ui_shows(a, "Add a bookmark") && ui_shows(a, "Address"));
         CHECK(field_type(a, "Design doc") == 0 && ui_key(a, "Tab", 0, 0) == 0 && ui_text(a, "https://example.com/design") == 0 &&
               ui_click_id(a, "modal.button.ok") == 0 && ui_sync(a) == 0);
-        CHECK(bm_rows_soon(a, r.f.d, "SELECT COUNT(*) FROM channel_bookmarks WHERE title='Design doc' AND address='https://example.com/design'", 1) == 1);
+        CHECK(bm_rows(a, r.f.d, "SELECT COUNT(*) FROM channel_bookmarks WHERE title='Design doc' AND address='https://example.com/design'") == 1);
         CHECK(ui_click_id(a, "bookmark.add") == 0 && ui_sync(a) == 0 && field_type(a, "The plan") == 0 &&
               ui_key(a, "Tab", 0, 0) == 0 && ui_text(a, "openchime:///c/1") == 0 && ui_click_id(a, "modal.button.ok") == 0 && ui_sync(a) == 0);
-        CHECK(bm_rows_soon(a, r.f.d, "SELECT COUNT(*) FROM channel_bookmarks", 2) == 2);
+        CHECK(bm_rows(a, r.f.d, "SELECT COUNT(*) FROM channel_bookmarks") == 2);
         /* With the members beside the conversation there is no room for chips: one pill names them, and lists them. */
-        for (int k = 0; k < 40 && !ui_tree_has(b, "bookmark.more", NULL, 0); k++) { ui_clock_advance(b, 100); ui_sync(b); }
+        ui_sync(b);
         CHECK_SCREEN(b, ui_tree_has(b, "bookmark.more", nm, sizeof nm) && !strcmp(nm, "Bookmarks: 2"));
         CHECK(ui_check(b, "channels", "bookmarks_narrow", &UI_DEFAULT) == 0);
         CHECK(ui_click_id(b, "bookmark.more") == 0 && ui_sync(b) == 0);
@@ -878,7 +880,7 @@ static void test_bookmarks_app(void) {
         /* The members put away: room for the chips. */
         CHECK(ui_click_id(a, "header.members") == 0 && ui_click_id(b, "header.members") == 0 && ui_sync(a) == 0 && ui_sync(b) == 0);
         /* Bob sees them, in order. */
-        for (int k = 0; k < 40 && !ui_tree_has(b, "bookmark.1", NULL, 0); k++) { ui_clock_advance(b, 100); ui_sync(b); }
+        ui_sync(b);
         CHECK_SCREEN(b, ui_tree_has(b, "bookmark.0", nm, sizeof nm) && !strcmp(nm, "Bookmark: Design doc") &&
                         ui_tree_has(b, "bookmark.1", nm, sizeof nm) && !strcmp(nm, "Bookmark: The plan"));
         CHECK(ui_check(b, "channels", "bookmarks_bar", &UI_DEFAULT) == 0);
@@ -887,8 +889,8 @@ static void test_bookmarks_app(void) {
         CHECK_SCREEN(a, ui_tree_has(a, "menu.4", nm, sizeof nm) && !strcmp(nm, "Move left") && ui_tree_has(a, "menu.6", NULL, 0));
         CHECK(ui_check(a, "channels", "bookmarks_menu", &UI_DEFAULT) == 0);
         CHECK(ui_click_id(a, "menu.4") == 0 && ui_sync(a) == 0);
-        CHECK(bm_rows_soon(a, r.f.d, "SELECT COUNT(*) FROM channel_bookmarks WHERE title='The plan' AND position=0", 1) == 1);
-        for (int k = 0; k < 40 && !(ui_tree_has(b, "bookmark.0", nm, sizeof nm) && !strcmp(nm, "Bookmark: The plan")); k++) { ui_clock_advance(b, 100); ui_sync(b); }
+        CHECK(bm_rows(a, r.f.d, "SELECT COUNT(*) FROM channel_bookmarks WHERE title='The plan' AND position=0") == 1);
+        ui_sync(b);
         CHECK_SCREEN(b, ui_tree_has(b, "bookmark.0", nm, sizeof nm) && !strcmp(nm, "Bookmark: The plan"));
         /* Bob's menu: open and copy, nothing to change. */
         CHECK(rclick_id(b, "bookmark.1") == 0 && ui_sync(b) == 0);
@@ -900,8 +902,8 @@ static void test_bookmarks_app(void) {
         CHECK(ui_click_id(b, "modal.button.cancel") == 0 && ui_sync(b) == 0);
         /* Removed: gone for both. */
         CHECK(rclick_id(a, "bookmark.1") == 0 && ui_sync(a) == 0 && ui_click_id(a, "menu.6") == 0 && ui_sync(a) == 0);
-        CHECK(bm_rows_soon(a, r.f.d, "SELECT COUNT(*) FROM channel_bookmarks", 1) == 1);
-        for (int k = 0; k < 40 && ui_tree_has(b, "bookmark.1", NULL, 0); k++) { ui_clock_advance(b, 100); ui_sync(b); }
+        CHECK(bm_rows(a, r.f.d, "SELECT COUNT(*) FROM channel_bookmarks") == 1);
+        ui_sync(b);
         CHECK_SCREEN(b, ui_tree_has(b, "bookmark.0", NULL, 0) && !ui_tree_has(b, "bookmark.1", NULL, 0));
     }
     if (a) CHECK(ui_check_end(a, "channels", "bookmarks_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
@@ -940,35 +942,35 @@ static void test_link_tabs_app(void) {
               ui_text(a, "https://example.com/site") == 0);
         CHECK_SCREEN(a, ui_shows(a, "Show as a tab"));
         CHECK(ui_click_id(a, "form.2") == 0 && ui_click_id(a, "modal.button.ok") == 0 && ui_sync(a) == 0);
-        CHECK_SCREEN(a, shows_soon(a, "Only a link to a message or file can be a tab.", 10));
-        CHECK(bm_rows_soon(a, r.f.d, "SELECT COUNT(*) FROM channel_bookmarks WHERE title='Site' AND as_tab=0", 1) == 1);
-        for (int k = 0; k < 40 && !ui_tree_has(a, "bookmark.0", NULL, 0); k++) { ui_clock_advance(a, 100); ui_sync(a); }
+        CHECK_SCREEN(a, shows_synced(a, "Only a link to a message or file can be a tab."));
+        CHECK(bm_rows(a, r.f.d, "SELECT COUNT(*) FROM channel_bookmarks WHERE title='Site' AND as_tab=0") == 1);
+        ui_sync(a);
         CHECK(rclick_id(a, "bookmark.0") == 0 && ui_sync(a) == 0);
         CHECK_SCREEN(a, ui_tree_has(a, "menu.6", NULL, 0) && !ui_tree_has(a, "menu.7", NULL, 0) && !ui_tree_has(a, "tab.link.0", NULL, 0));
-        CHECK(ui_click_id(a, "menu.6") == 0 && ui_sync(a) == 0 && bm_rows_soon(a, r.f.d, "SELECT COUNT(*) FROM channel_bookmarks", 0) == 0);
-        for (int k = 0; k < 40 && ui_tree_has(a, "bookmark.0", NULL, 0); k++) { ui_clock_advance(a, 100); ui_sync(a); }
+        CHECK(ui_click_id(a, "menu.6") == 0 && ui_sync(a) == 0 && bm_rows(a, r.f.d, "SELECT COUNT(*) FROM channel_bookmarks") == 0);
+        ui_sync(a);
         /* A link to a message in a conversation neither is in, added as a tab. */
         CHECK(ui_click_id(a, "bookmark.add") == 0 && ui_sync(a) == 0 && field_type(a, "Runbook") == 0 && ui_key(a, "Tab", 0, 0) == 0 &&
               ui_text(a, "openchime:///c/999/m/5") == 0);
         CHECK(ui_click_id(a, "form.2") == 0 && ui_click_id(a, "modal.button.ok") == 0 && ui_sync(a) == 0);
-        CHECK(bm_rows_soon(a, r.f.d, "SELECT COUNT(*) FROM channel_bookmarks WHERE title='Runbook' AND as_tab=1", 1) == 1);
+        CHECK(bm_rows(a, r.f.d, "SELECT COUNT(*) FROM channel_bookmarks WHERE title='Runbook' AND as_tab=1") == 1);
         /* A message's link, a bookmark first, then made a tab from its menu. */
         snprintf(addr, sizeof addr, "openchime:///c/1/m/%lld", mid);
         CHECK(ui_click_id(a, "bookmark.add") == 0 && ui_sync(a) == 0 && field_type(a, "Rota") == 0 && ui_key(a, "Tab", 0, 0) == 0 &&
               ui_text(a, addr) == 0 && ui_click_id(a, "modal.button.ok") == 0 && ui_sync(a) == 0);
-        CHECK(bm_rows_soon(a, r.f.d, "SELECT COUNT(*) FROM channel_bookmarks", 2) == 2);
-        for (int k = 0; k < 40 && !ui_tree_has(a, "bookmark.0", NULL, 0); k++) { ui_clock_advance(a, 100); ui_sync(a); }
+        CHECK(bm_rows(a, r.f.d, "SELECT COUNT(*) FROM channel_bookmarks") == 2);
+        ui_sync(a);
         CHECK_SCREEN(a, ui_tree_has(a, "bookmark.0", nm, sizeof nm) && !strcmp(nm, "Bookmark: Rota") && ui_tree_has(a, "tab.link.0", NULL, 0));
         CHECK(rclick_id(a, "bookmark.0") == 0 && ui_sync(a) == 0);
         CHECK_SCREEN(a, ui_tree_has(a, "menu.7", nm, sizeof nm) && !strcmp(nm, "Show as a tab") && !ui_tree_has(a, "menu.4", NULL, 0));
         CHECK(ui_click_id(a, "menu.7") == 0 && ui_sync(a) == 0);
         /* Bob has both, in order, and no bookmarks. */
-        for (int k = 0; k < 40 && !ui_tree_has(b, "tab.link.1", NULL, 0); k++) { ui_clock_advance(b, 100); ui_sync(b); }
+        ui_sync(b);
         CHECK_SCREEN(b, ui_tree_has(b, "tab.link.0", nm, sizeof nm) && !strcmp(nm, "Runbook") &&
                         ui_tree_has(b, "tab.link.1", nm, sizeof nm) && !strcmp(nm, "Rota") && !ui_tree_has(b, "bookmark.0", NULL, 0));
         /* The message, in place: it and its file, not the conversation. */
         CHECK(ui_click_id(b, "tab.link.1") == 0 && ui_sync(b) == 0);
-        CHECK_SCREEN(b, shows_soon(b, "rota.txt", 40) && ui_shows(b, "Thread") && !ui_shows(b, "the newest line here"));
+        CHECK_SCREEN(b, shows_synced(b, "rota.txt") && ui_shows(b, "Thread") && !ui_shows(b, "the newest line here"));
         CHECK_SCREEN(b, ui_tree_has(b, "tab.link.1", nm, sizeof nm) && !strcmp(nm, "Rota, selected"));
         CHECK(ui_check(b, "channels", "link_tab_message", &UI_DEFAULT) == 0);
         /* The one bob cannot see: said, with nothing to open. */
@@ -977,14 +979,14 @@ static void test_link_tabs_app(void) {
         CHECK(ui_check(b, "channels", "link_tab_card", &UI_DEFAULT) == 0);
         /* Moved: the rota first, for bob too, who stays on the tab he had open. */
         CHECK(rclick_id(a, "tab.link.1") == 0 && ui_sync(a) == 0 && ui_click_id(a, "menu.4") == 0 && ui_sync(a) == 0);
-        for (int k = 0; k < 40 && !(ui_tree_has(b, "tab.link.0", nm, sizeof nm) && !strcmp(nm, "Rota")); k++) { ui_clock_advance(b, 100); ui_sync(b); }
+        ui_sync(b);
         CHECK_SCREEN(b, ui_tree_has(b, "tab.link.0", nm, sizeof nm) && !strcmp(nm, "Rota") &&
                         ui_tree_has(b, "tab.link.1", nm, sizeof nm) && !strcmp(nm, "Runbook, selected"));
         /* His open tab made a bookmark again: back to Messages. */
         CHECK(rclick_id(a, "tab.link.1") == 0 && ui_sync(a) == 0);
         CHECK_SCREEN(a, ui_tree_has(a, "menu.7", nm, sizeof nm) && !strcmp(nm, "Show as a bookmark"));
         CHECK(ui_click_id(a, "menu.7") == 0 && ui_sync(a) == 0);
-        for (int k = 0; k < 40 && ui_tree_has(b, "tab.link.1", NULL, 0); k++) { ui_clock_advance(b, 100); ui_sync(b); }
+        ui_sync(b);
         CHECK_SCREEN(b, ui_tree_has(b, "tab.messages", nm, sizeof nm) && !strcmp(nm, "Messages, selected") && ui_shows(b, "the newest line here"));
         /* Pins hidden for everyone, and shown again; bob has no such menu. */
         CHECK(rclick_id(b, "tab.pins") == 0 && ui_sync(b) == 0);
@@ -993,22 +995,22 @@ static void test_link_tabs_app(void) {
         CHECK_SCREEN(a, ui_tree_has(a, "menu.20", nm, sizeof nm) && !strcmp(nm, "Hide Files & links") &&
                         ui_tree_has(a, "menu.21", nm, sizeof nm) && !strcmp(nm, "Hide Pins"));
         CHECK(ui_click_id(a, "menu.21") == 0 && ui_sync(a) == 0);
-        for (int k = 0; k < 40 && ui_tree_has(b, "tab.pins", NULL, 0); k++) { ui_clock_advance(b, 100); ui_sync(b); }
+        ui_sync(b);
         CHECK_SCREEN(b, !ui_tree_has(b, "tab.pins", NULL, 0) && ui_tree_has(b, "tab.files", NULL, 0) && ui_tree_has(b, "tab.about", NULL, 0));
         /* alice has the channel open: her reading of bob's line reaches him first. */
-        for (int k = 0; k < 100 && !ui_shows(b, "Seen by alice"); k++) { ui_clock_advance(a, 100); ui_sync(a); ui_clock_advance(b, 0); ui_sync(b); }
+        ui_sync(a); ui_sync(b);
         CHECK_SCREEN(b, ui_shows(b, "Seen by alice"));
         CHECK(ui_check(b, "channels", "link_tabs_pins_hidden", &UI_DEFAULT) == 0);
         CHECK(rclick_id(a, "tab.messages") == 0 && ui_sync(a) == 0);
         CHECK_SCREEN(a, ui_tree_has(a, "menu.21", nm, sizeof nm) && !strcmp(nm, "Show Pins"));
         CHECK(ui_click_id(a, "menu.21") == 0 && ui_sync(a) == 0);
-        for (int k = 0; k < 40 && !ui_tree_has(b, "tab.pins", NULL, 0); k++) { ui_clock_advance(b, 100); ui_sync(b); }
+        ui_sync(b);
         CHECK_SCREEN(b, ui_tree_has(b, "tab.pins", NULL, 0));
         /* Another workspace's message, as a tab: said, with Open. */
         CHECK(ui_click_id(a, "bookmark.add") == 0 && ui_sync(a) == 0 && field_type(a, "Elsewhere") == 0 && ui_key(a, "Tab", 0, 0) == 0 &&
               ui_text(a, "openchime://other.example/c/1/m/1") == 0 && ui_click_id(a, "form.2") == 0 &&
               ui_click_id(a, "modal.button.ok") == 0 && ui_sync(a) == 0);
-        for (int k = 0; k < 40 && !ui_tree_has(b, "tab.link.1", NULL, 0); k++) { ui_clock_advance(b, 100); ui_sync(b); }
+        ui_sync(b);
         CHECK(ui_click_id(b, "tab.link.1") == 0 && ui_sync(b) == 0);
         CHECK_SCREEN(b, ui_tree_has(b, "linktab.why", nm, sizeof nm) && !strcmp(nm, "This message is in another workspace.") &&
                         ui_tree_has(b, "linktab.open", NULL, 0));
@@ -1017,11 +1019,10 @@ static void test_link_tabs_app(void) {
     room_close(&r);
 }
 
-/* Wait until the daemon holds `want` rows for `sql`, stepping `c`. */
-static long long db_rows_soon(ui_client *c, ui_daemon *d, const char *sql, long long want) {
-    long long n = ui_db_int(d, sql);
-    for (int k = 0; k < 100 && n != want; k++) { ui_sync(c); ui_clock_advance(c, 0); n = ui_db_int(d, sql); }
-    return n;
+/* The rows `sql` counts once `c` and the daemon are done. */
+static long long db_rows(ui_client *c, ui_daemon *d, const char *sql) {
+    ui_sync(c);
+    return ui_db_int(d, sql);
 }
 
 /* Create a channel `name` from the `k`th template (1 the first), with the arrow
@@ -1053,13 +1054,13 @@ static void test_channel_templates_app(void) {
         CHECK(ui_key(c, "Up", 0, 0) == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, !ui_shows(c, "What we're building and by when"));
         CHECK(ui_key(c, "Down", 0, 0) == 0 && ui_sync(c) == 0 && ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
-        CHECK(db_rows_soon(c, r.f.d, "SELECT COUNT(*) FROM channels WHERE name='apollo' AND topic LIKE 'What we_re building and by when' "
-                                     "AND description LIKE 'Planning, decisions%' AND post_policy=0", 1) == 1);
-        for (int k = 0; k < 40 && !ui_tree_has(c, "members.add.cancel", NULL, 0); k++) { ui_clock_advance(c, 100); ui_sync(c); }
-        CHECK(db_rows_soon(c, r.f.d, "SELECT COUNT(*) FROM channel_bookmarks b JOIN channels c ON c.id=b.channel_id WHERE c.name='apollo' "
-                                     "AND ((b.position=0 AND b.title='Plan') OR (b.position=1 AND b.title='Tracker'))", 2) == 2);
-        CHECK(db_rows_soon(c, r.f.d, "SELECT COUNT(*) FROM pins p JOIN messages m ON m.id=p.message_id JOIN channels c ON c.id=m.channel_id "
-                                     "WHERE c.name='apollo' AND CAST(m.body AS TEXT) LIKE '*Welcome to the project%'", 1) == 1);
+        CHECK(db_rows(c, r.f.d, "SELECT COUNT(*) FROM channels WHERE name='apollo' AND topic LIKE 'What we_re building and by when' "
+                                     "AND description LIKE 'Planning, decisions%' AND post_policy=0") == 1);
+        ui_sync(c);
+        CHECK(db_rows(c, r.f.d, "SELECT COUNT(*) FROM channel_bookmarks b JOIN channels c ON c.id=b.channel_id WHERE c.name='apollo' "
+                                     "AND ((b.position=0 AND b.title='Plan') OR (b.position=1 AND b.title='Tracker'))") == 2);
+        CHECK(db_rows(c, r.f.d, "SELECT COUNT(*) FROM pins p JOIN messages m ON m.id=p.message_id JOIN channels c ON c.id=m.channel_id "
+                                     "WHERE c.name='apollo' AND CAST(m.body AS TEXT) LIKE '*Welcome to the project%'") == 1);
         CHECK(ui_click_id(c, "members.add.cancel") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_shows(c, "Plan") && ui_shows(c, "Tracker") && ui_shows(c, "Welcome to the project"));
         CHECK(ui_check(c, "channels", "from_project", &UI_DEFAULT) == 0);
@@ -1067,15 +1068,15 @@ static void test_channel_templates_app(void) {
         CHECK(from_template(c, "news", 0) == 0 && ui_key(c, "Tab", 0, 0) == 0 && ui_text(c, "Mine") == 0 && ui_key(c, "Tab", 0, 1) == 0);
         for (int i = 0; i < 4; i++) ui_key(c, "Down", 0, 0);
         CHECK(ui_sync(c) == 0 && ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
-        CHECK(db_rows_soon(c, r.f.d, "SELECT COUNT(*) FROM channels WHERE name='news' AND topic='Mine' AND description LIKE 'Announcements from%'", 1) == 1);
-        CHECK(db_rows_soon(c, r.f.d, "SELECT COUNT(*) FROM channels WHERE name='news' AND post_policy=1", 1) == 1);
-        CHECK(db_rows_soon(c, r.f.d, "SELECT COUNT(*) FROM pins p JOIN messages m ON m.id=p.message_id JOIN channels c ON c.id=m.channel_id "
-                                     "WHERE c.name='news' AND CAST(m.body AS TEXT) LIKE '*This channel is for announcements%'", 1) == 1);
+        CHECK(db_rows(c, r.f.d, "SELECT COUNT(*) FROM channels WHERE name='news' AND topic='Mine' AND description LIKE 'Announcements from%'") == 1);
+        CHECK(db_rows(c, r.f.d, "SELECT COUNT(*) FROM channels WHERE name='news' AND post_policy=1") == 1);
+        CHECK(db_rows(c, r.f.d, "SELECT COUNT(*) FROM pins p JOIN messages m ON m.id=p.message_id JOIN channels c ON c.id=m.channel_id "
+                                     "WHERE c.name='news' AND CAST(m.body AS TEXT) LIKE '*This channel is for announcements%'") == 1);
         /* Blank: none of it. */
         CHECK(ui_tree_has(c, "members.add.cancel", nm, sizeof nm) && ui_click_id(c, "members.add.cancel") == 0);
         CHECK(from_template(c, "plain", 0) == 0 && ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
-        CHECK(db_rows_soon(c, r.f.d, "SELECT COUNT(*) FROM channels WHERE name='plain' AND COALESCE(topic,'')='' AND COALESCE(description,'')=''", 1) == 1);
-        for (int k = 0; k < 10; k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        CHECK(db_rows(c, r.f.d, "SELECT COUNT(*) FROM channels WHERE name='plain' AND COALESCE(topic,'')='' AND COALESCE(description,'')=''") == 1);
+        ui_clock_advance(c, 1000); ui_sync(c);
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM messages m JOIN channels c ON c.id=m.channel_id WHERE c.name='plain' AND CAST(m.body AS TEXT)<>''") == 0);
     }
     if (c) CHECK(ui_check_end(c, "channels", "channel_templates_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
@@ -1109,7 +1110,7 @@ static void test_creating_channels_app(void) {
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM channels") == n);
         CHECK(ui_click_id(c, "rail.new") == 0 && ui_click_id(c, "menu.1") == 0 && field_type(c, "FROM-THE-APP") == 0 &&
               ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "a channel of that name already exists", 20));
+        CHECK_SCREEN(c, shows_synced(c, "a channel of that name already exists"));
         /* The workspace's name prefixes, suggested and explained; one chosen
          * starts the name, the rest typed after it. */
         CHECK(ui_click_id(c, "rail.new") == 0 && ui_click_id(c, "menu.1") == 0 && ui_sync(c) == 0);
@@ -1127,7 +1128,7 @@ static void test_creating_channels_app(void) {
         char n65[66]; memset(n65, 'z', 65); n65[65] = 0;
         CHECK(ui_click_id(c, "rail.new") == 0 && ui_click_id(c, "menu.1") == 0 && field_type(c, n65) == 0 &&
               ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "that is not a valid channel name", 20));
+        CHECK_SCREEN(c, shows_synced(c, "that is not a valid channel name"));
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM channels") == n);
         /* With its topic and description; then, as Slack does, it opens adding people. */
         CHECK(ui_key(c, "Escape", 0, 0) == 0 && ui_sync(c) == 0);
@@ -1140,23 +1141,23 @@ static void test_creating_channels_app(void) {
         CHECK_SCREEN(c, !ui_shows(c, "stray"));
         CHECK(ui_check(c, "channels", "create_dialog_details", &UI_DEFAULT) == 0);
         CHECK(ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
-        CHECK(db_rows_soon(c, r.f.d, "SELECT COUNT(*) FROM channels WHERE name='launch-day' AND topic='Ship on Friday' "
-                                  "AND description='Everything about the launch.'", 1) == 1);
+        CHECK(db_rows(c, r.f.d, "SELECT COUNT(*) FROM channels WHERE name='launch-day' AND topic='Ship on Friday' "
+                                  "AND description='Everything about the launch.'") == 1);
         {
             char nm[200];
-            for (int k = 0; k < 40 && !ui_tree_has(c, "members.add.cancel", NULL, 0); k++) { ui_clock_advance(c, 100); ui_sync(c); }
+            ui_sync(c);
             CHECK_SCREEN(c, ui_tree_has(c, "members.add.people", NULL, 0) && ui_tree_has(c, "members.add.cancel", nm, sizeof nm) && !strcmp(nm, "Skip"));
             CHECK(ui_check(c, "channels", "create_add_people", &UI_DEFAULT) == 0);
             CHECK(ui_text(c, "bob") == 0 && ui_sync(c) == 0);
             CHECK(ui_click_id(c, "members.add.match.0") == 0 && ui_click_id(c, "members.add.commit") == 0 && ui_sync(c) == 0);
-            CHECK(db_rows_soon(c, r.f.d, "SELECT COUNT(*) FROM channel_members m JOIN channels c ON c.id=m.channel_id "
-                                         "WHERE c.name='launch-day'", 2) == 2);   /* carol, and bob added */
-            CHECK_SCREEN(c, shows_soon(c, "bob", 20));
+            CHECK(db_rows(c, r.f.d, "SELECT COUNT(*) FROM channel_members m JOIN channels c ON c.id=m.channel_id "
+                                         "WHERE c.name='launch-day'") == 2);   /* carol, and bob added */
+            CHECK_SCREEN(c, shows_synced(c, "bob"));
         }
         /* Skipped: nobody added, and the pane as it always is. */
         CHECK(ui_click_id(c, "rail.new") == 0 && ui_click_id(c, "menu.1") == 0 && field_type(c, "quiet-corner") == 0 &&
               ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && !ui_tree_has(c, "members.add.cancel", NULL, 0); k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        ui_sync(c);
         CHECK(ui_click_id(c, "members.add.cancel") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, !ui_tree_has(c, "members.add.people", NULL, 0));
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM channel_members m JOIN channels c ON c.id=m.channel_id WHERE c.name='quiet-corner'") == 1);
@@ -1193,7 +1194,7 @@ static void test_channel_errors(void) {
         };
         for (size_t i = 0; i < sizeof E / sizeof E[0]; i++) {
             proxy_error(&x, E[i].code, 0);
-            CHECK_SCREEN(c, shows_soon(c, E[i].says, 40));
+            CHECK_SCREEN(c, shows_synced(c, E[i].says));
         }
         flow_end_client(&r.f, c);
     }
@@ -1257,12 +1258,12 @@ static void test_members_app(void) {
     char alice_row[48];
     snprintf(alice_row, sizeof alice_row, "members.row.%llu", (unsigned long long)r.alice.id);
     CHECK(ch_ref(&r.alice, OCW_MSG_JOIN_CHANNEL, ch.channel_id, NULL) == 0);
-    CHECK_SCREEN(c, ui_sync(c) == 0 && shows_soon(c, "alice", 20) && ui_tree_has(c, alice_row, NULL, 0));
+    CHECK_SCREEN(c, ui_sync(c) == 0 && shows_synced(c, "alice") && ui_tree_has(c, alice_row, NULL, 0));
     /* The group changes: the list with it. */
     CHECK(ch_group(&r.carol, OCW_MSG_CHANNEL_REMOVE_GROUP, ch.channel_id, g) == 0);
-    CHECK_SCREEN(c, ui_sync(c) == 0 && gone_soon(c, "@panel", 20) && !ui_tree_has(c, rows[1], NULL, 0));
+    CHECK_SCREEN(c, ui_sync(c) == 0 && gone_synced(c, "@panel") && !ui_tree_has(c, rows[1], NULL, 0));
     CHECK(ch_group(&r.carol, OCW_MSG_CHANNEL_ADD_GROUP, ch.channel_id, g) == 0);
-    CHECK_SCREEN(c, ui_sync(c) == 0 && shows_soon(c, "@panel", 20));
+    CHECK_SCREEN(c, ui_sync(c) == 0 && shows_synced(c, "@panel"));
     /* Taking the group off asks first. */
     CHECK(ui_click_id(c, gid) == 0);
     CHECK_SCREEN(c, ui_shows(c, "Take @panel off # pane?"));
@@ -1277,7 +1278,7 @@ static void test_members_app(void) {
     CHECK(ui_settings_apply(c, &narrow) == 0);
     CHECK_SCREEN(c, !ui_tree_has(c, rows[0], NULL, 0));
     CHECK(ui_click_id(c, "header.addpeople") == 0);                    /* asked for, where there is no room */
-    CHECK_SCREEN(c, shows_soon(c, "Widen the window to show the channel's members.", 20));
+    CHECK_SCREEN(c, shows_synced(c, "Widen the window to show the channel's members."));
     CHECK(ui_settings_apply(c, &UI_DEFAULT) == 0);
     if (c) CHECK(ui_check_end(c, "channels", "members_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
@@ -1305,7 +1306,7 @@ static void test_channel_details(void) {
     CHECK(c != NULL);
     if (c) {
         CHECK(open_conv(c, ch.channel_id) == 0 && ui_click_id(c, "tab.about") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && !ui_shows(c, "Created by carol, 01 Jan 2026"); k++) { ui_sync(c); ui_clock_advance(c, 0); }
+        ui_sync(c);
         CHECK_SCREEN(c, ui_shows(c, "No topic set.") && ui_tree_has(c, "about.topic", NULL, 0) && ui_shows(c, "No description yet.") &&
                         ui_tree_has(c, "about.description", NULL, 0) && ui_shows(c, "Add a description") && ui_shows(c, "2 members") &&
                         ui_shows(c, "Created by carol, 01 Jan 2026") && ui_shows(c, "# detailed") && !ui_tree_has(c, "about.rename", NULL, 0));
@@ -1352,7 +1353,7 @@ static void test_about_actions(void) {
     if (!c) { room_close(&r); return; }
     CHECK(open_conv(c, id) == 0 && ui_click_id(c, "tab.about") == 0 && ui_sync(c) == 0);
     /* Who made it, though he joined before the app knew: asked for, and said. */
-    for (int k = 0; k < 40 && !ui_shows(c, "Created by carol"); k++) { ui_sync(c); ui_clock_advance(c, 0); }
+    ui_sync(c);
     CHECK_SCREEN(c, ui_shows(c, "Created by carol"));
     /* Topic: set, then cleared with nothing. */
     CHECK(ui_click_id(c, "about.topic") == 0);
@@ -1379,13 +1380,12 @@ static void test_about_actions(void) {
     CHECK(ui_click_id(c, "about.visibility") == 0);
     CHECK_SCREEN(c, ui_tree_has(c, "modal.button.cancel", NULL, 0));
     CHECK(ui_check(c, "channels", "make_private", &UI_DEFAULT) == 0);
-    CHECK(ui_key(c, "Return", 0, 0) == 0 || 1);
-    CHECK(ui_click_id(c, "modal.button.make private") == 0 || ui_click_id(c, "modal.button.ok") == 0 || 1);
-    CHECK(ui_sync(c) == 0);
+    CHECK(ui_tree_has(c, "modal.button.make private", NULL, 0) && ui_key(c, "Return", 0, 0) == 0 && ui_sync(c) == 0);
+    CHECK_SCREEN(c, !ui_tree_has(c, "modal.button.make private", NULL, 0));
     snprintf(sql, sizeof sql, "SELECT is_public FROM channels WHERE id=%llu", (unsigned long long)id);
     CHECK(ui_db_int(r.f.d, sql) == 0);
     CHECK(ui_click_id(c, "about.visibility") == 0);
-    CHECK_SCREEN(c, shows_soon(c, "EVERYTHING ALREADY SAID IN IT", 10));
+    CHECK_SCREEN(c, shows_synced(c, "EVERYTHING ALREADY SAID IN IT"));
     CHECK(ui_check(c, "channels", "make_public", &UI_DEFAULT) == 0);
     ui_key(c, "Escape", 0, 0);
     /* Archive: asked, read-only. */
@@ -1397,7 +1397,7 @@ static void test_about_actions(void) {
     CHECK(ui_db_int(r.f.d, sql) == 1);
     CHECK(ui_click_id(c, "tab.messages") == 0 && ui_click_id(c, "composer") == 0 && ui_text(c, "into the archive") == 0 &&
           ui_key(c, "Return", 0, 0) == 0);
-    CHECK_SCREEN(c, shows_soon(c, "This channel is archived, so it is read-only.", 20));
+    CHECK_SCREEN(c, shows_synced(c, "This channel is archived, so it is read-only."));
     /* Unarchive: at once. */
     CHECK(ui_click_id(c, "tab.about") == 0 && ui_click_id(c, "about.archive") == 0 && ui_sync(c) == 0);
     snprintf(sql, sizeof sql, "SELECT archived_at_ms IS NULL FROM channels WHERE id=%llu", (unsigned long long)id);
@@ -1438,7 +1438,7 @@ static void test_conversation_header(void) {
         CHECK(ui_check(c, "channels", "header_dm", &UI_DEFAULT) == 0);
         CHECK(ch_update(&r.carol, pub.channel_id, OCW_CHUP_ARCHIVE, NULL, NULL) == 0);
         CHECK(open_conv(c, pub.channel_id) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "archived", 20));
+        CHECK_SCREEN(c, shows_synced(c, "archived"));
         /* Narrow, at the largest text: the title still there beside the controls. */
         ui_settings tight = UI_DEFAULT;
         tight.w = 760; tight.textsize = 4;
@@ -1478,7 +1478,7 @@ static void test_conversation_tabs(void) {
         CHECK(ui_click_id(c, "tab.about") == 0 && ui_sync(c) == 0);
         CHECK(ch_update(&r.carol, ch.channel_id, OCW_CHUP_DESCRIPTION, "chosen again", NULL) == 0);
         CHECK(ui_click_id(c, "tab.messages") == 0 && ui_click_id(c, "tab.about") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "chosen again", 20));
+        CHECK_SCREEN(c, shows_synced(c, "chosen again"));
         /* A DM: no About. */
         CHECK(open_conv(c, ci.channel_id) == 0);
         CHECK_SCREEN(c, ui_tree_has(c, "tab.messages", NULL, 0) && !ui_tree_has(c, "tab.about", NULL, 0));
@@ -1488,7 +1488,7 @@ static void test_conversation_tabs(void) {
         narrow.w = 560;
         CHECK(ui_settings_apply(c, &narrow) == 0);
         CHECK_SCREEN(c, ui_tree_has(c, "tab.messages", NULL, 0) && !ui_shows(c, "Files & links\n") && ui_shows(c, "Pins"));
-        CHECK(shows_soon(c, "Nothing pinned yet", 200) && ui_check(c, "channels", "tabs_icons", &narrow) == 0);
+        CHECK(shows_synced(c, "Nothing pinned yet") && ui_check(c, "channels", "tabs_icons", &narrow) == 0);
         CHECK(ui_settings_apply(c, &UI_DEFAULT) == 0);
     }
     room_close(&r);
@@ -1530,7 +1530,7 @@ static void test_browsing_channels(void) {
         CHECK(ui_db_int(r.f.d, sql) == 1);
         CHECK_SCREEN(c, ui_shows(c, "Open #to-browse"));                 /* joined; now it opens */
         CHECK(ui_click_id(c, ja) == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Message #to-browse", 20));
+        CHECK_SCREEN(c, shows_synced(c, "Message #to-browse"));
     }
     if (c) CHECK(ui_check_end(c, "channels", "browsing_channels_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
@@ -1570,7 +1570,7 @@ static void test_directory_app(void) {
         snprintf(idb, sizeof idb, "dir.channel.%llu", (unsigned long long)big.channel_id);
         snprintf(ids, sizeof ids, "dir.channel.%llu", (unsigned long long)small.channel_id);
         snprintf(idp, sizeof idp, "dir.channel.%llu", (unsigned long long)pub.channel_id);
-        for (int k = 0; k < 40 && !ui_tree_has(a, idb, NULL, 0); k++) { ui_clock_advance(a, 100); ui_sync(a); }
+        ui_sync(a);
         CHECK_SCREEN(a, ui_tree_has(a, idb, nm, sizeof nm) && strstr(nm, "3 members") && ui_tree_has(a, ids, NULL, 0) &&
                         !ui_tree_has(a, idp, NULL, 0));
         {
@@ -1610,7 +1610,7 @@ static void test_adding_people_app(void) {
         CHECK(open_conv(c, ch.channel_id) == 0 && ui_click_id(c, "header.addpeople") == 0);
         CHECK_SCREEN(c, ui_tree_has(c, "members.add.people", NULL, 0) && ui_tree_has(c, "members.add.commit", NULL, 0));
         CHECK(ui_click_id(c, "members.add.commit") == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Choose who to add first.", 20));
+        CHECK_SCREEN(c, shows_synced(c, "Choose who to add first."));
         /* The picker: bob and alice and the agent, not carol or dave. */
         CHECK(ui_click_id(c, "members.add.people") == 0);
         CHECK_SCREEN(c, ui_shows(c, "bob") && ui_shows(c, "alice") && ui_shows(c, "Agent"));
@@ -1625,7 +1625,7 @@ static void test_adding_people_app(void) {
         CHECK_SCREEN(c, ui_tree_has(c, "members.add.people", NULL, 0));
         ui_key(c, "Escape", 0, 0);
         CHECK(ui_click_id(c, "members.addgroup") == 0);
-        CHECK_SCREEN(c, shows_soon(c, "group", 10));
+        CHECK_SCREEN(c, shows_synced(c, "group"));
         flow_end_client(&r.f, c);
     }
     /* A member is not offered the agent. */
@@ -1655,11 +1655,11 @@ static void test_groups_in_channels_app(void) {
         /* No groups in the workspace: said where to make one; none on the channel: Remove a group not offered. */
         CHECK(open_conv(c, ch.channel_id) == 0 && conv_menu(c, ch.channel_id) == 0 && !ui_tree_has(c, "menu.9", NULL, 0));
         CHECK(ui_click_id(c, "menu.8") == 0);
-        CHECK_SCREEN(c, shows_soon(c, "There are no groups yet. An admin makes them in Admin > Groups.", 20));
+        CHECK_SCREEN(c, shows_synced(c, "There are no groups yet. An admin makes them in Admin > Groups."));
         uint64_t g = group_new(&r.dave, r.f.d, "only-group", &r.bob.id, 1);
         CHECK(g != 0 && ch_group(&r.carol, OCW_MSG_CHANNEL_ADD_GROUP, ch.channel_id, g) == 0);
         CHECK(ui_sync(c) == 0 && conv_menu(c, ch.channel_id) == 0 && ui_click_id(c, "menu.8") == 0);
-        CHECK_SCREEN(c, shows_soon(c, "This channel already has every group.", 20));
+        CHECK_SCREEN(c, shows_synced(c, "This channel already has every group."));
         /* Remove a group offered now; the group taken off elsewhere while the
          * menu is open, choosing it does nothing and says nothing. */
         CHECK(conv_menu(c, ch.channel_id) == 0 && ui_tree_has(c, "menu.9", NULL, 0));
@@ -1727,7 +1727,7 @@ static void test_leaving_and_removing_app(void) {
         char rmid[64];
         snprintf(rmid, sizeof rmid, "members.row.%llu.remove", (unsigned long long)r.bob.id);
         CHECK(ui_click_id(c, rmid) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "bob is in this channel through @through-group. Take them out of the group, or the group off the channel.", 20));
+        CHECK_SCREEN(c, shows_synced(c, "bob is in this channel through @through-group. Take them out of the group, or the group off the channel."));
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM channel_members WHERE user_id=(SELECT id FROM users WHERE subject='local:bob') "
                                "AND channel_id=(SELECT id FROM channels WHERE name='through')") == 1);
         snprintf(cmd, sizeof cmd, "{\"cmd\":\"click\",\"id\":\"members.row.%llu\",\"button\":\"right\"}", (unsigned long long)r.carol.id);
@@ -1822,7 +1822,7 @@ static void test_member_profiles(void) {
         ocw_remove_user ru = { r.dave.id };
         CHECK(ocw_encode_remove_user(&w, r.alice.w.version, &ru) == OCW_OK && quiet(&r.alice, buf, w.len) == 0);
         CHECK(ui_sync(c) == 0 && open_conv(c, dm) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "dave (deactivated)", 20));
+        CHECK_SCREEN(c, shows_synced(c, "dave (deactivated)"));
     }
     if (c) CHECK(ui_check_end(c, "channels", "member_profiles_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
@@ -1848,7 +1848,7 @@ static void test_preview_holds(void) {
     CHECK(c != NULL);
     if (c) {
         CHECK(ui_click_id(c, "rail.dms") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "said 89", 20));
+        CHECK_SCREEN(c, shows_synced(c, "said 89"));
         CHECK(ui_click_id(c, "rail.home") == 0 && open_conv(c, ci.channel_id) == 0);
         CHECK_SCREEN(c, ui_shows(c, "said 89"));
         for (int i = 0; i < 12; i++) { ui_wheel(c, 560, 300, 6); ui_sync(c); }       /* back up: older pages load */
@@ -1885,7 +1885,7 @@ static void test_tidy_app(void) {
     if (c) (void)card_signin(c, r.f.d, "alice", "pw-alice-harness");
     if (c) {
         char nm[160];
-        CHECK_SCREEN(c, shows_soon(c, "You have some channels you haven't visited in a while. Ready to clean them up?", 60) &&
+        CHECK_SCREEN(c, shows_synced(c, "You have some channels you haven't visited in a while. Ready to clean them up?") &&
                         ui_tree_has(c, "modal.button.later", NULL, 0));
         CHECK(ui_check(c, "channels", "tidy_prompt", &UI_DEFAULT) == 0);
         CHECK(ui_click_id(c, "modal.button.tidy up") == 0 && ui_sync(c) == 0);
@@ -1909,7 +1909,7 @@ static void test_tidy_app(void) {
         char q[200];
         snprintf(q, sizeof q, "SELECT COUNT(*) FROM channel_members WHERE user_id=%llu AND channel_id IN (%llu,%llu)",
                  (unsigned long long)r.alice.id, (unsigned long long)a.channel_id, (unsigned long long)b.channel_id);
-        for (int k = 0; k < 40 && ui_db_int(r.f.d, q) != 1; k++) ui_sync(c);
+        ui_sync(c);
         snprintf(q, sizeof q, "SELECT COUNT(*) FROM channel_members WHERE user_id=%llu AND channel_id=%llu",
                  (unsigned long long)r.alice.id, (unsigned long long)b.channel_id);
         CHECK(ui_db_int(r.f.d, q) == 1);                  /* old-quiet kept; old-news left */
@@ -1922,13 +1922,13 @@ static void test_tidy_app(void) {
     CHECK(cb != NULL);
     if (cb) (void)card_signin(cb, r.f.d, "bob", "pw-bob-harness");
     if (cb) {
-        CHECK_SCREEN(cb, shows_soon(cb, "Ready to clean them up?", 60));
+        CHECK_SCREEN(cb, shows_synced(cb, "Ready to clean them up?"));
         CHECK(ui_click_id(cb, "modal.button.later") == 0 && ui_sync(cb) == 0);
         char q[200];
         snprintf(q, sizeof q, "SELECT COUNT(*) FROM client_settings WHERE user_id=%llu AND key='tidy.snooze_until' "
                               "AND CAST(value AS INTEGER) > %llu", (unsigned long long)r.bob.id,
                  (unsigned long long)(r.f.now + 29ull * 24 * 3600 * 1000));   /* about a month on */
-        for (int k = 0; k < 40 && ui_db_int(r.f.d, q) != 1; k++) ui_sync(cb);
+        ui_sync(cb);
         CHECK(ui_db_int(r.f.d, q) == 1);
         CHECK_SCREEN(cb, !ui_shows(cb, "Ready to clean them up?"));
     }
@@ -1986,7 +1986,7 @@ static void test_properties_app(void) {
                         ui_tree_has(c, "chprops.tab.members", NULL, 0) && ui_tree_has(c, "chprops.tab.integrations", NULL, 0) &&
                         ui_tree_has(c, "chprops.tab.settings", NULL, 0) && ui_tree_has(c, "chprops.star", NULL, 0) &&
                         ui_tree_has(c, "chprops.notify.all", NULL, 0) && ui_shows(c, "Channel ID"));
-        for (int k = 0; k < 40 && !(ui_tree_has(c, "chprops.managers", nm, sizeof nm) && strstr(nm, "bob")); k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        ui_sync(c);
         /* The dialog asks who made it and who runs it: nothing else has told her. */
         CHECK_SCREEN(c, ui_tree_has(c, "chprops.managers", nm, sizeof nm) && strstr(nm, "bob") &&
                         ui_tree_has(c, "chprops.created", nm, sizeof nm) && strstr(nm, "bob") &&
@@ -2003,10 +2003,10 @@ static void test_properties_app(void) {
                         !ui_tree_has(c, "chprops.post_policy", NULL, 0));
         /* Members: the roster, searched. */
         CHECK(ui_click_id(c, "chprops.tab.members") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && !ui_tree_has(c, "chprops.members.add", NULL, 0); k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        ui_sync(c);
         char bid[64];
         snprintf(bid, sizeof bid, "chprops.members.%llu", (unsigned long long)r.bob.id);
-        for (int k = 0; k < 40 && !ui_tree_has(c, bid, NULL, 0); k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        ui_sync(c);
         CHECK_SCREEN(c, ui_tree_has(c, bid, nm, sizeof nm) && strstr(nm, "manager"));
         CHECK(ui_click_id(c, "chprops.members.search") == 0 && ui_text(c, "car") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, !ui_tree_has(c, bid, NULL, 0));
@@ -2031,9 +2031,10 @@ static void test_properties_app(void) {
             char pq[160];
             snprintf(pq, sizeof pq, "SELECT COUNT(*) FROM channels WHERE id=%llu AND post_policy=%d", (unsigned long long)ch, (int)OCW_POST_MANAGERS);
             long long pv = 0;
-            for (int k = 0; k < 40 && (pv = ui_db_int(r.f.d, pq)) != 1; k++) { ui_clock_advance(a, 100); ui_sync(a); }
+            ui_sync(a);
+            pv = ui_db_int(r.f.d, pq);
             CHECK(pv == 1);
-            for (int k = 0; k < 40 && !(ui_tree_has(a, "chprops.post_policy", nm, sizeof nm) && !strcmp(nm, "Let everyone post")); k++) { ui_clock_advance(a, 100); ui_sync(a); }
+            ui_sync(a);
             CHECK_SCREEN(a, ui_tree_has(a, "chprops.post_policy.state", nm, sizeof nm) && !strcmp(nm, "Only its managers and admins can post here."));
         }
         CHECK(ui_click_id(a, "chprops.tab.about") == 0 && ui_sync(a) == 0 && ui_click_id(a, "chprops.rename") == 0 && ui_sync(a) == 0);
@@ -2041,10 +2042,11 @@ static void test_properties_app(void) {
         char q[160];
         snprintf(q, sizeof q, "SELECT COUNT(*) FROM channels WHERE id=%llu AND name='launch-day'", (unsigned long long)ch);
         long long v = 0;
-        for (int k = 0; k < 40 && (v = ui_db_int(r.f.d, q)) != 1; k++) { ui_clock_advance(a, 100); ui_sync(a); }
+        ui_sync(a);
+        v = ui_db_int(r.f.d, q);
         CHECK(v == 1);
         /* Back in the dialog it was renamed from, with the new name. */
-        for (int k = 0; k < 40 && !ui_shows(a, "launch-day"); k++) { ui_clock_advance(a, 100); ui_sync(a); }
+        ui_sync(a);
         CHECK_SCREEN(a, ui_tree_has(a, "chprops.tab.about", NULL, 0) && ui_shows(a, "launch-day"));
     }
     if (a) CHECK(ui_check_end(a, "channels", "properties_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */

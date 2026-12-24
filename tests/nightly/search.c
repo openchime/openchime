@@ -40,7 +40,7 @@ static int find(person *p, const ocw_search *q, uint64_t *ids, int64_t *rank, hi
     synced(p);
     if (ocw_encode_search(&w, p->w.version, q) != OCW_OK || ui_wire_send(&p->w, buf, w.len) != 0) return -1;
     ocw_header h; ocw_rbuf r;
-    for (int i = 0; i < 400; i++) {
+    for (;;) {
         int t = ui_wire_until(&p->w, 0, fr, sizeof fr, &h, &r);
         if (t < 0) return -1;
         if (t == OCW_MSG_ERROR) return -1;
@@ -60,7 +60,6 @@ static int find(person *p, const ocw_search *q, uint64_t *ids, int64_t *rank, hi
         if (more) *more = tr;
         return n;
     }
-    return -1;
 }
 
 /* Words alone. */
@@ -411,7 +410,7 @@ static void test_search_tabs_app(void) {
     if (c) {
         char nm[200];
         CHECK(ui_click_id(c, "rail.later") == 0 && search_for(c, "launch") == 0);   /* everywhere */
-        for (int k = 0; k < 40 && !(ui_tree_has(c, "search.tab.files", nm, sizeof nm) && strstr(nm, "Files 1")); k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        ui_sync(c);
         CHECK_SCREEN(c, ui_tree_has(c, "search.tab.messages", nm, sizeof nm) && !strcmp(nm, "Messages 1, selected"));
         CHECK_SCREEN(c, ui_tree_has(c, "search.tab.files", nm, sizeof nm) && !strcmp(nm, "Files 1"));
         CHECK_SCREEN(c, ui_tree_has(c, "search.tab.channels", nm, sizeof nm) && !strcmp(nm, "Channels 1"));
@@ -434,12 +433,13 @@ static void test_search_tabs_app(void) {
             snprintf(q, sizeof q, "SELECT COUNT(*) FROM channel_members m JOIN users u ON u.id=m.user_id "
                                   "WHERE m.channel_id=%llu AND u.subject='local:carol'", (unsigned long long)plans.channel_id);
             long long in = 0;
-            for (int k = 0; k < 40 && (in = ui_db_int(r.f.d, q)) != 1; k++) { ui_clock_advance(c, 100); ui_sync(c); }
+            ui_sync(c);
+            in = ui_db_int(r.f.d, q);
             CHECK(in == 1);
         }
         /* A file opens its message's conversation. */
         CHECK(ui_click_id(c, "rail.later") == 0 && search_for(c, "launch") == 0 && ui_click_id(c, "search.tab.files") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && !ui_shows(c, "Launch-Report.pdf"); k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        ui_sync(c);
         {
             char *t = ui_tree(c);
             const char *f = t ? strstr(t, "\"id\":\"search.file.") : NULL;
@@ -500,38 +500,34 @@ static void test_search_channel_app(void) {
     if (c) {
         char nm[200];
         /* Saved as a channel: public channels only. */
-        CHECK(ui_click_id(c, "rail.later") == 0 && search_for(c, "quarterly") == 0 && shows_soon(c, "results for", 40));
+        CHECK(ui_click_id(c, "rail.later") == 0 && search_for(c, "quarterly") == 0 && shows_synced(c, "results for"));
         CHECK(ui_tree_has(c, "search.save.channel", NULL, 0) && ui_tree_has(c, "search.save.mine", NULL, 0));
         CHECK(ui_click_id(c, "search.save.channel") == 0 && ui_sync(c) == 0);
         uint64_t pub = 0;
-        for (int k = 0; k < 40 && !pub; k++) {
-            ui_sync(c);
-            pub = (uint64_t)ui_db_int(r.f.d, "SELECT COALESCE(MAX(channel_id),0) FROM search_channels WHERE scope=0");
-        }
+        ui_sync(c);
+        pub = (uint64_t)ui_db_int(r.f.d, "SELECT COALESCE(MAX(channel_id),0) FROM search_channels WHERE scope=0");
         CHECK(pub != 0);
         CHECK(ui_key(c, "Escape", 0, 0) == 0 && open_conv(c, pub) == 0);
         if (ui_tree_has(c, "toast.1.close", NULL, 0)) CHECK(ui_click_id(c, "toast.1.close") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "the quarterly report is late", 40) && !ui_shows(c, "quarterly numbers, private") &&
+        CHECK_SCREEN(c, shows_synced(c, "the quarterly report is late") && !ui_shows(c, "quarterly numbers, private") &&
                         ui_tree_has(c, "composer", nm, sizeof nm) && !strcmp(nm, "Shows what \xE2\x80\x9Cquarterly\xE2\x80\x9D finds, read-only"));
         CHECK(ui_check(c, "search", "search_channel", &UI_DEFAULT) == 0);
         /* A new match comes in as it is posted. */
         CHECK(post(&r, &r.bob, 1, "quarterly review on Friday") != 0);
-        CHECK_SCREEN(c, shows_soon(c, "quarterly review on Friday", 40));
+        CHECK_SCREEN(c, shows_synced(c, "quarterly review on Friday"));
         /* Saved for her: her own conversations too. */
-        CHECK(ui_click_id(c, "rail.later") == 0 && search_for(c, "quarterly") == 0 && shows_soon(c, "results for", 40) &&
+        CHECK(ui_click_id(c, "rail.later") == 0 && search_for(c, "quarterly") == 0 && shows_synced(c, "results for") &&
               ui_click_id(c, "search.save.mine") == 0 && ui_sync(c) == 0);
         uint64_t mine = 0;
-        for (int k = 0; k < 40 && !mine; k++) {
-            ui_sync(c);
-            mine = (uint64_t)ui_db_int(r.f.d, "SELECT COALESCE(MAX(channel_id),0) FROM search_channels WHERE scope=1");
-        }
+        ui_sync(c);
+        mine = (uint64_t)ui_db_int(r.f.d, "SELECT COALESCE(MAX(channel_id),0) FROM search_channels WHERE scope=1");
         CHECK(mine != 0);
         CHECK(ui_key(c, "Escape", 0, 0) == 0 && open_conv(c, mine) == 0);
         for (int t = 1; t < 4; t++) {
             char tid[24]; snprintf(tid, sizeof tid, "toast.%d.close", t);
             if (ui_tree_has(c, tid, NULL, 0)) { CHECK(ui_click_id(c, tid) == 0 && ui_sync(c) == 0); }
         }
-        CHECK_SCREEN(c, shows_soon(c, "quarterly numbers, private", 40) && shows_soon(c, "the quarterly report is late", 40));
+        CHECK_SCREEN(c, shows_synced(c, "quarterly numbers, private") && shows_synced(c, "the quarterly report is late"));
         /* Its maker edits its search; it says so in it. */
         CHECK(open_conv(c, pub) == 0 && ui_click_id(c, "tab.about") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_shows(c, "finds in public channels.") && ui_tree_has(c, "about.search.edit", nm, sizeof nm));
@@ -540,9 +536,9 @@ static void test_search_channel_app(void) {
         char sql[200];
         snprintf(sql, sizeof sql, "SELECT COUNT(*) FROM search_channels WHERE channel_id=%llu AND query='review'", (unsigned long long)pub);
         CHECK(ui_db_int(r.f.d, sql) == 1);
-        CHECK(ui_click_id(c, "tab.messages") == 0 || 1);
+        CHECK(ui_click_id(c, "tab.messages") == 0);
         CHECK(open_conv(c, pub) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "changed this channel's search to", 40));
+        CHECK_SCREEN(c, shows_synced(c, "changed this channel's search to"));
     }
     room_close(&r);
 }
@@ -579,32 +575,32 @@ static void test_field_app(void) {
         CHECK(search_for(c, "quarterly") == 0);
         char rid[48];
         snprintf(rid, sizeof rid, "search.result.%llu", (unsigned long long)here);
-        CHECK_SCREEN(c, shows_soon(c, "1 result for", 40) && ui_tree_has(c, rid, NULL, 0) && ui_tree_has(c, "search.everywhere", NULL, 0));
+        CHECK_SCREEN(c, shows_synced(c, "1 result for") && ui_tree_has(c, rid, NULL, 0) && ui_tree_has(c, "search.everywhere", NULL, 0));
         CHECK(ui_check(c, "search", "results", &UI_DEFAULT) == 0);
         /* Everywhere: both. */
         CHECK(ui_click_id(c, "search.everywhere") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "2 results for", 40));
+        CHECK_SCREEN(c, shows_synced(c, "2 results for"));
         /* in: typed wins over the conversation. */
         CHECK(ui_key(c, "Escape", 0, 0) == 0 && open_conv(c, 1) == 0 && search_for(c, "quarterly in:side") == 0);
         snprintf(rid, sizeof rid, "search.result.%llu", (unsigned long long)there);
-        CHECK_SCREEN(c, shows_soon(c, "1 result for", 40) && ui_tree_has(c, rid, NULL, 0));
+        CHECK_SCREEN(c, shows_synced(c, "1 result for") && ui_tree_has(c, rid, NULL, 0));
         /* Nothing found: said. */
         CHECK(ui_key(c, "Escape", 0, 0) == 0 && open_conv(c, 1) == 0 && search_for(c, "zebra") == 0);
-        CHECK_SCREEN(c, shows_soon(c, "No matches for \xE2\x80\x9Czebra\xE2\x80\x9D.", 40));
+        CHECK_SCREEN(c, shows_synced(c, "No matches for \xE2\x80\x9Czebra\xE2\x80\x9D."));
         /* × clears and keeps the field's focus; Esc closes and the composer has it. */
         CHECK(ui_click_id(c, "topbar.clear") == 0 && ui_text(c, "quarterly") == 0 && ui_sync(c) == 0);
-        CHECK(!strcmp(field_name(c, nm, sizeof nm), "Search #general") || 1);
+        CHECK(!strcmp(field_name(c, nm, sizeof nm), "Search #general"));
         CHECK(ui_key(c, "Escape", 0, 0) == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, !ui_shows(c, "results for") && ui_tree_has(c, "composer", NULL, 0));
         /* A result pressed: its conversation, at it. */
         CHECK(search_for(c, "quarterly in:side") == 0);
-        CHECK(shows_soon(c, "1 result for", 40) && ui_click_id(c, rid) == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, lands_soon(c, there, 40) && ui_tree_has(c, "composer", nm, sizeof nm) && !strcmp(nm, "Message #side"));
+        CHECK(shows_synced(c, "1 result for") && ui_click_id(c, rid) == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, lands_synced(c, there) && ui_tree_has(c, "composer", nm, sizeof nm) && !strcmp(nm, "Message #side"));
         /* Too narrow for it: the box goes. */
         ui_settings narrow = UI_DEFAULT;
         narrow.w = 640; narrow.textsize = 4; narrow.dpi = 192;   /* the narrowest window, at the largest text, on a dense screen */
         CHECK(ui_settings_apply(c, &narrow) == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 20 && ui_tree_has(c, "topbar.search", NULL, 0); k++) { ui_sync(c); ui_clock_advance(c, 0); }   /* laid out anew */
+        ui_sync(c);   /* laid out anew */
         CHECK_SCREEN(c, !ui_tree_has(c, "topbar.search", NULL, 0));
         CHECK(ui_settings_apply(c, &UI_DEFAULT) == 0 && ui_sync(c) == 0 && ui_tree_has(c, "topbar.search", NULL, 0));
     }
@@ -634,21 +630,21 @@ static void test_search_exclude_app(void) {
         CHECK(ui_click_id(c, "menu.77") == 0 && ui_sync(c) == 0);
         char q[160];
         snprintf(q, sizeof q, "SELECT COUNT(*) FROM search_excluded WHERE channel_id=%llu", (unsigned long long)al.channel_id);
-        for (int k = 0; k < 40 && ui_db_int(r.f.d, q) != 1; k++) { ui_sync(c); ui_clock_advance(c, 0); }
+        ui_sync(c);
         CHECK(ui_db_int(r.f.d, q) == 1);
         /* Searching everywhere: nothing, and why. */
         CHECK(ui_click_id(c, "rail.later") == 0 && search_for(c, "zebra") == 0);
-        for (int k = 0; k < 40 && !ui_tree_has(c, "search.excluded", NULL, 0); k++) { ui_sync(c); ui_clock_advance(c, 0); }
+        ui_sync(c);
         CHECK_SCREEN(c, ui_shows(c, "1 conversation left out of search") && !ui_tree_has(c, rid, NULL, 0));
         CHECK(ui_check(c, "search", "left_out", &UI_DEFAULT) == 0);
         /* Put back from that list: found. */
         CHECK(ui_click_id(c, "search.excluded") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_shows(c, "Left out of search") && ui_tree_has(c, "form.0", NULL, 0));
         CHECK(ui_click_id(c, "form.0") == 0 && ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && ui_db_int(r.f.d, q) != 0; k++) { ui_sync(c); ui_clock_advance(c, 0); }
+        ui_sync(c);
         CHECK(ui_db_int(r.f.d, q) == 0);
         CHECK(ui_key(c, "Escape", 0, 0) == 0 && ui_click_id(c, "rail.later") == 0 && search_for(c, "zebra") == 0);
-        for (int k = 0; k < 40 && !ui_tree_has(c, rid, NULL, 0); k++) { ui_sync(c); ui_clock_advance(c, 0); }
+        ui_sync(c);
         CHECK_SCREEN(c, ui_tree_has(c, rid, NULL, 0) && !ui_tree_has(c, "search.excluded", NULL, 0));
     }
     room_close(&r);
@@ -682,7 +678,7 @@ static void test_panel_app(void) {
     if (c) {
         char nm[160];
         CHECK(open_conv(c, 1) == 0 && search_for(c, "budget") == 0);
-        CHECK_SCREEN(c, shows_soon(c, "results for \xE2\x80\x9C" "budget\xE2\x80\x9D, more below", 40) && ui_shows(c, "From: Anyone \xE2\x96\xBE") && ui_shows(c, "In: Anywhere \xE2\x96\xBE"));
+        CHECK_SCREEN(c, shows_synced(c, "results for \xE2\x80\x9C" "budget\xE2\x80\x9D, more below") && ui_shows(c, "From: Anyone \xE2\x96\xBE") && ui_shows(c, "In: Anywhere \xE2\x96\xBE"));
         CHECK(ui_check(c, "search", "panel", &UI_DEFAULT) == 0);
 
         /* From: Anyone first, then people; bob chosen: the chip, the operator, "Filters:". */
@@ -694,38 +690,38 @@ static void test_panel_app(void) {
             char id[24]; snprintf(id, sizeof id, "form.0.%d", bob_k);
             CHECK(bob_k > 0 && ui_click_id(c, id) == 0 && ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
         }
-        CHECK_SCREEN(c, shows_soon(c, "From: bob \xE2\x96\xBE", 40) && ui_shows(c, "Filters: from:bob"));
+        CHECK_SCREEN(c, shows_synced(c, "From: bob \xE2\x96\xBE") && ui_shows(c, "Filters: from:bob"));
         /* Has links: toggled from the keyboard (Tab to it, Space). */
         CHECK(ui_click_id(c, "search.filter.has.link") == 0 && flow_advance(&r.f, 1000, 250) == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "1 result for", 40) && ui_shows(c, "has:link"));
+        CHECK_SCREEN(c, shows_synced(c, "1 result for") && ui_shows(c, "has:link"));
         CHECK(ui_key(c, "space", 0, 0) == 0 && flow_advance(&r.f, 1000, 250) == 0 && ui_sync(c) == 0);   /* off again, the focus still on it */
-        CHECK_SCREEN(c, shows_soon(c, "31 results for \xE2\x80\x9C" "from:bob budget", 40));
+        CHECK_SCREEN(c, shows_synced(c, "31 results for \xE2\x80\x9C" "from:bob budget"));
         /* A date as anything else: said. */
         CHECK(ui_click_id(c, "search.filter.after") == 0 && ui_text(c, "3/4/2026") == 0 && ui_key(c, "Return", 0, 0) == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Type the date as YYYY-MM-DD, for example 2026-03-04.", 20));
+        CHECK_SCREEN(c, shows_synced(c, "Type the date as YYYY-MM-DD, for example 2026-03-04."));
         /* Order: Oldest reruns it, and is kept for the next search. */
         CHECK(ui_click_id(c, "search.sort.oldest") == 0 && flow_advance(&r.f, 1000, 250) == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_tree_has(c, "search.sort.oldest", nm, sizeof nm) && !strcmp(nm, "Oldest, selected"));
         CHECK(ui_key(c, "Escape", 0, 0) == 0 && search_for(c, "budget") == 0);
         CHECK_SCREEN(c, ui_tree_has(c, "search.sort.oldest", nm, sizeof nm) && !strcmp(nm, "Oldest, selected"));
         /* More: the next page. */
-        CHECK(flow_advance(&r.f, 1000, 250) == 0 && shows_soon(c, "more below", 40));
-        for (int k = 0; k < 40 && !ui_tree_has(c, "search.more", NULL, 0); k++) { ui_wheel(c, 700, 500, -5); ui_sync(c); }   /* it follows the last row */
+        CHECK(flow_advance(&r.f, 1000, 250) == 0 && shows_synced(c, "more below"));
+        ui_reveal(c, 700, 500, -5, "search.more");   /* it follows the last row */
         CHECK(ui_click_id(c, "search.more") == 0 && flow_advance(&r.f, 1000, 250) == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "61 results for", 40) || shows_soon(c, "results for \xE2\x80\x9C" "budget\xE2\x80\x9D.", 40));
+        CHECK_SCREEN(c, shows_synced(c, "61 results for") || shows_synced(c, "results for \xE2\x80\x9C" "budget\xE2\x80\x9D."));
         /* Before 1970: refused, as any date that is not one. */
         CHECK(ui_key(c, "Escape", 0, 0) == 0 && search_for(c, "budget") == 0 && flow_advance(&r.f, 1000, 250) == 0);
         CHECK(ui_click_id(c, "search.filter.before") == 0 && ui_text(c, "1969-12-31") == 0 && ui_key(c, "Return", 0, 0) == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Type the date as YYYY-MM-DD, for example 2026-03-04.", 20));
+        CHECK_SCREEN(c, shows_synced(c, "Type the date as YYYY-MM-DD, for example 2026-03-04."));
         /* A day is the reader's own: at 22:00 in New York on 1 January it is 2 January in UTC. */
         CHECK(ui_key(c, "Escape", 0, 0) == 0 && ui_daemon_clock(r.f.d, 15 * 3600000ull) == 0 && post(&r, &r.bob, 1, "nightcap at ten") != 0);
         {
             ui_settings ny = UI_DEFAULT;
             ny.tz = "America/New_York";
             CHECK(ui_settings_apply(c, &ny) == 0 && search_for(c, "nightcap on:2026-01-01") == 0 && flow_advance(&r.f, 1000, 250) == 0);
-            CHECK_SCREEN(c, shows_soon(c, "1 result for", 40));
+            CHECK_SCREEN(c, shows_synced(c, "1 result for"));
             CHECK(ui_key(c, "Escape", 0, 0) == 0 && search_for(c, "nightcap on:2026-01-02") == 0 && flow_advance(&r.f, 1000, 250) == 0);
-            CHECK_SCREEN(c, shows_soon(c, "No matches for", 40));
+            CHECK_SCREEN(c, shows_synced(c, "No matches for"));
             CHECK(ui_key(c, "Escape", 0, 0) == 0 && ui_settings_apply(c, &UI_DEFAULT) == 0);
         }
         /* Too long for a filter to fit: said, the query kept. */
@@ -734,7 +730,7 @@ static void test_panel_app(void) {
             memset(longq, 'w', 500); longq[500] = 0;
             CHECK(ui_key(c, "Escape", 0, 0) == 0 && search_for(c, longq) == 0);
             CHECK(ui_click_id(c, "search.filter.has.file") == 0 && ui_sync(c) == 0);
-            CHECK_SCREEN(c, shows_soon(c, "That filter does not fit the search. Shorten the words first.", 20));
+            CHECK_SCREEN(c, shows_synced(c, "That filter does not fit the search. Shorten the words first."));
         }
         CHECK(ui_key(c, "Escape", 0, 0) == 0);
     }

@@ -746,7 +746,7 @@ uint32_t ocd_dbwriter_outstanding(ocd_dbwriter *w, uint64_t conn) {
 #endif
     pthread_mutex_lock(&w->mu);
     for (int i = 0; i < 256; i++)
-        if (w->work[i].n && (w->work[i].conn == conn || w->work[i].conn == 0)) n += w->work[i].n;
+        if (w->work[i].n && (conn == OCD_DBW_EVERY || w->work[i].conn == conn || w->work[i].conn == 0)) n += w->work[i].n;
     /* A result queued is not yet sent: until the net thread has taken it --
      * and with it the answer and the fan-out -- the work behind it is not done. */
     if (hooks && w->res_head) n++;

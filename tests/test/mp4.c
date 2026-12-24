@@ -159,13 +159,14 @@ static void test_audio_clip_recorded(void) {
     if (res.video) {
         CHECK(ocm_mp4_parse(res.video, res.video_len, &info) == 0);
         CHECK(!info.video.present && info.audio.present && info.opus_channels == 1);
-        CHECK(res.duration_ms >= 1900 && res.duration_ms <= 2100);
+        CHECK_IS(res.duration_ms, 1993);      /* a hundred 20 ms blocks, less Opus's pre-skip */
         ocm_mp4_info_free(&info);
     }
     ocv_rec_result_free(&res);
     /* Its cap: it stops itself, no longer than that. */
     res = clip_record(1000, 3000000, 0, &state);
-    CHECK(state == OCV_REC_DONE && res.video && res.duration_ms <= 1000 && res.duration_ms >= 900);
+    CHECK(state == OCV_REC_DONE && res.video);
+    CHECK_IS(res.duration_ms, 993);
     ocv_rec_result_free(&res);
     /* A denied microphone. */
     setenv("OPENCHIME_DEV_AUDIO", "mic-denied", 1);

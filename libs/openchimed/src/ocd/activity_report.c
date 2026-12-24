@@ -28,6 +28,7 @@ struct ocd_activity_report {
     int                         stopping;
     int                         threaded;
     int                         changed;       /* went idle or busy since the last report */
+    int                         told, ended;   /* counted until a step looks (harness.h); the thread is over */
     int                         retrying;      /* the last report failed: due_ms is its retry */
     int                         refused;
     uint64_t                    due_ms;        /* monotonic: the next report */
@@ -45,6 +46,7 @@ static void on_change(void *ctx) {
     ocd_activity_report *r = ctx;
     pthread_mutex_lock(&r->mu);
     r->changed = 1;
+    if (r->threaded && !r->ended && !r->retrying && !r->told) { r->told = 1; OCD_HARNESS_WORK_BEGIN(); }   /* until a step has looked (harness.h) */
     pthread_cond_broadcast(&r->cv);
     pthread_mutex_unlock(&r->mu);
 }
@@ -97,22 +99,24 @@ uint64_t ocd_activity_report_step(ocd_activity_report *r, uint64_t now_ms) {
 /* The thread: a step, then a sleep until the next is due or the activity changes. */
 static void *worker(void *arg) {
     ocd_activity_report *r = arg;
-    int first = 1;
+    int counted = 1;                         /* the start's step, by who started it (harness.h) */
     pthread_mutex_lock(&r->mu);
     while (!r->stopping) {
         pthread_mutex_unlock(&r->mu);
-        if (!first) OCD_HARNESS_WORK_BEGIN();
         uint64_t due = ocd_activity_report_step(r, ocs_clock_mono_ms());
-        OCD_HARNESS_WORK_END();
-        first = 0;
+        if (counted) { counted = 0; OCD_HARNESS_WORK_END(); }
         pthread_mutex_lock(&r->mu);
         if (due == UINT64_MAX) break;
         int rc = 0;
         while (!r->stopping && !(r->changed && !r->retrying) && rc != ETIMEDOUT)
             rc = ocs_clock_wait_until(&r->cv, &r->mu, CLOCK_MONOTONIC, due);
+        counted = r->told;
+        r->told = 0;
     }
+    r->ended = 1;                            /* a change after this is no step's */
+    if (r->told) { r->told = 0; OCD_HARNESS_WORK_END(); }
     pthread_mutex_unlock(&r->mu);
-    if (first) OCD_HARNESS_WORK_END();
+    if (counted) OCD_HARNESS_WORK_END();
     return NULL;
 }
 

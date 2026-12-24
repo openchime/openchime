@@ -1289,7 +1289,7 @@ static void test_queue(void) {
      * someone asks meanwhile -- their request joins the queue, and the
      * worker is told -- and idle work gives way. Steps until the machine
      * has settled enough for idle work to start. */
-    for (int i = 0; i < 16 && g_q_calls < 1; i++) ocd_sum_worker_step(w, ocs_clock_mono_ms());
+    while (g_q_calls < 1) ocd_sum_worker_step(w, ocs_clock_mono_ms());
     CHECK(g_q_calls >= 1 && g_q_stopped == 1 && g_q_arrive == NULL);
     /* The request, made next. */
     CHECK(ocd_sum_worker_step(w, ocs_clock_mono_ms()) == 1);
@@ -1297,7 +1297,7 @@ static void test_queue(void) {
     CHECK(g_q_stopped == 1 && k.answered_ok);
     CHECK(count_where(db, "SELECT COUNT(*) FROM summary_requests;") == 0);
     /* Then the idle work it gave way to, until there is none left. */
-    for (int i = 0; i < 16 && ocd_sum_worker_step(w, ocs_clock_mono_ms()); i++) {}
+    while (ocd_sum_worker_step(w, ocs_clock_mono_ms())) {}
     ocd_sum_worker_stop(w);
     /* What idle work was doing was made for the request; the old note is left
      * for whoever asks for last month. */

@@ -149,7 +149,9 @@ void oca_net_reconnect(oca_net *n);
  * person or for a time the held clock has not reached. While a connection
  * serves, a SYNC is what says when it is done. */
 int  oca_net_idle_harness(oca_net *n);
-int  oca_net_transfers_harness(oca_net *n);   /* its transfers not over yet */
+int  oca_net_transfers_harness(oca_net *n);   /* its transfers not over yet; one held is at rest */
+/* Every upload stopped once `bytes` of it are sent; UINT64_MAX lets them go. */
+void oca_net_upload_hold_harness(uint64_t bytes);
 #endif
 
 /* Stop waiting for the browser (the person pressed cancel). */

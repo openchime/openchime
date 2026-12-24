@@ -351,9 +351,9 @@ void ocd_netloop_seam_relay_traffic(ocd_netloop_test *t, ocd_relay_traffic *out)
  * recordings waiting -- and what they posted delivered, until none has anything
  * left to do. How many things they did. */
 size_t ocd_netloop_seam_work(ocd_netloop_test *t);
-/* In-workspace apps (ocd_netloop_set_apprt): up to `ms` for one of their
- * workers to call or end, then what it asked done and delivered. 1 if one did. */
-int ocd_netloop_seam_apprt_wait(ocd_netloop_test *t, int ms);
+/* In-workspace apps (ocd_netloop_set_apprt): returns once every run, load and
+ * account exchange started is over, everything they asked done and delivered. */
+void ocd_netloop_seam_apprt_settle(ocd_netloop_test *t);
 /* The content checks with the DLP workers now (DLP.md): a lane's first only. */
 int ocd_netloop_seam_dlp_queued(ocd_netloop_test *t);
 /* The first connection's feed, output and take, as above. */

@@ -63,7 +63,7 @@ static int sum_send(person *p, uint16_t type, uint32_t req, uint64_t ch, uint8_t
 static int sum_wait(person *p, uint32_t req, sum_t *out) {
     static uint8_t fr[OCW_MAX_FRAME_SIZE];
     memset(out, 0, sizeof *out);
-    for (int i = 0; i < 100000; i++) {
+    for (;;) {
         ocw_header hd; ocw_rbuf r;
         int t = ui_wire_until(&p->w, 0, fr, sizeof fr, &hd, &r);
         if (t < 0) return -1;
@@ -79,7 +79,6 @@ static int sum_wait(person *p, uint32_t req, sum_t *out) {
             return 0;
         }
     }
-    return -1;
 }
 
 /* SUMMARIZE `ch` over `scope` by `p`, and its answer. */
@@ -106,6 +105,12 @@ static int logged_d(ui_daemon *d, const char *what) {
     int ok = lg && strstr(lg, what) != NULL;
     free(lg);
     return ok;
+}
+
+/* Until the daemon has it that nobody watches the summary being made: the row
+ * says so. No SYNC while the stand-in is held: it would wait for the summary. */
+static void detached(ui_daemon *d) {
+    while (ui_db_int(d, "SELECT COUNT(*) FROM summary_requests WHERE state='running' AND conn_id=0") == 0) {}
 }
 
 /* availability:
@@ -286,14 +291,13 @@ static void test_reuse(void) {
 /* The place SUMMARY_QUEUED gives request `req` on `p` (0: being made), or -1. */
 static int queued_at(person *p, uint32_t req) {
     static uint8_t fr[OCW_MAX_FRAME_SIZE];
-    for (int i = 0; i < 1000; i++) {
+    for (;;) {
         ocw_header hd; ocw_rbuf r;
         int t = ui_wire_until(&p->w, 0, fr, sizeof fr, &hd, &r);
         if (t < 0) return -1;
         ocw_summary_queued q;
         if (t == OCW_MSG_SUMMARY_QUEUED && ocw_decode_summary_queued(&r, &q) == OCW_OK && q.req_id == req) return q.position;
     }
-    return -1;
 }
 
 /* the_queue:
@@ -329,6 +333,7 @@ static void test_the_queue(void) {
     CHECK(sum_send(&r.dave, OCW_MSG_SUMMARIZE, req, 1, OCW_SUM_DAILY, 0, 0) == 0);
     stub_summary_until_waiting(st);
     CHECK(sum_send(&r.dave, OCW_MSG_SUMMARY_DETACH, req, 0, 0, 0, 0) == 0);
+    detached(r.f.d);
     stub_summary_hold(st, 0);
     ocw_summary_ready nt; memset(&nt, 0, sizeof nt);
     {
@@ -377,12 +382,13 @@ static void test_the_queue(void) {
         int refused = 0, sent = 0;
         uint32_t mine[70];
         const uint64_t day = 86400000ull, now = 1767268800000ull, today = now - now % day;
-        for (int k = 0; k < 70 && !refused; k++) {
+        const int room_left = 64 - (int)ui_db_int(r.f.d, "SELECT COUNT(*) FROM summary_requests");
+        for (int k = 0; k <= room_left; k++) {             /* and one past it */
             uint32_t q = ++g_req;
             CHECK(sum_send(&r.carol, OCW_MSG_SUMMARIZE, q, 1, OCW_SUM_RANGE, today, now + 2 + (uint64_t)k) == 0);
             mine[sent++] = q;
             static uint8_t fr[OCW_MAX_FRAME_SIZE];
-            for (int i = 0; i < 100; i++) {
+            for (;;) {
                 ocw_header hd; ocw_rbuf rr;
                 int t = ui_wire_until(&r.carol.w, 0, fr, sizeof fr, &hd, &rr);
                 if (t < 0) break;
@@ -407,7 +413,7 @@ static void test_the_queue(void) {
     CHECK(sum_wait(&r.dave, a, &sa) == 0 && sa.status == OCW_SUM_OK);          /* and his first device */
     /* Failed: said; asked again, made. */
     {
-        for (int k = 0; k < 400 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM summary_requests") > 0; k++) synced(&r.alice);
+        synced(&r.alice);
         synced(&r.carol);                                   /* the queue's moves told to her, read */
         CHECK(chan_post(&r.carol, 1, "And a final note.") == 0);
         stub_summary_answer(st, 400, "the request was refused", NULL);   /* not one to wait and retry */
@@ -501,6 +507,7 @@ static void test_notices(void) {
         CHECK(sum_send(&r.dave, OCW_MSG_SUMMARIZE, req, 1, OCW_SUM_TODAY, 0, 0) == 0);
         stub_summary_until_waiting(st);
         CHECK(sum_send(&r.dave, OCW_MSG_SUMMARY_DETACH, req, 0, 0, 0, 0) == 0);
+        detached(r.f.d);
         stub_summary_hold(st, 0);
         ocw_summary_ready n2;
         CHECK(next_notice(&r.dave, &n2) == 0);
@@ -518,20 +525,16 @@ static void test_notices(void) {
         stub_summary_until_waiting(st);
         CHECK(sum_send(&p, OCW_MSG_SUMMARIZE, later, 1, OCW_SUM_WEEK, 0, 0) == 0 && queued_at(&p, later) == 1);
         ui_wire_close(&p.w);
+        while (ui_db_int(r.f.d, "SELECT COUNT(*) FROM summary_requests WHERE state<>'running' AND conn_id=0") == 0) {}   /* the daemon knows */
         stub_summary_hold(st, 0);
         sum_t s;
         CHECK(sum_wait(&r.alice, first, &s) == 0);
         synced(&r.alice);
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM summary_requests") == 0);
-        for (int k = 0; k < 400 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM summary_notices WHERE scope=1") == 0; k++) { synced(&r.alice); ui_daemon_clock(r.f.d, 2000); }
+        CHECK(ui_daemon_clock(r.f.d, 2000) == 0);                                 /* the worker's next look */
         CHECK(q1(r.f.d, "SELECT COUNT(*) FROM summary_notices WHERE scope=1 AND user_id=%llu", r.bob.id) == 1);
     }
     sum_close(&r, st);
-}
-
-static int step_c(room *r, ui_client *c, uint64_t ms) {
-    ui_client *cs[1] = { c };
-    return ui_advance(r->f.d, cs, 1, ms, 100);
 }
 
 /* The Summarize menu's `item`, chosen. */
@@ -560,24 +563,24 @@ static void test_daily_recap_app(void) {
         CHECK(open_conv(c, 1) == 0 && conv_menu(c, 1) == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_tree_has(c, "menu.92", nm, sizeof nm) && strstr(nm, "Add to my daily recap"));
         CHECK(ui_click_id(c, "menu.92") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM recap_channels") != 1; k++) step_c(&r, c, 100);
+        ui_sync(c);
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM recap_channels") == 1);
         /* In Preferences: listed with its days and time; set to every day at 00:00, so it is due now. */
         CHECK(ui_click_id(c, "rail.you") == 0 && ui_click_id(c, "menu.70") == 0 && ui_click_id(c, "prefs.cat.notifications") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 30 && !ui_tree_has(c, "prefs.levels.0", NULL, 0); k++) { ui_wheel(c, 560, 500, -3); ui_sync(c); }
+        ui_reveal(c, 560, 500, -3, "prefs.levels.0");
         CHECK(ui_click_id(c, "prefs.levels.0") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && !(ui_tree_has(c, "notify.recap.text", nm, sizeof nm) && strstr(nm, "#general")); k++) step_c(&r, c, 100);
+        ui_sync(c);
         CHECK_SCREEN(c, ui_tree_has(c, "notify.recap.text", nm, sizeof nm) && strstr(nm, "#general") && strstr(nm, "Weekdays at 08:00"));
         CHECK(ui_check(c, "summaries", "daily_recap_prefs", &UI_DEFAULT) == 0);
         CHECK(ui_click_id(c, "notify.recap") == 0 && ui_sync(c) == 0 && field_type(c, "00:00") == 0 &&
               ui_click_id(c, "form.1.1") == 0 && ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && !(ui_tree_has(c, "notify.recap.text", nm, sizeof nm) && strstr(nm, "Every day at 00:00")); k++) step_c(&r, c, 100);
+        ui_sync(c);
         CHECK_SCREEN(c, ui_tree_has(c, "notify.recap.text", nm, sizeof nm) && strstr(nm, "Every day at 00:00"));
         CHECK(ui_key(c, "Escape", 0, 0) == 0 && ui_sync(c) == 0);
         /* The daemon's tick: the recap is made and posted where only dave reads it. */
         long long v = 0;
-        for (int k = 0; k < 120 && (v = ui_db_int(r.f.d, "SELECT COUNT(*) FROM messages WHERE CAST(body AS TEXT) LIKE '**Daily recap**%#general%'")) != 1; k++)
-            step_c(&r, c, 1000);
+        CHECK(ui_daemon_clock(r.f.d, 15000) == 0 && ui_sync(c) == 0);
+        v = ui_db_int(r.f.d, "SELECT COUNT(*) FROM messages WHERE CAST(body AS TEXT) LIKE '**Daily recap**%#general%'");
         CHECK(v == 1);
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM messages m JOIN channels ch ON ch.id=m.channel_id WHERE ch.kind='dm' AND "
                                 "CAST(m.body AS TEXT) LIKE '**Daily recap**%' AND (SELECT COUNT(*) FROM channel_members cm "
@@ -586,10 +589,10 @@ static void test_daily_recap_app(void) {
         uint64_t self = (uint64_t)ui_db_int(r.f.d, "SELECT channel_id FROM messages WHERE CAST(body AS TEXT) LIKE '**Daily recap**%'");
         char conv[48];
         snprintf(conv, sizeof conv, "conv.%llu", (unsigned long long)self);
-        for (int k = 0; k < 40 && !ui_tree_has(c, conv, NULL, 0); k++) step_c(&r, c, 200);
+        ui_sync(c);
         CHECK_SCREEN(c, ui_tree_has(c, conv, NULL, 0));
         CHECK(open_conv(c, self) == 0);
-        for (int k = 0; k < 40 && !ui_shows(c, "Daily recap"); k++) step_c(&r, c, 200);
+        ui_sync(c);
         CHECK_SCREEN(c, ui_shows(c, "Daily recap") && ui_shows(c, "#general"));
         CHECK(ui_check(c, "summaries", "daily_recap_posted", &UI_DEFAULT) == 0);
     }
@@ -615,11 +618,11 @@ static void test_thread_app(void) {
         char id[64];
         CHECK(open_conv(c, 1) == 0);
         snprintf(id, sizeof id, "message.%llu.thread", (unsigned long long)root);
-        for (int k = 0; k < 40 && !ui_tree_has(c, id, NULL, 0); k++) { ui_sync(c); ui_clock_advance(c, 50); }
+        ui_sync(c);
         CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_tree_has(c, "thread.summarize", NULL, 0));
         CHECK(ui_click_id(c, "thread.summarize") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 60 && !ui_shows(c, "Summary of a thread in #general"); k++) step_c(&r, c, 100);
+        ui_sync(c);
         CHECK_SCREEN(c, ui_shows(c, "Summary of a thread in #general"));
         CHECK(ui_check(c, "summaries", "thread_summary", &UI_DEFAULT) == 0);
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM summary_nodes WHERE kind=3 AND root_id IS NOT NULL") >= 1);
@@ -661,12 +664,12 @@ static void test_summary_app(void) {
         stub_summary_hold(st, 1);
         CHECK(summarize_menu(c, "Today") == 0);
         stub_summary_until_waiting(st);
-        for (int k = 0; k < 6; k++) ui_clock_advance(c, 50);
+        ui_clock_advance(c, 300);
         CHECK_SCREEN(c, ui_shows(c, "Summarizing today in #general") && ui_shows(c, "This can take a few minutes.") &&
                         ui_tree_has(c, "summary.notify", NULL, 0) && ui_tree_has(c, "summary.cancel", NULL, 0));
         CHECK(ui_check(c, "summaries", "summary_working", &UI_DEFAULT) == 0);
         stub_summary_hold(st, 0);
-        for (int k = 0; k < 60 && !ui_shows(c, "The launch was planned for Friday."); k++) step_c(&r, c, 100);
+        ui_sync(c);
         CHECK_SCREEN(c, ui_shows(c, "The launch was planned for Friday.") && ui_shows(c, "Summary of #general") &&
                         ui_shows(c, "AI-generated summarization may be inaccurate.") && ui_shows(c, "Launch plan") &&
                         ui_tree_has(c, "summary.cite.1", NULL, 0) && ui_tree_has(c, "summary.topic.0", NULL, 0));
@@ -713,10 +716,10 @@ static void test_file_app(void) {
     CHECK(c != NULL);
     if (c) {
         char nm[200];
-        CHECK(open_conv(c, 1) == 0 && lands_soon(c, mid, 40) && msg_menu(c, mid) == 0);
+        CHECK(open_conv(c, 1) == 0 && lands_synced(c, mid) && msg_menu(c, mid) == 0);
         CHECK_SCREEN(c, ui_tree_has(c, "menu.70", nm, sizeof nm) && !strcmp(nm, "Summarize quote.txt"));
         CHECK(ui_click_id(c, "menu.70") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 60 && !ui_shows(c, "The launch was planned for Friday."); k++) step_c(&r, c, 100);
+        ui_sync(c);
         CHECK_SCREEN(c, ui_shows(c, "The launch was planned for Friday.") && ui_shows(c, "Summary of quote.txt"));
         CHECK(ui_check(c, "summaries", "file_summary", &UI_DEFAULT) == 0);
         /* Asked again, by someone else over the wire: the stored one, the
@@ -782,13 +785,13 @@ static void test_range_app(void) {
         CHECK_SCREEN(c, ui_tree_has(c, "modal.button.summarize", NULL, 0) && ui_shows(c, "4 days"));
         CHECK(ui_check(c, "summaries", "range_picked", &UI_DEFAULT) == 0);
         CHECK(ui_key(c, "Return", 0, 0) == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 60 && !ui_shows(c, "The launch was planned for Friday."); k++) step_c(&r, c, 100);
+        ui_sync(c);
         CHECK_SCREEN(c, ui_shows(c, "The launch was planned for Friday.") && ui_shows(c, "Dec 29 - Jan 1"));
         /* A span with nothing in it: said. */
         CHECK(summarize_menu(c, "Custom date range") == 0 && ui_sync(c) == 0);
         CHECK(ui_click_id(c, "sumrange.day.20251201") == 0 && ui_sync(c) == 0 && ui_click_id(c, "sumrange.day.20251202") == 0 && ui_sync(c) == 0);
         CHECK(ui_key(c, "Return", 0, 0) == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && !ui_shows(c, "No messages in this span."); k++) step_c(&r, c, 100);
+        ui_sync(c);
         CHECK_SCREEN(c, ui_shows(c, "No messages in this span."));
         CHECK(ui_check_end(c, "summaries", "range_app_end", &UI_DEFAULT) == 0);
     }
@@ -833,29 +836,31 @@ static void test_notify_app(void) {
         stub_summary_hold(st, 1);
         CHECK(summarize_menu(c, "Today") == 0);
         stub_summary_until_waiting(st);
-        for (int k = 0; k < 4; k++) ui_clock_advance(c, 50);
+        ui_clock_advance(c, 200);
         CHECK(ui_click_id(c, "summary.notify") == 0);
-        for (int k = 0; k < 4; k++) ui_clock_advance(c, 50);
+        ui_clock_advance(c, 200);
         CHECK_SCREEN(c, ui_shows(c, "We'll let you know when your summary is ready."));
+        detached(r.f.d);                                        /* before the model answers */
         stub_summary_hold(st, 0);
-        for (int k = 0; k < 60 && !toast_action(c, "View", id, sizeof id); k++) step_c(&r, c, 100);
+        ui_sync(c);
         CHECK_SCREEN(c, ui_shows(c, "Your summary of #general (Today) is ready") && toast_action(c, "View", id, sizeof id));
         CHECK(ui_check(c, "summaries", "summary_ready_toast", &UI_DEFAULT) == 0);
         CHECK(ui_click_id(c, "rail.activity") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_shows(c, "Ready to read."));
         CHECK(ui_check(c, "summaries", "summary_in_activity", &UI_DEFAULT) == 0);
         CHECK(toast_action(c, "View", id, sizeof id) && ui_click_id(c, id) == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && !ui_shows(c, "The launch was planned for Friday."); k++) step_c(&r, c, 100);
+        ui_sync(c);
         CHECK_SCREEN(c, ui_shows(c, "The launch was planned for Friday.") && ui_shows(c, "# general"));
         /* Cancel: said. */
         CHECK(chan_post(&r.carol, 1, "Something else to talk about.") == 0 && ui_sync(c) == 0);
         stub_summary_hold(st, 1);
         CHECK(summarize_menu(c, "Since yesterday") == 0);
         stub_summary_until_waiting(st);
-        for (int k = 0; k < 4; k++) ui_clock_advance(c, 50);
+        ui_clock_advance(c, 200);
         CHECK(ui_click_id(c, "summary.cancel") == 0);
-        for (int k = 0; k < 4; k++) ui_clock_advance(c, 50);
+        ui_clock_advance(c, 200);
         CHECK_SCREEN(c, ui_shows(c, "Summary canceled."));
+        while (ui_db_int(r.f.d, "SELECT COUNT(*) FROM summary_requests") != 0) {}   /* the daemon has it, before the model answers */
         stub_summary_hold(st, 0);
         CHECK(ui_sync(c) == 0);
         /* One asked while another is made: the first goes on unwatched, a notice when done. */
@@ -863,25 +868,24 @@ static void test_notify_app(void) {
         stub_summary_hold(st, 1);
         CHECK(summarize_menu(c, "Last 7 days") == 0);
         stub_summary_until_waiting(st);
-        for (int k = 0; k < 4; k++) ui_clock_advance(c, 50);
+        ui_clock_advance(c, 200);
         CHECK(ui_click_id(c, "header.summarize") == 0);
-        for (int k = 0; k < 4; k++) ui_clock_advance(c, 50);
+        ui_clock_advance(c, 200);
         CHECK(menu_id_named(c, "Today", id, sizeof id) && ui_click_id(c, id) == 0);
-        for (int k = 0; k < 400 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM summary_requests WHERE state='running' AND conn_id=0") == 0; k++)
-            ui_clock_advance(c, 50);                                    /* its detach with the daemon before the model answers */
+        detached(r.f.d);                                        /* before the model answers */
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM summary_requests WHERE state='running' AND conn_id=0") == 1);
         stub_summary_hold(st, 0);
-        for (int k = 0; k < 60 && !ui_shows(c, "Your summary of #general (Last 7 days) is ready"); k++) step_c(&r, c, 100);
+        ui_sync(c);
         CHECK_SCREEN(c, ui_shows(c, "Your summary of #general (Last 7 days) is ready"));
         /* Failed: Try again, and it is made. */
         CHECK(chan_post(&r.carol, 1, "And one more.") == 0 && ui_sync(c) == 0);
         stub_summary_answer(st, 400, "the request was refused", NULL);
         CHECK(summarize_menu(c, "Today") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && !ui_tree_has(c, "summary.retry", NULL, 0); k++) step_c(&r, c, 100);
+        ui_sync(c);
         CHECK_SCREEN(c, ui_tree_has(c, "summary.retry", NULL, 0));
         CHECK(ui_check(c, "summaries", "summary_failed", &UI_DEFAULT) == 0);
         CHECK(ui_click_id(c, "summary.retry") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && !ui_shows(c, "The launch was planned for Friday."); k++) step_c(&r, c, 100);
+        ui_sync(c);
         CHECK_SCREEN(c, ui_shows(c, "The launch was planned for Friday."));
         CHECK(ui_check_end(c, "summaries", "notify_app_end", &UI_DEFAULT) == 0);
     }

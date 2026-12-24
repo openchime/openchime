@@ -34,9 +34,8 @@
 static int run_cli(const char *const *env, const char *const *argv, char **out) {
     ui_daemon *x = ui_daemon_run(env, argv);
     if (!x) { if (out) *out = NULL; return -1; }
-    for (int k = 0; k < 200 && ui_daemon_exit_code(x) < 0; k++) ui_daemon_clock(x, 0);
+    ui_daemon_wait(x);
     int rc = ui_daemon_exit_code(x);
-    if (rc < 0) { ui_daemon_end(x); rc = ui_daemon_exit_code(x); }
     if (out) *out = ui_daemon_log(x);
     ui_daemon_stop(x);
     return rc;
@@ -230,7 +229,7 @@ static void test_exit_codes(void) {
     CHECK(room_open(&r, NULL) == 0);
     if (!r.f.d) return;
     ui_wire_close(&r.alice.w); ui_wire_close(&r.carol.w); ui_wire_close(&r.dave.w);
-    CHECK(ui_daemon_end(r.f.d) == 0 || 1);
+    CHECK(ui_daemon_end(r.f.d) == 0);
     CHECK(ui_daemon_exit_code(r.f.d) == 0 && ui_daemon_logged(r.f.d, "shutdown complete"));
     {
         char *lg = ui_daemon_log(r.f.d);
@@ -381,18 +380,6 @@ static void test_allowed_networks(void) {
     ui_daemon_stop(d);
 }
 
-/* Half a request sent on the TLS port, and the answer it gets: on its own thread,
- * while the flow moves the daemon's clock. */
-typedef struct { ui_daemon *d; int status; } half_t;
-static char g_half[4096];
-static void *half_main(void *arg) {
-    half_t *h = arg;
-    static const char req[] = "POST /webhook/abc HTTP/1.1\r\nHost: x\r\nContent-Length: 100\r\n\r\nonly part of it";
-    int st = ui_raw(h->d, 1, req, sizeof req - 1, g_half, sizeof g_half);
-    __atomic_store_n(&h->status, st, __ATOMIC_RELEASE);
-    return NULL;
-}
-
 /* http_hardening:
  * - Request heads over 8 KiB or 32 headers are refused. (Server)
  * - Chunked bodies, duplicate key headers and conflicting lengths are refused, against request smuggling. (Server)
@@ -421,13 +408,14 @@ static void test_http_hardening(void) {
     CHECK(raw(r.f.d, 1, "GET /webhook/abc HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n") == 405);
     CHECK(raw(r.f.d, 1, "POST /webhook/abc HTTP/1.1\r\nHost: x\r\nContent-Length: 999999\r\n\r\n") == 413 && has(g_resp, "too large"));
     {   /* half a request, left: 408 after ten seconds of the daemon's time */
-        half_t h = { r.f.d, -2 };
-        pthread_t t;
-        CHECK(pthread_create(&t, NULL, half_main, &h) == 0);
-        int k = 0;
-        for (; k < 30 && __atomic_load_n(&h.status, __ATOMIC_ACQUIRE) == -2; k++) { ui_daemon_clock(r.f.d, 1000); synced(&r.alice); }
-        pthread_join(t, NULL);
-        CHECK(h.status == 408 && k >= 9);
+        static const char half[] = "POST /webhook/abc HTTP/1.1\r\nHost: x\r\nContent-Length: 100\r\n\r\nonly part of it";
+        ui_raw_conn h;
+        CHECK(ui_raw_open(&h, r.f.d, 1) == 0 && ui_raw_send(&h, half, sizeof half - 1) == 0);
+        synced(&r.alice);                                                         /* it is in: its ten seconds counted from now */
+        CHECK(ui_daemon_clock(r.f.d, 9999) == 0 && !ui_raw_answered(&h));
+        CHECK(ui_daemon_clock(r.f.d, 1) == 0 && ui_raw_answered(&h));
+        CHECK(ui_raw_read(&h, g_resp, sizeof g_resp) == 408);
+        ui_raw_close(&h);
     }
     room_close(&r);
 }
@@ -446,9 +434,7 @@ static void test_sign_in_deadline(void) {
     static uint8_t fr[OCW_MAX_FRAME_SIZE];
     ui_daemon_clock(r.f.d, 2000);
     synced(&r.alice);
-    int got = 0;
-    while (got < 20 && ui_wire_frame(&w, fr, sizeof fr) >= 0) got++;               /* what it was sent, then the close */
-    CHECK(got < 20);
+    while (ui_wire_frame(&w, fr, sizeof fr) >= 0) {}               /* what it was sent, then the close */
     ui_wire_close(&w);
     room_close(&r);
 }
@@ -731,7 +717,8 @@ static void test_tls_acme(void) {
         uint8_t first[32]; memcpy(first, d->fp, 32);
         int got = 0;
         char v[300];
-        for (int n = 0; n < 400 && !(got = ident_q(d, "SELECT names FROM tls_certificate WHERE source='acme'", v, sizeof v) == 0); n++) ui_daemon_clock(d, 1000);
+        CHECK(ui_daemon_clock(d, 0) == 0);                                         /* its first step, done */
+        got = ident_q(d, "SELECT names FROM tls_certificate WHERE source='acme'", v, sizeof v) == 0;
         CHECK(got && !strcmp(v, "harness.example.test"));
         CHECK(ident_q(d, "SELECT COUNT(*) FROM acme_account", v, sizeof v) == 0 && !strcmp(v, "1"));
         CHECK(ui_daemon_logged(d, "openchimed: TLS certificate for harness.example.test, valid until "));
@@ -745,16 +732,17 @@ static void test_tls_acme(void) {
         int accounts = stub_acme_count(acme, "/new-account");
         ui_daemon_end(d);
         CHECK(ui_daemon_restart(d, NULL) == 0 && fp_eq(issued, d->fp) && ui_daemon_logged(d, "openchimed: TLS certificate for harness.example.test (kept)"));
+        CHECK(ui_daemon_clock(d, 0) == 0);                                         /* the CA asked at once: it names no window yet */
         /* The CA asks for renewal now: renewed at once, logged, alerted; a fresh key; a connection already open undisturbed. */
         char key1[4000]; ident_q(d, "SELECT key_pem FROM tls_certificate", key1, sizeof key1);
         ui_wire w;
         CHECK(ui_wire_open(&w, d) == 0);
         stub_acme_window(acme, "2020-01-01T00:00:00Z", "2020-01-02T00:00:00Z");
         int orders = stub_acme_count(acme, "/new-order");
-        for (int n = 0; n < 1500 && stub_acme_count(acme, "/new-order") == orders; n++) ui_daemon_clock(d, 60000);   /* ARI is asked at least twice a day */
+        CHECK(ui_daemon_clock(d, 6ull * 3600000ull) == 0 && stub_acme_count(acme, "/new-order") == orders + 1);   /* asked again six hours on */   /* ARI is asked at least twice a day */
         stub_acme_window(acme, NULL, NULL);                                       /* the new one: no window asked of it */
         char key2[4000] = "";
-        for (int n = 0; n < 200 && (ident_q(d, "SELECT key_pem FROM tls_certificate", key2, sizeof key2) != 0 || !strcmp(key1, key2)); n++) ui_daemon_clock(d, 1000);
+        CHECK(ident_q(d, "SELECT key_pem FROM tls_certificate", key2, sizeof key2) == 0);
         CHECK(key2[0] && strcmp(key1, key2) != 0);
         CHECK(ui_daemon_logged(d, "openchimed: the CA asks for the TLS certificate to be renewed now"));
         CHECK(ui_db_int(d, "SELECT COUNT(*) FROM alerts WHERE key='tls.replace'") >= 1);
@@ -788,7 +776,7 @@ static void test_tls_refused(void) {
     ui_daemon *d = op_run(env);
     CHECK(d && ui_daemon_served(d));
     if (d) {
-        for (int n = 0; n < 200 && ui_db_int(d, "SELECT COUNT(*) FROM alerts WHERE key='tls.obtain' AND current=1") == 0; n++) ui_daemon_clock(d, 1000);
+        CHECK(ui_daemon_clock(d, 0) == 0);
         CHECK(ui_db_int(d, "SELECT COUNT(*) FROM alerts WHERE key='tls.obtain' AND current=1") == 1);
         CHECK(ui_daemon_logged(d, "openchimed: TLS certificate not obtained: ") && ui_daemon_logged(d, "harness.example.test"));
         /* Again after a minute, ten, a hundred, then a day. */
@@ -796,16 +784,16 @@ static void test_tls_refused(void) {
         tries[0] = stub_acme_count(acme, "/new-order");
         const uint64_t gaps[4] = { 60000, 600000, 6000000, 86400000 };
         for (int g = 0; g < 4; g++) {
-            ui_daemon_clock(d, gaps[g] - 5000);
+            CHECK(ui_daemon_clock(d, gaps[g] - 1) == 0);
             CHECK(stub_acme_count(acme, "/new-order") == tries[g]);               /* not before */
-            for (int n = 0; n < 20 && stub_acme_count(acme, "/new-order") == tries[g]; n++) ui_daemon_clock(d, 1000);
+            CHECK(ui_daemon_clock(d, 1) == 0);
             tries[g + 1] = stub_acme_count(acme, "/new-order");
             CHECK(tries[g + 1] == tries[g] + 1);
         }
         /* The CA says yes: obtained, the alert cleared. */
         stub_acme_refuse(acme, 0);
         char v[300];
-        for (int n = 0; n < 100 && ident_q(d, "SELECT names FROM tls_certificate", v, sizeof v) != 0; n++) ui_daemon_clock(d, 3600000);
+        CHECK(ui_daemon_clock(d, 86400000) == 0 && ident_q(d, "SELECT names FROM tls_certificate", v, sizeof v) == 0);
         CHECK(!strcmp(v, "harness.example.test"));
         CHECK(ui_db_int(d, "SELECT COUNT(*) FROM alerts WHERE key='tls.obtain' AND current=0 AND cleared_ms > 0") == 1);
     }
@@ -916,10 +904,12 @@ static void test_managed(void) {
     CHECK(d && ui_daemon_served(d));
     if (d) {
         stub_central_daemon(cen, ui_daemon_port(d), d->fp);
-        for (int n = 0; n < 100 && !ui_daemon_logged(d, "binding claimed"); n++) ui_daemon_clock(d, 1000);
+        /* Its certificate from central takes the first one's place: pinned before anything connects. */
+        CHECK(ui_daemon_until_logged(d, "openchimed: TLS certificate for server.workspace.example.test, valid until "));
+        CHECK(ui_daemon_pin(d) == 0);
+        CHECK(ui_daemon_clock(d, 0) == 0);                                         /* the claim, and all that starts on it */
         CHECK(ui_daemon_logged(d, "openchimed: binding claimed (audience=ws_servermanaged000000000001)"));
         CHECK(ui_daemon_logged(d, "openchimed: #general created with its welcome"));
-        for (int n = 0; n < 20 && stub_central_count(cen, OCW_CENTRAL_INVITATIONS_TAKE) == 0; n++) ui_daemon_clock(d, 1000);
         CHECK(stub_central_count(cen, OCW_CENTRAL_INVITATIONS_TAKE) >= 1);   /* started at once */
         {
             char t[400] = "";
@@ -927,7 +917,7 @@ static void test_managed(void) {
             CHECK(strstr(t, "A Rather Long Workspace Name That Goes On Well Past Sixty Four B") && !strstr(t, "Bytes Of Text"));
         }
         char v[300] = "";
-        for (int n = 0; n < 100 && ident_q(d, "SELECT names FROM tls_certificate WHERE source='central'", v, sizeof v) != 0; n++) ui_daemon_clock(d, 1000);
+        CHECK(ident_q(d, "SELECT names FROM tls_certificate WHERE source='central'", v, sizeof v) == 0);
         CHECK(!strcmp(v, "server.workspace.example.test"));
         CHECK(ui_daemon_pin(d) == 0);                                             /* its new certificate, for the flow's own connections */
         CHECK(stub_central_count(cen, OCW_CENTRAL_TLS_NAMES) >= 1 && stub_central_count(cen, OCW_CENTRAL_TLS_CERTIFICATE) >= 1);
@@ -954,9 +944,16 @@ static void test_managed(void) {
         int before = stub_central_count(cen, OCW_CENTRAL_ENROLL_CLAIM);
         ui_daemon *y = op_run(env3);
         CHECK(y && ui_daemon_served(y));
-        for (int n = 0; y && n < 40 && !ui_daemon_logged(y, "could not reach central to claim the binding"); n++) ui_daemon_clock(y, 5000);
+        if (y) {   /* tried after 2, 4, 8, then every 16 seconds, to the two minutes */
+            static const uint64_t NAP[10] = { 2, 4, 8, 16, 16, 16, 16, 16, 16, 16 };
+            CHECK(ui_daemon_clock(y, 0) == 0);
+            for (int n = 0; n < 10; n++) {
+                CHECK(stub_central_count(cen, OCW_CENTRAL_ENROLL_CLAIM) - before == n + 1 && !ui_daemon_logged(y, "could not reach central to claim the binding"));
+                CHECK(ui_daemon_clock(y, NAP[n] * 1000) == 0);
+            }
+        }
         CHECK(y && ui_daemon_logged(y, "openchimed: could not reach central to claim the binding; retrying on next boot"));
-        CHECK(stub_central_count(cen, OCW_CENTRAL_ENROLL_CLAIM) - before >= 3);
+        CHECK(stub_central_count(cen, OCW_CENTRAL_ENROLL_CLAIM) - before == 11);
         ui_daemon_stop(y);
     }
     /* A ticket central does not hold for this box (spent, expired or another's): refused for good. */
@@ -969,7 +966,7 @@ static void test_managed(void) {
                                "OPENCHIME_MODE=development", "OPENCHIME_DEV_TEST_HOOKS=on", NULL };
         ui_daemon *x = op_run(env2);
         CHECK(x && ui_daemon_served(x));
-        for (int n = 0; x && n < 100 && !ui_daemon_logged(x, "enrollment ticket was refused"); n++) ui_daemon_clock(x, 1000);
+        if (x) CHECK(ui_daemon_clock(x, 0) == 0);
         CHECK(x && ui_daemon_logged(x, "openchimed: the enrollment ticket was refused; this box is not bound"));
         CHECK(cen && stub_central_count(cen, OCW_CENTRAL_ENROLL_CLAIM) == 1);     /* not tried again */
         ui_daemon_stop(x);
@@ -1030,20 +1027,17 @@ static void test_central_address(void) {
         }
         /* Its certificate from central, and its name adopted: logged, on the landing page. */
         char v[300] = "";
-        for (int n = 0; n < 60 && ident_q(d, "SELECT names FROM tls_certificate WHERE source='central'", v, sizeof v) != 0; n++) ui_daemon_clock(d, 1000);
-        CHECK(!strcmp(v, "box.example.test") && ui_daemon_pin(d) == 0);
+        CHECK(ui_daemon_until_logged(d, "openchimed: TLS certificate for box.example.test, valid until ") && ui_daemon_pin(d) == 0);
+        CHECK(ui_daemon_clock(d, 0) == 0 && ident_q(d, "SELECT names FROM tls_certificate WHERE source='central'", v, sizeof v) == 0);
+        CHECK(!strcmp(v, "box.example.test"));
         stub_central_daemon(cen, ui_daemon_port(d), d->fp);
-        for (int n = 0; n < 20 && !ui_daemon_logged(d, "address is box.example.test (from central)"); n++) ui_daemon_clock(d, 1000);
+        CHECK(ui_daemon_clock(d, 5000) == 0);                                      /* the proof asked again, had the old certificate failed it */
         CHECK(ui_daemon_logged(d, "openchimed: this workspace's address is box.example.test (from central)"));
         CHECK(raw(d, 0, "GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n") == 200 && has(g_resp, "https://box.example.test:"));
         /* Reported, central proving it; again two hours on. */
-        for (int n = 0; n < 20 && stub_central_count(cen, OCW_CENTRAL_ADDRESS) == 0; n++) ui_daemon_clock(d, 1000);
         int reports = stub_central_count(cen, OCW_CENTRAL_ADDRESS);
-        for (int n = 0; n < 20 && !ui_daemon_logged(d, "central recorded"); n++) ui_daemon_clock(d, 1000);
         CHECK(reports >= 1 && ui_daemon_logged(d, "openchimed: central recorded this workspace's address (127.0.0.1:"));
         ui_daemon_clock(d, 2ull * 3600000ull);
-        /* Its thread's turn, which an advance does not wait for: until central has recorded it a second time. */
-        for (int n = 0; n < 600 && recorded_times(d) < 2; n++) ui_daemon_clock(d, 1000);
         CHECK(recorded_times(d) == 2 && stub_central_count(cen, OCW_CENTRAL_ADDRESS) > reports);
         /* The proof by hand: a signature; a bad nonce 400; five a minute. */
         CHECK(proof(d, NONCE43) == 200 && has(g_resp, "\"signature\":"));
@@ -1051,11 +1045,10 @@ static void test_central_address(void) {
         int limited = 0;
         for (int n = 0; n < 8; n++)
             if (proof(d, NONCE43) == 429) limited++;
-        CHECK(limited >= 3);
+        CHECK(limited == 6);                                                       /* central's own, and the two above, were three of the five */
         /* Central stops listing it: dropped at the next round, logged. */
         stub_central_names(cen, "");
         ui_daemon_clock(d, 2ull * 3600000ull);
-        for (int n = 0; n < 20 && !ui_daemon_logged(d, "central no longer lists box.example.test"); n++) ui_daemon_clock(d, 1000);
         CHECK(ui_daemon_logged(d, "openchimed: central no longer lists box.example.test; no longer using it as the address"));
     }
     ui_daemon_stop(d);
@@ -1063,8 +1056,8 @@ static void test_central_address(void) {
     oc_test_rmtree(webdir);
 }
 
-/* A minute of the room's daemon at a time, `n` times: the upload queue's turns. */
-static void minutes(room *r, int n) { for (int k = 0; k < n; k++) { ui_daemon_clock(r->f.d, 61000); synced(&r->alice); } }
+/* What is queued handed to the store, then a minute of the room's daemon: the upload queue's next turn. */
+static void minute(room *r) { synced(&r->alice); CHECK(ui_daemon_clock(r->f.d, 60000) == 0); }
 
 /* object_storage:
  * - Files can be stored in S3 or MinIO, with signed requests. (Operator)
@@ -1103,21 +1096,21 @@ static void test_object_storage(void) {
     CHECK(ui_daemon_restart(r.f.d, with) == 0 && room_back(&r) == 0);
     CHECK(ui_daemon_logged(r.f.d, "openchimed: blob storage = s3 (operator-supplied endpoint), cached on local disk"));
     CHECK(ui_daemon_logged(r.f.d, "already on disk queued for the store"));
-    minutes(&r, 2);
+    minute(&r);
     CHECK(stub_s3_objects(s3, "box-one/") == 1 && stub_s3_objects(s3, "") == 1);
     /* A new file: on disk at once, up in the background. */
     uint64_t att = 0;
     CHECK(upload_as(&r.bob, 1, "after.txt", "text/plain", "to the store", 12, &att) == 0 && att);
-    minutes(&r, 2);
+    minute(&r);
     CHECK(stub_s3_objects(s3, "box-one/") == 2);
     /* The store down: logged with the delay; back: "reachable again", the file up. */
     stub_s3_fail(s3, 503, 1000);
     uint64_t att2 = 0;
     CHECK(upload_as(&r.bob, 1, "while.txt", "text/plain", "store is down", 13, &att2) == 0 && att2);
-    minutes(&r, 3);
+    minute(&r);
     CHECK(ui_daemon_logged(r.f.d, "openchimed: blob store: could not ") && ui_daemon_logged(r.f.d, "; retrying in "));
     stub_s3_fail(s3, 0, 0);
-    minutes(&r, 30);
+    minute(&r);
     CHECK(ui_daemon_logged(r.f.d, "openchimed: blob store: reachable again after ") && stub_s3_objects(s3, "box-one/") == 3);
     /* Listing stays under the prefix. */
     {
@@ -1150,7 +1143,7 @@ static void test_object_storage(void) {
     ui_daemon_end(r.f.d);
     stub_s3_fail(s3, 0, 0);
     CHECK(ui_daemon_restart(r.f.d, with) == 0 && room_back(&r) == 0);
-    minutes(&r, 3);
+    minute(&r);
     CHECK(stub_s3_objects(s3, "box-one/") == 4);
     room_close(&r);
     /* A URL in a file; both at once refused. */
@@ -1559,13 +1552,13 @@ static void test_outbound(void) {
     const char *untrusted[] = { tls, res, "OPENCHIME_MODE=development", "OPENCHIME_DEV_TEST_HOOKS=on", NULL };
     ui_daemon *d = op_run(untrusted);
     CHECK(d && ui_daemon_served(d));
-    for (int n = 0; d && n < 30 && !ui_daemon_logged(d, "TLS certificate not obtained"); n++) ui_daemon_clock(d, 1000);
+    if (d) CHECK(ui_daemon_clock(d, 0) == 0);
     CHECK(d && ui_daemon_logged(d, "TLS handshake with dir.example.test failed (certificate not trusted)"));
     ui_daemon_stop(d);
     const char *trusted[] = { tls, res, ca, "OPENCHIME_MODE=development", "OPENCHIME_DEV_TEST_HOOKS=on", NULL };
     d = op_run(trusted);
     CHECK(d && ui_daemon_served(d));
-    for (int n = 0; d && n < 30 && !ui_daemon_logged(d, "TLS certificate not obtained"); n++) ui_daemon_clock(d, 1000);
+    if (d) CHECK(ui_daemon_clock(d, 0) == 0);
     CHECK(d && ui_daemon_logged(d, "TLS certificate not obtained") && !ui_daemon_logged(d, "certificate not trusted") && stub_web_count(web, "/directory") >= 1);
     ui_daemon_stop(d);
     stub_web_stop(web);
@@ -1690,7 +1683,7 @@ static void test_alerts_app(void) {
     CHECK(c != NULL);
     if (c) {
         CHECK(ui_click_id(c, "rail.admin") == 0 && ui_sync(c) == 0 && ui_click_id(c, "admin.tab.alerts") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Nothing has failed that needs a person.", 20) && !ui_tree_has(c, "rail.admin.alert", NULL, 0));
+        CHECK_SCREEN(c, shows_synced(c, "Nothing has failed that needs a person.") && !ui_tree_has(c, "rail.admin.alert", NULL, 0));
     }
     room_close(&r);
     /* The CA refusing: a failure, still failing, not acknowledged; the warning red; acknowledged: amber. */
@@ -1703,7 +1696,7 @@ static void test_alerts_app(void) {
     env[k - 2] = NULL;                                                            /* the room sets its own mode and hooks */
     CHECK(room_open(&r, env) == 0);
     if (r.f.d) {
-        for (int n = 0; n < 100 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM alerts") == 0; n++) { synced(&r.alice); ui_daemon_clock(r.f.d, 5000); }
+        CHECK(ui_daemon_clock(r.f.d, 0) == 0);
         c = app_as(&r, "alice");
         CHECK(c != NULL);
         if (c) {
@@ -1711,12 +1704,12 @@ static void test_alerts_app(void) {
             CHECK_SCREEN(c, ui_tree_has(c, "rail.admin.alert", nm, sizeof nm) && !strcmp(nm, "A failure is not acknowledged"));
             CHECK(ui_check(c, "server", "alert_unacknowledged", &UI_DEFAULT) == 0);
             CHECK(ui_click_id(c, "rail.admin") == 0 && ui_sync(c) == 0 && ui_click_id(c, "admin.tab.alerts") == 0 && ui_sync(c) == 0);
-            CHECK_SCREEN(c, shows_soon(c, "1 not acknowledged  \xC2\xB7  1 still failing", 20) && ui_shows(c, "still failing") && ui_shows(c, "not acknowledged") &&
+            CHECK_SCREEN(c, shows_synced(c, "1 not acknowledged  \xC2\xB7  1 still failing") && ui_shows(c, "still failing") && ui_shows(c, "not acknowledged") &&
                             ui_tree_has(c, "admin.alerts.ack_all", NULL, 0));
             CHECK(ui_check(c, "server", "alerts_list", &UI_DEFAULT) == 0);
             snprintf(id, sizeof id, "admin.alert.%lld.ack", ui_db_int(r.f.d, "SELECT MAX(id) FROM alerts"));
             CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
-            CHECK_SCREEN(c, shows_soon(c, "All acknowledged  \xC2\xB7  1 still failing", 20) && ui_tree_has(c, "rail.admin.alert", nm, sizeof nm) &&
+            CHECK_SCREEN(c, shows_synced(c, "All acknowledged  \xC2\xB7  1 still failing") && ui_tree_has(c, "rail.admin.alert", nm, sizeof nm) &&
                             !strcmp(nm, "A failure still holds"));
             CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM alerts WHERE acked_ms > 0") == 1);
             CHECK(ui_check_end(c, "server", "alerts_app_end", &UI_DEFAULT) == 0);
@@ -1766,7 +1759,7 @@ static void test_crash_reports(void) {
         CHECK(open_conv(c, 1) == 0);
         pid_t pid = c->pid;
         CHECK(kill(pid, SIGSEGV) == 0);
-        for (int k = 0; k < 2000 && !ui_client_gone(c); k++) ui_daemon_clock(r.f.d, 0);
+        ui_client_wait(c);
         snprintf(want, sizeof want, "crash-%ld.txt", (long)pid);
         CHECK(find_file(home, want, path, sizeof path));
         const char *t = slurp(path);
@@ -1781,7 +1774,7 @@ static void test_crash_reports(void) {
         snprintf(home, sizeof home, "%s", ui_client_home(c));
         pid_t pid = c->pid;
         CHECK(kill(pid, SIGKILL) == 0);
-        for (int k = 0; k < 2000 && !ui_client_gone(c); k++) ui_daemon_clock(r.f.d, 0);
+        ui_client_wait(c);
         CHECK(ui_client_restart(c, &UI_DEFAULT, r.f.now) == 0);
         snprintf(want, sizeof want, "postmortem-%ld.txt", (long)pid);
         CHECK(find_file(home, want, path, sizeof path));

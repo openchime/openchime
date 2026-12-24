@@ -329,14 +329,17 @@ ocd_netloop_test *ocd_netloop_seam_start(ocd_dbwriter *dbw) {
     return t;
 }
 
-int ocd_netloop_seam_apprt_wait(ocd_netloop_test *t, int ms) {
-    if (!t || ocd_nl_apprt_fd < 0) return 0;
-    struct pollfd pf = { ocd_nl_apprt_fd, POLLIN, 0 };
-    int got = poll(&pf, 1, ms) > 0;   /* a worker's call or end, or the time up */
-    ocd_nl_live_compact();
-    ocd_nl_apprt_drain(t->ep, t->conns, t->dbw);
+void ocd_netloop_seam_apprt_settle(ocd_netloop_test *t) {
+    if (!t || ocd_nl_apprt_fd < 0) return;
     seam_settle(t);
-    return got;
+    while (ocd_nl_apprt_pending()) {
+        struct pollfd pf = { ocd_nl_apprt_fd, POLLIN, 0 };
+        (void)poll(&pf, 1, -1);               /* a worker's call, or its end */
+        ocd_nl_live_compact();
+        ocd_nl_apprt_drain(t->ep, t->conns, t->dbw);
+        seam_settle(t);
+    }
+    ocd_nl_apprt_quiet();
 }
 
 /* A connection made, as accepted: in the table and the indexes, from `src`. */

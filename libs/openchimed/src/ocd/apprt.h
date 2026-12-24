@@ -185,4 +185,15 @@ int  ocd_apphost_url_ok(ocd_apphost *h, uint64_t install, const char *url, char 
 char *ocd_apphost_token_exchange(ocd_apphost *h, const char *token_url, const char *form, const char *old_refresh,
                                  char *err, size_t cap);
 
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+/* The CPU every app's run is taken to use from here on, `ms`, all of it at its
+ * start (wk_cpu_harness, pyk_cpu_harness): a run allowed no more than that is
+ * stopped at its limit, and any other goes on for as long as it likes. -1: the
+ * thread's own clock, as in what ships. */
+void ocd_apprt_cpu_harness(int ms);
+/* Returns once no job is queued and no worker is in one. Not for a thread the
+ * workers' calls wait on, while one may be calling. */
+void ocd_apprt_quiet_harness(ocd_apprt *rt);
+#endif
+
 #endif

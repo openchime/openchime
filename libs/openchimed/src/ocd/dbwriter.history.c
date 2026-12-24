@@ -1878,7 +1878,7 @@ ocd_dbres *ocd_dbw_process_list_threads(sqlite3 *db, const ocd_job *j) {
         "   AND EXISTS(SELECT 1 FROM messages z WHERE z.parent_id = r.id "
         "               AND z.deleted_at_ms IS NULL) "
         "   AND (?4 = 0 OR unread > 0) "
-        " ORDER BY last_at DESC LIMIT ?3;";
+        " ORDER BY last_at DESC, r.id DESC LIMIT ?3;";
     sqlite3_stmt *st = NULL;
     if (sqlite3_prepare_v2(db, SQL, -1, &st, NULL) != SQLITE_OK) return r;
     sqlite3_bind_int64(st, 1, (sqlite3_int64)j->user_id);

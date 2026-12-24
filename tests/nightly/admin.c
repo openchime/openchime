@@ -31,7 +31,7 @@ static uint8_t g_fr[OCW_MAX_FRAME_SIZE];
 static int exch(person *p, const uint8_t *buf, size_t len, uint16_t want, ocw_rbuf *rr, char *why, size_t wcap) {
     if (why && wcap) why[0] = '\0';
     if (ui_wire_send(&p->w, buf, len) != 0) return -1;
-    for (int i = 0; i < 2000; i++) {
+    for (;;) {
         ocw_header h;
         int t = ui_wire_until(&p->w, 0, g_fr, sizeof g_fr, &h, rr);
         if (t < 0) return -1;
@@ -43,7 +43,6 @@ static int exch(person *p, const uint8_t *buf, size_t len, uint16_t want, ocw_rb
         }
         if (t == want) return 0;
     }
-    return -1;
 }
 
 /* INVITE_USER by `p`: 0 with the token and what came with it, or the ERROR's code. */
@@ -254,7 +253,7 @@ static void test_roles_and_removal(void) {
     {
         static uint8_t fr[OCW_MAX_FRAME_SIZE]; ocw_header h; ocw_rbuf rr;
         int gone = 0;
-        for (int i = 0; i < 2000 && !gone; i++) gone = ui_wire_until(&r.bob.w, 0, fr, sizeof fr, &h, &rr) < 0;
+        while (!gone) gone = ui_wire_until(&r.bob.w, 0, fr, sizeof fr, &h, &rr) < 0;
         CHECK(gone);
     }
     {
@@ -385,7 +384,7 @@ static void test_alerts(void) {
     room r;
     CHECK(room_open(&r, env) == 0);
     if (r.f.d) {
-        for (int k = 0; k < 400 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM alerts") == 0; k++) { synced(&r.alice); ui_daemon_clock(r.f.d, 5000); }
+        CHECK(ui_daemon_clock(r.f.d, 0) == 0);             /* the first try, made at the start */
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM alerts") == 1);
         /* At sign-in: the counts for an admin, nothing for a member. */
         {
@@ -410,7 +409,7 @@ static void test_alerts(void) {
         CHECK(ocw_encode_alerts_list(&w, r.bob.w.version) == OCW_OK && exch(&r.bob, buf, w.len, OCW_MSG_ALERTS, &rr, why, sizeof why) == OCW_ERR_FORBIDDEN);
         CHECK(!strcmp(why, "alerts are for owners and admins"));
         /* Raised again: the same alert, counted on. */
-        for (int k = 0; k < 400 && ui_db_int(r.f.d, "SELECT MAX(count) FROM alerts") <= (long long)seen; k++) { synced(&r.alice); ui_daemon_clock(r.f.d, 60000); }
+        CHECK(ui_daemon_clock(r.f.d, 60000) == 0);         /* tried again a minute after */
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM alerts") == 1 && ui_db_int(r.f.d, "SELECT MAX(count) FROM alerts") > (long long)seen);
         /* Acknowledged: audited; every owner and admin told the new counts. */
         synced(&r.alice);
@@ -582,10 +581,8 @@ static int row_top(ui_client *c, const char *id) {
 /* The members table's result line: "" when there is none. */
 static const char *bulk_said(ui_client *c, char *nm, size_t cap) {
     nm[0] = '\0';
-    for (int k = 0; k < 60; k++) {
-        if (ui_tree_has(c, "admin.members.result", nm, cap) && strstr(nm, "changed") && !strstr(nm, "Changing")) return nm;
-        ui_clock_advance(c, 100); ui_sync(c);
-    }
+    ui_sync(c);
+    if (!ui_tree_has(c, "admin.members.result", nm, cap)) nm[0] = '\0';
     return nm;
 }
 
@@ -616,13 +613,13 @@ static void test_getting_started_app(void) {
     CHECK(a != NULL);
     if (a) {
         char nm[300];
-        for (int k = 0; k < 40 && !ui_tree_has(a, "checklist", nm, sizeof nm); k++) { ui_clock_advance(a, 100); ui_sync(a); }
+        ui_sync(a);
         CHECK_SCREEN(a, ui_tree_has(a, "checklist", nm, sizeof nm) && strstr(nm, "Set up your workspace") &&
                         ui_tree_has(a, "checklist.step.0", nm, sizeof nm) && strstr(nm, "not done"));
         /* She makes a channel: its step ticks. */
         ocw_channel_info ch;
         CHECK(ch_create(&r.alice, "launch-plans", 1, &ch) == 0);
-        for (int k = 0; k < 40 && !(ui_tree_has(a, "checklist.step.0", nm, sizeof nm) && strstr(nm, ", done")); k++) { ui_clock_advance(a, 100); ui_sync(a); }
+        ui_sync(a);
         CHECK_SCREEN(a, ui_tree_has(a, "checklist.step.0", nm, sizeof nm) && strstr(nm, "Create a channel, done"));
         /* Empty, it offers what to set up first. */
         CHECK(open_conv(a, ch.channel_id) == 0);
@@ -640,21 +637,21 @@ static void test_getting_started_app(void) {
         if (su != 0) printf("    sign-up refused: %s\n", why);
         CHECK(su == 0);
         char act[48] = "";
-        for (int k = 0; k < 40 && !toast_action_id(a, "Message", act, sizeof act); k++) { ui_clock_advance(a, 100); ui_sync(a); }
+        ui_sync(a);
+        toast_action_id(a, "Message", act, sizeof act);
         CHECK_SCREEN(a, act[0] && ui_shows(a, "dana joined. Say hello?"));
         CHECK(ui_check(a, "admin", "getting_started_hello", &UI_DEFAULT) == 0);
         CHECK(act[0] && ui_click_id(a, act) == 0 && ui_sync(a) == 0);
         long long dm = 0;
-        for (int k = 0; k < 40 && (dm = ui_db_int(r.f.d, "SELECT COUNT(*) FROM channels c WHERE c.kind='dm' AND "
-                     "EXISTS(SELECT 1 FROM channel_members m JOIN users u ON u.id=m.user_id WHERE m.channel_id=c.id AND u.subject='local:dana')")) < 1; k++) {
-            ui_clock_advance(a, 100); ui_sync(a);
-        }
+        ui_sync(a);
+        dm = ui_db_int(r.f.d, "SELECT COUNT(*) FROM channels c WHERE c.kind='dm' AND "
+                     "EXISTS(SELECT 1 FROM channel_members m JOIN users u ON u.id=m.user_id WHERE m.channel_id=c.id AND u.subject='local:dana')");
         CHECK(dm == 1);
         /* Put away: gone, and for good. */
         CHECK(ui_click_id(a, "checklist.dismiss") == 0 && ui_sync(a) == 0);
-        for (int k = 0; k < 40 && ui_tree_has(a, "checklist", NULL, 0); k++) { ui_clock_advance(a, 100); ui_sync(a); }
+        ui_sync(a);
         CHECK_SCREEN(a, !ui_tree_has(a, "checklist", NULL, 0));
-        for (int k = 0; k < 40 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM client_settings WHERE key='ws_checklist_done' AND value='1'") != 1; k++) ui_sync(a);
+        ui_sync(a);
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM client_settings WHERE key='ws_checklist_done' AND value='1'") == 1);
     }
     if (a) CHECK(ui_check_end(a, "admin", "getting_started_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
@@ -692,7 +689,7 @@ static void test_members_app(void) {
         CHECK(ui_click_id(a, "admin.tab.linkifiers") == 0 && ui_sync(a) == 0);
         CHECK_SCREEN(a, ui_shows(a, "Linkifiers"));
         CHECK(ui_click_id(a, "admin.tab.members") == 0 && ui_sync(a) == 0);
-        for (int k = 0; k < 40 && !ui_tree_has(a, rd, NULL, 0); k++) { ui_clock_advance(a, 100); ui_sync(a); }
+        ui_sync(a);
         /* Everyone, by name; her own last seen known, as an owner's. */
         CHECK_SCREEN(a, ui_tree_has(a, ra, nm, sizeof nm) && strstr(nm, "Owner") && strstr(nm, "Active") && !strstr(nm, "Never"));
         CHECK(ui_tree_has(a, rd, nm, sizeof nm) && strstr(nm, "Admin"));
@@ -746,11 +743,11 @@ static void test_members_app(void) {
         char q[160];
         snprintf(q, sizeof q, "SELECT disabled FROM users WHERE id=%llu", (unsigned long long)r.carol.id);
         CHECK(ui_db_int(r.f.d, q) == 1);
-        for (int k = 0; k < 20 && !(ui_tree_has(a, rc, nm, sizeof nm) && strstr(nm, "Deactivated")); k++) { ui_clock_advance(a, 100); ui_sync(a); }
+        ui_sync(a);
         CHECK_SCREEN(a, ui_tree_has(a, rc, nm, sizeof nm) && strstr(nm, "Deactivated"));
         CHECK(ui_click_id(a, "admin.members.reactivate") == 0 && ui_sync(a) == 0);
         bulk_said(a, nm, sizeof nm);
-        for (int k = 0; k < 40 && ui_db_int(r.f.d, q) != 0; k++) { ui_clock_advance(a, 100); ui_sync(a); }
+        ui_sync(a);
         CHECK(ui_db_int(r.f.d, q) == 0);
     }
     if (a) CHECK(ui_check_end(a, "admin", "members_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
@@ -861,7 +858,7 @@ static void test_usage_heavy_app(void) {
     if (a) {
         CHECK(ui_click_id(a, "rail.admin") == 0 && ui_sync(a) == 0);
         CHECK(ui_click_id(a, "admin.tab.usage") == 0 && ui_sync(a) == 0);
-        for (int k = 0; k < 40 && !ui_shows(a, "of 300 MB in use"); k++) { ui_clock_advance(a, 100); ui_sync(a); }
+        ui_sync(a);
         CHECK_SCREEN(a, ui_shows(a, "Heavy work's memory") && ui_shows(a, "0 of 300 MB in use") &&
                         ui_shows(a, "Waiting for memory") && ui_shows(a, "nothing"));
         CHECK(ui_check(a, "admin", "usage_heavy", &UI_DEFAULT) == 0);
@@ -907,28 +904,28 @@ static void test_apps_app(void) {
         const void *bodies[1] = { pkg };
         CHECK(pkg && ui_files(a, names, bodies, &n, 1) == 0);
         CHECK(ui_click_id(a, "rail.admin") == 0 && ui_sync(a) == 0 && ui_click_id(a, "admin.tab.apps") == 0 && ui_sync(a) == 0);
-        CHECK_SCREEN(a, shows_soon(a, "No apps yet.", 20) && ui_tree_has(a, "admin.apps.upload", NULL, 0));
+        CHECK_SCREEN(a, shows_synced(a, "No apps yet.") && ui_tree_has(a, "admin.apps.upload", NULL, 0));
         CHECK(ui_click_id(a, "admin.apps.upload") == 0 && ui_sync(a) == 0);
         /* Its client secret first, alone and once (APPS.md, "The client secret"): 64 hex digits, copied, then Done. */
-        CHECK_SCREEN(a, shows_soon(a, "The app's client secret", 40) && ui_shows(a, "they are not shown again") &&
+        CHECK_SCREEN(a, shows_synced(a, "The app's client secret") && ui_shows(a, "they are not shown again") &&
                         ui_tree_has(a, "admin.apps.secret.client", NULL, 0) && !ui_tree_has(a, "admin.apps.secret.bot", NULL, 0) &&
                         !ui_tree_has(a, "admin.apps.secret.signing", NULL, 0));
         CHECK(ui_click_id(a, "admin.apps.secret.client") == 0 && ui_sync(a) == 0 && copied(a, clip, sizeof clip) && strlen(clip) == 64 &&
               strspn(clip, "0123456789abcdef") == 64);
         CHECK(ui_click_id(a, "admin.apps.secret.done") == 0 && ui_sync(a) == 0);
-        CHECK_SCREEN(a, !ui_shows(a, "The app's client secret") && shows_soon(a, "Standup 1.0.0: waiting for approval", 40) && ui_shows(a, "It may:") &&
+        CHECK_SCREEN(a, !ui_shows(a, "The app's client secret") && shows_synced(a, "Standup 1.0.0: waiting for approval") && ui_shows(a, "It may:") &&
                         ui_shows(a, "/standup: Post today's update"));
         long long up = ui_db_int(r.f.d, "SELECT id FROM app_pending WHERE app_key='standup'");
         CHECK(up > 0 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM app_installs") == 0);
         snprintf(id, sizeof id, "admin.upload.%lld.approve", up);
         CHECK(ui_click_id(a, id) == 0 && ui_sync(a) == 0);
-        CHECK_SCREEN(a, shows_soon(a, "Standup is installed", 40) && ui_shows(a, "they are not shown again") &&
+        CHECK_SCREEN(a, shows_synced(a, "Standup is installed") && ui_shows(a, "they are not shown again") &&
                         ui_tree_has(a, "admin.apps.secret.bot", NULL, 0) && ui_tree_has(a, "admin.apps.secret.signing", NULL, 0) &&
                         !ui_tree_has(a, "admin.apps.secret.level", NULL, 0));
         CHECK(ui_click_id(a, "admin.apps.secret.bot") == 0 && ui_sync(a) == 0 && copied(a, clip, sizeof clip) && strncmp(clip, "ocpt_", 5) == 0);
         CHECK(ui_click_id(a, "admin.apps.secret.signing") == 0 && ui_sync(a) == 0 && copied(a, clip, sizeof clip) && strlen(clip) == 64);
         CHECK(ui_click_id(a, "admin.apps.secret.done") == 0 && ui_sync(a) == 0);
-        CHECK_SCREEN(a, !ui_shows(a, "they are not shown again") && shows_soon(a, "Standup 1.0.0", 20) && ui_shows(a, "runs elsewhere"));
+        CHECK_SCREEN(a, !ui_shows(a, "they are not shown again") && shows_synced(a, "Standup 1.0.0") && ui_shows(a, "runs elsewhere"));
         long long inst = ui_db_int(r.f.d, "SELECT id FROM app_installs WHERE app_key='standup' AND uninstalled_at_ms=0");
         long long bot = ui_db_int(r.f.d, "SELECT bot_user_id FROM app_installs WHERE app_key='standup'");
         CHECK(inst > 0 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM users WHERE kind='bot' AND display_name='Standup' AND disabled=0") == 1);
@@ -936,7 +933,7 @@ static void test_apps_app(void) {
         CHECK(ui_click_id(a, id) == 0 && ui_sync(a) == 0);
         CHECK_SCREEN(a, ui_shows(a, "Uninstall Standup?") && ui_shows(a, "What it posted stays."));
         CHECK(ui_click_id(a, "modal.button.uninstall") == 0 && ui_sync(a) == 0);
-        CHECK_SCREEN(a, shows_soon(a, "No apps yet.", 40));
+        CHECK_SCREEN(a, shows_synced(a, "No apps yet."));
         char q[160];
         snprintf(q, sizeof q, "SELECT disabled FROM users WHERE id=%lld", bot);
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM app_installs WHERE uninstalled_at_ms>0") == 1 && ui_db_int(r.f.d, q) == 1);
@@ -956,11 +953,11 @@ static void test_apps_app(void) {
         const void *pbodies[1] = { pkg };
         CHECK(pkg && ui_files(a, pnames, pbodies, &n, 1) == 0);
         CHECK(ui_click_id(a, "admin.apps.upload") == 0 && ui_sync(a) == 0);
-        CHECK_SCREEN(a, shows_soon(a, "Ping 1.0.0: waiting for approval", 40) && ui_shows(a, "/ping: Ask for a pong"));
+        CHECK_SCREEN(a, shows_synced(a, "Ping 1.0.0: waiting for approval") && ui_shows(a, "/ping: Ask for a pong"));
         up = ui_db_int(r.f.d, "SELECT id FROM app_pending WHERE app_key='ping'");
         snprintf(id, sizeof id, "admin.upload.%lld.approve", up);
         CHECK(up > 0 && ui_click_id(a, id) == 0 && ui_sync(a) == 0);
-        CHECK_SCREEN(a, shows_soon(a, "Ping 1.0.0", 40));
+        CHECK_SCREEN(a, shows_synced(a, "Ping 1.0.0"));
         bot = ui_db_int(r.f.d, "SELECT bot_user_id FROM app_installs WHERE app_key='ping' AND uninstalled_at_ms=0");
         long long general = ui_db_int(r.f.d, "SELECT id FROM channels WHERE name='general'");
         CHECK(bot > 0 && general > 0);
@@ -978,7 +975,8 @@ static void test_apps_app(void) {
         snprintf(said, sizeof said, "SELECT COUNT(*) FROM messages WHERE channel_id=%lld AND author_id=%lld AND CAST(body AS TEXT)='Hello from WebAssembly'",
                  general, bot);
         int posted = 0;
-        for (int k = 0; k < 200 && !posted; k++) { ui_clock_advance(a, 100); ui_sync(a); posted = ui_db_int(r.f.d, said) == 1; }
+        ui_sync(a);
+        posted = ui_db_int(r.f.d, said) == 1;
         CHECK(posted);
         free(pkg);
     }

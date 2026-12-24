@@ -8,9 +8,9 @@ static uint32_t presence_rate_ms(void);
 
 static __thread int       g_presence_deferred;   /* some connection owes a broadcast */
 
-/* Test hooks: SYNCs waiting, and the answer to one once every job its
- * connection submitted before it -- and the daemon's own sweeps -- is done and
- * its results delivered: ocd_dbwriter_outstanding counts a result until it is
+/* Test hooks: SYNCs waiting, and the answer to one once every job there is --
+ * its connection's, another's, the daemon's own sweeps -- is done and its
+ * results delivered: ocd_dbwriter_outstanding counts a result until it is
  * taken from the queue, so neither where a SYNC is read nor after the drain
  * answers ahead of a result still queued. Through ocd_nl_out_append, so it
  * goes after everything already sent or held for that connection. */
@@ -38,11 +38,11 @@ void ocd_nl_flush_deferred_presence(int ep, conn **conns) {
 }
 
 int ocd_nl_sync_try(conn *c, ocd_dbwriter *dbw) {
-    if (!c || !(c->sync_pending || c->clock_pending) || ocd_dbwriter_outstanding(dbw, c->conn_id) != 0) return 0;
+    if (!c || !(c->sync_pending || c->clock_pending) || ocd_dbwriter_outstanding(dbw, OCD_DBW_EVERY) != 0) return 0;
 #if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
     /* And the work off the writer: transfers, previews, pushes, the workers'
      * jobs and the results they hand back (harness.h). */
-    if (ocd_harness_work_count() != 0) return 0;
+    if (!ocd_nl_io_settled_harness(c) || ocd_harness_work_count() != 0) return 0;
     if (c->clock_pending) {
         uint8_t buf[32]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
         ocw_sync cd = { c->clock_token };
@@ -79,6 +79,7 @@ int ocd_nl_frame_harness_sync(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, 
     if (!c->sync_pending) ocd_nl_syncs_pending++;
     c->sync_pending = 1;
     c->sync_token = sy.token;
+    ocd_nl_io_settle_harness(c);
     if (ocd_nl_sync_try(c, dbw) != 0) return -1;
     return FRAME_NEXT;
 }

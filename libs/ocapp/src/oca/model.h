@@ -1169,6 +1169,8 @@ typedef struct {
      * once per backoff, which cannot tick; a frontend that wants a live
      * countdown needs the deadline itself. */
     uint64_t reconnect_at_ms;
+    /* The wait is over and an attempt is under way, until it is answered. */
+    bool     retrying;
 
     char     last_error[160];
     /* What the last error is about (event.h oca_client_err) and, for a refusal,

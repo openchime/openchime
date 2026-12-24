@@ -60,6 +60,13 @@ size_t wk_heap(const wk_app *w);
 int  wk_run_now(void);
 void wk_expire(int run);
 
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+/* The CPU every run is taken to use from here on, `ms`, all of it at its start:
+ * a run allowed no more than that is stopped, and any other goes on for as long
+ * as it likes. -1: the thread's own clock, as in what ships. For the tests. */
+void wk_cpu_harness(int ms);
+#endif
+
 /* A worker thread done with WebAssembly, as it ends. */
 void wk_thread_end(void);
 

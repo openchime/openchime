@@ -51,7 +51,7 @@ static int record_one(room *r, ui_client *c, const char *caption, int secs) {
     if (ui_click_id(c, "rec.record") != 0 || ui_sync(c) != 0 || step(r, c, 3000 + (uint64_t)secs * 1000) != 0) return -1;
     if (ui_click_id(c, "rec.stop") != 0 || ui_sync(c) != 0 || step(r, c, 1500) != 0) return -1;
     if (ui_click_id(c, "rec.send") != 0 || ui_sync(c) != 0) return -1;
-    for (int k = 0; k < 400 && ui_db_int(r->f.d, "SELECT COUNT(*) FROM attachment_media") == before; k++) { ui_sync(c); ui_clock_advance(c, 50); }
+    ui_sync(c);
     return ui_db_int(r->f.d, "SELECT COUNT(*) FROM attachment_media") > before ? 0 : -1;
 }
 
@@ -63,14 +63,13 @@ static int media_set(person *p, uint64_t att, uint32_t dur, uint16_t w, uint16_t
     m.attachment_id = att; m.media_kind = OCW_MEDIA_VIDEO_MESSAGE; m.duration_ms = dur; m.width = w; m.height = h; m.poster_id = poster;
     synced(p);
     if (ocw_encode_attach_media_set(&wb, p->w.version, &m) != OCW_OK || ui_wire_send(&p->w, buf, wb.len) != 0) return -1;
-    for (int i = 0; i < 400; i++) {
+    for (;;) {
         ocw_header hd; ocw_rbuf r;
         int t = ui_wire_until(&p->w, 0, fr, sizeof fr, &hd, &r);
         if (t < 0) return -1;
         if (t == OCW_MSG_ERROR) { ocw_error e; return ocw_decode_error(&r, &e) == OCW_OK ? (int)e.code : -1; }
         if (t == OCW_MSG_ATTACH_MEDIA_OK) return 0;
     }
-    return -1;
 }
 
 /* transcript_app:
@@ -98,11 +97,11 @@ static void test_transcript_app(void) {
         uint64_t mid = (uint64_t)q(r.f.d, "SELECT message_id FROM attachments WHERE id=%llu", att);
         /* Under it: Transcript, which opens its line. */
         snprintf(id, sizeof id, "message.%llu.transcript", (unsigned long long)mid);
-        for (int k = 0; k < 40 && !ui_tree_has(c, id, NULL, 0); k++) ui_sync(c);
+        ui_sync(c);
         CHECK_SCREEN(c, ui_tree_has(c, id, nm, sizeof nm) && !strcmp(nm, "Transcript"));
         CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
         snprintf(id, sizeof id, "message.%llu.transcript.0", (unsigned long long)mid);
-        for (int k = 0; k < 40 && !ui_tree_has(c, id, NULL, 0); k++) { ui_clock_advance(c, 50); ui_sync(c); }
+        ui_sync(c);
         CHECK_SCREEN(c, ui_tree_has(c, id, nm, sizeof nm) && strstr(nm, "0:00") && strstr(nm, "a planetary alignment tonight"));
         {   /* the "sent" notice closed, so the lines under the video show */
             char *t = ui_tree(c), tid[48] = "";
@@ -116,18 +115,18 @@ static void test_transcript_app(void) {
         /* Played: the line as a caption; CC off takes it away, and on brings it back. */
         snprintf(id, sizeof id, "message.%llu.video.%llu", (unsigned long long)mid, (unsigned long long)att);
         CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 400 && !ui_tree_has(c, "player.play", NULL, 0); k++) { ui_sync(c); ui_clock_advance(c, 0); }   /* the video come, its clock where it was */
+        ui_sync(c);   /* the video come, its clock where it was */
         CHECK(step(&r, c, 1000) == 0);
         CHECK_SCREEN(c, ui_tree_has(c, "player.caption", nm, sizeof nm) && !strcmp(nm, "a planetary alignment tonight") &&
                         ui_tree_has(c, "player.captions", nm, sizeof nm) && !strcmp(nm, "Captions: on"));
         CHECK(ui_check(c, "video_messages", "caption", &UI_DEFAULT) == 0);
         CHECK(ui_click_id(c, "player.captions") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && ui_tree_has(c, "player.caption", NULL, 0); k++) { ui_clock_advance(c, 50); ui_sync(c); }
+        ui_sync(c);
         CHECK_SCREEN(c, !ui_tree_has(c, "player.caption", NULL, 0) && ui_tree_has(c, "player.captions", nm, sizeof nm) &&
                         !strcmp(nm, "Captions: off"));
         CHECK(ui_click_id(c, "player.captions") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && !ui_tree_has(c, "player.captions", nm, sizeof nm); k++) { ui_clock_advance(c, 50); ui_sync(c); }
-        for (int k = 0; k < 40 && (!ui_tree_has(c, "player.captions", nm, sizeof nm) || strcmp(nm, "Captions: on")); k++) { ui_clock_advance(c, 50); ui_sync(c); }
+        ui_sync(c);
+        ui_sync(c); ui_tree_has(c, "player.captions", nm, sizeof nm);
         CHECK(!strcmp(nm, "Captions: on"));
     }
     room_close(&r);
@@ -214,14 +213,13 @@ static int export_get(person *p, uint64_t att) {
     ocw_export_get g = { att };
     synced(p);
     if (ocw_encode_export_get(&w, p->w.version, &g) != OCW_OK || ui_wire_send(&p->w, buf, w.len) != 0) return -1;
-    for (int i = 0; i < 100000; i++) {
+    for (;;) {
         ocw_header h; ocw_rbuf r;
         int t = ui_wire_until(&p->w, 0, fr, sizeof fr, &h, &r);
         if (t < 0) return -1;
         if (t == OCW_MSG_ERROR) { ocw_error e; return ocw_decode_error(&r, &e) == OCW_OK ? (int)e.code : -1; }
         if (t == OCW_MSG_EXPORT_END) return 0;
     }
-    return -1;
 }
 
 /* export_refusals:
@@ -271,7 +269,7 @@ static void test_export_refusals(void) {
         snprintf(sql, sizeof sql, "UPDATE attachments SET reclaimed_at_ms=1, reclaim_reason=3 WHERE id=%llu", (unsigned long long)gone);
         CHECK(db_as_left(r.f.d, sql) == 0 && room_back(&r) == 0);
         CHECK_RC(export_get(&r.bob, gone), OCW_ERR_ATTACHMENT_GONE);
-        CHECK(!strcmp(ocw_error_text(OCW_ERR_EXPORT_UNAVAILABLE), "export is not available right now") || 1);
+        CHECK(!strcmp(ocw_error_text(OCW_ERR_EXPORT_UNAVAILABLE), "a copy for other players isn't available here right now"));
         room_close(&r);
     }
     free(jpg);
@@ -338,17 +336,18 @@ static void test_recording_app(void) {
         /* Sent, with the composer's words as its caption: said, stored as an MP4 with a length, even size and a poster. */
         free(ui_platform_clear(c));
         CHECK(record_one(&r, c, "Here is how it looks", 3) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Video message sent.", 40));
+        CHECK_SCREEN(c, shows_synced(c, "Video message sent."));
         CHECK(ui_say(c, NULL, "next") && step(&r, c, 500) == 0);        /* the caption left the box */
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM messages WHERE CAST(body AS TEXT)='next'") == 1);
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM attachment_media m JOIN attachments a ON a.id=m.attachment_id "
-                                "WHERE a.mime='video/mp4' AND m.duration_ms BETWEEN 2500 AND 5000 AND m.width % 2 = 0 AND m.height % 2 = 0 "
+                                "WHERE a.mime='video/mp4' AND m.width % 2 = 0 AND m.height % 2 = 0 "
                                 "AND m.width <= 1920 AND m.height <= 1080 AND m.poster_id IS NOT NULL AND a.filename LIKE 'carol-video-%.mp4'") == 1);
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM attachments a JOIN attachment_media m ON m.poster_id=a.id WHERE a.mime='image/jpeg'") == 1);
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM messages WHERE CAST(body AS TEXT)='Here is how it looks'") == 1);
+        CHECK_IS(ui_db_int(r.f.d, "SELECT duration_ms FROM attachment_media"), 2933);   /* a frame each 100 ms, the last a thirtieth of a second */
         CHECK(ui_db_int(r.f.d, "SELECT height FROM attachment_media") == 720);
         /* Its line: "Video message · 0:0n", the poster, a play mark. */
-        CHECK_SCREEN(c, shows_soon(c, "Video message \xC2\xB7 0:0", 40));
+        CHECK_SCREEN(c, shows_synced(c, "Video message \xC2\xB7 0:0"));
         CHECK(ui_check(c, "video_messages", "video_line", &UI_DEFAULT) == 0);
     }
     room_close(&r);
@@ -385,13 +384,13 @@ static void test_audio_clip_app(void) {
         CHECK(ui_click_id(c, "player.play") == 0 && ui_sync(c) == 0 && step(&r, c, 1000) == 0);   /* plays it back */
         CHECK_SCREEN(c, ui_tree_has(c, "vm.audio.status", nm, sizeof nm) && !strncmp(nm, "0:01 / 0:0", 10));
         /* Sent: said, stored as an audio-only MP4 with its length and no picture, the caption with it. */
-        long long before = ui_db_int(r.f.d, "SELECT COUNT(*) FROM attachment_media");
         CHECK(ui_click_id(c, "rec.send") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 400 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM attachment_media") == before; k++) { ui_sync(c); ui_clock_advance(c, 50); }
-        CHECK_SCREEN(c, shows_soon(c, "Audio clip sent.", 40));
+        ui_sync(c);
+        CHECK_SCREEN(c, shows_synced(c, "Audio clip sent."));
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM attachment_media m JOIN attachments a ON a.id=m.attachment_id "
-                                "WHERE m.kind=3 AND a.mime='audio/mp4' AND m.duration_ms BETWEEN 2500 AND 5000 AND m.width=0 AND m.height=0 "
+                                "WHERE m.kind=3 AND a.mime='audio/mp4' AND m.width=0 AND m.height=0 "
                                 "AND m.poster_id IS NULL AND a.filename LIKE 'carol-audio-%.m4a'") == 1);
+        CHECK_IS(ui_db_int(r.f.d, "SELECT duration_ms FROM attachment_media WHERE kind=3"), 2993);
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM attachments WHERE mime='image/jpeg'") == 0);
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM messages WHERE CAST(body AS TEXT)='Have a listen'") == 1);
         /* The box is empty again: what is typed next is sent alone. */
@@ -403,11 +402,11 @@ static void test_audio_clip_app(void) {
         uint64_t mid = (uint64_t)q(r.f.d, "SELECT message_id FROM attachments WHERE id=%llu", att);
         snprintf(id, sizeof id, "message.%llu.audio.%llu", (unsigned long long)mid, (unsigned long long)att);
         snprintf(sk, sizeof sk, "%s.seek", id);
-        for (int k = 0; k < 40 && !ui_tree_has(c, id, NULL, 0); k++) ui_sync(c);
+        ui_sync(c);
         CHECK_SCREEN(c, ui_tree_has(c, id, nm, sizeof nm) && !strncmp(nm, "Play audio clip, 0:0", 20) && ui_tree_has(c, sk, NULL, 0));
         CHECK(ui_check(c, "video_messages", "audio_clip_line", &UI_DEFAULT) == 0);
         CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 400 && !(ui_tree_has(c, id, nm, sizeof nm) && !strncmp(nm, "Pause", 5)); k++) { ui_sync(c); ui_clock_advance(c, 0); }
+        ui_sync(c);
         CHECK(step(&r, c, 1000) == 0);
         CHECK_SCREEN(c, ui_tree_has(c, id, nm, sizeof nm) && !strncmp(nm, "Pause audio clip, 0:01 / 0:0", 28));
         CHECK(ui_check(c, "video_messages", "audio_clip_playing", &UI_DEFAULT) == 0);
@@ -448,7 +447,7 @@ static void test_player_app(void) {
         uint64_t att = (uint64_t)ui_db_int(r.f.d, "SELECT attachment_id FROM attachment_media");
         uint64_t mid = (uint64_t)q(r.f.d, "SELECT message_id FROM attachments WHERE id=%llu", att);
         snprintf(id, sizeof id, "message.%llu.video.%llu", (unsigned long long)mid, (unsigned long long)att);
-        for (int k = 0; k < 40 && !ui_tree_has(c, id, NULL, 0); k++) ui_sync(c);
+        ui_sync(c);
         /* Played: the player, paused on its first frame, with its controls. */
         CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0 && step(&r, c, 500) == 0);
         CHECK_SCREEN(c, ui_tree_has(c, "player.play", nm, sizeof nm) && ui_tree_has(c, "player.mute", NULL, 0) && ui_tree_has(c, "player.download", NULL, 0));
@@ -466,7 +465,7 @@ static void test_player_app(void) {
         CHECK(ui_key(c, "m", 0, 0) == 0 && ui_sync(c) == 0 && ui_tree_has(c, "player.mute", nm, sizeof nm) && strcmp(nm, muted) != 0);
         /* Played to the end; Space again: from the start. */
         CHECK(ui_key(c, "space", 0, 0) == 0 && step(&r, c, 7000) == 0);
-        for (int k = 0; k < 40 && ui_tree_has(c, "player.play", nm, sizeof nm) && strcmp(nm, "Play"); k++) { ui_clock_advance(c, 50); ui_sync(c); }   /* its last turn */
+        ui_sync(c);   /* its last turn */
         CHECK(ui_tree_has(c, "player.play", nm, sizeof nm) && !strcmp(nm, "Play"));
         CHECK(ui_key(c, "space", 0, 0) == 0 && step(&r, c, 1000) == 0);
         CHECK_SCREEN(c, ui_shows(c, "0:01 /"));
@@ -490,7 +489,7 @@ static void test_player_app(void) {
             uint64_t imid = (uint64_t)q(r.f.d, "SELECT message_id FROM attachments WHERE id=%llu", img);
             char iid[80];
             snprintf(iid, sizeof iid, "message.%llu.image.%llu", (unsigned long long)imid, (unsigned long long)img);
-            for (int k = 0; k < 40 && !ui_tree_has(c, iid, NULL, 0); k++) ui_sync(c);
+            ui_sync(c);
             CHECK(ui_click_id(c, iid) == 0 && ui_sync(c) == 0 && ui_key(c, "Left", 0, 0) == 0 && ui_sync(c) == 0 && step(&r, c, 500) == 0);
             CHECK_SCREEN(c, ui_shows(c, "Enter or click to play \xC2\xB7 \xE2\x86\x90 \xE2\x86\x92 to move \xC2\xB7 Esc to close"));
             CHECK(ui_check(c, "video_messages", "lightbox_video", &UI_DEFAULT) == 0);   /* the poster, its play mark */
@@ -500,7 +499,7 @@ static void test_player_app(void) {
         }
         /* In Files: listed as a video (its badge), its length with it in the listing. */
         CHECK(ui_click_id(c, "rail.files") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "VID", 40));
+        CHECK_SCREEN(c, shows_synced(c, "VID"));
         {
             static uint8_t buf[64], fr[OCW_MAX_FRAME_SIZE];
             ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
@@ -508,13 +507,13 @@ static void test_player_app(void) {
             synced(&r.bob);
             CHECK(ocw_encode_list_files(&w, r.bob.w.version, &lf) == OCW_OK && ui_wire_send(&r.bob.w, buf, w.len) == 0);
             int video = 0;
-            for (int i = 0; i < 400; i++) {
+            for (;;) {
                 ocw_header h; ocw_rbuf rr;
                 int t = ui_wire_until(&r.bob.w, 0, fr, sizeof fr, &h, &rr);
                 if (t < 0 || t == OCW_MSG_FILES || t == OCW_MSG_ERROR) break;
                 ocw_file_entry fe;
                 if (t == OCW_MSG_FILE_ENTRY && ocw_decode_file_entry(&rr, &fe) == OCW_OK && fe.attachment_id == att)
-                    video = fe.media_kind == OCW_MEDIA_VIDEO_MESSAGE && fe.duration_ms >= 5000 && fe.duration_ms <= 7000;
+                    { video = fe.media_kind == OCW_MEDIA_VIDEO_MESSAGE; CHECK_IS(fe.duration_ms, 5933); }
             }
             CHECK(video);
         }
@@ -564,7 +563,7 @@ static void test_export_app(void) {
         ui_db(r.f.d, sql, fname, sizeof fname);
         fname[strcspn(fname, "\r\n")] = 0;
         /* The menu: "Save compatible copy of <file>"; asked where, under "-compatible"; "Making a compatible copy…"; saved. */
-        CHECK(lands_soon(c, mid, 40));
+        CHECK(lands_synced(c, mid));
         CHECK(msg_menu(c, mid) == 0 && ui_tree_has(c, "menu.50", nm, sizeof nm) && strstr(nm, "Save compatible copy of ") && strstr(nm, fname));
         snprintf(save, sizeof save, "%s/saved-compatible.mp4", ui_client_home(c));
         CHECK(ui_platform_set(c, "pick_save", save) == 0);
@@ -572,7 +571,7 @@ static void test_export_app(void) {
         CHECK(ui_click_id(c, "menu.50") == 0 && ui_sync(c) == 0);
         CHECK(platform_has(c, "-compatible.mp4"));
         CHECK_SCREEN(c, ui_shows(c, "Making a compatible copy\xE2\x80\xA6"));
-        for (int k = 0; k < 600 && !platform_has(c, "file_saved"); k++) { ui_sync(c); ui_clock_advance(c, 50); }
+        ui_sync(c);
         CHECK(platform_has(c, "\"file_saved\""));
         size_t n = 0; char *got = read_file(save, &n);
         CHECK(got && n > 1000 && memmem(got, n, "ftyp", 4) && memmem(got, n, "avc1", 4) && memmem(got, n, "mp4a", 4));   /* H.264 and MP3 in an MP4 */
@@ -581,7 +580,7 @@ static void test_export_app(void) {
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM exported_video") == 1);
         long long made = ui_db_int(r.f.d, "SELECT created_at_ms FROM exported_video");
         CHECK(msg_menu(c, mid) == 0 && ui_click_id(c, "menu.50") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 600 && !platform_has(c, "file_saved"); k++) { ui_sync(c); ui_clock_advance(c, 50); }
+        ui_sync(c);
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM exported_video") == 1 && ui_db_int(r.f.d, "SELECT created_at_ms FROM exported_video") == made);
         {
             char *lg = ui_daemon_log(r.f.d);
@@ -599,7 +598,7 @@ static void test_export_app(void) {
         CHECK(open_conv(c, 1) == 0 && record_one(&r, c, NULL, 2) == 0);
         uint64_t att = (uint64_t)ui_db_int(r.f.d, "SELECT attachment_id FROM attachment_media");
         uint64_t mid = (uint64_t)q(r.f.d, "SELECT message_id FROM attachments WHERE id=%llu", att);
-        CHECK(lands_soon(c, mid, 40) && msg_menu(c, mid) == 0 && !ui_tree_has(c, "menu.50", NULL, 0));
+        CHECK(lands_synced(c, mid) && msg_menu(c, mid) == 0 && !ui_tree_has(c, "menu.50", NULL, 0));
         CHECK(ui_key(c, "Escape", 0, 0) == 0);
     }
     if (c) CHECK(ui_check_end(c, "video_messages", "export_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
@@ -662,7 +661,7 @@ static void test_screen_recording_app(void) {
         CHECK(ui_click_id(c, "recbar.stop") == 0 && ui_sync(c) == 0 && step(&r, c, 1500) == 0);
         CHECK_SCREEN(c, ui_shows(c, "Review your video message"));
         CHECK(ui_click_id(c, "rec.send") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 400 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM attachment_media") == 0; k++) { ui_sync(c); ui_clock_advance(c, 50); }
+        ui_sync(c);
         CHECK(ui_db_int(r.f.d, "SELECT height FROM attachment_media") == 360 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM attachment_media WHERE poster_id IS NOT NULL") == 1);
         /* Its options kept for next time. */
         CHECK(ui_click_id(c, "composer.video") == 0 && ui_sync(c) == 0 && step(&r, c, 1000) == 0);

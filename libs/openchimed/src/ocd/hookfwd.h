@@ -34,12 +34,13 @@ typedef struct ocd_hookfwd ocd_hookfwd;
 ocd_hookfwd *ocd_hookfwd_start(const char *central_url, const char *audience, const char *privkey_pem);
 void ocd_hookfwd_stop(ocd_hookfwd *h);
 
-/* The connection's state: connecting, ready (taking requests), or stopped for
- * good (after 4001 or 4002; the close code in *code). */
-enum { OCD_HOOKFWD_CONNECTING = 0, OCD_HOOKFWD_READY, OCD_HOOKFWD_STOPPED };
+/* The connection's state: connecting, ready (taking requests), waiting to
+ * connect again, or stopped for good (after 4001 or 4002; the close code in
+ * *code). */
+enum { OCD_HOOKFWD_CONNECTING = 0, OCD_HOOKFWD_READY, OCD_HOOKFWD_STOPPED, OCD_HOOKFWD_WAITING };
 int ocd_hookfwd_state(ocd_hookfwd *h, int *code);
-/* Wait up to `ms` for the state to be `want`: 1 when it is, else 0. */
-int ocd_hookfwd_wait_state(ocd_hookfwd *h, int want, int *code, unsigned ms);
+/* Wait for the state to be `want`: its close code. For the tests. */
+int ocd_hookfwd_wait_state(ocd_hookfwd *h, int want);
 /* A field of the last `ready` (mail_domain, mail_alias), for whoever asks: 0, or -1. */
 int ocd_hookfwd_ready_field(ocd_hookfwd *h, const char *name, char *out, size_t cap);
 

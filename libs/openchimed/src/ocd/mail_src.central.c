@@ -4,6 +4,7 @@
  * says what became of it, and central deletes it.
  */
 
+#include "ocd/harness.h"
 #include "ocd/activity.h"
 #include "ocd/mail_src.h"
 
@@ -67,7 +68,11 @@ void ocd_mail_central_notice(void *ctx, const char *json, size_t len) {
     int have = 0;
     for (int i = 0; i < c->n; i++) have |= strcmp(c->q[i].id, id) == 0;
     /* One that does not fit is offered again: central keeps it until it is answered. */
-    if (!have && c->n < IDS) { snprintf(c->q[c->n].id, sizeof c->q[0].id, "%s", id); c->q[c->n++].due_ms = 0; c->woken = 1; pthread_cond_signal(&c->cv); }
+    if (!have && c->n < IDS) {
+        snprintf(c->q[c->n].id, sizeof c->q[0].id, "%s", id); c->q[c->n++].due_ms = 0;
+        if (c->threaded && !c->woken) OCD_HARNESS_WORK_BEGIN();   /* until a step has looked (harness.h) */
+        c->woken = 1; pthread_cond_signal(&c->cv);
+    }
     pthread_mutex_unlock(&c->mu);
 }
 
@@ -213,15 +218,18 @@ uint64_t ocd_mail_central_step(ocd_mail_central *c, uint64_t now) {
 
 static void *worker(void *arg) {
     ocd_mail_central *c = arg;
+    int counted = 1;                         /* the start's step, by who started it (harness.h) */
     for (;;) {
         uint64_t wall = ocs_clock_wall_ms(), due = ocd_mail_central_step(c, wall);
+        if (counted) OCD_HARNESS_WORK_END();
         uint64_t until = ocs_clock_mono_ms() + (due > wall ? due - wall : 0);
         pthread_mutex_lock(&c->mu);
         while (!c->stop && !c->woken && ocs_clock_mono_ms() < until) ocs_clock_wait_until(&c->cv, &c->mu, CLOCK_MONOTONIC, until);
+        counted = c->woken;
         c->woken = 0;
         int stop = c->stop;
         pthread_mutex_unlock(&c->mu);
-        if (stop) return NULL;
+        if (stop) { if (counted) OCD_HARNESS_WORK_END(); return NULL; }
     }
 }
 
@@ -245,8 +253,10 @@ ocd_mail_central *ocd_mail_central_new(ocd_mail_in *in, const char *enroll_url, 
 
 ocd_mail_central *ocd_mail_central_start(ocd_mail_in *in, const char *enroll_url, const char *audience, const char *privkey_pem, const char *key_path) {
     ocd_mail_central *c = ocd_mail_central_new(in, enroll_url, audience, privkey_pem, key_path);
-    if (c && pthread_create(&c->thread, NULL, worker, c) != 0) { ocd_mail_central_stop(c); return NULL; }
-    if (c) c->threaded = 1;
+    if (!c) return NULL;
+    OCD_HARNESS_WORK_BEGIN();                /* until its first step is done (harness.h) */
+    if (pthread_create(&c->thread, NULL, worker, c) != 0) { OCD_HARNESS_WORK_END(); ocd_mail_central_stop(c); return NULL; }
+    c->threaded = 1;
     return c;
 }
 
@@ -256,7 +266,10 @@ void ocd_mail_central_stop(ocd_mail_central *c) {
     c->stop = 1;
     pthread_cond_broadcast(&c->cv);
     pthread_mutex_unlock(&c->mu);
-    if (c->threaded) pthread_join(c->thread, NULL);
+    if (c->threaded) {
+        pthread_join(c->thread, NULL);
+        if (c->woken) OCD_HARNESS_WORK_END();   /* a wake no step took */
+    }
     ocd_machine_http_close(c->http);
     for (volatile char *z = c->privkey; z && *z; z++) *z = 0;
     ocx_e2e_wipe(&c->key, sizeof c->key);

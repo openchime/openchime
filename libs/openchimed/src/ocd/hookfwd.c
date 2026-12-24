@@ -575,15 +575,13 @@ static void set_state(ocd_hookfwd *h, int s, int code) {
     pthread_mutex_unlock(&h->mu);
 }
 
-int ocd_hookfwd_wait_state(ocd_hookfwd *h, int want, int *code, unsigned ms) {
-    if (!h) return 0;
-    uint64_t due = ocs_clock_mono_ms() + ms;
+int ocd_hookfwd_wait_state(ocd_hookfwd *h, int want) {
+    if (!h) return -1;
     pthread_mutex_lock(&h->mu);
-    while (h->state != want && ocs_clock_wait_until(&h->cv, &h->mu, CLOCK_REALTIME, due) == 0) {}
-    int ok = h->state == want;
-    if (code) *code = h->code;
+    while (h->state != want) pthread_cond_wait(&h->cv, &h->mu);
+    int code = h->code;
     pthread_mutex_unlock(&h->mu);
-    return ok;
+    return code;
 }
 
 /* Answer `id` from the worker itself. */
@@ -650,14 +648,16 @@ static int send_answers(ocd_hookfwd *h, wsconn *c) {
 
 static int stopping(ocd_hookfwd *h) { return __atomic_load_n(&h->stop, __ATOMIC_ACQUIRE); }
 
-/* Wait up to `ms`, waking early to stop. */
+/* Between connections: `ms`, or until told to stop. Shown as WAITING once the
+ * time it ends at is settled. What was still to be answered on the last
+ * connection is dropped by the next (send_answers). */
 static void nap(ocd_hookfwd *h, unsigned ms) {
+    pthread_mutex_lock(&h->mu);
     uint64_t until = ocs_clock_mono_ms() + ms;
-    while (!stopping(h) && ocs_clock_mono_ms() < until) {
-        struct pollfd pf = { h->out_fd, POLLIN, 0 };
-        poll(&pf, 1, 100);
-        if (pf.revents) { uint64_t cnt; while (read(h->out_fd, &cnt, sizeof cnt) > 0) {} }
-    }
+    h->state = OCD_HOOKFWD_WAITING; h->code = 0;
+    pthread_cond_broadcast(&h->cv);
+    while (!stopping(h) && ocs_clock_wait_until(&h->cv, &h->mu, CLOCK_REALTIME, until) == 0) {}
+    pthread_mutex_unlock(&h->mu);
 }
 
 /* One connection, from the handshake to its close. The close code, 0 when the
@@ -734,7 +734,9 @@ static void *worker(void *arg) {
         if (code == 4001 || code == 4002) {
             set_state(h, OCD_HOOKFWD_STOPPED, code);
             fprintf(stderr, "hooks: %s; not reconnecting\n", code == 4001 ? "replaced by a newer connection" : "the enrollment was revoked");
-            while (!stopping(h)) nap(h, 1000);
+            pthread_mutex_lock(&h->mu);
+            while (!stopping(h)) pthread_cond_wait(&h->cv, &h->mu);
+            pthread_mutex_unlock(&h->mu);
             break;
         }
         if (ocs_clock_mono_ms() - began > 60000) backoff = 1000;     /* it held: start over */
@@ -769,7 +771,10 @@ ocd_hookfwd *ocd_hookfwd_start(const char *central_url, const char *audience, co
 
 void ocd_hookfwd_stop(ocd_hookfwd *h) {
     if (!h) return;
+    pthread_mutex_lock(&h->mu);
     __atomic_store_n(&h->stop, 1, __ATOMIC_RELEASE);
+    pthread_cond_broadcast(&h->cv);
+    pthread_mutex_unlock(&h->mu);
     bump(h->out_fd);
     pthread_join(h->th, NULL);
     for (qitem *it; (it = pop(&h->in_head, &h->in_tail)) != NULL;) qfree(it);

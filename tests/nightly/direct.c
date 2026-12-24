@@ -112,7 +112,7 @@ static long long pdm_open(person *p, uint64_t peer) {
     ocw_pdm_open po = { peer, ocw_slice_str("handshake one") };
     if (ocw_encode_pdm_open(&w, p->w.version, &po) != OCW_OK || ui_wire_send(&p->w, buf, w.len) != 0) return -1;
     static uint8_t fr[OCW_MAX_FRAME_SIZE];
-    for (int i = 0; i < 400; i++) {
+    for (;;) {
         ocw_header h; ocw_rbuf r;
         int t = ui_wire_until(&p->w, 0, fr, sizeof fr, &h, &r);
         if (t < 0) return -1;
@@ -120,7 +120,6 @@ static long long pdm_open(person *p, uint64_t peer) {
         if (t == OCW_MSG_PDM_END) { ocw_pdm_end v; if (ocw_decode_pdm_end(&r, &v) == OCW_OK && v.pdm_id == 0) return 0; }
         if (t == OCW_MSG_ERROR) { ocw_error e; return ocw_decode_error(&r, &e) == OCW_OK ? -(long long)e.code : -1; }
     }
-    return -1;
 }
 
 static int pdm_hs(person *p, uint64_t id, const char *bytes) {
@@ -734,15 +733,15 @@ static void test_encrypted_app(void) {
         CHECK(ui_click_id(c, "newmsg.send") == 0 && ui_sync(c) == 0);
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM drafts") <= 0);                       /* never a draft */
         /* bob is asked; carol waits. */
-        CHECK_SCREEN(b, shows_soon(b, "carol asks for an end-to-end encrypted conversation", 40) &&
+        CHECK_SCREEN(b, shows_synced(b, "carol asks for an end-to-end encrypted conversation") &&
                         ui_tree_has(b, "pdm.accept.0", NULL, 0) && ui_tree_has(b, "pdm.decline.0", NULL, 0) &&
                         ui_shows(b, "Accept on this device") && ui_shows(b, "Decline"));
         CHECK(ui_check(b, "direct", "invited", &UI_DEFAULT) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Waiting for bob to accept on their device…", 40));
+        CHECK_SCREEN(c, shows_synced(c, "Waiting for bob to accept on their device…"));
         CHECK(ui_click_id(b, "pdm.accept.0") == 0 && ui_sync(b) == 0);
-        CHECK_SCREEN(b, shows_soon(b, "Encrypted end to end, only on this device, while OpenChime is open", 40) &&
-                        shows_soon_with(b, c, "hello in secret", 40));                 /* sent once it opened */
-        CHECK_SCREEN(c, shows_soon(c, "Encrypted end to end, only on this device, while OpenChime is open", 40) &&
+        CHECK_SCREEN(b, shows_synced(b, "Encrypted end to end, only on this device, while OpenChime is open") &&
+                        shows_synced_with(b, c, "hello in secret"));                 /* sent once it opened */
+        CHECK_SCREEN(c, shows_synced(c, "Encrypted end to end, only on this device, while OpenChime is open") &&
                         ui_tree_has(c, "pdm.end", NULL, 0) && ui_tree_has(c, "pdm.safety", NULL, 0));
         CHECK(said(r.f.d, 0, "hello in secret") == 0);                                     /* the server never had it */
         /* The composer: Emoji, @ and a time; no Attach, no Send later. */
@@ -750,7 +749,7 @@ static void test_encrypted_app(void) {
                         (!item_rect(b, "composer.schedule", &l, &t, &rr, &bb) || rr <= l));
         /* bob answers; carol reads it. */
         CHECK(ui_click_id(b, "composer") == 0 && ui_text(b, "an answer, sealed") == 0 && ui_key(b, "Return", 0, 0) == 0 && ui_sync(b) == 0);
-        CHECK_SCREEN(c, shows_soon_with(c, b, "an answer, sealed", 40));
+        CHECK_SCREEN(c, shows_synced_with(c, b, "an answer, sealed"));
         CHECK(said(r.f.d, 0, "an answer, sealed") == 0);
         /* The same safety words on both: seven, each on the list. */
         char sc[200], sb[200];
@@ -767,10 +766,10 @@ static void test_encrypted_app(void) {
         CHECK_SCREEN(c, item_name(c, row, rn, sizeof rn)[0] && !strstr(rn, "an answer") && !strstr(rn, "hello in secret"));
         /* carol ends it: bob is told, and it can be put away. */
         CHECK(open_conv(c, id) == 0 && ui_click_id(c, "pdm.end") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(b, shows_soon_with(b, c, "This encrypted conversation was ended.", 40) && ui_tree_has(b, "pdm.forget", NULL, 0));
+        CHECK_SCREEN(b, shows_synced_with(b, c, "This encrypted conversation was ended.") && ui_tree_has(b, "pdm.forget", NULL, 0));
         /* Nothing more goes: said so. */
         CHECK(ui_click_id(b, "composer") == 0 && ui_text(b, "too late") == 0 && ui_key(b, "Return", 0, 0) == 0 && ui_sync(b) == 0);
-        CHECK_SCREEN(b, shows_soon(b, "This encrypted conversation has ended.", 20));
+        CHECK_SCREEN(b, shows_synced(b, "This encrypted conversation has ended."));
         CHECK(ui_check(b, "direct", "ended", &UI_DEFAULT) == 0);
         CHECK(ui_click_id(b, "pdm.forget") == 0 && ui_sync(b) == 0);
         CHECK_SCREEN(b, !ui_tree_has(b, row, NULL, 0) && !ui_shows(b, "an answer, sealed"));
@@ -831,18 +830,18 @@ static void test_encrypted_devices(void) {
         /* dave is signed in nowhere. */
         CHECK(signed_out(&r.carol, &r.dave) == 0);
         CHECK(sealed_to(c, "dave", "are you there") == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Couldn't start an encrypted conversation with dave. They may not be signed in.", 40));
+        CHECK_SCREEN(c, shows_synced(c, "Couldn't start an encrypted conversation with dave. They may not be signed in."));
         /* bob, not looking at the app, is notified of the invitation; he declines. */
         CHECK(ui_platform_set(b1, "focus", "0") == 0);
         free(ui_platform_clear(b1));
         CHECK(sealed_to(c, "bob", "first try") == 0);
-        CHECK_SCREEN(b1, shows_soon(b1, "carol asks for an end-to-end encrypted conversation", 40));
+        CHECK_SCREEN(b1, shows_synced(b1, "carol asks for an end-to-end encrypted conversation"));
         char *pl = ui_platform(b1);
         CHECK(pl && strstr(pl, "Encrypted conversation") && strstr(pl, "carol asks for an end-to-end encrypted conversation."));
         free(pl);
         CHECK(ui_platform_set(b1, "focus", "1") == 0);
         CHECK(click_first(b1, "pdm.decline.") == 0);
-        CHECK_SCREEN(c, shows_soon_with(c, b1, "The invitation was declined.", 40));
+        CHECK_SCREEN(c, shows_synced_with(c, b1, "The invitation was declined."));
         CHECK_SCREEN(b1, !ui_shows(b1, "asks for an end-to-end encrypted conversation"));
 
         /* bob on a second device too: it is asked as well; the first takes it, the second is told and keeps nothing of it. */
@@ -850,11 +849,11 @@ static void test_encrypted_devices(void) {
         CHECK(b2 != NULL);
         if (b2) {
             CHECK(sealed_to(c, "bob", "second try") == 0);
-            CHECK_SCREEN(b2, shows_soon(b2, "carol asks for an end-to-end encrypted conversation", 40));
-            CHECK_SCREEN(b1, shows_soon(b1, "carol asks for an end-to-end encrypted conversation", 40));
+            CHECK_SCREEN(b2, shows_synced(b2, "carol asks for an end-to-end encrypted conversation"));
+            CHECK_SCREEN(b1, shows_synced(b1, "carol asks for an end-to-end encrypted conversation"));
             CHECK(click_first(b1, "pdm.accept.") == 0);
-            CHECK_SCREEN(b1, shows_soon_with(b1, c, "second try", 40));
-            CHECK_SCREEN(b2, gone_soon(b2, "asks for an end-to-end encrypted conversation", 40));
+            CHECK_SCREEN(b1, shows_synced_with(b1, c, "second try"));
+            CHECK_SCREEN(b2, gone_synced(b2, "asks for an end-to-end encrypted conversation"));
             uint64_t id = (uint64_t)ui_db_int(r.f.d, "SELECT MAX(id) FROM channels WHERE e2e=1");
             char row[40];
             snprintf(row, sizeof row, "conv.%llu", (unsigned long long)id);
@@ -868,24 +867,24 @@ static void test_encrypted_devices(void) {
             /* bob quits on the device that held it: carol is told it ended, and writing says so. */
             flow_end_client(&r.f, b1);
             b1 = NULL;
-            CHECK_SCREEN(c, shows_soon(c, "ended", 60));
+            CHECK_SCREEN(c, shows_synced(c, "ended"));
             CHECK(ui_click_id(c, "composer") == 0 && ui_text(c, "after he left") == 0 && ui_key(c, "Return", 0, 0) == 0 && ui_sync(c) == 0);
-            CHECK_SCREEN(c, shows_soon(c, "This encrypted conversation has ended.", 20));
+            CHECK_SCREEN(c, shows_synced(c, "This encrypted conversation has ended."));
             /* Again, accepted now on bob's other device, whose key carol has not seen with him. */
             CHECK(sealed_to(c, "bob", "third try") == 0);
-            CHECK_SCREEN(b2, shows_soon(b2, "carol asks for an end-to-end encrypted conversation", 40));
+            CHECK_SCREEN(b2, shows_synced(b2, "carol asks for an end-to-end encrypted conversation"));
             CHECK(click_first(b2, "pdm.accept.") == 0);
-            CHECK_SCREEN(c, shows_soon_with(c, b2, "bob's device key has changed", 60) && ui_tree_has(c, "pdm.trust", NULL, 0) &&
+            CHECK_SCREEN(c, shows_synced_with(c, b2, "bob's device key has changed") && ui_tree_has(c, "pdm.trust", NULL, 0) &&
                             ui_shows(c, "Compare and trust"));
             CHECK(ui_check(c, "direct", "key_changed", &UI_DEFAULT) == 0);
             CHECK_SCREEN(b2, !ui_shows(b2, "third try"));                                  /* nothing sent before trust */
             CHECK(ui_click_id(c, "composer") == 0 && ui_text(c, "held back") == 0 && ui_key(c, "Return", 0, 0) == 0 && ui_sync(c) == 0);
-            CHECK_SCREEN(c, shows_soon(c, "Compare the safety words and trust the new key first.", 20));
+            CHECK_SCREEN(c, shows_synced(c, "Compare the safety words and trust the new key first."));
             CHECK(ui_click_id(c, "pdm.trust") == 0 && ui_sync(c) == 0);
             CHECK_SCREEN(c, ui_shows(c, "Compare the safety words") && ui_shows(c, "They match: trust"));
             CHECK(ui_click_id(c, "modal.button.they match: trust") == 0 && ui_sync(c) == 0);
-            CHECK_SCREEN(c, shows_soon(c, "Encrypted end to end, only on this device, while OpenChime is open", 40));
-            CHECK_SCREEN(b2, shows_soon_with(b2, c, "third try", 40));                      /* sent once trusted */
+            CHECK_SCREEN(c, shows_synced(c, "Encrypted end to end, only on this device, while OpenChime is open"));
+            CHECK_SCREEN(b2, shows_synced_with(b2, c, "third try"));                      /* sent once trusted */
         }
     }
     if (c) CHECK(ui_check_end(c, "direct", "encrypted_devices_end", &UI_DEFAULT) == 0);   /* where the flow ends */
@@ -932,26 +931,27 @@ static void test_dm_to_channel_app(void) {
         CHECK(ui_click_id(c, "menu.79") == 0 && ui_sync(c) == 0 && field_type_d(c, "launch-crew") == 0 &&
               ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
         /* Bob sees it with Agree and Decline; she with Withdraw. */
-        for (int k = 0; k < 40 && !ui_tree_has(b, "dmconv.agree", NULL, 0); k++) { ui_clock_advance(b, 100); ui_sync(b); }
+        ui_sync(b);
         CHECK_SCREEN(b, ui_tree_has(b, "dmconv.proposal", nm, sizeof nm) && strstr(nm, "#launch-crew") && strstr(nm, "1 of 2 agreed") &&
                         ui_tree_has(b, "dmconv.decline", NULL, 0));
         CHECK(ui_check(b, "direct", "dm_to_channel_proposed", &UI_DEFAULT) == 0);
-        for (int k = 0; k < 40 && !ui_tree_has(c, "dmconv.withdraw", NULL, 0); k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        ui_sync(c);
         CHECK_SCREEN(c, ui_tree_has(c, "dmconv.withdraw", NULL, 0) && !ui_tree_has(c, "dmconv.agree", NULL, 0));
         /* He declines: it ends, said in the conversation. */
         CHECK(ui_click_id(b, "dmconv.decline") == 0 && ui_sync(b) == 0);
-        for (int k = 0; k < 40 && ui_tree_has(c, "dmconv.withdraw", NULL, 0); k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        ui_sync(c);
         CHECK_SCREEN(c, !ui_tree_has(c, "dmconv.withdraw", NULL, 0));
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM messages WHERE CAST(body AS TEXT) LIKE '%declined, so the proposal is withdrawn%'") == 1);
         /* Again; he agrees: a private channel, its history with it. */
         CHECK(conv_menu(c, dm.channel_id) == 0 && ui_sync(c) == 0 && ui_click_id(c, "menu.79") == 0 && ui_sync(c) == 0 &&
               field_type_d(c, "launch-crew") == 0 && ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && !ui_tree_has(b, "dmconv.agree", NULL, 0); k++) { ui_clock_advance(b, 100); ui_sync(b); }
+        ui_sync(b);
         CHECK(ui_click_id(b, "dmconv.agree") == 0 && ui_sync(b) == 0);
         long long v = 0;
-        for (int k = 0; k < 40 && (v = ui_db_int(r.f.d, q)) != 1; k++) { ui_clock_advance(b, 100); ui_sync(b); }
+        ui_sync(b);
+        v = ui_db_int(r.f.d, q);
         CHECK(v == 1);
-        for (int k = 0; k < 40 && !ui_shows(c, "This conversation is now #launch-crew."); k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        ui_sync(c);
         CHECK_SCREEN(c, ui_shows(c, "This conversation is now #launch-crew.") && !ui_tree_has(c, "dmconv.proposal", NULL, 0));
         CHECK(ui_check(c, "direct", "dm_to_channel_done", &UI_DEFAULT) == 0);
     }
@@ -997,22 +997,23 @@ static void test_add_people_app(void) {
         CHECK_SCREEN(c, add_to_dm(c, "dave", "form.0.1") == 0);
         snprintf(q, sizeof q, "SELECT COUNT(*) FROM channel_members WHERE channel_id=%llu AND (user_id<>%llu OR history_from_id>0)",
                  (unsigned long long)dm.channel_id, (unsigned long long)r.dave.id);
-        for (int k = 0; k < 40 && (v = ui_db_int(r.f.d, q)) != 3; k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        ui_sync(c);
+        v = ui_db_int(r.f.d, q);
         CHECK(v == 3);
         /* The same conversation, grown: what was said, and the notice. */
-        for (int k = 0; k < 40 && !ui_shows(c, "@carol added @dave, from now on."); k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        ui_sync(c);
         CHECK_SCREEN(c, ui_shows(c, "@carol added @dave, from now on.") && ui_shows(c, "the plan so far"));
         snprintf(id, sizeof id, "conv.%llu", (unsigned long long)dm.channel_id);
         CHECK_SCREEN(c, ui_tree_has(c, id, nm, sizeof nm) && strstr(nm, "bob") && strstr(nm, "dave"));
         CHECK(ui_check(c, "direct", "add_people_added", &UI_DEFAULT) == 0);
         /* Dave has it, from now on. */
-        for (int k = 0; k < 40 && !ui_tree_has(d, id, NULL, 0); k++) { ui_clock_advance(d, 100); ui_sync(d); }
+        ui_sync(d);
         CHECK(open_conv(d, dm.channel_id) == 0);
-        CHECK_SCREEN(d, shows_soon(d, "@carol added @dave, from now on.", 20) && !ui_shows(d, "the plan so far"));
+        CHECK_SCREEN(d, shows_synced(d, "@carol added @dave, from now on.") && !ui_shows(d, "the plan so far"));
         /* Her DM with dave, and bob from its header: the three have one already. It opens. */
         CHECK(open_conv(c, with_dave.channel_id) == 0 && ui_click_id(c, "header.addpeople") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_shows(c, "before bob came") && add_to_dm(c, "bob", "form.0.0") == 0);
-        CHECK_SCREEN(c, shows_soon(c, "You already have a conversation with these people.", 40));
+        CHECK_SCREEN(c, shows_synced(c, "You already have a conversation with these people."));
         CHECK_SCREEN(c, ui_shows(c, "the plan so far") && !ui_shows(c, "before bob came"));
         CHECK(ui_check(c, "direct", "add_people_exists", &UI_DEFAULT) == 0);
         snprintf(q, sizeof q, "SELECT COUNT(*) FROM channel_members WHERE channel_id=%llu", (unsigned long long)with_dave.channel_id);
@@ -1022,9 +1023,10 @@ static void test_add_people_app(void) {
         CHECK_SCREEN(c, add_to_dm(c, "alice", "form.0.0") == 0);
         snprintf(q, sizeof q, "SELECT COUNT(*) FROM channel_members WHERE channel_id=%llu AND user_id=%llu AND COALESCE(history_from_id,0)=0",
                  (unsigned long long)dm.channel_id, (unsigned long long)r.alice.id);
-        for (int k = 0; k < 40 && (v = ui_db_int(r.f.d, q)) != 1; k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        ui_sync(c);
+        v = ui_db_int(r.f.d, q);
         CHECK(v == 1);
-        CHECK_SCREEN(c, shows_soon(c, "@carol added @alice.", 40));
+        CHECK_SCREEN(c, shows_synced(c, "@carol added @alice."));
     }
     if (c) CHECK(ui_check_end(c, "direct", "add_people_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
@@ -1058,20 +1060,20 @@ static void test_leave_group_app(void) {
         CHECK_SCREEN(c, ui_shows(c, "Leave conversation"));
         CHECK(ui_check(c, "direct", "group_menu", &UI_DEFAULT) == 0);
         CHECK(ui_click_id(c, "menu.3") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "You left the conversation.", 20) && synced_soon(c, 20) && !ui_tree_has(c, row, NULL, 0) && !ui_shows(c, "for the four of us"));
-        for (int k = 0; k < 40 && ui_tree_has(c2, row, NULL, 0); k++) { ui_sync(c2); ui_clock_advance(c2, 50); }
+        CHECK_SCREEN(c, shows_synced(c, "You left the conversation.") && online_synced(c) && !ui_tree_has(c, row, NULL, 0) && !ui_shows(c, "for the four of us"));
+        ui_sync(c2);
         CHECK_SCREEN(c2, !ui_tree_has(c2, row, NULL, 0));
         /* Bob: her name gone from its title and its people, and it says so. */
-        CHECK_SCREEN(b, shows_soon(b, "@carol left.", 40) && ui_tree_has(b, row, nm, sizeof nm) && strstr(nm, "alice, bob, dave") && !strstr(nm, "carol"));
+        CHECK_SCREEN(b, shows_synced(b, "@carol left.") && ui_tree_has(b, row, nm, sizeof nm) && strstr(nm, "alice, bob, dave") && !strstr(nm, "carol"));
         char who[48];
         snprintf(who, sizeof who, "members.row.%llu", (unsigned long long)r.carol.id);
         CHECK_SCREEN(b, !ui_tree_has(b, who, NULL, 0));
         CHECK(ui_check(b, "direct", "group_someone_left", &UI_DEFAULT) == 0);
         /* Dave leaves as well: the two left, each titled by the other, and it goes on. */
         CHECK(ch_ref(&r.dave, OCW_MSG_LEAVE_CHANNEL, g.channel_id, NULL) == 0);
-        CHECK_SCREEN(b, shows_soon(b, "@dave left.", 40) && ui_tree_has(b, row, nm, sizeof nm) && strstr(nm, "alice") && !strstr(nm, "dave"));
+        CHECK_SCREEN(b, shows_synced(b, "@dave left.") && ui_tree_has(b, row, nm, sizeof nm) && strstr(nm, "alice") && !strstr(nm, "dave"));
         CHECK(chan_post(&r.alice, g.channel_id, "just us now") == 0);
-        CHECK_SCREEN(b, shows_soon(b, "just us now", 40));
+        CHECK_SCREEN(b, shows_synced(b, "just us now"));
     }
     if (c) CHECK(ui_check_end(c, "direct", "leave_group_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
@@ -1102,22 +1104,25 @@ static void test_close_conversation_app(void) {
         CHECK(ui_click_id(c, "menu.78") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, !ui_tree_has(c, id, NULL, 0) && ui_shows(c, "Conversation closed. A new message brings it back."));
         long long v = -1;
-        for (int k = 0; k < 40 && (v = ui_db_int(r.f.d, q)) != 1; k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        ui_sync(c);
+        v = ui_db_int(r.f.d, q);
         CHECK(v == 1);
         CHECK(ui_check(c, "direct", "closed", &UI_DEFAULT) == 0);
         /* Bob writes: back for her. */
         CHECK(chan_post(&r.bob, dm.channel_id, "still on?") == 0);
-        for (int k = 0; k < 40 && !ui_tree_has(c, id, NULL, 0); k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        ui_sync(c);
         CHECK_SCREEN(c, ui_tree_has(c, id, NULL, 0));
         CHECK(ui_db_int(r.f.d, q) == 0);
         /* Closed again, then opened from the DMs view: back. */
         CHECK(conv_menu(c, dm.channel_id) == 0 && ui_sync(c) == 0 && ui_click_id(c, "menu.78") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && (v = ui_db_int(r.f.d, q)) != 1; k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        ui_sync(c);
+        v = ui_db_int(r.f.d, q);
         CHECK(v == 1);
         CHECK(ui_click_id(c, "rail.dms") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_tree_has(c, id, NULL, 0));
         CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && (v = ui_db_int(r.f.d, q)) != 0; k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        ui_sync(c);
+        v = ui_db_int(r.f.d, q);
         CHECK(v == 0);
         CHECK(ui_click_id(c, "rail.home") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_tree_has(c, id, NULL, 0));
@@ -1154,7 +1159,7 @@ static void test_dms_view(void) {
         /* Conversations arrive: bob writes to her, she writes to dave, a note to herself, a group. */
         ocw_channel_info with_bob, with_dave, notes, group;
         CHECK(dm_with(&r.bob, r.carol.id, &with_bob) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "No messages yet", 40));                    /* at once, before anything is said */
+        CHECK_SCREEN(c, shows_synced(c, "No messages yet"));                    /* at once, before anything is said */
         CHECK(chan_post(&r.bob, with_bob.channel_id, "hello carol") == 0);
         CHECK(dm_with(&r.carol, r.dave.id, &with_dave) == 0 && ui_db_int(r.f.d, "SELECT 1") == 1);
         CHECK(ui_daemon_clock(r.f.d, 60000) == 0);
@@ -1166,7 +1171,7 @@ static void test_dms_view(void) {
         CHECK(ui_sync(c) == 0);
         char row[40], nm[300];
         snprintf(row, sizeof row, "conv.%llu", (unsigned long long)with_bob.channel_id);
-        CHECK_SCREEN(c, shows_soon(c, "hello carol", 40) && ui_tree_has(c, row, nm, sizeof nm) && !strcmp(nm, "bob, hello carol"));
+        CHECK_SCREEN(c, shows_synced(c, "hello carol") && ui_tree_has(c, row, nm, sizeof nm) && !strcmp(nm, "bob, hello carol"));
         snprintf(row, sizeof row, "conv.%llu", (unsigned long long)with_dave.channel_id);
         CHECK_SCREEN(c, ui_tree_has(c, row, nm, sizeof nm) && !strcmp(nm, "dave, You: a word to dave"));
         snprintf(row, sizeof row, "conv.%llu", (unsigned long long)notes.channel_id);
@@ -1219,7 +1224,7 @@ static void test_group_titles(void) {
         CHECK(ui_click_id(c, "rail.dms") == 0 && ui_sync(c) == 0);
         char row[40], nm[300];
         snprintf(row, sizeof row, "conv.%llu", (unsigned long long)g.channel_id);
-        CHECK_SCREEN(c, shows_soon(c, "nine of us", 40) && ui_tree_has(c, row, nm, sizeof nm));
+        CHECK_SCREEN(c, shows_synced(c, "nine of us") && ui_tree_has(c, row, nm, sizeof nm));
         /* Whole names in order, then how many more. */
         /* Whole names in order, then how many more: carol, then participant-01, -02, ... */
         const char *plus = strstr(nm, ", +");
@@ -1252,11 +1257,11 @@ static void test_new_direct_message(void) {
         CHECK(ui_click_id(c, "rail.new") == 0 && ui_click_id(c, "menu.6") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_shows(c, "New direct message") && ui_shows(c, "Who to open a direct message with."));
         CHECK(field_type(c, "nobody-here") == 0 && ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "No such user in this workspace.", 20));
+        CHECK_SCREEN(c, shows_synced(c, "No such user in this workspace."));
         CHECK(ui_click_id(c, "rail.new") == 0 && ui_click_id(c, "menu.6") == 0 && ui_sync(c) == 0);
         CHECK(field_type(c, "dave") == 0 && ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
         char nm[120];
-        CHECK_SCREEN(c, synced_soon(c, 40) && ui_tree_has(c, "composer", nm, sizeof nm) && !strcmp(nm, "Message dave"));
+        CHECK_SCREEN(c, online_synced(c) && ui_tree_has(c, "composer", nm, sizeof nm) && !strcmp(nm, "Message dave"));
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM channels WHERE kind='dm'") == 1);
         /* New group message: New message, its To: field taking what is typed. */
         CHECK(ui_click_id(c, "rail.new") == 0 && ui_click_id(c, "menu.83") == 0 && ui_sync(c) == 0);
@@ -1292,7 +1297,8 @@ static long long sent_with(ui_client *c, ui_daemon *d, uint64_t ch, const char *
     snprintf(sql, sizeof sql, "SELECT COUNT(*) FROM messages m WHERE m.channel_id=%llu AND CAST(m.body AS TEXT)='%s' AND "
              "(SELECT COUNT(*) FROM attachments a WHERE a.message_id=m.id)=%d", (unsigned long long)ch, body, files);
     long long n = 0;
-    for (int k = 0; k < 60 && !(n = ui_db_int(d, sql)); k++) { ui_clock_advance(c, 50); ui_sync(c); }
+    ui_sync(c);
+    n = ui_db_int(d, sql);
     return n;
 }
 
@@ -1339,11 +1345,11 @@ static void test_newmsg_recipients(void) {
         CHECK(ui_click_id(c, "newmsg.message") == 0 && ui_sync(c) == 0);
         CHECK(ui_tree_has(c, "newmsg.send", nm, sizeof nm) && !strcmp(nm, "Send, nobody chosen yet"));
         CHECK(ui_click_id(c, "newmsg.send") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Who is this for? Add a channel or a person above.", 10));
+        CHECK_SCREEN(c, shows_synced(c, "Who is this for? Add a channel or a person above."));
         CHECK(ui_click_id(c, "newmsg.schedule") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Choose who this is for, and write something to send.", 10));
+        CHECK_SCREEN(c, shows_synced(c, "Choose who this is for, and write something to send."));
         CHECK(ui_click_id(c, "newmsg.attach") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Choose who this is for first. Then you can attach a file.", 10));
+        CHECK_SCREEN(c, shows_synced(c, "Choose who this is for first. Then you can attach a file."));
         /* bob, by a click on his match: a chip with its ✕; he drops out of the matches. */
         CHECK(pick(c, "bob") == 0);
         CHECK_SCREEN(c, ui_tree_has(c, "newmsg.recipient.0", nm, sizeof nm) && !strcmp(nm, "Remove bob") &&
@@ -1356,7 +1362,7 @@ static void test_newmsg_recipients(void) {
         /* With nothing written: "nothing to send". */
         CHECK(ui_tree_has(c, "newmsg.send", nm, sizeof nm) && !strcmp(nm, "Send, nothing to send"));
         CHECK(ui_click_id(c, "newmsg.send") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "There is nothing to send yet.", 10));
+        CHECK_SCREEN(c, shows_synced(c, "There is nothing to send yet."));
         /* dave too: two people, no encryption box; Backspace takes them off one at a time. */
         CHECK(pick(c, "dave") == 0);
         CHECK_SCREEN(c, ui_tree_has(c, "newmsg.recipient.1", NULL, 0) && !ui_tree_has(c, "newmsg.e2e", NULL, 0));
@@ -1394,9 +1400,9 @@ static void test_newmsg_recipients(void) {
         ui_key(c, "Escape", 0, 0);
         /* A channel archived after it was chosen: refused, said so. (An archived one is not offered.) */
         CHECK(ui_click_id(c, "newmsg.recipient.0") == 0 && pick(c, "old-news") == 0);
-        CHECK(ch_update(&r.alice, old.channel_id, OCW_CHUP_ARCHIVE, "", NULL) == 0 && synced_soon(c, 20) >= 0 && ui_sync(c) == 0);
+        CHECK(ch_update(&r.alice, old.channel_id, OCW_CHUP_ARCHIVE, "", NULL) == 0 && online_synced(c) >= 0 && ui_sync(c) == 0);
         CHECK(ui_click_id(c, "newmsg.message") == 0 && ui_click_id(c, "newmsg.send") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "That channel is archived, so it is read-only.", 10));
+        CHECK_SCREEN(c, shows_synced(c, "That channel is archived, so it is read-only."));
         /* Escape in To: closes the pane (any open suggestions first), back to Home. */
         CHECK(ui_click_id(c, "newmsg.to") == 0 && ui_key(c, "Escape", 0, 0) == 0 && ui_sync(c) == 0);
         if (ui_tree_has(c, "newmsg.to", NULL, 0)) CHECK(ui_key(c, "Escape", 0, 0) == 0 && ui_sync(c) == 0);
@@ -1433,7 +1439,7 @@ static void test_newmsg_sending(void) {
         CHECK(ui_click_id(c, "newmsg.message") == 0 && ui_text(c, "kept for later") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_shows(c, "Saving…") || ui_shows(c, "Saved"));
         CHECK(flow_advance(&r.f, 3000, 500) == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Saved", 20));
+        CHECK_SCREEN(c, shows_synced(c, "Saved"));
         /* Recipients are saved with the words, and a change to them is saved again. */
         char sql[200];
         snprintf(sql, sizeof sql, "SELECT COUNT(*) FROM drafts WHERE channel_id IS NULL AND recipients='%llu,%llu' AND body LIKE '%%kept for later%%'",
@@ -1483,8 +1489,8 @@ static void test_newmsg_sending(void) {
         CHECK(ui_check(c, "direct", "newmsg_tall", &UI_DEFAULT) == 0);
         /* Sent: the DM is made, then the message goes, and carol is in it. */
         CHECK(ui_click_id(c, "newmsg.send") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, synced_soon(c, 40) && ui_tree_has(c, "composer", nm, sizeof nm) && !strcmp(nm, "Message bob") &&
-                        shows_soon(c, "kept for later", 20));
+        CHECK_SCREEN(c, online_synced(c) && ui_tree_has(c, "composer", nm, sizeof nm) && !strcmp(nm, "Message bob") &&
+                        shows_synced(c, "kept for later"));
         uint64_t dm = (uint64_t)ui_db_int(r.f.d, "SELECT MAX(id) FROM channels WHERE kind='dm'");
         CHECK(said(r.f.d, dm, "kept for later") == 1);
         /* The draft went with it. */
@@ -1492,12 +1498,12 @@ static void test_newmsg_sending(void) {
         CHECK_SCREEN(c, ui_tree_has(c, "newmsg.to", nm, sizeof nm) && !strcmp(nm, "To: nobody chosen yet") && !ui_composer_has(c, "kept"));
         /* To bob again: the same DM. To bob and alice: a new group, landed in. */
         CHECK(pick(c, "bob") == 0 && ui_click_id(c, "newmsg.message") == 0 && ui_text(c, "once more") == 0 && ui_click_id(c, "newmsg.send") == 0);
-        CHECK_SCREEN(c, synced_soon(c, 40) && shows_soon(c, "once more", 20));
+        CHECK_SCREEN(c, online_synced(c) && shows_synced(c, "once more"));
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM channels WHERE kind='dm'") == 1 && said(r.f.d, dm, "once more") == 1);
         CHECK(ui_click_id(c, "rail.dms") == 0 && ui_click_id(c, "dms.compose") == 0 && ui_sync(c) == 0);
         CHECK(pick(c, "bob") == 0 && pick(c, "alice") == 0 && ui_click_id(c, "newmsg.message") == 0 && ui_text(c, "the three of us") == 0 &&
               ui_click_id(c, "newmsg.send") == 0);
-        CHECK_SCREEN(c, synced_soon(c, 40) && shows_soon(c, "the three of us", 20) && ui_shows(c, "alice, bob, carol"));
+        CHECK_SCREEN(c, online_synced(c) && shows_synced(c, "the three of us") && ui_shows(c, "alice, bob, carol"));
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM channels WHERE kind='dm'") == 2);
     }
     if (c) CHECK(ui_check_end(c, "direct", "newmsg_sending_end", &UI_DEFAULT) == 0);   /* where the flow ends */
@@ -1531,24 +1537,24 @@ static void test_newmsg_files(void) {
         CHECK_SCREEN(c, !tray_has(c, "Remove plan.txt"));
         CHECK(ui_click_id(c, "rail.dms") == 0 && ui_click_id(c, "dms.compose") == 0 && ui_sync(c) == 0 && pick(c, "general") == 0);
         CHECK_SCREEN(c, tray_has(c, "Remove plan.txt"));
-        CHECK(ui_click_id(c, "newmsg.message") == 0 && ui_text(c, "for everyone") == 0 && ui_click_id(c, "newmsg.send") == 0 && synced_soon(c, 40));
+        CHECK(ui_click_id(c, "newmsg.message") == 0 && ui_text(c, "for everyone") == 0 && ui_click_id(c, "newmsg.send") == 0 && online_synced(c));
         CHECK(sent_with(c, r.f.d, 1, "for everyone", 2) == 1);
         /* bob: the DM is made, and the files go into it without a word. */
         CHECK(flow_advance(&r.f, 2000, 500) == 0 && ui_sync(c) == 0);
         CHECK(ui_click_id(c, "rail.dms") == 0 && ui_click_id(c, "dms.compose") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, !tray_has(c, "Remove plan.txt"));
-        CHECK(pick(c, "bob") == 0 && attach(c, "alone.txt", "no words") == 0 && ui_click_id(c, "newmsg.send") == 0 && synced_soon(c, 40));
+        CHECK(pick(c, "bob") == 0 && attach(c, "alone.txt", "no words") == 0 && ui_click_id(c, "newmsg.send") == 0 && online_synced(c));
         uint64_t dm = (uint64_t)ui_db_int(r.f.d, "SELECT MAX(id) FROM channels WHERE kind='dm'");
         CHECK(dm && sent_with(c, r.f.d, dm, "", 1) == 1);
         CHECK_SCREEN(c, ui_tree_has(c, "composer", nm, sizeof nm) && !strcmp(nm, "Message bob") && ui_shows(c, "alone.txt"));
         /* The same DM again, there already; then a new group. */
         CHECK(ui_click_id(c, "rail.dms") == 0 && ui_click_id(c, "dms.compose") == 0 && ui_sync(c) == 0);
         CHECK(pick(c, "bob") == 0 && attach(c, "again.txt", "more") == 0 && ui_click_id(c, "newmsg.message") == 0 &&
-              ui_text(c, "and this") == 0 && ui_click_id(c, "newmsg.send") == 0 && synced_soon(c, 40));
+              ui_text(c, "and this") == 0 && ui_click_id(c, "newmsg.send") == 0 && online_synced(c));
         CHECK(sent_with(c, r.f.d, dm, "and this", 1) == 1);
         CHECK(ui_click_id(c, "rail.dms") == 0 && ui_click_id(c, "dms.compose") == 0 && ui_sync(c) == 0);
         CHECK(pick(c, "bob") == 0 && pick(c, "dave") == 0 && attach(c, "both.txt", "two of you") == 0 && ui_click_id(c, "newmsg.message") == 0 &&
-              ui_text(c, "for you both") == 0 && ui_click_id(c, "newmsg.send") == 0 && synced_soon(c, 40));
+              ui_text(c, "for you both") == 0 && ui_click_id(c, "newmsg.send") == 0 && online_synced(c));
         uint64_t grp = (uint64_t)ui_db_int(r.f.d, "SELECT MAX(id) FROM channels WHERE kind='dm'");
         CHECK(grp != dm && sent_with(c, r.f.d, grp, "for you both", 1) == 1);
         /* Encrypted: no Attach; a file dropped is refused, and one there already is not sent. */
@@ -1557,9 +1563,9 @@ static void test_newmsg_files(void) {
         CHECK(pick(c, "dave") == 0 && attach(c, "secret.txt", "not for a file") == 0 && ui_click_id(c, "newmsg.e2e") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, !ui_tree_has(c, "newmsg.attach", NULL, 0) && tray_has(c, "Remove secret.txt"));
         CHECK(ui_click_id(c, "newmsg.send") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Files cannot be sent in an encrypted conversation.", 10) && ui_tree_has(c, "newmsg.to", NULL, 0));
+        CHECK_SCREEN(c, shows_synced(c, "Files cannot be sent in an encrypted conversation.") && ui_tree_has(c, "newmsg.to", NULL, 0));
         CHECK(ui_click_id(c, "composer.file.0") == 0 && ui_cmd(c, cmd, NULL, 0) == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, !ui_tree_has(c, "composer.file.0", NULL, 0) && shows_soon(c, "Files cannot be sent in an encrypted conversation.", 10));
+        CHECK_SCREEN(c, !ui_tree_has(c, "composer.file.0", NULL, 0) && shows_synced(c, "Files cannot be sent in an encrypted conversation."));
     }
     if (c) CHECK(ui_check_end(c, "direct", "newmsg_files_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
@@ -1587,9 +1593,9 @@ static void test_newmsg_held(void) {
         /* The pane is cleared for the next one while that waits; a second waits for the first. */
         CHECK(pick_as(c, "dave", 0) == 0 && ui_click_id(c, "newmsg.message") == 0 && ui_text(c, "a second") == 0);
         CHECK(ui_click_id(c, "newmsg.send") == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Still sending the last one…", 10) && !tray_has(c, "Remove void.txt"));   /* the first one's, not this one's */
+        CHECK_SCREEN(c, ui_shows(c, "Still sending the last one…") && !tray_has(c, "Remove void.txt"));   /* the first one's, not this one's */
         CHECK(ui_clock_advance(c, 16000) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "That conversation could not be opened. Your message is back here.", 20) &&
+        CHECK_SCREEN(c, ui_shows(c, "That conversation could not be opened. Your message is back here.") &&
                         ui_composer_has(c, "into the void") && tray_has(c, "Remove void.txt"));
         CHECK(kill(r.f.d->pid, SIGCONT) == 0);
     }
@@ -1639,7 +1645,7 @@ static void test_newmsg_limits(void) {
         for (int i = 2; i <= 8; i++) { char who[16]; snprintf(who, sizeof who, "user%02d", i); CHECK(pick_in(c, "newmsg.to", "newmsg.match.", who) == 0); }
         CHECK(ui_tree_has(c, "newmsg.recipient.7", NULL, 0));
         CHECK(pick_in(c, "newmsg.to", "newmsg.match.", "user09") == 0);
-        CHECK_SCREEN(c, shows_soon(c, "A message goes to at most 8 people.", 10) && !ui_tree_has(c, "newmsg.recipient.8", NULL, 0));
+        CHECK_SCREEN(c, shows_synced(c, "A message goes to at most 8 people.") && !ui_tree_has(c, "newmsg.recipient.8", NULL, 0));
         CHECK(ui_check(c, "direct", "newmsg_eight", &UI_DEFAULT) == 0);
         /* Adding people to a channel: thirty-two at once, and no more. */
         CHECK(ui_key(c, "Escape", 0, 0) == 0 && open_conv(c, big.channel_id) == 0);
@@ -1647,11 +1653,11 @@ static void test_newmsg_limits(void) {
         for (int i = 1; i <= 32; i++) { char who[16]; snprintf(who, sizeof who, "user%02d", i); CHECK(pick_in(c, "members.add.people", "members.add.match.", who) == 0); }
         CHECK(ui_tree_has(c, "members.add.chosen.31", NULL, 0));
         CHECK(pick_in(c, "members.add.people", "members.add.match.", "user33") == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Add at most 32 people at a time.", 10) && !ui_tree_has(c, "members.add.chosen.32", NULL, 0));
+        CHECK_SCREEN(c, shows_synced(c, "Add at most 32 people at a time.") && !ui_tree_has(c, "members.add.chosen.32", NULL, 0));
         CHECK(ui_click_id(c, "members.add.commit") == 0 && ui_sync(c) == 0);
         char sql[160];
         snprintf(sql, sizeof sql, "SELECT COUNT(*) FROM channel_members WHERE channel_id=%llu", (unsigned long long)big.channel_id);
-        CHECK(synced_soon(c, 40) && ui_db_int(f.d, sql) == 33);
+        CHECK(online_synced(c) && ui_db_int(f.d, sql) == 33);
         (void)nm;
     }
     ui_wire_close(&u1.w); ui_wire_close(&ca.w);
@@ -1690,17 +1696,17 @@ static void test_encrypted_rules(void) {
         /* Not with someone who blocks her, or takes no new DMs: refused, and nothing made. */
         CHECK(block(&r.bob, r.carol.id, 1) == 0);
         CHECK(sealed_to(c, "bob", "blocked words") == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Couldn't start an encrypted conversation with bob. They may not be signed in.", 40));
+        CHECK_SCREEN(c, shows_synced(c, "Couldn't start an encrypted conversation with bob. They may not be signed in."));
         CHECK(block(&r.bob, r.carol.id, 0) == 0 && dm_privacy(&r.bob, OCW_DM_PRIVACY_NOBODY) == 0);
         CHECK(sealed_to(c, "bob", "private words") == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Couldn't start an encrypted conversation with bob. They may not be signed in.", 40));
+        CHECK_SCREEN(c, shows_synced(c, "Couldn't start an encrypted conversation with bob. They may not be signed in."));
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM channels WHERE e2e=1") == 0);
         CHECK(dm_privacy(&r.bob, OCW_DM_PRIVACY_ANYONE) == 0);
         /* Open, then: what carol says she reads from memory, and bob what he was sent. */
         CHECK(sealed_to(c, "bob", "the sealed secret") == 0);
-        CHECK_SCREEN(b, shows_soon(b, "carol asks for an end-to-end encrypted conversation", 40));
+        CHECK_SCREEN(b, shows_synced(b, "carol asks for an end-to-end encrypted conversation"));
         CHECK(click_first(b, "pdm.accept.") == 0);
-        CHECK_SCREEN(b, shows_soon_with(b, c, "the sealed secret", 40));
+        CHECK_SCREEN(b, shows_synced_with(b, c, "the sealed secret"));
         CHECK_SCREEN(c, ui_shows(c, "the sealed secret"));
         uint64_t id = (uint64_t)ui_db_int(r.f.d, "SELECT MAX(id) FROM channels WHERE e2e=1");
         /* Nothing leaves it as a forward, and no file goes in (no Attach: encrypted_app); an agent is in no DM (direct_messages). */
@@ -1725,8 +1731,8 @@ static void test_encrypted_rules(void) {
         ui_key(c, "Escape", 0, 0);
         /* A day on, the session ends on both sides. */
         CHECK(flow_advance(&r.f, 24ull * 3600 * 1000 + 1000, 3600ull * 1000) == 0);
-        CHECK_SCREEN(c, shows_soon_with(c, b, "ended", 40));
-        CHECK_SCREEN(b, shows_soon_with(b, c, "ended", 40));
+        CHECK_SCREEN(c, shows_synced_with(c, b, "ended"));
+        CHECK_SCREEN(b, shows_synced_with(b, c, "ended"));
         /* carol quits: no word of it is left on her device. */
         char home[512];
         snprintf(home, sizeof home, "%s", c->home);

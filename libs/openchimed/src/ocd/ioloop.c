@@ -106,6 +106,9 @@ typedef struct {
     uint64_t    turn;
     uint64_t    next_sweep;      /* when unfinished HTTP requests are next checked */
     int         stop;
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+    uint64_t    settle_want, settle_have;   /* the barrier asked for, and the last one reached */
+#endif
 } io_thread;
 
 struct ocd_ioloop {
@@ -118,6 +121,9 @@ struct ocd_ioloop {
     pthread_mutex_t emu;
     ocd_io_event *eh, *et;
     int         efd;
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+    uint64_t    settle_n;
+#endif
 };
 
 static uint64_t g_http_timeout_ms;   /* 0: OCD_HTTP_REQUEST_TIMEOUT_MS */
@@ -913,9 +919,45 @@ static int io_turn(io_thread *t, int wait_ms) {
     return served;
 }
 
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+/* Turns until one finds nothing, the HTTP deadlines looked at in each. */
+static void settle(io_thread *t, uint64_t want) {
+    do t->next_sweep = 0; while (io_turn(t, 0) != 0 || t->nresume);
+    __atomic_store_n(&t->settle_have, want, __ATOMIC_RELEASE);
+    uint64_t one = 1;
+    ssize_t w = write(t->io->efd, &one, sizeof one); (void)w;
+}
+
+uint64_t ocd_ioloop_settle_harness(ocd_ioloop *io) {
+    if (!io || !io->threaded) return 0;
+    uint64_t n = ++io->settle_n, one = 1;
+    for (int i = 0; i < io->n; i++) {
+        __atomic_store_n(&io->t[i].settle_want, n, __ATOMIC_RELEASE);
+        ssize_t w = write(io->t[i].wake, &one, sizeof one); (void)w;
+    }
+    return n;
+}
+
+int ocd_ioloop_settled_harness(ocd_ioloop *io, uint64_t n) {
+    if (!io || !io->threaded) return 1;
+    for (int i = 0; i < io->n; i++)
+        if (__atomic_load_n(&io->t[i].settle_have, __ATOMIC_ACQUIRE) < n) return 0;
+    pthread_mutex_lock(&io->emu);
+    int none = io->eh == NULL;
+    pthread_mutex_unlock(&io->emu);
+    return none;
+}
+#endif
+
 static void *io_main(void *p) {
     io_thread *t = p;
-    while (!__atomic_load_n(&t->stop, __ATOMIC_ACQUIRE)) io_turn(t, 500);
+    while (!__atomic_load_n(&t->stop, __ATOMIC_ACQUIRE)) {
+        io_turn(t, 500);
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+        uint64_t want = __atomic_load_n(&t->settle_want, __ATOMIC_ACQUIRE);
+        if (want != t->settle_have) settle(t, want);
+#endif
+    }
     return NULL;
 }
 

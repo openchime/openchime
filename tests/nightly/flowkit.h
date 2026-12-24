@@ -234,9 +234,9 @@ static inline int keyring_entries(ui_client *c) {
 }
 
 /* The keyring once the app's own work on it is done (it writes off the frame,
- * after a sign-in or a sign-out): its entries, waited for to be `n`. */
-static inline int keyring_settles(ui_client *c, int n) {
-    for (int k = 0; k < 400 && keyring_entries(c) != n; k++) { ui_sync(c); ui_clock_advance(c, 50); }
+ * after a sign-in or a sign-out): its entries. */
+static inline int keyring_synced(ui_client *c) {
+    ui_sync(c);
     return keyring_entries(c);
 }
 
@@ -283,6 +283,12 @@ static inline int card_signin(ui_client *c, ui_daemon *d, const char *user, cons
     return screen_signin(c, user, pass);
 }
 
+/* "Trust and connect" pressed, if the app asks it: 0, or -1 when the press failed. */
+static inline int trust_asked(ui_client *c) {
+    if (!ui_tree_has(c, "modal.button.trust and connect", NULL, 0)) return 0;
+    return ui_click_id(c, "modal.button.trust and connect") == 0 && ui_sync(c) == 0 ? 0 : -1;
+}
+
 /* Signed in again from the sign-in screen the app shows for its workspace:
  * on through its steps (the workspace, a certificate to trust) until the
  * browser is opened, the browser's page, and back. 0 when signed in. */
@@ -291,20 +297,19 @@ static inline int screen_signin(ui_client *c, const char *user, const char *pass
     char url[4096];
     CHECK(ui_platform_clear(c) != NULL);
     ui_sync(c);                                   /* the workspace, if it is still being looked up */
-    for (int step = 0; step < 4 && !ui_browser_link(c, url, sizeof url); step++) {
-        if (ui_tree_has(c, "modal.button.trust and connect", NULL, 0)) {
-            if (ui_click_id(c, "modal.button.trust and connect") != 0) return -1;
-        } else if (ui_click_id(c, "signin.submit") != 0) return -1;
-        if (ui_sync(c) != 0) return -1;
-    }
+    /* Asked to trust its certificate; then the workspace's screen; and, reached
+     * only now, the certificate, and that screen again. */
+    if (trust_asked(c) != 0) return -1;
+    if (!ui_browser_link(c, url, sizeof url) && (ui_click_id(c, "signin.submit") != 0 || ui_sync(c) != 0 || trust_asked(c) != 0)) return -1;
+    if (!ui_browser_link(c, url, sizeof url) && (ui_click_id(c, "signin.submit") != 0 || ui_sync(c) != 0)) return -1;
     if (ui_browser_signin(c, user, pass, resp, sizeof resp) != 200) return -1;
     return ui_sync(c) == 0 && ui_sync(c) == 0 && ui_tree_has(c, "composer", NULL, 0) ? 0 : -1;
 }
 
 /* A server of another protocol version: TLS, the client's HELLO read, and a
  * REJECT saying the version is too new; one connection, on a thread of its own. */
-typedef struct { int lfd, port; ocn_tls_server srv; pthread_t th; char dir[256]; int mode, accepted;
-                 int held[32], n_held; } other_version;   /* held: the connections OV_SILENT/OV_HOLD keep open */
+typedef struct { int lfd, port; ocn_tls_server srv; pthread_t th; char dir[256]; int mode, accepted, asked;
+                 int held[32], n_held; pthread_mutex_t mu; pthread_cond_t cv; } other_version;   /* held: the connections OV_SILENT/OV_HOLD keep open; asked: the sign-ins OV_HOLD has read */
 
 /* What the stand-in does with a HELLO: refuse it as too old (the app is),
  * refuse it as too new (the workspace is older), answer WELCOME with a
@@ -314,13 +319,34 @@ enum { OV_APP_TOO_OLD = 0, OV_APP_TOO_NEW, OV_UNOFFERED, OV_CHANGED,
        OV_SILENT,     /* takes the connection and says nothing, not even TLS */
        OV_HOLD };     /* greets, asks how to sign in, then says nothing more */
 
+static inline void other_version_count(other_version *o, int *what) {
+    pthread_mutex_lock(&o->mu);
+    __atomic_add_fetch(what, 1, __ATOMIC_ACQ_REL);
+    pthread_cond_broadcast(&o->cv);
+    pthread_mutex_unlock(&o->mu);
+}
+
+/* Until `what` of `o` (its `accepted` or its `asked`) is `n` or more. */
+static inline void other_version_until(other_version *o, const int *what, int n) {
+    pthread_mutex_lock(&o->mu);
+    while (__atomic_load_n(what, __ATOMIC_ACQUIRE) < n) pthread_cond_wait(&o->cv, &o->mu);
+    pthread_mutex_unlock(&o->mu);
+}
+
+static inline void other_version_keep(other_version *o, int fd) {
+    pthread_mutex_lock(&o->mu);
+    if (o->n_held < 32) o->held[o->n_held++] = fd;
+    pthread_mutex_unlock(&o->mu);
+}
+
 static inline void *other_version_main(void *arg) {
     other_version *o = arg;
     for (;;) {                                        /* each connection the app makes, until stopped */
         int fd = accept4(o->lfd, NULL, NULL, SOCK_CLOEXEC);
         if (fd < 0) return NULL;
-        __atomic_add_fetch(&o->accepted, 1, __ATOMIC_ACQ_REL);
-        if (o->mode == OV_SILENT) { if (o->n_held < 32) o->held[o->n_held++] = fd; continue; }   /* held open, unanswered */
+        if (o->mode == OV_SILENT) other_version_keep(o, fd);
+        other_version_count(o, &o->accepted);
+        if (o->mode == OV_SILENT) continue;   /* held open, unanswered */
         ocn_tls_conn conn;
         if (ocn_tls_conn_init(&conn, &o->srv.conf, fd) == 0) {
             ocn_tls_status st;
@@ -349,7 +375,13 @@ static inline void *other_version_main(void *arg) {
             }
             size_t sent = 0;
             while (ok && sent < w.len) { size_t n = 0; if (ocn_tls_write(&conn, out + sent, w.len - sent, &n) != OCN_TLS_OK) break; sent += n; }
-            if (o->mode == OV_HOLD) { if (o->n_held < 32) o->held[o->n_held++] = fd; continue; }   /* the sign-in never answered */
+            if (o->mode == OV_HOLD) {                 /* the sign-in read, and never answered */
+                other_version_keep(o, fd);
+                ocn_tls_status got;
+                while ((got = ocn_tls_read(&conn, in, sizeof in, &k)) == OCN_TLS_WANT_READ) {}
+                if (ok && got == OCN_TLS_OK && k > 0) other_version_count(o, &o->asked);
+                continue;
+            }
             ocn_tls_conn_free(&conn);
         }
         close(fd);
@@ -365,6 +397,8 @@ static inline int other_version_start(other_version *o) { return other_version_s
 static inline int other_version_start_at(other_version *o, int port, int mode, const char *certdir) {
     memset(o, 0, sizeof *o);
     o->mode = mode;
+    pthread_mutex_init(&o->mu, NULL);
+    pthread_cond_init(&o->cv, NULL);
     char cert[400], key[400];
     if (oc_test_mkdtemp("ui-other", o->dir, sizeof o->dir) != 0) return -1;
     snprintf(cert, sizeof cert, "%s/cert.pem", certdir ? certdir : o->dir);
@@ -386,8 +420,13 @@ static inline int other_version_start_at(other_version *o, int port, int mode, c
 static inline void other_version_stop(other_version *o) {
     shutdown(o->lfd, SHUT_RDWR);
     close(o->lfd);
+    pthread_mutex_lock(&o->mu);
+    for (int i = 0; i < o->n_held; i++) shutdown(o->held[i], SHUT_RDWR);   /* as a server that stops */
+    pthread_mutex_unlock(&o->mu);
     pthread_join(o->th, NULL);
-    for (int i = 0; i < o->n_held; i++) { shutdown(o->held[i], SHUT_RDWR); close(o->held[i]); }   /* as a server that stops */
+    for (int i = 0; i < o->n_held; i++) { shutdown(o->held[i], SHUT_RDWR); close(o->held[i]); }
+    pthread_mutex_destroy(&o->mu);
+    pthread_cond_destroy(&o->cv);
     ocn_tls_server_free(&o->srv);
     oc_test_rmtree(o->dir);
 }
@@ -537,26 +576,8 @@ static inline int ui_center(ui_client *c, const char *id, int *x, int *y) {
     return ok;
 }
 
-/* The wheel turned down over the item `over` until `text` shows, at most `n`
- * notches. 1 when it shows. */
-static inline int scroll_to_text(ui_client *c, const char *over, int dx, const char *text, int n) {
-    int x, y;
-    if (!ui_center(c, over, &x, &y)) return 0;
-    for (int i = 0; i <= n; i++) {
-        if (ui_shows(c, text)) return 1;
-        ui_wheel(c, x + dx, y, -3);
-    }
-    return 0;
-}
-
-/* `text` shown, the wheel turned down mid-window until it is (at most `n` notches). */
-static inline int ui_shows_scrolled(ui_client *c, const char *text, int n) {
-    for (int i = 0; i <= n; i++) {
-        if (ui_shows(c, text)) return 1;
-        ui_wheel(c, 640, 400, -3);
-    }
-    return 0;
-}
+/* `text` shown, the view turned mid-window until it is: 1, or 0 when the view does not have it. */
+static inline int ui_shows_scrolled(ui_client *c, const char *text) { return ui_reveal_text(c, 640, 400, -3, text); }
 
 /* A proxy between an app and the daemon, on loopback: TLS to each side (the
  * daemon's own certificate to the app), every frame passed on, and between
@@ -792,48 +813,24 @@ static inline ui_client *env_client(flow *f, const char **env) {
     return c;
 }
 
-/* Up to `tries` syncs of `c` until `text` is on its screen (what the app
- * learns from its socket, not from its clock), its clock stepped a
- * millisecond each, so its tick takes in what came. */
-static inline int shows_soon(ui_client *c, const char *text, int tries) {
-    for (int i = 0; i < tries; i++) {
-        if (ui_shows(c, text)) return 1;
-        ui_sync(c);
-        ui_clock_advance(c, 0);
-    }
-    return ui_shows(c, text);
+/* `text` on `c`'s screen once everything under way is done. */
+static inline int shows_synced(ui_client *c, const char *text) {
+    return ui_sync(c) == 0 && ui_shows(c, text);
 }
 
-/* shows_soon with a second client's clock stepped too: what `c` waits for is
- * something `also` sends on its own tick. */
-static inline int shows_soon_with(ui_client *c, ui_client *also, const char *text, int tries) {
-    for (int i = 0; i < tries; i++) {
-        if (ui_shows(c, text)) return 1;
-        ui_sync(also);
-        ui_clock_advance(also, 0);
-        ui_clock_advance(c, 0);
-    }
-    return ui_shows(c, text);
+/* shows_synced for what `also` sends: its own work is done first. */
+static inline int shows_synced_with(ui_client *c, ui_client *also, const char *text) {
+    return ui_sync(also) == 0 && shows_synced(c, text);
 }
 
-/* Up to `tries` real waits, the clock stepped as shows_soon does, until `text` is gone. */
-static inline int gone_soon(ui_client *c, const char *text, int tries) {
-    for (int i = 0; i < tries; i++) {
-        if (!ui_shows(c, text)) return 1;
-        ui_sync(c);
-        ui_clock_advance(c, 0);
-    }
-    return !ui_shows(c, text);
+/* `text` gone from `c`'s screen once everything under way is done. */
+static inline int gone_synced(ui_client *c, const char *text) {
+    return ui_sync(c) == 0 && !ui_shows(c, text);
 }
 
-/* Up to `tries` real waits, the clock stepped, until `c` is signed in and answers a SYNC. */
-static inline int synced_soon(ui_client *c, int tries) {
-    for (int i = 0; i < tries; i++) {
-        if (ui_sync(c) == 0 && ui_tree_has(c, "composer", NULL, 0) && !ui_tree_has(c, "banner.action", NULL, 0)) return 1;
-        ui_sync(c);
-        ui_clock_advance(c, 0);
-    }
-    return 0;
+/* `c` signed in and connected once everything under way is done. */
+static inline int online_synced(ui_client *c) {
+    return ui_sync(c) == 0 && ui_tree_has(c, "composer", NULL, 0) && !ui_tree_has(c, "banner.action", NULL, 0);
 }
 
 #endif /* OC_NIGHTLY_FLOWKIT_H */

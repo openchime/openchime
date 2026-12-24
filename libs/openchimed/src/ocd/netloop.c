@@ -345,6 +345,14 @@ static void index_remove(conn *c) {
 
 static __thread ocd_ioloop *g_io;                 /* this loop's I/O threads */
 
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+void ocd_nl_io_settle_harness(conn *c) { c->io_settle = ocd_ioloop_settle_harness(g_io); }
+int ocd_nl_io_settled_harness(const conn *c) {
+    while (ocd_nl_relay && ocd_relay_on_readable(ocd_nl_relay, RELAY_BUDGET)) {}
+    return ocd_ioloop_settled_harness(g_io, c->io_settle);
+}
+#endif
+
 /* Hand what is staged to the connection's I/O thread, which writes it in order
  * after everything handed before. 1, or -1 if it could not be handed over. */
 int ocd_nl_flush_out(conn *c) {
@@ -2831,15 +2839,6 @@ static int netloop_serve(int port, ocn_tls_server *tls, ocd_dbwriter *dbw,
                 ocd_dbres_free(r);
             }
             db_more = k == RESULT_BUDGET;
-            /* Every result queued is delivered: a SYNC whose connection has
-             * nothing left outstanding is answered (test hooks), and the
-             * answer handed over now -- a job that sent nothing back leaves
-             * nothing else to carry it. */
-            if (!db_more && ocd_nl_syncs_pending)
-                for (int fd = 0; fd < NETLOOP_MAX_FD; fd++)
-                    if (conns[fd] && (conns[fd]->sync_pending || conns[fd]->clock_pending) &&
-                        (ocd_nl_sync_try(conns[fd], dbw) != 0 || ocd_nl_flush_out(conns[fd]) < 0))
-                        ocd_nl_conn_close(ep, conns, fd);
         }
         if (xfer_more) {
             int k = 0;
@@ -2851,6 +2850,14 @@ static int netloop_serve(int port, ocn_tls_server *tls, ocd_dbwriter *dbw,
             }
             xfer_more = k == XFER_BUDGET;
         }
+        /* Everything queued is delivered: a SYNC with nothing left outstanding
+         * is answered (test hooks), and the answer handed over now -- a job
+         * that sent nothing back leaves nothing else to carry it. */
+        if (!io_more && !db_more && !xfer_more && ocd_nl_syncs_pending)
+            for (int fd = 0; fd < NETLOOP_MAX_FD; fd++)
+                if (conns[fd] && (conns[fd]->sync_pending || conns[fd]->clock_pending) &&
+                    (ocd_nl_sync_try(conns[fd], dbw) != 0 || ocd_nl_flush_out(conns[fd]) < 0))
+                    ocd_nl_conn_close(ep, conns, fd);
     }
 
     /* What waits for a content check is refused, before the connections it

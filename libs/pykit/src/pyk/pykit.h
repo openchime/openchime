@@ -62,4 +62,13 @@ size_t pyk_heap(const pyk_app *w);
 /* How many times `w` has been made again after a stop. For the tests. */
 int pyk_remade(const pyk_app *w);
 
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+/* The CPU every run is taken to use from here on, `ms`, all of it at its start:
+ * a run allowed no more than that is stopped, and any other goes on for as long
+ * as it likes. With `stuck`, a run stopped is left where it stands, as one is
+ * that is inside an operation that does not end. -1: the thread's own clock, as
+ * in what ships. For the tests. */
+void pyk_cpu_harness(int ms, int stuck);
+#endif
+
 #endif

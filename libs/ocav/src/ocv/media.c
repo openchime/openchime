@@ -105,8 +105,8 @@ void ocv_media_clock_hold_at_harness(int64_t us) {
 
 void ocv_media_clock_settle_harness(void) {
     ocs_once_run(&g_th_once, th_mu_make);
-    int64_t end = system_clock_us() + 5000000;
-    /* Three looks: what one thread hands on, the next sees in a later one. */
+    /* Three looks: what one thread hands on, the next sees in a later one. It
+     * gives up on none: a thread that never comes to wait is a fault. */
     for (int k = 0; k < 3; k++) {
         unsigned n = atomic_fetch_add(&g_look, 1) + 1;
         for (;;) {
@@ -115,7 +115,6 @@ void ocv_media_clock_settle_harness(void) {
             for (media_thread *t = g_threads; t; t = t->next) left |= t->settled != n;
             ocs_mutex_unlock(&g_th_mu);
             if (!left) break;
-            if (system_clock_us() > end) return;
             settle_pause();
         }
     }

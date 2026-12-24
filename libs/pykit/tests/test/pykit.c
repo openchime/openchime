@@ -13,7 +13,8 @@
 static char g_method[64], g_args[200];
 static atomic_size_t g_total;
 
-/* CPU a run gets where the test is not of the deadline: enough under any sanitizer. */
+/* CPU a run may use: more than any here is said to, and what one past it is said
+ * to (pyk_cpu_harness). */
 enum { PLENTY_MS = 60000, SHORT_MS = 30 };
 
 static char *host(void *ctx, uint64_t install, const char *method, const char *args, char *err, size_t cap) {
@@ -45,19 +46,24 @@ static pyk_app *load(const char *src) {
 static int refused(const char *src, const pyk_cfg *with, char *err, size_t cap) {
     int rc;
     pyk_cfg c = with ? *with : cfg();
+    pyk_cpu_harness(c.cpu_ms == SHORT_MS ? SHORT_MS : 0, 0);
     pyk_app *w = pyk_new("main.py", src, strlen(src), &c, &rc, err, cap);
+    pyk_cpu_harness(0, 0);
     if (w) { pyk_free(w); return PYK_OK; }
     return rc;
 }
 
 /* Run `in`: its end, and the answer when `want` is given. */
+static int g_stuck;      /* a run past its deadline is inside an operation that does not end */
 static int ran_in(pyk_app *w, const char *in, uint32_t ms, int want_rc, const char *want) {
     char *a = NULL;
     uint64_t used = 0;
+    pyk_cpu_harness(ms == SHORT_MS ? SHORT_MS : 0, g_stuck);
     int rc = pyk_run(w, in, ms, &a, &used);
     int ok = rc == want_rc && (!want || (a && !strcmp(a, want)));
     if (!ok) printf("    run %.60s: rc %d answer %s\n", in, rc, a ? a : "(none)");
     free(a);
+    pyk_cpu_harness(0, 0);
     return ok;
 }
 static int ran(pyk_app *w, const char *in, int want_rc, const char *want) { return ran_in(w, in, PLENTY_MS, want_rc, want); }
@@ -200,6 +206,13 @@ static void test_deadline(void) {
     CHECK(atomic_load(&g_total) == 0);
 }
 
+static int stuck_in(pyk_app *w, const char *in) {
+    g_stuck = 1;
+    int ok = ran_in(w, in, SHORT_MS, PYK_DEADLINE, NULL);
+    g_stuck = 0;
+    return ok;
+}
+
 /* A built-in operation that would not end is stopped where it stands, and the
  * app is made again by its next run, with nothing of the first still held.
  * ThreadSanitizer keeps the signal from a thread inside one, so not there. */
@@ -230,14 +243,13 @@ static void test_stopped_in_a_builtin(void) {
         CHECK(w != NULL);
         if (!w) continue;
         CHECK(ran(w, "", PYK_OK, "1"));
-        CHECK(ran_in(w, "go", SHORT_MS, PYK_DEADLINE, NULL));
+        CHECK(stuck_in(w, "go"));
         CHECK(pyk_heap(w) <= 16u << 20 && atomic_load(&g_total) == pyk_heap(w));
         CHECK(ran(w, "", PYK_OK, NULL));
         pyk_free(w);
         CHECK(atomic_load(&g_total) == 0);
     }
-    /* One search alone, of a size to outlast the grace however fast the machine:
-     * the app is remade, and its names begin again. */
+    /* One search alone: the app is remade, and its names begin again. */
     pyk_app *w = load("n = 0\n"
                       "def dispatch(s):\n"
                       "    global n\n"
@@ -245,7 +257,7 @@ static void test_stopped_in_a_builtin(void) {
                       "    if s:\n"
                       "        ('a' * 6000000).find('a' * 3000000 + 'b')\n"
                       "    return str(n)\n");
-    CHECK(w && ran(w, "", PYK_OK, "1") && ran_in(w, "go", SHORT_MS, PYK_DEADLINE, NULL));
+    CHECK(w && ran(w, "", PYK_OK, "1") && stuck_in(w, "go"));
     CHECK(w && pyk_remade(w) == 0 && pyk_heap(w) < 1000);
     CHECK(w && ran(w, "", PYK_OK, "1") && pyk_remade(w) == 1);
     pyk_free(w);
@@ -300,14 +312,25 @@ static void test_check(void) {
     /* MicroPython's compiled form is not a source. */
     CHECK(pyk_check("main.py", "M\x06\x00\x1f\x01\x00", 6, err, sizeof err) == -1 && strstr(err, "SyntaxError"));
     /* Nested past what the stack holds: refused, whichever way it is nested. */
-    static const struct { char c; const char *rest; } deep[] = { { '(', "" }, { '[', "" }, { '-', "1" }, { '~', "x" } };
+    static const struct { char c; const char *rest; } deep[] = { { '(', "" }, { '[', "" }, { '-', "x" }, { '~', "x" } };
     enum { MANY = 200000 };
     char *src = malloc(MANY + 10);
     CHECK(src != NULL);
     for (size_t i = 0; src && i < sizeof deep / sizeof *deep; i++) {
         memset(src, deep[i].c, MANY);
         strcpy(src + MANY, deep[i].rest);
+        err[0] = '\0';
+        int rc = pyk_check("main.py", src, strlen(src), err, sizeof err);
+        if (rc != -1) printf("    nested with '%c': %d %s\n", deep[i].c, rc, err);
+        CHECK(rc == -1 && err[0]);
+    }
+    /* A constant is worked out as it is read, so it nests in nothing; one that takes longer than a check may is refused. */
+    if (src) {
+        memset(src, '-', MANY);
+        strcpy(src + MANY, "1");
+        pyk_cpu_harness(SHORT_MS > 100 ? SHORT_MS : 100, 0);        /* all that a check is allowed (CHECK_CPU_MS) */
         CHECK(pyk_check("main.py", src, strlen(src), err, sizeof err) == -1 && err[0]);
+        pyk_cpu_harness(0, 0);
     }
     free(src);
     CHECK(refused("x = 1\n", NULL, err, sizeof err) == PYK_ERROR && !strcmp(err, "NameError: the app defines no dispatch()"));
@@ -354,6 +377,7 @@ static void test_language(void) {
 
 int run_pykit_tests(void) {
     atomic_init(&g_total, 0);
+    pyk_cpu_harness(0, 0);
     test_runs_and_calls();
     test_prelude();
     test_apart();

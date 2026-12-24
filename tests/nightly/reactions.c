@@ -367,7 +367,7 @@ static void test_reactions_app(void) {
     CHECK(c != NULL);
     if (c) {
         char id[64], nm[160];
-        CHECK(open_conv(c, 1) == 0 && lands_soon(c, m, 40));
+        CHECK(open_conv(c, 1) == 0 && lands_synced(c, m));
         /* Chips: dave muted, so 👍 1 and no 🎉. */
         snprintf(id, sizeof id, "message.%llu.reaction.0", (unsigned long long)m);
         CHECK_SCREEN(c, !strcmp(name_of(c, id, nm, sizeof nm), "\xF0\x9F\x91\x8D 1, press to react"));
@@ -375,15 +375,15 @@ static void test_reactions_app(void) {
         CHECK(!ui_tree_has(c, id, NULL, 0));
         /* Pressed: hers too, marked; pressed again: taken back. */
         snprintf(id, sizeof id, "message.%llu.reaction.0", (unsigned long long)m);
-        CHECK(ui_click_id(c, id) == 0 && synced_soon(c, 20));
+        CHECK(ui_click_id(c, id) == 0 && online_synced(c));
         CHECK_SCREEN(c, !strcmp(name_of(c, id, nm, sizeof nm), "\xF0\x9F\x91\x8D 2, yours: press to take it back"));
         CHECK(ui_check(c, "reactions", "chips", &UI_DEFAULT) == 0);
-        CHECK(ui_click_id(c, id) == 0 && synced_soon(c, 20));
+        CHECK(ui_click_id(c, id) == 0 && online_synced(c));
         CHECK(qn(r.f.d, "SELECT COUNT(*) FROM reactions WHERE message_id=%llu AND user_id=%llu", m, r.carol.id) == 0);
         /* Live: bob's ❤️ arrives. */
         CHECK(react(&r.bob, 1, m, "\xE2\x9D\xA4\xEF\xB8\x8F", 1, NULL, 0) == 0);
         snprintf(id, sizeof id, "message.%llu.reaction.1", (unsigned long long)m);
-        for (int k = 0; k < 40 && !ui_tree_has(c, id, NULL, 0); k++) { ui_sync(c); ui_clock_advance(c, 50); }
+        ui_sync(c);
         CHECK_SCREEN(c, strstr(name_of(c, id, nm, sizeof nm), "\xE2\x9D\xA4") && strstr(nm, " 1, press to react"));
         /* The hover strip: the six defaults; one press reacts. */
         snprintf(id, sizeof id, "message.%llu", (unsigned long long)m);
@@ -395,16 +395,16 @@ static void test_reactions_app(void) {
             char hid[24]; snprintf(hid, sizeof hid, "msg.react.%d", k);
             CHECK(strstr(name_of(c, hid, nm, sizeof nm), DEF[k]) != NULL);
         }
-        CHECK(ui_click_id(c, "msg.react.4") == 0 && synced_soon(c, 20));
+        CHECK(ui_click_id(c, "msg.react.4") == 0 && online_synced(c));
         CHECK(qn(r.f.d, "SELECT COUNT(*) FROM reactions WHERE message_id=%llu AND user_id=%llu AND emoji='\xF0\x9F\x91\x80'", m, r.carol.id) == 1);
         /* The menu: its row reacts at once; More reactions; Who reacted. */
         CHECK(msg_menu(c, m) == 0 && ui_tree_has(c, "menu.react.0", NULL, 0) && ui_tree_has(c, "menu.7", nm, sizeof nm) && !strcmp(nm, "More reactions"));
-        CHECK(ui_click_id(c, "menu.react.2") == 0 && synced_soon(c, 20));
+        CHECK(ui_click_id(c, "menu.react.2") == 0 && online_synced(c));
         CHECK(qn(r.f.d, "SELECT COUNT(*) FROM reactions WHERE message_id=%llu AND user_id=%llu", m, r.carol.id) == 2);
         /* More reactions: the picker, "Add reaction"; a pick toggles hers. */
         CHECK(msg_menu(c, m) == 0 && ui_click_id(c, "menu.7") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_shows(c, "Add reaction") && ui_tree_has(c, "emoji.pick.0", nm, sizeof nm));
-        CHECK(ui_click_id(c, "emoji.pick.0") == 0 && synced_soon(c, 20));
+        CHECK(ui_click_id(c, "emoji.pick.0") == 0 && online_synced(c));
         CHECK(qn(r.f.d, "SELECT COUNT(*) FROM reactions WHERE message_id=%llu AND user_id=%llu", m, r.carol.id) == 3);
         /* Who reacted: chips per emoji, dave left out, his hidden with Show. */
         CHECK(msg_menu(c, m) == 0 && ui_tree_has(c, "menu.102", nm, sizeof nm) && !strcmp(nm, "Who reacted") && ui_click_id(c, "menu.102") == 0 && ui_sync(c) == 0);
@@ -414,18 +414,18 @@ static void test_reactions_app(void) {
         CHECK(ui_check(c, "reactions", "who_reacted_shown", &UI_DEFAULT) == 0);    /* one of dave's revealed */
         /* Refreshes as they arrive. */
         CHECK(react(&r.alice, 1, m, "\xF0\x9F\x91\x8D", 1, NULL, 0) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "alice", 20));
+        CHECK_SCREEN(c, shows_synced(c, "alice"));
         CHECK(ui_key(c, "Escape", 0, 0) == 0 && ui_sync(c) == 0);
         /* A message with none: "No reactions." -- via its reply: picking reacts on replies too. */
         CHECK(chan_reply(&r.bob, 1, m, 0, "a reply") == 0);
         uint64_t rp = (uint64_t)qn(r.f.d, "SELECT MAX(id) FROM messages WHERE parent_id=%llu AND %llu>0", m, 1);
         snprintf(id, sizeof id, "message.%llu.thread", (unsigned long long)m);
-        for (int k = 0; k < 40 && !ui_tree_has(c, id, NULL, 0); k++) { ui_sync(c); ui_clock_advance(c, 50); }
+        ui_sync(c);
         CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
         {
             char cmd[96];
             snprintf(cmd, sizeof cmd, "{\"cmd\":\"click\",\"id\":\"reply.%llu\",\"button\":\"right\"}", (unsigned long long)rp);
-            CHECK(ui_cmd(c, cmd, NULL, 0) == 0 && ui_click_id(c, "menu.react.0") == 0 && synced_soon(c, 20));
+            CHECK(ui_cmd(c, cmd, NULL, 0) == 0 && ui_click_id(c, "menu.react.0") == 0 && online_synced(c));
         }
         CHECK(qn(r.f.d, "SELECT COUNT(*) FROM reactions WHERE message_id=%llu AND user_id=%llu", rp, r.carol.id) == 1);
         CHECK(ui_key(c, "Escape", 0, 0) == 0 && ui_sync(c) == 0);
@@ -438,7 +438,7 @@ static void test_reactions_app(void) {
             CHECK(ocw_encode_delete(&w, r.bob.w.version, &dl) == OCW_OK && quiet(&r.bob, buf, w.len) == 0);
         }
         snprintf(id, sizeof id, "message.%llu", (unsigned long long)gone);
-        for (int k = 0; k < 40 && !ui_tree_has(c, id, NULL, 0); k++) { ui_sync(c); ui_clock_advance(c, 50); }
+        ui_sync(c);
         CHECK(item_rect(c, id, &l, &t, &rr, &b) && ui_move(c, (l + rr) / 2, (t + b) / 2) == 0 && ui_sync(c) == 0);
         CHECK(!ui_tree_has(c, "msg.react.0", NULL, 0));
     }
@@ -461,16 +461,16 @@ static void test_ended_dm_app(void) {
         /* An encrypted DM, opened and answered, then ended by carol. */
         CHECK(newmsg_to(c, "bob") == 0 && ui_click_id(c, "newmsg.e2e") == 0 && ui_click_id(c, "newmsg.message") == 0 &&
               ui_text(c, "a sealed hello") == 0 && ui_click_id(c, "newmsg.send") == 0 && ui_sync(c) == 0);
-        CHECK(shows_soon(b, "carol asks for an end-to-end encrypted conversation", 40));
+        CHECK(shows_synced(b, "carol asks for an end-to-end encrypted conversation"));
         char *t = ui_tree(b), acc[48] = "";
         const char *k = t ? strstr(t, "\"id\":\"pdm.accept.") : NULL;
         if (k) { k += 6; const char *e = strchr(k, '"'); if (e) snprintf(acc, sizeof acc, "%.*s", (int)(e - k), k); }
         free(t);
         CHECK(acc[0] && ui_click_id(b, acc) == 0 && ui_sync(b) == 0);
-        CHECK(shows_soon_with(b, c, "a sealed hello", 40));
+        CHECK(shows_synced_with(b, c, "a sealed hello"));
         uint64_t id = (uint64_t)ui_db_int(r.f.d, "SELECT id FROM channels WHERE e2e=1");
         CHECK(id && open_conv(c, id) == 0 && ui_click_id(c, "pdm.end") == 0 && ui_sync(c) == 0);
-        CHECK(shows_soon_with(b, c, "This encrypted conversation was ended.", 40));
+        CHECK(shows_synced_with(b, c, "This encrypted conversation was ended."));
         /* bob, in the ended DM: no strip on the message under the pointer, no reaction row or More reactions in its menu. */
         char *tr = ui_tree(b), mid[48] = "";
         k = tr ? strstr(tr, "\"id\":\"message.") : NULL;
@@ -525,12 +525,12 @@ static void test_custom_emoji_app(void) {
         CHECK(ui_click_id(c, "rail.new") == 0 && ui_click_id(c, "menu.84") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_shows(c, "Add custom emoji") && ui_shows(c, "Shortcode"));
         CHECK(ui_text(c, "Party_Parrot") == 0 && ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Added :party_parrot:.", 40));             /* once the list has it */
+        CHECK_SCREEN(c, shows_synced(c, "Added :party_parrot:."));             /* once the list has it */
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM custom_emoji WHERE name='party_parrot'") == 1 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM messages") == msgs);
         /* In a message: the image; an unknown name stays text. */
         CHECK(chan_post(&r.bob, 1, "look :party_parrot: and :nothing_here:") == 0);
         uint64_t m = newest_in(r.f.d, 1);
-        CHECK(lands_soon(c, m, 40) && flow_advance(&r.f, 2000, 500) == 0);
+        CHECK(lands_synced(c, m) && flow_advance(&r.f, 2000, 500) == 0);
         CHECK(ui_check(c, "reactions", "custom_inline", &UI_DEFAULT) == 0);
         /* The picker: This workspace first, with Manage; Manage opens Admin, Custom emoji. */
         CHECK(ui_click_id(c, "composer.emoji") == 0 && ui_sync(c) == 0);
@@ -547,17 +547,17 @@ static void test_custom_emoji_app(void) {
         /* Renamed: the old name kept, shown, and still drawing the image. */
         CHECK(ui_click_id(c, "admin.emoji.party_parrot.rename") == 0 && ui_sync(c) == 0);
         CHECK(ui_key(c, "a", 1, 0) == 0 && ui_text(c, "parrot") == 0 && ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, ":parrot:", 20) && ui_shows(c, "party_parrot"));
+        CHECK_SCREEN(c, shows_synced(c, ":parrot:") && ui_shows(c, "party_parrot"));
         /* From the keyboard: Down to the row, Delete asks "Delete :parrot:?"; confirmed, gone; the message shows the name. */
         CHECK(ui_click_id(c, "admin.emoji.search") == 0 && ui_key(c, "a", 1, 0) == 0 && ui_key(c, "Backspace", 0, 0) == 0 &&
               ui_key(c, "Down", 0, 0) == 0 && ui_key(c, "Delete", 0, 0) == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_shows(c, "Delete :parrot:?"));
         CHECK(ui_click_id(c, "modal.button.delete") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "No custom emoji yet. Workspace menu \xE2\x86\x92 Add custom emoji.", 20));
+        CHECK_SCREEN(c, shows_synced(c, "No custom emoji yet. Workspace menu \xE2\x86\x92 Add custom emoji."));
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM custom_emoji") == 0);
         /* Esc leaves the search box. */
         CHECK(ui_click_id(c, "admin.emoji.search") == 0 && ui_key(c, "Escape", 0, 0) == 0 && ui_sync(c) == 0);
-        CHECK(ui_click_id(c, "rail.home") == 0 && ui_sync(c) == 0 && open_conv(c, 1) == 0 && lands_soon(c, m, 40));
+        CHECK(ui_click_id(c, "rail.home") == 0 && ui_sync(c) == 0 && open_conv(c, 1) == 0 && lands_synced(c, m));
         CHECK(ui_check(c, "reactions", "custom_deleted", &UI_DEFAULT) == 0);       /* ":party_parrot:" as text */
         (void)nm;
     }
@@ -659,7 +659,7 @@ static void test_picker_app(void) {
         CHECK(ui_key(c, "Escape", 0, 0) == 0 && ui_sync(c) == 0);
         /* Quick reactions in Preferences: six slots; a slot's picker, "Quick reaction", no Frequently used; a swap; a toned pick stored bare. */
         CHECK(ui_click_id(c, "rail.you") == 0 && ui_click_id(c, "menu.70") == 0 && ui_click_id(c, "prefs.cat.messages") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 30 && !ui_tree_has(c, "prefs.quick.5", NULL, 0); k++) { ui_wheel(c, 560, 500, -3); ui_sync(c); }
+        ui_reveal(c, 560, 500, -3, "prefs.quick.5");
         CHECK_SCREEN(c, ui_tree_has(c, "prefs.quick.5", NULL, 0) && !ui_tree_has(c, "prefs.quick.6", NULL, 0));
         CHECK(ui_click_id(c, "prefs.quick.0") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_shows(c, "Quick reaction") && ui_shows(c, "Frequently used"));            /* catalogue emoji only */
@@ -702,16 +702,17 @@ static void test_react_newest_app(void) {
         CHECK(call && ocw_encode_call_leave(&w, r.bob.w.version, &lv) == OCW_OK && quiet(&r.bob, buf, w.len) == 0);
     }
     uint64_t event = 0;
-    for (int k = 0; k < 40 && !(event = (uint64_t)ui_db_int(r.f.d, "SELECT MAX(id) FROM messages WHERE kind=1")); k++) synced(&r.bob);
+    synced(&r.bob);
+    event = (uint64_t)ui_db_int(r.f.d, "SELECT MAX(id) FROM messages WHERE kind=1");
     CHECK(event > said);
     ui_client *c = app_as(&r, "alice");
     CHECK(c != NULL);
     if (c) {
         CHECK(open_conv(c, 1) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "bob started a call: Quick one", 20));
+        CHECK_SCREEN(c, shows_synced(c, "bob started a call: Quick one"));
         CHECK(ui_key(c, "\\\\", 1, 1) == 0 && ui_sync(c) == 0);          /* "\\" in the JSON: a backslash */
         CHECK_SCREEN(c, ui_tree_has(c, "emoji.pick.0", NULL, 0));
-        CHECK(ui_click_id(c, "emoji.pick.0") == 0 && synced_soon(c, 20));
+        CHECK(ui_click_id(c, "emoji.pick.0") == 0 && online_synced(c));
         char sql[160];
         snprintf(sql, sizeof sql, "SELECT COUNT(*) FROM reactions WHERE message_id=%llu", (unsigned long long)said);
         CHECK(ui_db_int(r.f.d, sql) == 1);

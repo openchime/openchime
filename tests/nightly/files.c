@@ -46,7 +46,7 @@ static int up_begin(person *p, uint64_t ch, const char *name, const char *mime, 
     ub.idem[0] = idem; ub.idem[1] = 0xF1;
     synced(p);
     if (ocw_encode_upload_begin(&w, p->w.version, &ub) != OCW_OK || ui_wire_send(&p->w, buf, w.len) != 0) return -1;
-    for (int i = 0; i < 400; i++) {
+    for (;;) {
         ocw_header h; ocw_rbuf r;
         int t = ui_wire_until(&p->w, 0, fr, sizeof fr, &h, &r);
         if (t < 0) return -1;
@@ -59,7 +59,6 @@ static int up_begin(person *p, uint64_t ch, const char *name, const char *mime, 
             return 0;
         }
     }
-    return -1;
 }
 
 static int up_chunk(person *p, uint64_t att, uint32_t seq, const void *data, size_t n) {
@@ -75,7 +74,7 @@ static int up_end(person *p, uint64_t att, uint64_t *size, uint8_t sha[32]) {
     ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
     ocw_upload_end ue = { att };
     if (ocw_encode_upload_end(&w, p->w.version, &ue) != OCW_OK || ui_wire_send(&p->w, buf, w.len) != 0) return -1;
-    for (int i = 0; i < 400; i++) {
+    for (;;) {
         ocw_header h; ocw_rbuf r;
         int t = ui_wire_until(&p->w, 0, fr, sizeof fr, &h, &r);
         if (t < 0) return -1;
@@ -88,7 +87,6 @@ static int up_end(person *p, uint64_t att, uint64_t *size, uint8_t sha[32]) {
             return 0;
         }
     }
-    return -1;
 }
 
 /* A message in `ch` by `p` with `text` and the attachments `ids`: 0, or the ERROR's code. */
@@ -112,7 +110,7 @@ static int msg_as_sent(person *p, uint64_t ch, uint64_t mid, ocw_broadcast *out)
     synced(p);
     if (ocw_encode_history_request(&w, p->w.version, &hr) != OCW_OK || ui_wire_send(&p->w, buf, w.len) != 0) return -1;
     int found = -1;
-    for (int i = 0; i < 400; i++) {
+    for (;;) {
         ocw_header h; ocw_rbuf r;
         int t = ui_wire_until(&p->w, 0, fr, sizeof fr, &h, &r);
         if (t < 0) return -1;
@@ -124,7 +122,6 @@ static int msg_as_sent(person *p, uint64_t ch, uint64_t mid, ocw_broadcast *out)
         } else if (t == OCW_MSG_BACKFILL_DONE) return found;
         else if (t == OCW_MSG_ERROR) return -1;
     }
-    return -1;
 }
 
 /* DOWNLOAD_BEGIN: 0 with its INFO into `info` (slices in a buffer of this
@@ -136,7 +133,7 @@ static int fetch(person *p, uint64_t att, ocw_download_info *info, uint8_t *out,
     if (n) *n = 0;
     synced(p);
     if (ocw_encode_download_begin(&w, p->w.version, &db) != OCW_OK || ui_wire_send(&p->w, buf, w.len) != 0) return -1;
-    for (int i = 0; i < 100000; i++) {
+    for (;;) {
         ocw_header h; ocw_rbuf r;
         int t = ui_wire_until(&p->w, 0, fr, sizeof fr, &h, &r);
         if (t < 0) return -1;
@@ -156,7 +153,6 @@ static int fetch(person *p, uint64_t att, ocw_download_info *info, uint8_t *out,
             if (n) *n += c.data.len;
         }
     }
-    return -1;
 }
 
 /* PREVIEW_BEGIN for `rung`: 0 with its INFO's dimensions, type and the bytes'
@@ -170,7 +166,7 @@ static int preview_of(person *p, uint64_t att, uint8_t rung, uint32_t *wd, uint3
     if (n) *n = 0;
     synced(p);
     if (ocw_encode_preview_begin(&w, p->w.version, &pb) != OCW_OK || ui_wire_send(&p->w, buf, w.len) != 0) return -1;
-    for (int i = 0; i < 100000; i++) {
+    for (;;) {
         ocw_header h; ocw_rbuf r;
         int t = ui_wire_until(&p->w, 0, fr, sizeof fr, &h, &r);
         if (t < 0) return -1;
@@ -192,7 +188,6 @@ static int preview_of(person *p, uint64_t att, uint8_t rung, uint32_t *wd, uint3
         }
         if (t == OCW_MSG_PREVIEW_END) return 0;
     }
-    return -1;
 }
 
 /* LIST_FILES of `ch` (0, everywhere) from the cursor: the entries into `e`
@@ -204,7 +199,7 @@ static int files_of(person *p, uint64_t ch, uint64_t before_ms, uint64_t before_
     synced(p);
     if (ocw_encode_list_files(&w, p->w.version, &lf) != OCW_OK || ui_wire_send(&p->w, buf, w.len) != 0) return -1;
     int n = 0;
-    for (int i = 0; i < 4000; i++) {
+    for (;;) {
         ocw_header h; ocw_rbuf r;
         int t = ui_wire_until(&p->w, 0, fr, sizeof fr, &h, &r);
         if (t < 0) return -1;
@@ -217,7 +212,6 @@ static int files_of(person *p, uint64_t ch, uint64_t before_ms, uint64_t before_
         }
         if (t == OCW_MSG_FILES) { ocw_files f; if (ocw_decode_files(&r, &f) != OCW_OK) return -1; if (more) *more = f.more; return n; }
     }
-    return -1;
 }
 
 static int file_channels_of(person *p, ocw_file_channel_entry *e, int cap) {
@@ -255,14 +249,13 @@ static long long pdm_open(person *p, uint64_t peer) {
     ocw_pdm_open po = { peer, ocw_slice_str("handshake one") };
     if (ocw_encode_pdm_open(&w, p->w.version, &po) != OCW_OK || ui_wire_send(&p->w, buf, w.len) != 0) return -1;
     static uint8_t fr[OCW_MAX_FRAME_SIZE];
-    for (int i = 0; i < 400; i++) {
+    for (;;) {
         ocw_header h; ocw_rbuf r;
         int t = ui_wire_until(&p->w, 0, fr, sizeof fr, &h, &r);
         if (t < 0) return -1;
         if (t == OCW_MSG_PDM_OPENED) { ocw_pdm_opened v; return ocw_decode_pdm_opened(&r, &v) == OCW_OK ? (long long)v.pdm_id : -1; }
         if (t == OCW_MSG_ERROR) { ocw_error e; return ocw_decode_error(&r, &e) == OCW_OK ? -(long long)e.code : -1; }
     }
-    return -1;
 }
 
 static int upload_bytes(person *p, uint64_t ch, const char *name, const char *mime, const void *d, size_t n, uint64_t *att) {
@@ -321,11 +314,9 @@ static void test_uploads(void) {
     person neu;
     CHECK(newcomer(&neu, &r.alice, r.f.d, "joiner") == 0);
     long long wsdm = -1;
-    for (int k = 0; k < 60 && wsdm <= 0; k++) {
-        wsdm = q(r.f.d, "SELECT m.channel_id FROM messages m JOIN users u ON u.id=m.author_id JOIN channel_members cm ON "
-                        "cm.channel_id=m.channel_id AND cm.user_id=%llu WHERE u.is_system=1 LIMIT 1", neu.id);
-        if (wsdm <= 0) { synced(&neu); }
-    }
+    synced(&neu);
+    wsdm = q(r.f.d, "SELECT m.channel_id FROM messages m JOIN users u ON u.id=m.author_id JOIN channel_members cm ON "
+                    "cm.channel_id=m.channel_id AND cm.user_id=%llu WHERE u.is_system=1 LIMIT 1", neu.id);
     CHECK(wsdm > 0);
     CHECK_RC(up_begin(&neu, (uint64_t)wsdm, "a.txt", "text/plain", 4, 7, NULL, NULL), OCW_ERR_WORKSPACE_SENDER);
     ui_wire_close(&neu.w);
@@ -402,7 +393,7 @@ static void test_uploads(void) {
         CHECK(up_chunk(&gone, cut, 0, data, chunk) == 0);
         synced(&gone);
         ui_wire_close(&gone.w);
-        for (int k = 0; k < 40 && q(r.f.d, "SELECT COUNT(*) FROM attachments WHERE id=%llu", cut) != 0; k++) synced(&r.bob);
+        synced(&r.bob);
         CHECK(q(r.f.d, "SELECT COUNT(*) FROM attachments WHERE id=%llu AND sha256 IS NOT NULL", cut) == 0);
     }
     room_close(&r);
@@ -513,7 +504,7 @@ static void test_downloads(void) {
     CHECK(fetch(&r.dave, pending, NULL, NULL, 0, NULL) == OCW_ERR_UNKNOWN_ATTACHMENT);
     /* The orphan: reclaimed after its day's grace, as orphaned; gone, not unknown. */
     CHECK(ui_daemon_clock(r.f.d, 25ull * 3600 * 1000) == 0);
-    for (int k = 0; k < 60 && q(r.f.d, "SELECT reclaimed_at_ms FROM attachments WHERE id=%llu", orphan) == 0; k++) { synced(&r.bob); }
+    synced(&r.bob);
     CHECK(q(r.f.d, "SELECT reclaim_reason FROM attachments WHERE id=%llu", orphan) == 1);
     CHECK(fetch(&r.bob, orphan, NULL, NULL, 0, NULL) == OCW_ERR_ATTACHMENT_GONE);     /* his, so his to be told */
     CHECK(q(r.f.d, "SELECT reclaimed_at_ms FROM attachments WHERE id=%llu", pub) == 0);   /* a shared one stays */
@@ -589,7 +580,7 @@ static void test_previews(void) {
         uint64_t all[] = { aj, ap, aw, as, alie, adoc, abad };
         CHECK(post_with(&r.bob, 1, "pictures", all, 7) == 0);
         CHECK(post_with(&r.bob, priv.channel_id, "inside", &ahid, 1) == 0);
-        for (int k = 0; k < 100 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM attachment_previews") < 10; k++) synced(&r.bob);
+        synced(&r.bob);
         /* Both rungs, in their own format, fitted, aspect kept. */
         uint32_t w = 0, h = 0; char mime[40]; size_t n = 0;
         CHECK(preview_of(&r.carol, aj, OCW_PREVIEW_RUNG_INLINE_WIRE, &w, &h, mime, sizeof mime, &n) == 0 && w == 100 && h == 50 && !strcmp(mime, "image/jpeg") && n > 0);
@@ -626,10 +617,10 @@ static void test_previews(void) {
             /* Left unattached: kept OPENCHIME_FILE_RECOVERY_DAYS (30) to be
              * restored, then reclaimed with its previews. */
             CHECK(ui_daemon_clock(r.f.d, 31ull * 24 * 3600 * 1000) == 0);
-            for (int k = 0; k < 60 && q(r.f.d, "SELECT reclaimed_at_ms FROM attachments WHERE id=%llu", aj) == 0; k++) { synced(&r.bob); }
+            synced(&r.bob);
             CHECK(q(r.f.d, "SELECT reclaimed_at_ms FROM attachments WHERE id=%llu", aj) != 0);
             CHECK(ui_daemon_clock(r.f.d, 6ull * 60 * 1000) == 0);                   /* its previews, on the next pass */
-            for (int k = 0; k < 60 && q(r.f.d, "SELECT COUNT(*) FROM attachment_previews WHERE attachment_id=%llu", aj) != 0; k++) { synced(&r.bob); }
+            synced(&r.bob);
             CHECK(q(r.f.d, "SELECT COUNT(*) FROM attachment_previews WHERE attachment_id=%llu", aj) == 0);
         }
     }
@@ -664,7 +655,7 @@ static void test_preview_limits(void) {
         CHECK(upload_bytes(&r.bob, 1, "heavy.jpg", "image/jpeg", pad, sizeof pad, &ah) == 0);
         uint64_t all[] = { am, ao, al, ah };
         CHECK(post_with(&r.bob, 1, "limits", all, 4) == 0);
-        for (int k = 0; k < 100 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM attachment_previews") < 4; k++) synced(&r.bob);
+        synced(&r.bob);
         synced(&r.bob);
         CHECK_RC(preview_of(&r.carol, am, OCW_PREVIEW_RUNG_INLINE_WIRE, NULL, NULL, NULL, 0, NULL), OCW_ERR_PREVIEW_MISSING);
         CHECK_RC(preview_of(&r.carol, ah, OCW_PREVIEW_RUNG_INLINE_WIRE, NULL, NULL, NULL, 0, NULL), OCW_ERR_PREVIEW_MISSING);
@@ -719,7 +710,7 @@ static void test_previews_off(void) {
     uint8_t *jpg = sample_jpeg(1200, 900, &nj);
     uint64_t before = 0, after = 0;
     CHECK(jpg && upload_bytes(&r.bob, 1, "before.jpg", "image/jpeg", jpg, nj, &before) == 0);
-    for (int k = 0; k < 100 && q(r.f.d, "SELECT COUNT(*) FROM attachment_previews WHERE attachment_id=%llu", before) < 2; k++) synced(&r.bob);
+    synced(&r.bob);
     CHECK(q(r.f.d, "SELECT COUNT(*) FROM attachment_previews WHERE attachment_id=%llu", before) == 2);   /* on by default */
     CHECK(post_with(&r.bob, 1, "before", &before, 1) == 0);
     static const char *off[] = { "OPENCHIME_IMAGE_PREVIEWS=off", NULL };
@@ -808,11 +799,10 @@ static void test_files_list(void) {
 
 /* ==== Flows in the desktop app ========================================================= */
 
-/* Wait until the daemon holds `want` rows for `sql`, stepping `c`. */
-static long long rows_soon(ui_client *c, ui_daemon *d, const char *sql, long long want) {
-    long long n = ui_db_int(d, sql);
-    for (int k = 0; k < 100 && n != want; k++) { ui_sync(c); ui_clock_advance(c, 0); n = ui_db_int(d, sql); }
-    return n;
+/* The rows `sql` counts once `c` and the daemon are done. */
+static long long rows_synced(ui_client *c, ui_daemon *d, const char *sql) {
+    ui_sync(c);
+    return ui_db_int(d, sql);
 }
 
 /* The platform's record since it was last cleared holds `what`. */
@@ -873,12 +863,12 @@ static void test_tray_app(void) {
         /* Text and files: one message; the progress on the taskbar. */
         free(ui_platform_clear(c));
         CHECK(ui_text(c, "two files") == 0 && ui_key(c, "Return", 0, 0) == 0 && ui_sync(c) == 0);
-        CHECK(rows_soon(c, r.f.d, "SELECT COUNT(*) FROM attachments WHERE message_id IS NOT NULL", 2) == 2);
+        CHECK(rows_synced(c, r.f.d, "SELECT COUNT(*) FROM attachments WHERE message_id IS NOT NULL") == 2);
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(DISTINCT message_id) FROM attachments WHERE message_id IS NOT NULL") == 1);
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM messages m JOIN attachments a ON a.message_id=m.id WHERE CAST(m.body AS TEXT)='two files'") == 2);
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM messages") == before + 1);
         CHECK(platform_has(c, "\"progress\""));
-        CHECK(shows_soon(c, "Sent", 20) || !ui_tree_has(c, "composer.file.0", NULL, 0));
+        CHECK(shows_synced(c, "Sent") || !ui_tree_has(c, "composer.file.0", NULL, 0));
         /* A folder; a file past 200 MiB (sparse); refused, said. */
         {
             char dir[600], big[600];
@@ -913,7 +903,7 @@ static void test_tray_app(void) {
             CHECK(ui_platform_set(c, "clipboard_files", "") == 0 && ui_platform_set(c, "clipboard_image", ip) == 0 &&
                   ui_key(c, "v", 1, 0) == 0 && ui_sync(c) == 0);
             CHECK(ui_text(c, "pasted") == 0 && ui_key(c, "Return", 0, 0) == 0 && ui_sync(c) == 0);
-            CHECK(rows_soon(c, r.f.d, "SELECT COUNT(*) FROM attachments WHERE filename LIKE 'pasted-image-%.png' AND message_id IS NOT NULL", 1) == 1);
+            CHECK(rows_synced(c, r.f.d, "SELECT COUNT(*) FROM attachments WHERE filename LIKE 'pasted-image-%.png' AND message_id IS NOT NULL") == 1);
             CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM attachments WHERE filename='moving.gif' AND mime='image/gif' AND size=29 AND message_id IS NOT NULL") == 1);
             CHECK(ui_platform_set(c, "clipboard_image", "") == 0);
         }
@@ -984,11 +974,11 @@ static void test_alt_text_app(void) {
         CHECK_SCREEN(c, !ui_shows(c, note) && ui_tree_has(c, "tray.0.alt", nm, sizeof nm) && !strcmp(nm, "Edit the description of cat.png"));
         /* Sent: stored with it, and the image named by it. */
         CHECK(ui_click_id(c, "composer.send") == 0 && ui_sync(c) == 0);
-        CHECK(rows_soon(c, r.f.d, "SELECT COUNT(*) FROM attachments WHERE filename='cat.png' AND alt_text='A cat asleep on a keyboard' AND message_id IS NOT NULL", 1) == 1);
+        CHECK(rows_synced(c, r.f.d, "SELECT COUNT(*) FROM attachments WHERE filename='cat.png' AND alt_text='A cat asleep on a keyboard' AND message_id IS NOT NULL") == 1);
         uint64_t mid = newest_in(r.f.d, 1);
         long long aid = ui_db_int(r.f.d, "SELECT id FROM attachments WHERE filename='cat.png'");
         snprintf(id, sizeof id, "message.%llu.image.%lld", (unsigned long long)mid, aid);
-        for (int k = 0; k < 40 && !ui_tree_has(c, id, NULL, 0); k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        ui_sync(c);
         CHECK_SCREEN(c, ui_tree_has(c, id, nm, sizeof nm) && !strcmp(nm, "A cat asleep on a keyboard"));
         CHECK(tree_count(c, "A cat asleep on a keyboard") == 1);
         /* Hovered: the description in a tip over it. */
@@ -1007,25 +997,25 @@ static void test_alt_text_app(void) {
             CHECK(ui_click_id(c, "menu.4") == 0 && ui_sync(c) == 0);
             CHECK(ui_key(c, "a", 1, 0) == 0 && ui_text(c, "A grey cat asleep on a keyboard") == 0 && ui_sync(c) == 0);
             CHECK(ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
-            CHECK(rows_soon(c, r.f.d, "SELECT COUNT(*) FROM attachments WHERE filename='cat.png' AND alt_text='A grey cat asleep on a keyboard'", 1) == 1);
-            for (int k = 0; k < 40 && !(ui_tree_has(c, id, nm, sizeof nm) && !strcmp(nm, "A grey cat asleep on a keyboard")); k++) { ui_clock_advance(c, 100); ui_sync(c); }
+            CHECK(rows_synced(c, r.f.d, "SELECT COUNT(*) FROM attachments WHERE filename='cat.png' AND alt_text='A grey cat asleep on a keyboard'") == 1);
+            ui_sync(c);
             CHECK_SCREEN(c, ui_tree_has(c, id, nm, sizeof nm) && !strcmp(nm, "A grey cat asleep on a keyboard"));
         }
         /* One sent without: the reminder while it waits, then named as having none. */
         CHECK(ui_platform_set(c, "pick_files", dog) == 0 && ui_click_id(c, "composer.attach") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_shows(c, note));
         CHECK(ui_click_id(c, "composer.send") == 0 && ui_sync(c) == 0);
-        CHECK(rows_soon(c, r.f.d, "SELECT COUNT(*) FROM attachments WHERE filename='dog.png' AND alt_text='' AND message_id IS NOT NULL", 1) == 1);
+        CHECK(rows_synced(c, r.f.d, "SELECT COUNT(*) FROM attachments WHERE filename='dog.png' AND alt_text='' AND message_id IS NOT NULL") == 1);
         mid = newest_in(r.f.d, 1);
         aid = ui_db_int(r.f.d, "SELECT id FROM attachments WHERE filename='dog.png'");
         snprintf(id, sizeof id, "message.%llu.image.%lld", (unsigned long long)mid, aid);
-        for (int k = 0; k < 40 && !ui_tree_has(c, id, NULL, 0); k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        ui_sync(c);
         CHECK_SCREEN(c, ui_tree_has(c, id, nm, sizeof nm) && !strcmp(nm, "Image, dog.png, no description"));
         /* The reminder turned off in Accessibility. */
         CHECK(ui_key(c, ",", 1, 0) == 0 && ui_sync(c) == 0);
         CHECK(ui_click_id(c, "prefs.cat.accessibility") == 0 && ui_click_id(c, "prefs.altremind.0") == 0 && ui_sync(c) == 0);
         CHECK(ui_click_id(c, "modal.button.save") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 60 && ui_shows(c, "Sent"); k++) { ui_clock_advance(c, 250); ui_sync(c); }   /* the sent chips gone */
+        CHECK(ui_clock_advance(c, 701) == 0 && ui_sync(c) == 0);   /* the sent chips gone */
         CHECK(ui_platform_set(c, "pick_files", dog) == 0 && ui_click_id(c, "composer.attach") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_tree_has(c, "tray.0.alt", NULL, 0) && !ui_shows(c, note));
     }
@@ -1057,7 +1047,7 @@ static void test_tray_send_app(void) {
     if (c) {
         char typed[64];
         snprintf(typed, sizeof typed, "127.0.0.1:%d", x.port);
-        CHECK(card_workspace(c, typed, 1) == 0 && screen_signin(c, "alice", "pw-alice-harness") == 0 && synced_soon(c, 60));
+        CHECK(card_workspace(c, typed, 1) == 0 && screen_signin(c, "alice", "pw-alice-harness") == 0 && online_synced(c));
     }
     if (c) {
         char nm[200], big[600], small[600], both[1300];
@@ -1070,28 +1060,23 @@ static void test_tray_send_app(void) {
             CHECK(ui_files(c, n1, b1, l1, 1) == 0);
         }
         /* Into the open thread, also to the channel. */
-        CHECK(open_conv(c, 1) == 0 && lands_soon(c, root, 40) && msg_menu(c, root) == 0 && ui_click_id(c, "menu.100") == 0 && ui_sync(c) == 0);
+        CHECK(open_conv(c, 1) == 0 && lands_synced(c, root) && msg_menu(c, root) == 0 && ui_click_id(c, "menu.100") == 0 && ui_sync(c) == 0);
         CHECK(ui_click_id(c, "composer.also_channel") == 0 && ui_sync(c) == 0);
         CHECK(ui_click_id(c, "composer.attach") == 0 && ui_sync(c) == 0 && ui_text(c, "in the thread") == 0 && ui_key(c, "Return", 0, 0) == 0 && ui_sync(c) == 0);
-        CHECK(rows_soon(c, r.f.d, "SELECT COUNT(*) FROM attachments a JOIN messages m ON m.id=a.message_id WHERE a.filename='small.txt' AND m.parent_id IS NOT NULL AND m.also_channel=1", 1) == 1);
+        CHECK(rows_synced(c, r.f.d, "SELECT COUNT(*) FROM attachments a JOIN messages m ON m.id=a.message_id WHERE a.filename='small.txt' AND m.parent_id IS NOT NULL AND m.also_channel=1") == 1);
         CHECK(ui_key(c, "Escape", 0, 0) == 0 && ui_sync(c) == 0);
         /* A large one and a small one; the large one removed while it goes: nothing posted, both back, the text too. */
         FILE *f = fopen(big, "wb");
-        CHECK(f && ftruncate(fileno(f), 150l * 1024 * 1024) == 0);
+        CHECK(f && ftruncate(fileno(f), 8l * 1024 * 1024) == 0);
         if (f) fclose(f);
         snprintf(both, sizeof both, "%s\n%s", big, small);
         long long before = ui_db_int(r.f.d, "SELECT COUNT(*) FROM messages");
         CHECK(ui_platform_set(c, "pick_files", both) == 0 && ui_click_id(c, "composer.attach") == 0 && ui_sync(c) == 0);
-        CHECK(ui_text(c, "two to send") == 0 && ui_key(c, "Return", 0, 0) == 0 && ui_sync(c) == 0);
+        CHECK(ui_upload_hold(c, 1) == 0 && ui_text(c, "two to send") == 0 && ui_key(c, "Return", 0, 0) == 0 && ui_sync(c) == 0);
         {   /* sending: the chip says how far, and which of two */
-            char *t = NULL; int seen = 0;
-            for (int k = 0; k < 60 && !seen; k++) {
-                t = ui_tree(c);
-                seen = t && strstr(t, "Cancel sending big.bin");
-                free(t);
-                if (!seen) { ui_sync(c); ui_clock_advance(c, 0); }
-            }
-            CHECK(seen);
+            char *t = ui_tree(c);
+            CHECK(t && strstr(t, "Cancel sending big.bin"));
+            free(t);
         }
         {
             char id[32] = "";
@@ -1105,21 +1090,19 @@ static void test_tray_send_app(void) {
             free(t);
             CHECK(id[0] && ui_click_id(c, id) == 0 && ui_sync(c) == 0);
         }
-        for (int k = 0; k < 60 && !ui_shows(c, "small.txt"); k++) { ui_sync(c); ui_clock_advance(c, 0); }
+        ui_sync(c);
         CHECK_SCREEN(c, ui_shows(c, "small.txt") && !ui_shows(c, "big.bin") && ui_composer_has(c, "two to send"));
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM messages") == before);
         /* The rest, sent again; the connection cut mid-way: it starts over and lands whole. */
         CHECK(ui_platform_set(c, "pick_files", big) == 0 && ui_click_id(c, "composer.attach") == 0 && ui_sync(c) == 0);
-        CHECK(ui_key(c, "Return", 0, 0) == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 60 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM attachments WHERE filename='big.bin' AND id > 2") == 0; k++) { ui_sync(c); ui_clock_advance(c, 0); }
+        CHECK(ui_upload_hold(c, 100000) == 0 && ui_key(c, "Return", 0, 0) == 0 && ui_sync(c) == 0);
+        CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM attachments WHERE filename='big.bin' AND id > 2") >= 1);
         proxy_error(&x, OCW_ERR_INTERNAL, 1);                                     /* the connection fails mid-way */
-        /* Connected again, the post starts over: each step a round trip, the app's clock moved now
-         * and then for its reconnect, until the message lands (150 MB takes a while to go again). */
-        for (int k = 0; k < 30000 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM messages m JOIN attachments a ON a.message_id=m.id WHERE CAST(m.body AS TEXT)='two to send'") < 2; k++) {
-            ui_sync(c); ui_clock_advance(c, k % 50 == 0 ? 200 : 1);
-        }
+        CHECK(ui_sync(c) == 0);                                                   /* the drop taken in */
+        /* Connected again half a second on, the post starts over and lands. */
+        CHECK(ui_upload_hold(c, -1) == 0 && ui_clock_advance(c, 500) == 0 && ui_sync(c) == 0);
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM messages m JOIN attachments a ON a.message_id=m.id WHERE CAST(m.body AS TEXT)='two to send'") == 2);
-        CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM attachments WHERE filename='big.bin' AND size=157286400 AND message_id IS NOT NULL") == 1);
+        CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM attachments WHERE filename='big.bin' AND size=8388608 AND message_id IS NOT NULL") == 1);
         unlink(big);
         (void)nm;
     }
@@ -1148,20 +1131,18 @@ static void test_restart_mid_upload(void) {
         snprintf(big, sizeof big, "%s/files/big.bin", ui_client_home(c));
         snprintf(both, sizeof both, "%s\n%s/files/small.txt", big, ui_client_home(c));
         FILE *f = fopen(big, "wb");
-        CHECK(f && ftruncate(fileno(f), 150l * 1024 * 1024) == 0);
+        CHECK(f && ftruncate(fileno(f), 8l * 1024 * 1024) == 0);
         if (f) fclose(f);
         CHECK(ui_platform_set(c, "pick_files", both) == 0 && ui_click_id(c, "composer.attach") == 0 && ui_sync(c) == 0);
-        CHECK(ui_text(c, "two to send") == 0 && ui_key(c, "Return", 0, 0) == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 400 && ui_db_int(r.f.d, BEGUN) == 0; k++) { ui_sync(c); ui_clock_advance(c, 0); }
+        CHECK(ui_upload_hold(c, 1) == 0 && ui_text(c, "two to send") == 0 && ui_key(c, "Return", 0, 0) == 0 && ui_sync(c) == 0);
+        ui_sync(c);
         CHECK(ui_db_int(r.f.d, BEGUN) == 1);
         CHECK(ui_daemon_restart(r.f.d, NULL) == 0 && ui_db_int(r.f.d, POSTED) == 0);
-        /* A round trip each turn, the app's clock moved for its reconnect; over at once if the post is given back. */
-        for (int k = 0; k < 30000 && ui_db_int(r.f.d, POSTED) == 0 && !ui_shows(c, "not sent"); k++) {
-            ui_sync(c); ui_clock_advance(c, k % 50 == 0 ? 200 : 1);
-        }
+        CHECK(ui_sync(c) == 0);                                                   /* the drop taken in */
+        CHECK(ui_upload_hold(c, -1) == 0 && ui_clock_advance(c, 500) == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_db_int(r.f.d, POSTED) == 1 && !ui_shows(c, "not sent"));
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM attachments a JOIN messages m ON m.id=a.message_id WHERE CAST(m.body AS TEXT)='two to send' "
-                               "AND ((a.filename='big.bin' AND a.size=157286400) OR (a.filename='small.txt' AND a.size=9))") == 2);
+                               "AND ((a.filename='big.bin' AND a.size=8388608) OR (a.filename='small.txt' AND a.size=9))") == 2);
         unlink(big);
     }
     /* The others, gone with the restart and not back: shown away once the daemon's wait for them is over. */
@@ -1188,17 +1169,17 @@ static void refused_round(int files) {
         snprintf(big, sizeof big, "%s/files/big.bin", ui_client_home(c));
         snprintf(both, sizeof both, "%s\n%s/files/small.txt", big, ui_client_home(c));
         FILE *f = fopen(big, "wb");
-        CHECK(f && ftruncate(fileno(f), 20l * 1024 * 1024) == 0);
+        CHECK(f && ftruncate(fileno(f), 8l * 1024 * 1024) == 0);
         if (f) fclose(f);
         const char *body = files == 1 ? "one to send" : "two to send";
         snprintf(sent, sizeof sent, "SELECT COUNT(*) FROM attachments a JOIN messages m ON m.id=a.message_id WHERE CAST(m.body AS TEXT)='%s'", body);
         long long begun = ui_db_int(r.f.d, BEGUN);
         CHECK(ui_platform_set(c, "pick_files", files == 1 ? big : both) == 0 && ui_click_id(c, "composer.attach") == 0 && ui_sync(c) == 0);
-        CHECK(ui_text(c, body) == 0 && ui_key(c, "Return", 0, 0) == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 400 && ui_db_int(r.f.d, BEGUN) == begun; k++) { ui_sync(c); ui_clock_advance(c, 0); }
+        CHECK(ui_upload_hold(c, 1) == 0 && ui_text(c, body) == 0 && ui_key(c, "Return", 0, 0) == 0 && ui_sync(c) == 0);
+        ui_sync(c);
         CHECK(ui_db_int(r.f.d, BEGUN) == begun + 1);
         CHECK(ch_update(&r.bob, side.channel_id, OCW_CHUP_ARCHIVE, NULL, &ci) == 0 && ci.archived);
-        for (int k = 0; k < 3000 && ui_db_int(r.f.d, sent) == 0 && !ui_shows(c, "this channel is archived and read-only"); k++) { ui_sync(c); ui_clock_advance(c, 0); }
+        CHECK(ui_upload_hold(c, -1) == 0 && ui_sync(c) == 0);
         CHECK(ui_db_int(r.f.d, sent) == 0);
         CHECK_SCREEN(c, ui_shows(c, "this channel is archived and read-only"));
         CHECK(ch_update(&r.bob, side.channel_id, OCW_CHUP_UNARCHIVE, NULL, &ci) == 0 && !ci.archived);
@@ -1208,7 +1189,7 @@ static void refused_round(int files) {
         CHECK_SCREEN(c, ui_tree_has(c, files == 1 ? "composer.file.0" : "composer.file.1", nm, sizeof nm) &&
                         !strcmp(nm, files == 1 ? "Remove big.bin" : "Remove small.txt (not sent)"));   /* the file at fault, if one was */
         CHECK(ui_click_id(c, "composer") == 0 && ui_key(c, "Return", 0, 0) == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 3000 && ui_db_int(r.f.d, sent) == 0; k++) { ui_sync(c); ui_clock_advance(c, 0); }
+        ui_sync(c);
         CHECK(ui_db_int(r.f.d, sent) == files);
         unlink(big);
     }
@@ -1259,7 +1240,7 @@ static void test_files_view_app(void) {
     if (c) {
         /* Nothing yet. */
         CHECK(open_conv(c, 1) == 0 && ui_click_id(c, "rail.files") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "No files shared anywhere you can see yet.", 40) && ui_shows(c, "Channels appear here once something is shared in them."));
+        CHECK_SCREEN(c, shows_synced(c, "No files shared anywhere you can see yet.") && ui_shows(c, "Channels appear here once something is shared in them."));
         /* Six kinds, in two channels; one reclaimed later. */
         size_t np = 0; uint8_t *png = sample_png(80, 60, 0, &np);
         static const struct { const char *name, *mime; } K[] = {
@@ -1279,22 +1260,22 @@ static void test_files_view_app(void) {
         CHECK(upload_bytes(&r.alice, 1, "mine.txt", "text/plain", "alice's", 7, &mine) == 0 && post_with(&r.alice, 1, "mine", &mine, 1) == 0);
         free(png);
         CHECK(ui_click_id(c, "rail.home") == 0 && ui_click_id(c, "rail.files") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "mine.txt", 40) && ui_shows(c, "All files") && ui_tree_has(c, "files.upload", NULL, 0));
+        CHECK_SCREEN(c, shows_synced(c, "mine.txt") && ui_shows(c, "All files") && ui_tree_has(c, "files.upload", NULL, 0));
         /* Four a page; Load more brings the rest. */
         CHECK_SCREEN(c, ui_tree_has(c, "files.loadmore", NULL, 0));
         CHECK(ui_click_id(c, "files.loadmore") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "photo.png", 120));
+        CHECK_SCREEN(c, shows_synced(c, "photo.png"));
         CHECK(ui_check(c, "files", "view_all", &UI_DEFAULT) == 0);                  /* badges, rows, the column's counts */
         /* The column: a channel. */
         {
             char id[48];
             snprintf(id, sizeof id, "files.channel.%llu", (unsigned long long)side.channel_id);
             CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
-            CHECK_SCREEN(c, shows_soon(c, "Files in #side", 40) && ui_shows(c, "readme.txt") && !ui_shows(c, "photo.png"));
+            CHECK_SCREEN(c, shows_synced(c, "Files in #side") && ui_shows(c, "readme.txt") && !ui_shows(c, "photo.png"));
             CHECK(ui_click_id(c, "files.channel.0") == 0 && ui_sync(c) == 0);   /* listed afresh: the first page again */
-            CHECK_SCREEN(c, shows_soon(c, "mine.txt", 40) && ui_tree_has(c, "files.loadmore", NULL, 0));
+            CHECK_SCREEN(c, shows_synced(c, "mine.txt") && ui_tree_has(c, "files.loadmore", NULL, 0));
             CHECK(ui_click_id(c, "files.loadmore") == 0 && ui_sync(c) == 0);
-            CHECK_SCREEN(c, shows_soon(c, "photo.png", 120));
+            CHECK_SCREEN(c, shows_synced(c, "photo.png"));
         }
         /* Type: Images; Documents; who: Shared by you. */
         CHECK(ui_click_id(c, "files.type") == 0 && ui_sync(c) == 0);
@@ -1335,7 +1316,7 @@ static void test_files_view_app(void) {
             snprintf(id, sizeof id, "file.row.%llu.download", (unsigned long long)ids[5]);
             CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
             CHECK(platform_has(c, "\"suggested\":\"readme.txt\""));
-            for (int k = 0; k < 60 && !platform_has(c, "file_saved"); k++) { ui_sync(c); ui_clock_advance(c, 0); }
+            ui_sync(c);
             CHECK(platform_has(c, "\"file_saved\"") && platform_has(c, "readme-saved.txt"));
             size_t n = 0; char *got = read_file(save, &n);
             CHECK(got && n == 9 && !memcmp(got, "0123456789abcdef", 9));
@@ -1351,22 +1332,22 @@ static void test_files_view_app(void) {
             uint64_t longid = 0;
             CHECK(upload_bytes(&r.bob, 1, "long.txt", "text/plain", text, tl, &longid) == 0 && post_with(&r.bob, 1, "long.txt", &longid, 1) == 0);
             CHECK(ui_click_id(c, "rail.home") == 0 && ui_click_id(c, "rail.files") == 0 && ui_sync(c) == 0);
-            CHECK_SCREEN(c, shows_soon(c, "long.txt", 40));
+            CHECK_SCREEN(c, shows_synced(c, "long.txt"));
             snprintf(id, sizeof id, "file.row.%llu.raw", (unsigned long long)ids[0]);
             CHECK_SCREEN(c, !ui_tree_has(c, id, NULL, 0));
             snprintf(id, sizeof id, "file.row.%llu.raw", (unsigned long long)longid);
             CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
-            for (int k = 0; k < 60 && !ui_shows(c, "line 1"); k++) { ui_sync(c); ui_clock_advance(c, 0); }
+            ui_sync(c);
             CHECK_SCREEN(c, ui_shows(c, "long.txt") && ui_shows(c, "line 1") && !ui_shows(c, "line 2000") &&
                             ui_tree_has(c, "modal.button.copy", NULL, 0) && ui_tree_has(c, "modal.button.download", NULL, 0) &&
                             ui_tree_has(c, "modal.button.close", NULL, 0));
             CHECK(ui_check(c, "files", "view_raw", &UI_DEFAULT) == 0);
-            for (int k = 0; k < 400 && !ui_shows(c, "line 2000"); k++) { ui_wheel(c, 560, 420, -10); ui_sync(c); }
+            ui_reveal_text(c, 560, 420, -10, "line 2000");
             CHECK_SCREEN(c, ui_shows(c, "line 2000"));
             CHECK(ui_click_id(c, "modal.button.copy") == 0 && ui_sync(c) == 0);
             /* The harness keeps the first 4 KB of what is copied, cut where
              * it falls: its whole lines, byte for byte from the file's start. */
-            CHECK_SCREEN(c, shows_soon(c, "Copied.", 20) && strlen(copied(c, got, sizeof got)) > 3000);
+            CHECK_SCREEN(c, shows_synced(c, "Copied.") && strlen(copied(c, got, sizeof got)) > 3000);
             {
                 char *nl = strrchr(got, '\n');
                 if (nl) nl[1] = '\0';
@@ -1375,7 +1356,7 @@ static void test_files_view_app(void) {
             CHECK(ui_click_id(c, "modal.button.close") == 0 && ui_sync(c) == 0);
             /* The list as it was, all of it. */
             CHECK(ui_click_id(c, "files.loadmore") == 0 && ui_sync(c) == 0);
-            CHECK_SCREEN(c, shows_soon(c, "readme.txt", 120));
+            CHECK_SCREEN(c, shows_synced(c, "readme.txt"));
         }
         /* A row: to the message it was shared in. */
         {
@@ -1390,18 +1371,18 @@ static void test_files_view_app(void) {
             char aid[48];
             CHECK(ui_click_id(c, "rail.home") == 0 && ui_click_id(c, "shelf.people") == 0 && ui_sync(c) == 0);
             snprintf(aid, sizeof aid, "people.row.%llu", (unsigned long long)r.bob.id);
-            for (int k = 0; k < 40 && !ui_tree_has(c, aid, NULL, 0); k++) { ui_sync(c); ui_clock_advance(c, 0); }
+            ui_sync(c);
             CHECK(ui_click_id(c, aid) == 0 && ui_sync(c) == 0 && ui_tree_has(c, "profile.files", NULL, 0));
             CHECK(ui_click_id(c, "profile.files") == 0 && ui_sync(c) == 0);
-            CHECK_SCREEN(c, shows_soon(c, "Files from bob", 40) && shows_soon(c, "readme.txt", 40) && !ui_shows(c, "mine.txt") &&
+            CHECK_SCREEN(c, shows_synced(c, "Files from bob") && shows_synced(c, "readme.txt") && !ui_shows(c, "mine.txt") &&
                             ui_tree_has(c, "files.from.clear", NULL, 0));
             CHECK(ui_check(c, "files", "files_from", &UI_DEFAULT) == 0);
             CHECK(ui_click_id(c, "files.from.clear") == 0 && ui_sync(c) == 0);
-            CHECK_SCREEN(c, shows_soon(c, "mine.txt", 40) && ui_shows(c, "All files") && !ui_tree_has(c, "files.from.clear", NULL, 0));
+            CHECK_SCREEN(c, shows_synced(c, "mine.txt") && ui_shows(c, "All files") && !ui_tree_has(c, "files.from.clear", NULL, 0));
         }
         /* An empty channel's Files tab. */
         CHECK(ui_click_id(c, "rail.home") == 0 && open_conv(c, empty.channel_id) == 0 && ui_click_id(c, "tab.files") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "No files shared in this channel yet.", 40));
+        CHECK_SCREEN(c, shows_synced(c, "No files shared in this channel yet."));
     }
     if (c) CHECK(ui_check_end(c, "files", "files_view_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
@@ -1431,15 +1412,16 @@ static void test_starred_recent_app(void) {
             snprintf(raw[k], sizeof raw[k], "file.row.%llu.raw", (unsigned long long)f[k]);
         }
         CHECK(ui_click_id(c, "rail.files") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "agenda.txt", 40) && !ui_shows(c, "Starred") && !ui_shows(c, "Recent, "));
+        CHECK_SCREEN(c, shows_synced(c, "agenda.txt") && !ui_shows(c, "Starred") && !ui_shows(c, "Recent, "));
         /* Starred from its menu: the folder comes, with the one file in it. */
         CHECK(ui_click_id(c, row[0]) == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_tree_has(c, "menu.3798", nm, sizeof nm) && !strcmp(nm, "Star"));
         CHECK(ui_click_id(c, "menu.3798") == 0 && ui_sync(c) == 0);
         long long star = 0, rec = 0;
-        for (int k = 0; k < 40 && (star = ui_db_int(r.f.d, "SELECT COALESCE(MAX(id),0) FROM file_folders WHERE kind=1")) <= 0; k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        ui_sync(c);
+        star = ui_db_int(r.f.d, "SELECT COALESCE(MAX(id),0) FROM file_folders WHERE kind=1");
         snprintf(id, sizeof id, "files.folder.%lld", star);
-        for (int k = 0; k < 40 && !ui_tree_has(c, id, NULL, 0); k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        ui_sync(c);
         CHECK_SCREEN(c, ui_tree_has(c, id, nm, sizeof nm) && strstr(nm, "Starred, 1 file"));
         /* The older file opened, then the newer, then the older again: that order, newest opened first. */
         static const int OPEN[3] = { 0, 1, 0 };
@@ -1451,13 +1433,14 @@ static void test_starred_recent_app(void) {
             snprintf(q, sizeof q, "SELECT COALESCE((SELECT i.attachment_id FROM file_folder_items i JOIN file_folders o ON o.id=i.folder_id "
                                   "WHERE o.kind=2 ORDER BY i.added_at_ms DESC LIMIT 1),0)");
             long long top = 0;
-            for (int n = 0; n < 40 && (top = ui_db_int(r.f.d, q)) != (long long)f[OPEN[k]]; n++) { ui_clock_advance(c, 100); ui_sync(c); }
+            ui_sync(c);
+            top = ui_db_int(r.f.d, q);
             CHECK(top == (long long)f[OPEN[k]]);
         }
         rec = ui_db_int(r.f.d, "SELECT COALESCE(MAX(id),0) FROM file_folders WHERE kind=2");
         snprintf(id, sizeof id, "files.folder.%lld", rec);
-        for (int k = 0; k < 40 && !(ui_tree_has(c, id, nm, sizeof nm) && strstr(nm, "2 files")); k++) { ui_clock_advance(c, 100); ui_sync(c); }
-        CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0 && shows_soon(c, "minutes.txt", 40));
+        ui_sync(c);
+        CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0 && shows_synced(c, "minutes.txt"));
         int l, t0 = 0, t1 = 0, rr, b;
         CHECK_SCREEN(c, item_rect(c, raw[0], &l, &t0, &rr, &b) && item_rect(c, raw[1], &l, &t1, &rr, &b) && t0 < t1);
         CHECK_SCREEN(c, !ui_tree_has(c, "files.folder.rename", NULL, 0) && !ui_tree_has(c, "files.folder.delete", NULL, 0));
@@ -1467,9 +1450,9 @@ static void test_starred_recent_app(void) {
         CHECK_SCREEN(c, ui_tree_has(c, "menu.3798", nm, sizeof nm) && !strcmp(nm, "Unstar"));
         CHECK(ui_click_id(c, "menu.3798") == 0 && ui_sync(c) == 0);
         snprintf(id, sizeof id, "files.folder.%lld", star);
-        for (int k = 0; k < 40 && !(ui_tree_has(c, id, nm, sizeof nm) && strstr(nm, "0 files")); k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        ui_sync(c);
         CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Nothing starred yet.", 40));
+        CHECK_SCREEN(c, shows_synced(c, "Nothing starred yet."));
     }
     if (c) CHECK(ui_check_end(c, "files", "starred_recent_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
@@ -1496,19 +1479,18 @@ static void test_file_folders_app(void) {
     if (c) {
         char id[64];
         CHECK(open_conv(c, 1) == 0 && ui_click_id(c, "rail.files") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "contract.pdf", 40) && ui_shows(c, "MY FOLDERS") &&
+        CHECK_SCREEN(c, shows_synced(c, "contract.pdf") && ui_shows(c, "MY FOLDERS") &&
                         ui_shows(c, "Keep files together in folders only you see."));
         /* A new folder. */
         CHECK(ui_click_id(c, "files.folder.new") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_shows(c, "New folder"));
         CHECK(ui_text(c, "Contracts") == 0 && ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
         long long fid = 0;
-        for (int k = 0; k < 40 && (fid = ui_db_int(r.f.d, "SELECT COALESCE(MAX(id),0) FROM file_folders WHERE name='Contracts'")) <= 0; k++) {
-            ui_clock_advance(c, 100); ui_sync(c);
-        }
+        ui_sync(c);
+        fid = ui_db_int(r.f.d, "SELECT COALESCE(MAX(id),0) FROM file_folders WHERE name='Contracts'");
         CHECK(fid > 0);
         snprintf(id, sizeof id, "files.folder.%lld", fid);
-        for (int k = 0; k < 40 && !ui_tree_has(c, id, NULL, 0); k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        ui_sync(c);
         CHECK_SCREEN(c, ui_tree_has(c, id, NULL, 0) && !ui_shows(c, "Keep files together in folders only you see."));
         /* The contract, into it from its row. */
         char rowid[64];
@@ -1518,30 +1500,31 @@ static void test_file_folders_app(void) {
         CHECK(ui_check(c, "files", "folder_menu", &UI_DEFAULT) == 0);
         CHECK(ui_click_id(c, "menu.3700") == 0 && ui_sync(c) == 0);
         long long n = -1;
-        for (int k = 0; k < 40 && (n = ui_db_int(r.f.d, "SELECT COUNT(*) FROM file_folder_items")) != 1; k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        ui_sync(c);
+        n = ui_db_int(r.f.d, "SELECT COUNT(*) FROM file_folder_items");
         CHECK(n == 1);
         /* Opened: the contract alone, its count 1. */
         char nm[200];
-        for (int k = 0; k < 40 && !(ui_tree_has(c, id, nm, sizeof nm) && strstr(nm, "1 file")); k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        ui_sync(c);
         CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "contract.pdf", 40) && !ui_shows(c, "notes.txt") &&
+        CHECK_SCREEN(c, shows_synced(c, "contract.pdf") && !ui_shows(c, "notes.txt") &&
                         ui_tree_has(c, "files.folder.rename", NULL, 0) && ui_tree_has(c, "files.folder.delete", NULL, 0));
         CHECK_SCREEN(c, ui_tree_has(c, rowid, nm, sizeof nm) && strstr(nm, "Remove contract.pdf"));
         CHECK(ui_check(c, "files", "folder_open", &UI_DEFAULT) == 0);
         /* Out again: the folder is empty, and says so. */
         CHECK(ui_click_id(c, rowid) == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Nothing in this folder yet.", 40));
+        CHECK_SCREEN(c, shows_synced(c, "Nothing in this folder yet."));
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM file_folder_items") == 0);
         /* Renamed, then deleted: back to all files, the files where they were. */
         CHECK(ui_click_id(c, "files.folder.rename") == 0 && ui_sync(c) == 0);
         CHECK(ui_text(c, "Signed") == 0 && ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && !(ui_tree_has(c, id, nm, sizeof nm) && strstr(nm, "Signed")); k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        ui_sync(c);
         CHECK_SCREEN(c, ui_tree_has(c, id, nm, sizeof nm) && strstr(nm, "Signed"));
         CHECK(ui_click_id(c, "files.folder.delete") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_shows(c, "The files in it stay where they were shared."));
         CHECK(ui_click_id(c, "modal.button.delete folder") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "notes.txt", 40) && shows_soon(c, "All files", 40));
-        for (int k = 0; k < 40 && ui_tree_has(c, id, NULL, 0); k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        CHECK_SCREEN(c, shows_synced(c, "notes.txt") && shows_synced(c, "All files"));
+        ui_sync(c);
         CHECK_SCREEN(c, !ui_tree_has(c, id, NULL, 0));
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM file_folders") == 0);
     }
@@ -1565,11 +1548,11 @@ static void test_file_access_app(void) {
         char id[64], nm[300];
         long long members = ui_db_int(r.f.d, "SELECT COUNT(*) FROM channel_members WHERE channel_id=1");
         CHECK(open_conv(c, 1) == 0 && ui_click_id(c, "rail.files") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "contract.pdf", 40));
+        CHECK_SCREEN(c, shows_synced(c, "contract.pdf"));
         snprintf(id, sizeof id, "file.row.%llu.details", (unsigned long long)pdf);
         CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
         snprintf(id, sizeof id, "file.row.%llu.access", (unsigned long long)pdf);
-        for (int k = 0; k < 40 && !(ui_tree_has(c, id, nm, sizeof nm) && strstr(nm, "Shared in")); k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        ui_sync(c);
         char want[120];
         snprintf(want, sizeof want, "Shared in #general · Visible to %lld %s in conversations you can see", members, members == 1 ? "person" : "people");
         CHECK_SCREEN(c, ui_tree_has(c, id, nm, sizeof nm) && !strcmp(nm, want));
@@ -1631,11 +1614,11 @@ static void test_image_app(void) {
     if (c) {
         char id[80], nm[200];
         CHECK(open_conv(c, 1) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "wide.jpg", 40) && ui_shows(c, "\xF0\x9F\x93\x8E plan.txt") && ui_shows(c, "\xF0\x9F\x93\x8E gone.txt (no longer available)"));
+        CHECK_SCREEN(c, shows_synced(c, "wide.jpg") && ui_shows(c, "\xF0\x9F\x93\x8E plan.txt") && ui_shows(c, "\xF0\x9F\x93\x8E gone.txt (no longer available)"));
         snprintf(id, sizeof id, "message.%llu.image.%llu", (unsigned long long)m_bad, (unsigned long long)abad);
-        for (int k = 0; k < 60 && !ui_shows(c, "preview unavailable"); k++) { ui_sync(c); ui_clock_advance(c, 0); }
+        ui_sync(c);
         CHECK_SCREEN(c, ui_shows(c, "preview unavailable"));
-        for (int k = 0; k < 60; k++) { ui_sync(c); ui_clock_advance(c, 0); }
+        ui_sync(c);
         CHECK(ui_check(c, "files", "thumbnails", &UI_DEFAULT) == 0);   /* fitted to 260×160, the small one not enlarged */
         /* Nothing written for them. */
         {
@@ -1666,7 +1649,7 @@ static void test_image_app(void) {
             snprintf(id, sizeof id, "message.%llu.image.%llu.download", (unsigned long long)m_big, (unsigned long long)ab);
             CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
             CHECK(platform_has(c, "\"suggested\":\"wide.jpg\""));
-            for (int k = 0; k < 300 && !platform_has(c, "file_saved"); k++) { ui_sync(c); ui_clock_advance(c, 100); }
+            ui_sync(c);
             CHECK(platform_has(c, "\"file_saved\""));
             size_t n = 0; char *got = read_file(save, &n);
             CHECK(got && n == nb && !memcmp(got, big, n));
@@ -1679,7 +1662,7 @@ static void test_image_app(void) {
         /* Clicked: larger. */
         snprintf(id, sizeof id, "message.%llu.image.%llu", (unsigned long long)m_big, (unsigned long long)ab);
         CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Esc to close", 40));
+        CHECK_SCREEN(c, shows_synced(c, "Esc to close"));
         CHECK(ui_key(c, "Escape", 0, 0) == 0);
     }
     free(big); free(small);
@@ -1726,15 +1709,15 @@ static void test_recently_deleted_app(void) {
         CHECK(open_conv(c, 1) == 0 && ui_click_id(c, "rail.files") == 0 && ui_sync(c) == 0);
         CHECK(ui_click_id(c, "files.deleted") == 0 && ui_sync(c) == 0);
         snprintf(id, sizeof id, "files.restore.%llu", (unsigned long long)att);
-        for (int k = 0; k < 40 && !ui_tree_has(c, id, NULL, 0); k++) ui_sync(c);
+        ui_sync(c);
         CHECK_SCREEN(c, ui_shows(c, "Recently deleted") && ui_shows(c, "plan.txt") && ui_tree_has(c, id, NULL, 0));
         CHECK(ui_check(c, "files", "recently_deleted", &UI_DEFAULT) == 0);
         CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && q(r.f.d, "SELECT message_id IS NOT NULL FROM attachments WHERE id=%llu", att) != 1; k++) ui_sync(c);
+        ui_sync(c);
         CHECK(q(r.f.d, "SELECT message_id IS NOT NULL FROM attachments WHERE id=%llu", att) == 1);
         CHECK(q(r.f.d, "SELECT author_id = (SELECT id FROM users WHERE subject='local:bob') FROM messages "
                        "WHERE id=(SELECT message_id FROM attachments WHERE id=%llu)", att) == 1);
-        for (int k = 0; k < 40 && ui_tree_has(c, id, NULL, 0); k++) ui_sync(c);
+        ui_sync(c);
         CHECK_SCREEN(c, !ui_tree_has(c, id, NULL, 0));   /* gone from the list */
     }
     if (c) CHECK(ui_check_end(c, "files", "recently_deleted_app_end", &UI_DEFAULT) == 0);
@@ -1756,21 +1739,21 @@ static void test_lightbox_app(void) {
     uint64_t m3 = newest_in(r.f.d, 1);
     CHECK(upload_bytes(&r.bob, 1, "bad.jpg", "image/jpeg", "no picture here", 15, &abad) == 0 && post_with(&r.bob, 1, "bad", &abad, 1) == 0);
     uint64_t m4 = newest_in(r.f.d, 1);
-    for (int k = 0; k < 100 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM attachment_previews") < 4; k++) synced(&r.bob);
+    synced(&r.bob);
     CHECK(ui_daemon_clock(r.f.d, 1000) == 0);                                     /* so a preview served later reads as used */
     ui_client *c = app_as(&r, "alice");
     CHECK(c != NULL);
     if (c) {
         char id[80];
         CHECK(open_conv(c, 1) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "two.png", 40));
+        CHECK_SCREEN(c, shows_synced(c, "two.png"));
         snprintf(id, sizeof id, "message.%llu.image.%llu", (unsigned long long)m3, (unsigned long long)a3);
         CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 60 && !ui_tree_has(c, "lightbox.image", NULL, 0); k++) { ui_sync(c); ui_clock_advance(c, 0); }
+        ui_sync(c);
         CHECK_SCREEN(c, ui_shows(c, "3 of 4"));
         /* Left: carol's, the second of four, small, at its own size; both arrows. */
         CHECK(ui_key(c, "Left", 0, 0) == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 60 && !ui_tree_has(c, "lightbox.image", NULL, 0); k++) { ui_sync(c); ui_clock_advance(c, 0); }
+        ui_sync(c);
         CHECK_SCREEN(c, ui_shows(c, "carol") && ui_shows(c, "2 of 4") && ui_tree_has(c, "lightbox.prev", NULL, 0) && ui_tree_has(c, "lightbox.next", NULL, 0));
         {
             int l = 0, t = 0, rr = 0, b = 0;
@@ -1778,7 +1761,7 @@ static void test_lightbox_app(void) {
         }
         /* The arrow back: the first, bob's; no way back, a way on; fitted, the backdrop dimmed. */
         CHECK(ui_click_id(c, "lightbox.prev") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 60 && !ui_tree_has(c, "lightbox.image", NULL, 0); k++) { ui_sync(c); ui_clock_advance(c, 0); }
+        ui_sync(c);
         CHECK_SCREEN(c, ui_shows(c, "bob") && ui_shows(c, "1 of 4") && ui_tree_has(c, "lightbox.next", NULL, 0) && !ui_tree_has(c, "lightbox.prev", NULL, 0));
         CHECK(ui_check(c, "files", "lightbox_first", &UI_DEFAULT) == 0);
         /* On, by arrow and key, to the last: can't be loaded, no way on. */
@@ -1786,7 +1769,7 @@ static void test_lightbox_app(void) {
         CHECK_SCREEN(c, ui_shows(c, "2 of 4"));
         CHECK(ui_key(c, "Right", 0, 0) == 0 && ui_key(c, "Right", 0, 0) == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_shows(c, "4 of 4") && !ui_tree_has(c, "lightbox.next", NULL, 0));
-        CHECK_SCREEN(c, shows_soon(c, "This image could not be loaded.", 60));
+        CHECK_SCREEN(c, shows_synced(c, "This image could not be loaded."));
         /* Escape closes it. A click off the picture closes it too. */
         CHECK(ui_key(c, "Escape", 0, 0) == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, !ui_shows(c, "4 of 4"));
@@ -1821,16 +1804,16 @@ static void test_pdf_app(void) {
     uint64_t m = newest_in(r.f.d, 1);
     CHECK(upload_bytes(&r.bob, 1, "broken.pdf", "application/pdf", "no PDF here", 11, &bad) == 0 && post_with(&r.bob, 1, "this one is broken", &bad, 1) == 0);
     uint64_t mb = newest_in(r.f.d, 1);
-    for (int k = 0; k < 100 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM attachment_previews") < 2; k++) synced(&r.bob);
+    synced(&r.bob);
     CHECK(q(r.f.d, "SELECT COUNT(*) FROM attachment_previews WHERE attachment_id=%llu AND mime='image/png'", a) == 2);
     ui_client *c = app_as(&r, "alice");
     CHECK(c != NULL);
     if (c) {
         char id[80];
-        #define PAGE(N) do { for (int k = 0; k < 80 && !(ui_tree_has(c, "lightbox.page", NULL, 0) && ui_shows(c, "Page " #N " of 4")); k++) { ui_sync(c); ui_clock_advance(c, 5); } \
+        #define PAGE(N) do { ui_sync(c); \
                              CHECK_SCREEN(c, ui_shows(c, "Page " #N " of 4") && ui_tree_has(c, "lightbox.page", NULL, 0)); } while (0)
         CHECK(open_conv(c, 1) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Open to view", 60) && ui_shows(c, "four.pdf") && ui_shows(c, "broken.pdf"));
+        CHECK_SCREEN(c, shows_synced(c, "Open to view") && ui_shows(c, "four.pdf") && ui_shows(c, "broken.pdf"));
         CHECK(ui_check(c, "files", "pdf_message", &UI_DEFAULT) == 0);
         snprintf(id, sizeof id, "message.%llu.image.%llu", (unsigned long long)m, (unsigned long long)a);
         {   /* its first page, tagged PDF, and its name below it */
@@ -1870,7 +1853,7 @@ static void test_pdf_app(void) {
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM attachment_previews") == 2);
         snprintf(id, sizeof id, "message.%llu.image.%llu", (unsigned long long)mb, (unsigned long long)bad);
         CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "This PDF can't be shown here. Save it to open it in another program.", 80) && ui_tree_has(c, "lightbox.save", NULL, 0));
+        CHECK_SCREEN(c, shows_synced(c, "This PDF can't be shown here. Save it to open it in another program.") && ui_tree_has(c, "lightbox.save", NULL, 0));
         CHECK(ui_check_end(c, "files", "pdf_app_end", &UI_DEFAULT) == 0);
     }
     free(d);

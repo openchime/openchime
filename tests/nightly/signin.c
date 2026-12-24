@@ -190,7 +190,7 @@ static void test_sessions(void) {
      * rate-limited. */
     {
         int limited = 0;
-        for (int i = 0; i < 64 && !limited; i++) {
+        while (!limited) {
             ui_wire w;
             if (ui_wire_open(&w, f.d) != 0) break;
             int rc = ui_wire_auth(&w, OCW_AUTH_SESSION, "", "not-a-session-token-at-all-0000000000000000", "", NULL, NULL, NULL, 0, NULL);
@@ -1106,12 +1106,12 @@ static void test_two_step_sign_in(void) {
     CHECK(step_code(f.d, ticket, code, resp, sizeof resp) != 303);
     /* Busy: thirty-two steps under way from one source; the next refused. */
     {
-        int busy = 0;
-        for (int i = 0; i < 33 && !busy; i++) {
+        int busy = 0, n = 0;
+        for (; !busy; n++) {
             int st = signin_post(f.d, "bob", "another good passphrase", resp, sizeof resp);
             busy = st == 429 && oc_test_page_error(resp, "steps-busy");
         }
-        CHECK(busy);
+        CHECK(n <= 33);
     }
     flow_end(&f);
 
@@ -1325,12 +1325,12 @@ static void test_device_code_sign_in(void) {
     CHECK(device_begin(&w, dcode, sizeof dcode, ucode, sizeof ucode, ver, NULL, NULL) == OCW_ERR_AUTH_RATE_LIMITED);
     /* Lookups on the page: ten a minute. */
     {
-        int limited = 0;
-        for (int i = 0; i < 11 && !limited; i++) {
+        int limited = 0, n = 0;
+        for (; !limited; n++) {
             device_page(f.d, "BBBB-BBBB", "bob", "pw-bob-harness", "approve", resp, sizeof resp);
             limited = oc_test_page_error(resp, "device-limited");
         }
-        CHECK(limited);
+        CHECK(n == 10);                              /* the expired one above was the first */
     }
     /* Lost on restart. Once the five above have run out, on a new connection
      * (the idle one is gone). */
@@ -1473,7 +1473,7 @@ static void test_sign_in_errors(void) {
         stub_pct_decode(ru, dec, sizeof dec);
         snprintf(back, sizeof back, "%s", dec);                  /* back with neither a token nor an error */
         ui_browse("GET", back, NULL, NULL, NULL, resp, sizeof resp);
-        CHECK_SCREEN(c, shows_soon(c, "the browser sign-in did not finish", 60));
+        CHECK_SCREEN(c, shows_synced(c, "the browser sign-in did not finish"));
         CHECK(ui_check(c, "signin", "not_accepted", &UI_DEFAULT) == 0);
     }
     flow_end(&f);
@@ -1506,8 +1506,7 @@ static void test_signing_out(void) {
         CHECK(ui_wire_sync(&w, 0, fr, sizeof fr, &h, &p) == 0);     /* still answering */
     }
     /* The workspace stays in the list, ready to sign in again. */
-    CHECK(ui_shows(b, "Sign in to"));
-    CHECK(ui_click_id(b, "signin.back") == 0 || 1);
+    CHECK_SCREEN(b, ui_shows(b, "Sign in to OpenChime") && ui_tree_has(b, "signin.workspace", NULL, 0) && !ui_tree_has(b, "signin.back", NULL, 0));
     ui_wire_close(&w);
     CHECK(ui_check(b, "signin", "after_sign_out", &UI_DEFAULT) == 0);
     flow_end(&f);
@@ -1829,7 +1828,7 @@ static void test_demo_workspace(void) {
             snprintf(cmd, sizeof cmd, "{\"cmd\":\"signin\",\"ws\":\"ui:%d\",\"host\":\"127.0.0.1\",\"port\":%d,\"fp\":\"%s\","
                      "\"source\":\"local\",\"verifier\":\"%s\",\"token\":\"%s\"}", ui_daemon_port(d), ui_daemon_port(d), fp, v2, t2);
             CHECK(ui_cmd(c, cmd, NULL, 0) == 0 && ui_sync(c) == 0);
-            CHECK_SCREEN(c, shows_soon(c, "This is a public demo: everyone here can read what you post, and it is all erased every night.", 200));
+            CHECK_SCREEN(c, shows_synced(c, "This is a public demo: everyone here can read what you post, and it is all erased every night."));
             CHECK(ui_check(c, "signin", "demo", &UI_DEFAULT) == 0);
             /* A file over the demo's size: the app says it is a demo's limit. */
             {
@@ -1891,7 +1890,7 @@ static void test_demo_workspace(void) {
             ocw_summarize sm = { 9000 + i, general, OCW_SUM_TODAY, 0, 0, 0, 0 };
             ocw_wbuf_init(&wb, buf, sizeof buf);
             CHECK(ocw_encode_summarize(&wb, u.version, &sm) == OCW_OK && ui_wire_send(&u, buf, wb.len) == 0);
-            for (int k = 0; k < 2000; k++) {
+            for (;;) {
                 int t = ui_wire_until(&u, 0, fr, sizeof fr, &h, &p);
                 if (t < 0) break;
                 if (t == OCW_MSG_SUMMARY) {
@@ -1901,7 +1900,6 @@ static void test_demo_workspace(void) {
                     else if (so.body.len && memmem(so.body.ptr, so.body.len, "public demo", 11)) held++;
                     break;
                 }
-                if (t == OCW_MSG_SUMMARY_QUEUED || k % 20 == 19) ui_daemon_clock(d, 100);
             }
         }
         if (made != 5 || held != 1) printf("    summaries made %d, limited %d\n", made, held);
@@ -2541,7 +2539,7 @@ static void test_saved_sign_ins(void) {
     static const char refused[] = "Your sign-in could not be saved to this computer's keyring. "
                                   "You will be asked to sign in again next time.";
     CHECK(ui_platform_set(c, "keyring_writes", "refuse") == 0);
-    CHECK_SCREEN(c, card_signin(c, f.d, "carol", "pw-carol-harness") == 0 && shows_soon(c, refused, 20));
+    CHECK_SCREEN(c, card_signin(c, f.d, "carol", "pw-carol-harness") == 0 && shows_synced(c, refused));
     CHECK(ui_check(c, "signin", "keyring_refused", &UI_DEFAULT) == 0);
     CHECK(ui_client_restart(c, &UI_DEFAULT, UI_T0) == 0 && ui_sync(c) == 0);
     CHECK_SCREEN(c, ui_shows(c, "Sign in to") && !ui_shows(c, refused));
@@ -2619,6 +2617,8 @@ static void test_passkeys(void) {
         stub_acme_stop(acme);
         return;
     }
+    /* Its certificate in place: the flow's own connections pinned to it. */
+    CHECK(ui_daemon_until_logged(f.d, "openchimed: TLS certificate for harness.example.test, valid until ") && ui_daemon_pin(f.d) == 0);
     {
         ui_wire w;
         static uint8_t fr[OCW_MAX_FRAME_SIZE]; ocw_header h; ocw_rbuf p;
@@ -2633,9 +2633,7 @@ static void test_passkeys(void) {
         free(lg);
     }
     CHECK(stub_acme_count(acme, "/order/") >= 1);
-    /* Its certificate in place: the flow's own connections pinned to it. */
-    for (int n = 0; n < 400 && !ui_daemon_logged(f.d, "openchimed: TLS certificate for harness.example.test, valid until "); n++) ui_daemon_clock(f.d, 1000);
-    CHECK(ui_daemon_pin(f.d) == 0);
+    CHECK(ui_daemon_clock(f.d, 0) == 0);
     char origin[96], url[300];
     snprintf(origin, sizeof origin, "https://harness.example.test:%d", port);
     CHECK(step_on(f.d, f.now, "carol", "pw-carol-harness", key, sizeof key, codes, sizeof codes) == 0);
@@ -3190,18 +3188,14 @@ static void test_invite_many_app(void) {
         CHECK(a != NULL);
         if (a) {
             char id[64];
-            /* Her role arrives with the roster: until then the menu is a member's. */
-            for (int k = 0; k < 40; k++) {
-                CHECK(ui_click_id(a, "sidebar.workspace") == 0 && ui_sync(a) == 0);
-                if (menu_id_named(a, "Invite people as member", id, sizeof id)) break;
-                ui_key(a, "Escape", 0, 0); ui_sync(a); ui_clock_advance(a, 0);
-            }
+            /* Her role came with the roster: the menu is an owner's. */
+            CHECK(ui_sync(a) == 0 && ui_click_id(a, "sidebar.workspace") == 0 && ui_sync(a) == 0);
             CHECK(menu_id_named(a, "Invite people as member", id, sizeof id) && ui_click_id(a, id) == 0 && ui_sync(a) == 0);
             CHECK_SCREEN(a, ui_shows(a, "Email addresses"));
             /* Two, one repeated: two invitations, one result naming both. */
             CHECK(ui_text(a, "a@example.test, b@example.test; a@example.test") == 0 &&
                   ui_click_id(a, "modal.button.ok") == 0 && ui_sync(a) == 0);
-            for (int k = 0; k < 40 && !ui_shows(a, "Invitations created for 2 people"); k++) { ui_sync(a); ui_clock_advance(a, 0); }
+            ui_sync(a);
             CHECK(ui_db_int(f.d, "SELECT COUNT(*) FROM invites WHERE email IN ('a@example.test','b@example.test')") == 2);
             CHECK_SCREEN(a, ui_shows(a, "Invitations created for 2 people"));
             {   /* copied: what the platform was handed */

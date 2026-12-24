@@ -16,9 +16,9 @@ So a test in the test suite does not:
 
 - sleep, nap, poll, retry, or wait on a condition (`usleep`, `nanosleep`,
   `sleep`, a loop around a read with a timeout, a "wait until");
-- read the real clock, or depend on the date it runs on (the clock's own
-  suite, `clock`, is the one test that compares `ocs/clock.h` with the
-  system's);
+- read the real clock, or depend on the date it runs on;
+- stop waiting after a time or a number of tries, or accept a range where the
+  value is known;
 - start a thread or a process (`pthread_create`, `ocs_thread_create`, `fork`,
   `system`), or a worker, a writer or a loop that starts one (the clock's own
   suite, `clock`, is again the exception: settling an advance waits for the
@@ -149,7 +149,9 @@ When the code under test has no seam, add one rather than wait for it:
 | Coverage-guided input to a decoder or a state machine; the test suite under the sanitizers | `tests/fuzzing/` (`make test-nightly`; their known inputs in `make test-rc`) |
 
 A nightly test drives programs, so it waits on what they say -- a readiness
-word, a command's answer, the daemon's barrier -- and never on a time.
+word, a command's answer, the daemon's barrier -- and never on a time. It waits
+once, with no limit, and looks once ([TESTING.md](./TESTING.md) §2.3a, "One
+wait, one look").
 
 ## 6. What the guard checks
 
@@ -160,6 +162,15 @@ word, a command's answer, the daemon's barrier -- and never on a time.
   calls a function that checks and is not a test;
 - a suite calls `sleep`, `usleep`, `nanosleep`, `pthread_create`,
   `ocs_thread_create`, `fork`, `system` or `popen`.
+
+And when, in a file of the test or the nightly suite or of a library's:
+
+- a time limit is set (`SO_RCVTIMEO`, `SO_SNDTIMEO`, `sqlite3_busy_timeout`,
+  `pthread_cond_timedwait`, `alarm`), or `poll`, `select` or `epoll_wait` is
+  given a time;
+- a real clock is read (`time`, `gettimeofday`, `clock_gettime`,
+  `ocs_clock_real_ns`), but for a runner's own progress lines;
+- a loop repeats a step or a barrier up to a count until something is so.
 
 ## 7. Review checklist
 

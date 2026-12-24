@@ -465,7 +465,7 @@ static void test_fixed_speech(void) {
     CHECK(ocd_tts_render(e, h, "Hello there", 0, &m1, &l1, &d1, err, sizeof err) == OCD_TTS_OK);
     CHECK(ocd_tts_render(e, h, "Hello there", 0, &m2, &l2, &d2, err, sizeof err) == OCD_TTS_OK);
     CHECK(l1 == l2 && m1 && m2 && memcmp(m1, m2, l1) == 0);      /* contract: the same text, the same bytes */
-    CHECK(d1 >= 600 && d1 <= 700);                              /* ten letters, 60 ms each */
+    CHECK_IS(d1, 613);                                          /* ten letters, 60 ms each, and 20 ms of flush, less the pre-skip */
     CHECK(ocd_tts_render(e, h, "Hello there", 1, &m3, &l3, &d3, err, sizeof err) == OCD_TTS_OK);
     CHECK(!(l3 == l1 && memcmp(m1, m3, l1) == 0));              /* contract: another voice, another sound */
     free(m1); free(m2); free(m3);

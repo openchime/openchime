@@ -33,6 +33,16 @@ static int failures OC_UNUSED = 0;
 __attribute__((weak)) const char *oc_check_last_file;
 __attribute__((weak)) int oc_check_last_line;
 
+/* A number that must be exactly `want`: what it was is said when it is not. */
+#define CHECK_IS(got, want)                                                  \
+    do {                                                                     \
+        long long got_ = (long long)(got), want_ = (long long)(want);        \
+        if (got_ != want_) {                                                 \
+            printf("  FAIL %s:%d  %s is %lld, not %lld\n", __FILE__, __LINE__, #got, got_, want_); \
+            failures++;                                                      \
+        }                                                                    \
+    } while (0)
+
 #define CHECK(cond)                                                          \
     do {                                                                     \
         if (!(cond)) {                                                       \

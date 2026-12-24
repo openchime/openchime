@@ -117,7 +117,22 @@ struct wk_app {
     uint64_t            host_ms;   /* CPU this thread spent in host calls this run: not the app's */
 };
 
+/* The CPU a run has used, set by a test instead of read from the thread's clock
+ * (wk_cpu_harness): -1 reads the clock. */
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+#ifdef OC_HARNESS
+static atomic_int g_cost = 0;
+#else
+static atomic_int g_cost = -1;
+#endif
+void wk_cpu_harness(int ms) { atomic_store(&g_cost, ms); }
+static int cpu_held(void) { return atomic_load(&g_cost); }
+#else
+static int cpu_held(void) { return -1; }
+#endif
+
 static uint64_t cpu_now_ms(void) {
+    if (cpu_held() >= 0) return 0;
     struct timespec t;
     clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t);
     return (uint64_t)t.tv_sec * 1000 + (uint64_t)t.tv_nsec / 1000000;
@@ -179,6 +194,10 @@ static int timer_begin(wk_app *w, uint32_t ms) {
     its.it_value.tv_sec = ms / 1000;
     its.it_value.tv_nsec = (long)(ms % 1000) * 1000000L;
     if (!ms) its.it_value.tv_nsec = 1;
+    if (cpu_held() >= 0) {                      /* a test's: past it from the start, or never */
+        its.it_value.tv_sec = 0;
+        its.it_value.tv_nsec = (uint32_t)cpu_held() >= ms;
+    }
     timer_settime(w->timer, 0, &its, NULL);
     w->timed = 1;
     g_run_now = w->run_id;
@@ -246,7 +265,7 @@ static void imp_call(wasm_exec_env_t env, uint64_t *slot) {
         w->host_ms += cpu_now_ms() - h0;
         g_cur = cur;
         if (w->timed) {
-            if (!w->left.it_value.tv_sec && !w->left.it_value.tv_nsec) w->left.it_value.tv_nsec = 1;
+            if (cpu_held() < 0 && !w->left.it_value.tv_sec && !w->left.it_value.tv_nsec) w->left.it_value.tv_nsec = 1;
             timer_settime(w->timer, 0, &w->left, NULL);
         }
     } else snprintf(err, sizeof err, "the method and its arguments must be text");
@@ -572,7 +591,7 @@ int wk_run(wk_app *w, const char *input, uint32_t cpu_ms, char **answer, uint64_
         }
     }
     uint64_t all = cpu_now_ms() - t0;
-    *used_ms = all > w->host_ms ? all - w->host_ms : 0;
+    *used_ms = cpu_held() >= 0 ? (uint64_t)cpu_held() : all > w->host_ms ? all - w->host_ms : 0;
     g_cur = was;
     return rc;
 }

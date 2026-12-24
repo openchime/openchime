@@ -26,7 +26,7 @@ static uint8_t g_fr[OCW_MAX_FRAME_SIZE];
 static int exch(person *p, const uint8_t *buf, size_t len, uint16_t want, ocw_rbuf *rr, char *why, size_t wcap) {
     if (why && wcap) why[0] = '\0';
     if (ui_wire_send(&p->w, buf, len) != 0) return -1;
-    for (int i = 0; i < 2000; i++) {
+    for (;;) {
         ocw_header h;
         int t = ui_wire_until(&p->w, 0, g_fr, sizeof g_fr, &h, rr);
         if (t < 0) return -1;
@@ -38,7 +38,6 @@ static int exch(person *p, const uint8_t *buf, size_t len, uint16_t want, ocw_rb
         }
         if (t == want) return 0;
     }
-    return -1;
 }
 
 /* CREATE_WEBHOOK by `p` in `ch` labelled `label`: 0 with its id and token, or the ERROR's code. */
@@ -214,7 +213,8 @@ static void test_webhooks_in(void) {
     CHECK(post_to(r.f.d, path, "text/plain", "new") == 200);
     CHECK(audited_n(r.f.d, "webhook.%") >= 3);
     /* She leaves the channel: it keeps working. */
-    CHECK(leave_quietly(&r.carol, 1) == 0 || 1);
+    CHECK(leave_quietly(&r.carol, 1) == 0);
+    CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM channel_members m JOIN users u ON u.id=m.user_id WHERE m.channel_id=1 AND u.subject='local:carol'") == 0);
     CHECK(post_to(r.f.d, path, "text/plain", "after she left") == 200);
     /* Archived: 403. Encrypted DMs and archived channels take none. */
     ocw_channel_info arch, ci;
@@ -586,7 +586,7 @@ static long long previews_of(ui_daemon *d, uint64_t m) {
 static uint64_t post_and_fetch(room *r, person *p, const char *text) {
     if (chan_post(p, 1, text) != 0) return 0;
     uint64_t m = newest_in(r->f.d, 1);
-    for (int k = 0; k < 4; k++) synced(&r->alice);
+    synced(&r->alice);
     return m;
 }
 
@@ -617,37 +617,37 @@ static void test_feeds(void) {
         char nm[300];
         /* Alice, the owner, sees none yet, and the button to add one. */
         CHECK(open_conv(b, ch.channel_id) == 0 && ui_click_id(b, "tab.about") == 0 && ui_sync(b) == 0);
-        for (int k = 0; k < 40 && !ui_tree_has(b, "about.feeds.none", nm, sizeof nm); k++) { ui_clock_advance(b, 100); ui_sync(b); }
+        ui_sync(b);
         CHECK_SCREEN(b, ui_shows(b, "This channel follows no RSS or Atom feeds.") && ui_tree_has(b, "about.feeds.add", NULL, 0));
         CHECK(ui_click_id(b, "about.feeds.add") == 0);
         CHECK_SCREEN(b, ui_shows(b, "An RSS or Atom feed's address"));
         CHECK(field_type(b, url) == 0 && ui_click_id(b, "modal.button.ok") == 0 && ui_sync(b) == 0);
         /* Fetched: its newest item alone, under its title. */
         long long n = 0;
-        for (int k = 0; k < 60 && (n = ui_db_int(r.f.d, "SELECT COUNT(*) FROM messages WHERE author_name='Example news'")) < 1; k++) {
-            ui_clock_advance(b, 1000); ui_sync(b);
-        }
+        ui_sync(b);
+        n = ui_db_int(r.f.d, "SELECT COUNT(*) FROM messages WHERE author_name='Example news'");
         CHECK(n == 1);
         CHECK(db_is(r.f.d, "SELECT CAST(body AS TEXT) FROM messages WHERE author_name='Example news'",
                     "Second story\nhttps://news.example.test/2"));
         CHECK(stub_web_count(web, "/rss.xml") == 1);
-        for (int k = 0; k < 40 && !(ui_tree_has(b, "about.feed.0", nm, sizeof nm) && strstr(nm, "Example news")); k++) { ui_clock_advance(b, 100); ui_sync(b); }
+        ui_sync(b);
         CHECK_SCREEN(b, ui_tree_has(b, "about.feed.0", nm, sizeof nm) && !strcmp(nm, "Example news") &&
                         ui_tree_has(b, "about.feed.0.remove", NULL, 0));
         /* Carol sees the feed and what it posted, and has no buttons. */
         CHECK(open_conv(c, ch.channel_id) == 0);
-        for (int k = 0; k < 40 && !ui_shows(c, "Second story"); k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        ui_sync(c);
         CHECK_SCREEN(c, ui_shows(c, "Second story") && ui_shows(c, "Example news") && !ui_shows(c, "First story"));
         CHECK(ui_click_id(c, "tab.about") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && !ui_tree_has(c, "about.feed.0", NULL, 0); k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        ui_sync(c);
         CHECK_SCREEN(c, ui_tree_has(c, "about.feed.0", nm, sizeof nm) && !strcmp(nm, "Example news") &&
                         !ui_tree_has(c, "about.feed.0.remove", NULL, 0) && !ui_tree_has(c, "about.feeds.add", NULL, 0));
         /* Alice removes it. */
         CHECK(ui_click_id(b, "about.feed.0.remove") == 0 && ui_sync(b) == 0);
         long long left = -1;
-        for (int k = 0; k < 40 && (left = ui_db_int(r.f.d, "SELECT COUNT(*) FROM channel_feeds")) != 0; k++) { ui_clock_advance(b, 100); ui_sync(b); }
+        ui_sync(b);
+        left = ui_db_int(r.f.d, "SELECT COUNT(*) FROM channel_feeds");
         CHECK(left == 0);
-        for (int k = 0; k < 40 && !ui_tree_has(c, "about.feeds.none", NULL, 0); k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        ui_sync(c);
         CHECK_SCREEN(c, ui_tree_has(c, "about.feeds.none", NULL, 0));
     }
     if (b) CHECK(ui_check_end(b, "integrations", "feeds_end", &UI_DEFAULT) == 0);   /* where the flow ends */
@@ -753,7 +753,7 @@ static void test_link_previews(void) {
         uint8_t buf[512]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
         ocw_edit ed = { 1, m, ocw_slice_str(u[1]) };
         CHECK(ocw_encode_edit(&w, r.bob.w.version, &ed) == OCW_OK && quiet(&r.bob, buf, w.len) == 0);
-        for (int k = 0; k < 4; k++) synced(&r.alice);
+        synced(&r.alice);
         char sql[300];
         snprintf(sql, sizeof sql, "SELECT title FROM unfurls WHERE message_id=%llu", (unsigned long long)m);
         CHECK(db_is(r.f.d, sql, "Just a title"));
@@ -761,14 +761,14 @@ static void test_link_previews(void) {
         ocw_wbuf_init(&w, buf, sizeof buf);
         ocw_edit ed2 = { 1, m, ocw_slice_str(hid) };
         CHECK(ocw_encode_edit(&w, r.bob.w.version, &ed2) == OCW_OK && quiet(&r.bob, buf, w.len) == 0);
-        for (int k = 0; k < 4; k++) synced(&r.alice);
+        synced(&r.alice);
         CHECK(previews_of(r.f.d, m) == 0);
     }
     /* A thread reply's link too; and it reaches clients after the message. */
     {
         uint64_t root = post_and_fetch(&r, &r.bob, "a thread");
         CHECK(chan_reply(&r.carol, 1, root, 0, u[0]) == 0);
-        for (int k = 0; k < 4; k++) synced(&r.alice);
+        synced(&r.alice);
         CHECK(previews_of(r.f.d, newest_in(r.f.d, 1)) == 1);
         ocw_header h; ocw_rbuf rr; ocw_unfurl uf;
         CHECK(chan_post(&r.bob, 1, u[1]) == 0);
@@ -1175,9 +1175,9 @@ static void test_mcp_tools(void) {
     long long refused = ui_db_int(r.f.d, "SELECT COUNT(*) FROM audit_log WHERE action LIKE 'mcp.%' AND outcome=0 AND detail LIKE '%refused%'");
     CHECK(mcp_tool(r.f.d, tok, "read_history", "{\"channel\":\"#nowhere\"}") == 200 && tool_failed() && strstr(g_resp, "no such conversation"));
     CHECK(mcp_tool(r.f.d, tok, "read_history", "{\"channel\":\"#other\"}") == 200 && tool_failed() && strstr(g_resp, "no such conversation"));
-    {   /* Recorded by the database writer, after the answer: waited for. */
+    {   /* Recorded by the database writer, after the answer: the clock's answer comes once it has. */
         const char *q = "SELECT COUNT(*) FROM audit_log WHERE action LIKE 'mcp.%' AND outcome=0 AND detail LIKE '%refused%'";
-        for (int k = 0; k < 200 && ui_db_int(r.f.d, q) != refused + 2; k++) CHECK(ui_daemon_clock(r.f.d, 0) == 0);
+        CHECK(ui_daemon_clock(r.f.d, 0) == 0);
         CHECK(ui_db_int(r.f.d, q) == refused + 2);
     }
     /* Scopes: history of a public channel, of a private one; chat:write to post. */
@@ -1660,12 +1660,12 @@ static void test_oauth(void) {
     ui_daemon_clock(r.f.d, 61000);
     {
         int last = 0, n = 0;
-        for (int k = 0; k < 25 && (last = oa_authorize(r.f.d, &a, "rl")) != 429; k++) n++;
-        CHECK(last == 429 && n <= 20 && n >= 15);
+        while ((last = oa_authorize(r.f.d, &a, "rl")) != 429) n++;
+        CHECK(n == 20);
         aiclient u; memset(&u, 0, sizeof u);
         n = 0;
-        for (int k = 0; k < 25 && (last = oa_register(r.f.d, &u, "many", "https://app.example.test/cb")) != 429; k++) n++;
-        CHECK(last == 429 && n <= 20 && strstr(resp_body(), "slow_down"));
+        while ((last = oa_register(r.f.d, &u, "many", "https://app.example.test/cb")) != 429) n++;
+        CHECK(n == 20 && strstr(resp_body(), "slow_down"));
         ui_daemon_clock(r.f.d, 61000);
         CHECK(oa_register(r.f.d, &u, "many", "https://app.example.test/cb") == 201);
     }
@@ -1824,7 +1824,7 @@ static void test_ai_clients(void) {
     CHECK(mcp_tool(r.f.d, a.access, "post", "{\"channel\":\"@carol,@dave\",\"text\":\"top level via\"}") == 200 && !tool_failed());
     {
         ocw_header h; ocw_rbuf rr; ocw_broadcast bc; int seen = 0;
-        for (int k = 0; k < 20 && !seen; k++) {
+        while (!seen) {
             if (ui_wire_until(&r.dave.w, OCW_MSG_BROADCAST, g_fr, sizeof g_fr, &h, &rr) != OCW_MSG_BROADCAST) break;
             if (ocw_decode_broadcast(&rr, &bc) == OCW_OK && bc.via.len == strlen("Desk Helper") && !memcmp(bc.via.ptr, "Desk Helper", bc.via.len) &&
                 bc.author_id == r.bob.id) seen = 1;
@@ -1923,7 +1923,7 @@ static void test_agent_activity_app(void) {
         snprintf(ia, sizeof ia, "activity.item.%llu.%d", (unsigned long long)from_agent, (int)OCW_ACT_MENTION);
         snprintf(ib, sizeof ib, "activity.item.%llu.%d", (unsigned long long)from_bob, (int)OCW_ACT_MENTION);
         CHECK(ui_click_id(c, "rail.activity") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && !(ui_tree_has(c, ia, NULL, 0) && ui_tree_has(c, ib, NULL, 0)); k++) { ui_sync(c); ui_clock_advance(c, 0); }
+        ui_sync(c);
         /* Anyone: both. People: bob's. Agents: the agent's. */
         CHECK_SCREEN(c, ui_tree_has(c, ia, NULL, 0) && ui_tree_has(c, ib, NULL, 0) && ui_tree_has(c, "activity.from.anyone", NULL, 0));
         CHECK(ui_click_id(c, "activity.from.people") == 0 && ui_sync(c) == 0);
@@ -1976,14 +1976,15 @@ static void test_agents_app(void) {
             int all = ocw_scope_count() > 0;   /* the catalog as it is: each scope a checkbox, named and described */
             for (size_t k = 0; k < ocw_scope_count(); k++) {
                 char fid[16]; snprintf(fid, sizeof fid, "form.%zu", k + 2);
-                for (int j = 0; j < 30 && !(ui_tree_has(c, fid, NULL, 0) && ui_shows(c, ocw_scope_at(k)->desc)); j++) { ui_wheel(c, 560, 420, -3); ui_sync(c); }
+                ui_reveal(c, 560, 420, -3, fid);
+                ui_reveal_text(c, 560, 420, -3, ocw_scope_at(k)->desc);
                 all = all && ui_tree_has(c, fid, nm, sizeof nm) && strstr(nm, ocw_scope_at(k)->name) && ui_shows(c, ocw_scope_at(k)->desc);
             }
             CHECK_SCREEN(c, all);
         }
         CHECK(ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
         /* Shown once, with Copy and Done. */
-        CHECK_SCREEN(c, shows_soon(c, "Copy it now: it is not shown again.", 40) && ui_tree_has(c, "admin.agents.token.copy", NULL, 0) && ui_tree_has(c, "admin.agents.token.done", NULL, 0));
+        CHECK_SCREEN(c, shows_synced(c, "Copy it now: it is not shown again.") && ui_tree_has(c, "admin.agents.token.copy", NULL, 0) && ui_tree_has(c, "admin.agents.token.done", NULL, 0));
         CHECK(ui_check(c, "integrations", "agent_token_once", &UI_DEFAULT) == 0);
         CHECK(ui_click_id(c, "admin.agents.token.copy") == 0 && ui_sync(c) == 0 && copied(c, clip, sizeof clip) && !strncmp(clip, "ocpt_", 5));
         CHECK(ui_click_id(c, "admin.agents.token.done") == 0 && ui_sync(c) == 0);
@@ -2002,14 +2003,14 @@ static void test_agents_app(void) {
         CHECK(ui_click_id(c, "admin.agents.back") == 0 && ui_sync(c) == 0);
         snprintf(id, sizeof id, "admin.agent.%llu.tokens", (unsigned long long)agent);
         CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "last used now from 127.0.0.1", 20) && !ui_shows(c, "never used"));
+        CHECK_SCREEN(c, shows_synced(c, "last used now from 127.0.0.1") && !ui_shows(c, "never used"));
         CHECK(ui_check(c, "integrations", "agent_tokens", &UI_DEFAULT) == 0);
         long long tid = ui_db_int(r.f.d, "SELECT id FROM principal_tokens");
         snprintf(id, sizeof id, "admin.token.%lld.revoke", tid);
         CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_shows(c, "Revoke this token?"));
         CHECK(ui_click_id(c, "modal.button.revoke") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "This agent has no tokens.", 40));
+        CHECK_SCREEN(c, shows_synced(c, "This agent has no tokens."));
         CHECK(mcp(r.f.d, clip, "tools/list", NULL, "", NULL) == 401);
         CHECK(ui_click_id(c, "admin.agents.back") == 0 && ui_sync(c) == 0);
         /* Tagged in the members of #general. */
@@ -2022,7 +2023,7 @@ static void test_agents_app(void) {
             aiclient a; memset(&a, 0, sizeof a);
             CHECK(oa_connect(r.f.d, &r.bob, &a, "Desk Helper", 30) == 0);
             CHECK(mcp_tool(r.f.d, a.access, "post", "{\"channel\":\"#general\",\"text\":\"bob, through his helper\"}") == 200 && !tool_failed());
-            CHECK_SCREEN(c, shows_soon(c, "bob, through his helper", 40) && ui_shows(c, "via Desk Helper"));
+            CHECK_SCREEN(c, shows_synced(c, "bob, through his helper") && ui_shows(c, "via Desk Helper"));
             char mid[48], nm2[300];
             snprintf(mid, sizeof mid, "message.%lld", ui_db_int(r.f.d, "SELECT MAX(id) FROM messages WHERE channel_id=1"));
             CHECK_SCREEN(c, ui_tree_has(c, mid, nm2, sizeof nm2) && strstr(nm2, "bob") && strstr(nm2, "now"));
@@ -2034,7 +2035,7 @@ static void test_agents_app(void) {
         CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_shows(c, "Remove helper?") && ui_shows(c, "What it posted stays, under its name."));
         CHECK(ui_click_id(c, "modal.button.remove") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "No agents yet.", 40));
+        CHECK_SCREEN(c, shows_synced(c, "No agents yet."));
         {
             char sql[200];
             snprintf(sql, sizeof sql, "SELECT COUNT(*) FROM channel_members WHERE user_id=%llu", (unsigned long long)agent);
@@ -2078,33 +2079,33 @@ static void test_webhooks_app(void) {
         char id[96], clip[400], addr[200];
         /* Incoming: the channel's list, empty; one made with a label, its token shown once. */
         CHECK(conv_menu(c, 1) == 0 && ui_sync(c) == 0 && channel_webhooks(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Webhooks: general", 20) && ui_shows(c, "No webhooks. Right-click the channel \xE2\x86\x92 Create webhook."));
+        CHECK_SCREEN(c, shows_synced(c, "Webhooks: general") && ui_shows(c, "No webhooks. Right-click the channel \xE2\x86\x92 Create webhook."));
         CHECK(ui_key(c, "Escape", 0, 0) == 0 && ui_sync(c) == 0);
         CHECK(conv_menu(c, 1) == 0 && ui_sync(c) == 0 && ui_click_id(c, "menu.5") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_shows(c, "Create webhook") && ui_shows(c, "Webhook label"));
         CHECK(field_type(c, "CI") == 0 && ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Webhook created", 40) && ui_shows(c, "Shown once"));
+        CHECK_SCREEN(c, shows_synced(c, "Webhook created") && ui_shows(c, "Shown once"));
         CHECK(ui_check(c, "integrations", "webhook_token_once", &UI_DEFAULT) == 0);
         CHECK(ui_key(c, "Escape", 0, 0) == 0 && ui_sync(c) == 0);
         long long wid = ui_db_int(r.f.d, "SELECT id FROM webhooks WHERE label='CI'");
         CHECK(wid > 0);
         /* About, Webhooks: active, switched off and on, rotated after asking, deleted after asking. */
         CHECK(ui_click_id(c, "tab.about") == 0 && ui_sync(c) == 0 && ui_click_id(c, "about.webhooks") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Webhooks: general", 20) && ui_shows(c, "CI") && ui_shows(c, "active") &&
+        CHECK_SCREEN(c, shows_synced(c, "Webhooks: general") && ui_shows(c, "CI") && ui_shows(c, "active") &&
                         ui_shows(c, "A token is shown once. If one leaks, rotate it. It cannot be shown again."));
         snprintf(id, sizeof id, "webhook.%lld.switch", wid);
         CHECK_SCREEN(c, ui_tree_has(c, id, NULL, 0));
         CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "disabled", 20) && ui_shows(c, "Enable"));
+        CHECK_SCREEN(c, shows_synced(c, "disabled") && ui_shows(c, "Enable"));
         CHECK(ui_check(c, "integrations", "webhooks_channel", &UI_DEFAULT) == 0);
         CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "active", 20) && ui_shows(c, "Disable"));
+        CHECK_SCREEN(c, shows_synced(c, "active") && ui_shows(c, "Disable"));
         snprintf(id, sizeof id, "webhook.%lld.rotate", wid);
         CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_shows(c, "Rotate this token?") && ui_shows(c, "The current token stops working immediately"));
         long long rot = audited_n(r.f.d, "webhook.rotate%");
         CHECK(ui_click_id(c, "modal.button.rotate") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && audited_n(r.f.d, "webhook.rotate%") == rot; k++) ui_sync(c);
+        ui_sync(c);
         CHECK(audited_n(r.f.d, "webhook.rotate%") == rot + 1);
         if (ui_shows(c, "Webhook created") || ui_shows(c, "Webhook token")) CHECK(ui_key(c, "Escape", 0, 0) == 0 && ui_sync(c) == 0);
         if (!ui_shows(c, "Webhooks: general")) CHECK(conv_menu(c, 1) == 0 && ui_sync(c) == 0 && channel_webhooks(c) == 0);
@@ -2112,13 +2113,13 @@ static void test_webhooks_app(void) {
         CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_shows(c, "Delete webhook?"));
         CHECK(ui_click_id(c, "modal.button.delete") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM webhooks WHERE label='CI'") != 0; k++) ui_sync(c);
+        ui_sync(c);
         if (!ui_shows(c, "Webhooks: general")) CHECK(conv_menu(c, 1) == 0 && ui_sync(c) == 0 && channel_webhooks(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "No webhooks. Right-click the channel", 40));
+        CHECK_SCREEN(c, shows_synced(c, "No webhooks. Right-click the channel"));
         CHECK(ui_key(c, "Escape", 0, 0) == 0 && ui_sync(c) == 0);
         /* Outgoing, in Admin: empty; the form's address, channels and every event, each described. */
         CHECK(ui_click_id(c, "rail.admin") == 0 && ui_sync(c) == 0 && ui_click_id(c, "admin.tab.webhooks") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "No webhooks yet. A webhook sends this workspace's events to an address you choose.", 20));
+        CHECK_SCREEN(c, shows_synced(c, "No webhooks yet. A webhook sends this workspace's events to an address you choose."));
         CHECK(ui_click_id(c, "admin.webhooks.new") == 0 && ui_sync(c) == 0);
         {
             static const char *const EV[] = { "message", "reaction_added", "reaction_removed", "member_joined_channel", "member_left_channel",
@@ -2131,7 +2132,7 @@ static void test_webhooks_app(void) {
             char nm[200];
             for (int k = 0; k < (int)(sizeof EV / sizeof *EV); k++) {
                 char fid[16]; snprintf(fid, sizeof fid, "form.%d", k + 2);
-                for (int j = 0; j < 30 && !ui_tree_has(c, fid, NULL, 0); j++) { ui_wheel(c, 560, 420, -3); ui_sync(c); }
+                ui_reveal(c, 560, 420, -3, fid);
                 all = all && ui_tree_has(c, fid, nm, sizeof nm) && strstr(nm, EV[k]);
             }
             CHECK_SCREEN(c, all);
@@ -2141,26 +2142,25 @@ static void test_webhooks_app(void) {
         snprintf(addr, sizeof addr, "https://hooks.example.test:%d/hook", stub_web_port(web));
         CHECK(ui_click_id(c, "admin.webhooks.new") == 0 && ui_sync(c) == 0 && field_type(c, addr) == 0 && ui_key(c, "Tab", 0, 0) == 0 && ui_text(c, "#nowhere") == 0);
         CHECK(ui_click_id(c, "form.2") == 0 && ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "No channel is called #nowhere: nothing was made.", 20));
+        CHECK_SCREEN(c, shows_synced(c, "No channel is called #nowhere: nothing was made."));
         CHECK(ui_click_id(c, "admin.webhooks.new") == 0 && ui_sync(c) == 0 && field_type(c, addr) == 0);
         CHECK(ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Choose at least one event: nothing was made.", 20));
+        CHECK_SCREEN(c, shows_synced(c, "Choose at least one event: nothing was made."));
         if (ui_shows(c, "New webhook")) CHECK(ui_key(c, "Escape", 0, 0) == 0 && ui_sync(c) == 0);
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM outgoing_webhooks") == 0);
         /* Made: the secret once, with Copy; then listed with its events and channel; one with none: profile changes only. */
         CHECK(ui_click_id(c, "admin.webhooks.new") == 0 && ui_sync(c) == 0 && field_type(c, addr) == 0 && ui_key(c, "Tab", 0, 0) == 0 && ui_text(c, "#general") == 0);
         CHECK(ui_click_id(c, "form.2") == 0 && ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Copy it now: it is not shown again.", 40) && ui_tree_has(c, "admin.webhooks.secret.copy", NULL, 0));
+        CHECK_SCREEN(c, shows_synced(c, "Copy it now: it is not shown again.") && ui_tree_has(c, "admin.webhooks.secret.copy", NULL, 0));
         CHECK(ui_check(c, "integrations", "outwh_secret_once", &UI_DEFAULT) == 0);
         CHECK(ui_click_id(c, "admin.webhooks.secret.copy") == 0 && ui_sync(c) == 0 && copied(c, clip, sizeof clip) && strlen(clip) == 40);
         CHECK(ui_click_id(c, "admin.webhooks.secret.done") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, !ui_shows(c, "Copy it now") && shows_soon(c, addr, 20) && ui_shows(c, "message  \xC2\xB7  #general  \xC2\xB7  made now"));
+        CHECK_SCREEN(c, !ui_shows(c, "Copy it now") && shows_synced(c, addr) && ui_shows(c, "message  \xC2\xB7  #general  \xC2\xB7  made now"));
         CHECK(ui_click_id(c, "admin.webhooks.new") == 0 && ui_sync(c) == 0 && field_type(c, addr) == 0);
         CHECK(ui_click_id(c, "form.10") == 0 || (ui_wheel(c, 560, 420, -6) == 0 && ui_sync(c) == 0 && ui_click_id(c, "form.10") == 0));
         CHECK(ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
-        CHECK(ui_click_id(c, "admin.webhooks.secret.done") == 0 || 1);
-        ui_sync(c);
-        CHECK_SCREEN(c, shows_soon(c, "user_change  \xC2\xB7  no channels: profile changes only", 40));
+        CHECK(ui_click_id(c, "admin.webhooks.secret.done") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, shows_synced(c, "user_change  \xC2\xB7  no channels: profile changes only"));
         long long w1 = ui_db_int(r.f.d, "SELECT id FROM outgoing_webhooks WHERE events='message'");
         long long w2 = ui_db_int(r.f.d, "SELECT id FROM outgoing_webhooks WHERE events='user_change'");
         /* Failing a day: turned off, audited, the owner told; listed "Off: <reason>". */
@@ -2183,20 +2183,20 @@ static void test_webhooks_app(void) {
             snprintf(like, sizeof like, "SELECT COUNT(*) FROM messages WHERE CAST(body AS TEXT) LIKE 'The outgoing webhook to %%was turned off%%Turn it on again in Admin, Webhooks%%'");
             CHECK(ui_db_int(r.f.d, like) == 2);
             ocw_header h; ocw_rbuf rr; ocw_broadcast bc; int told = 0;
-            for (int k = 0; k < 40 && !told; k++) {
+            while (!told) {
                 if (ui_wire_until(&r.dave.w, OCW_MSG_BROADCAST, g_fr, sizeof g_fr, &h, &rr) != OCW_MSG_BROADCAST) break;
                 if (ocw_decode_broadcast(&rr, &bc) == OCW_OK && memmem(bc.body.ptr, bc.body.len, "was turned off", 14)) told = 1;
             }
             CHECK(told);
         }
         CHECK(ui_click_id(c, "admin.tab.webhooks") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Off: its address failed every delivery for a day", 40));
+        CHECK_SCREEN(c, shows_synced(c, "Off: its address failed every delivery for a day"));
         CHECK(ui_check(c, "integrations", "outwh_off", &UI_DEFAULT) == 0);
         /* Turned on again; off by hand; deleted after asking. */
         snprintf(id, sizeof id, "admin.webhook.%lld.on", w1);
         CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
         snprintf(id, sizeof id, "admin.webhook.%lld.off", w1);
-        CHECK_SCREEN(c, shows_soon(c, "Turn off", 20) && ui_tree_has(c, id, NULL, 0));
+        CHECK_SCREEN(c, shows_synced(c, "Turn off") && ui_tree_has(c, id, NULL, 0));
         CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
         snprintf(id, sizeof id, "admin.webhook.%lld.delete", w2);
         CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
@@ -2204,7 +2204,7 @@ static void test_webhooks_app(void) {
         CHECK(ui_click_id(c, "modal.button.delete") == 0 && ui_sync(c) == 0);
         {
             char sql[200]; snprintf(sql, sizeof sql, "SELECT COUNT(*) FROM outgoing_webhooks WHERE id=%lld", w2);
-            for (int k = 0; k < 40 && ui_db_int(r.f.d, sql) != 0; k++) ui_sync(c);
+            ui_sync(c);
             CHECK(ui_db_int(r.f.d, sql) == 0);
         }
         CHECK(ui_check_end(c, "integrations", "webhooks_app_end", &UI_DEFAULT) == 0);
@@ -2247,8 +2247,8 @@ static void test_ai_clients_app(void) {
     if (c) {
         /* From the profile menu: his own, none yet. */
         CHECK(ui_click_id(c, "rail.you") == 0 && ui_sync(c) == 0 && menu_id_named(c, "AI clients", id, sizeof id) && ui_click_id(c, id) == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Your AI clients", 20) && ui_tree_has(c, "settings.conn.approve", NULL, 0) &&
-                        ui_shows(c, "An AI client you connect acts as you, reading and posting where you can.") && shows_soon(c, "None connected.", 20) &&
+        CHECK_SCREEN(c, shows_synced(c, "Your AI clients") && ui_tree_has(c, "settings.conn.approve", NULL, 0) &&
+                        ui_shows(c, "An AI client you connect acts as you, reading and posting where you can.") && shows_synced(c, "None connected.") &&
                         times_shown(c, "None connected.") == 2);   /* his AI clients, and his accounts connected to apps */
         /* A client asks; he types the page's code; the request, its lifetimes; 90 days, approved. */
         aiclient a; memset(&a, 0, sizeof a);
@@ -2256,23 +2256,23 @@ static void test_ai_clients_app(void) {
         CHECK(ui_click_id(c, "settings.conn.approve") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_shows(c, "Approve an AI client") && ui_shows(c, "The eight letters the AI client's page shows."));
         CHECK(field_type(c, a.code) == 0 && ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Desk Helper wants to connect as you", 40) && ui_shows(c, "It returns to http://127.0.0.1:9999/cb") &&
+        CHECK_SCREEN(c, shows_synced(c, "Desk Helper wants to connect as you") && ui_shows(c, "It returns to http://127.0.0.1:9999/cb") &&
                         ui_shows(c, "30 days") && ui_shows(c, "90 days") && ui_shows(c, "365 days") && ui_shows(c, "No end") &&
                         ui_tree_has(c, "settings.conn.allow", NULL, 0) && ui_tree_has(c, "settings.conn.decline", NULL, 0) &&
                         ui_tree_has(c, "settings.conn.life.30", nm, sizeof nm) && strstr(nm, "chosen"));   /* 30 days by default */
         CHECK(ui_check(c, "integrations", "ai_client_request", &UI_DEFAULT) == 0);
         CHECK(ui_click_id(c, "settings.conn.life.90") == 0 && ui_sync(c) == 0 && ui_click_id(c, "settings.conn.allow") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && oa_reload(r.f.d, &a) != 302; k++) ui_sync(c);
+        CHECK(oa_reload(r.f.d, &a) == 302);
         CHECK(a.authcode[0] && oa_token(r.f.d, &a, 0) == 200);
         CHECK(db_is(r.f.d, "SELECT lifetime_days FROM mcp_connections", "90"));       /* the client's, made as it takes its tokens */
         /* Its post reads "via Desk Helper"; the list: approved, last used, ends, Revoke. */
         CHECK(mcp_tool(r.f.d, a.access, "post", "{\"channel\":\"#general\",\"text\":\"posted by my helper\"}") == 200 && !tool_failed());
         long long cid = ui_db_int(r.f.d, "SELECT id FROM mcp_connections");
         snprintf(id, sizeof id, "settings.conn.%lld.revoke", cid);
-        for (int k = 0; k < 40 && !ui_tree_has(c, id, NULL, 0); k++) ui_sync(c);
+        ui_sync(c);
         if (!ui_tree_has(c, id, NULL, 0)) {                                     /* listed when the page is opened again */
             CHECK(ui_click_id(c, "prefs.cat.appearance") == 0 && ui_sync(c) == 0 && ui_click_id(c, "prefs.cat.aiclients") == 0 && ui_sync(c) == 0);
-            for (int k = 0; k < 40 && !ui_tree_has(c, id, NULL, 0); k++) ui_sync(c);
+            ui_sync(c);
         }
         CHECK_SCREEN(c, ui_tree_has(c, id, NULL, 0) && ui_shows(c, "Desk Helper") && times_shown(c, "None connected.") == 1);   /* only the accounts list is empty */
         CHECK(ui_check(c, "integrations", "ai_clients_list", &UI_DEFAULT) == 0);
@@ -2281,7 +2281,7 @@ static void test_ai_clients_app(void) {
         CHECK(ui_key(c, "Escape", 0, 0) == 0 && ui_sync(c) == 0);                   /* kept, for the admin */
         CHECK(ui_key(c, "Escape", 0, 0) == 0 && ui_sync(c) == 0);
         CHECK(open_conv(c, 1) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "posted by my helper", 20) && ui_shows(c, "via Desk Helper"));
+        CHECK_SCREEN(c, shows_synced(c, "posted by my helper") && ui_shows(c, "via Desk Helper"));
         flow_end_client(&r.f, c);
     }
     /* The admin: everyone's, with the person; revoked after asking; audited; bob not told. */
@@ -2293,12 +2293,12 @@ static void test_ai_clients_app(void) {
         CHECK(ui_click_id(c, "rail.admin") == 0 && ui_sync(c) == 0 && ui_click_id(c, "admin.tab.connections") == 0 && ui_sync(c) == 0);
         long long cid = ui_db_int(r.f.d, "SELECT id FROM mcp_connections");
         snprintf(id, sizeof id, "admin.conn.%lld.revoke", cid);
-        CHECK_SCREEN(c, shows_soon(c, "Everyone's AI clients", 20) && ui_tree_has(c, id, nm, sizeof nm) && strstr(nm, "Desk Helper") && strstr(nm, "bob"));
+        CHECK_SCREEN(c, shows_synced(c, "Everyone's AI clients") && ui_tree_has(c, id, nm, sizeof nm) && strstr(nm, "Desk Helper") && strstr(nm, "bob"));
         CHECK(ui_check(c, "integrations", "ai_clients_everyone", &UI_DEFAULT) == 0);
         CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_shows(c, "Revoke this person's AI client?"));
         CHECK(ui_click_id(c, "modal.button.revoke") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "None connected.", 40));
+        CHECK_SCREEN(c, shows_synced(c, "None connected."));
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM audit_log WHERE action='mcp.connection_revoke' AND family=1") == 1);
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM messages") == msgs);           /* nobody told */
         CHECK(ui_check_end(c, "integrations", "ai_clients_app_end", &UI_DEFAULT) == 0);
@@ -2316,7 +2316,7 @@ static void test_ai_clients_app(void) {
             CHECK(ui_click_id(c, "rail.you") == 0 && ui_sync(c) == 0);
             CHECK_SCREEN(c, ui_shows(c, "Preferences") && !menu_id_named(c, "AI clients", id, sizeof id));   /* told: the menu offers none */
             CHECK(ui_click_id(c, "menu.70") == 0 && ui_sync(c) == 0 && ui_click_id(c, "prefs.cat.aiclients") == 0 && ui_sync(c) == 0);
-            CHECK_SCREEN(c, shows_soon(c, "This workspace does not let people connect their own AI clients.", 20) && !ui_tree_has(c, "settings.conn.approve", NULL, 0));
+            CHECK_SCREEN(c, shows_synced(c, "This workspace does not let people connect their own AI clients.") && !ui_tree_has(c, "settings.conn.approve", NULL, 0));
             CHECK(ui_check(c, "integrations", "ai_clients_off", &UI_DEFAULT) == 0);
             aiclient o; memset(&o, 0, sizeof o);
             snprintf(o.client_id, sizeof o.client_id, "occl_any"); snprintf(o.redirect, sizeof o.redirect, "http://127.0.0.1:9999/cb");
@@ -2349,7 +2349,7 @@ static void test_app_grants_app(void) {
     CHECK(c != NULL);
     if (c && install) {
         CHECK(ui_click_id(c, "rail.you") == 0 && ui_sync(c) == 0 && menu_id_named(c, "AI clients", id, sizeof id) && ui_click_id(c, id) == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Apps acting as you", 20) && ui_tree_has(c, "settings.appgrant.code", NULL, 0) && shows_soon(c, "None.", 20));
+        CHECK_SCREEN(c, shows_synced(c, "Apps acting as you") && ui_tree_has(c, "settings.appgrant.code", NULL, 0) && shows_synced(c, "None."));
         /* The app's page, asking only to act as bob: his to approve, from Preferences. */
         char ver[OC_TEST_VERIFIER_CAP], ch[OC_TEST_VERIFIER_CAP], path[900], code[16] = "", reload[600] = "";
         oc_test_pkce(ver, ch);
@@ -2365,7 +2365,7 @@ static void test_app_grants_app(void) {
         CHECK(ui_click_id(c, "settings.appgrant.code") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_shows(c, "Let an app act as you") && ui_shows(c, "The eight letters the app's page shows."));
         CHECK(field_type(c, code) == 0 && ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Standup wants to act as you", 40) && ui_shows(c, "It returns to https://me.example/cb") &&
+        CHECK_SCREEN(c, shows_synced(c, "Standup wants to act as you") && ui_shows(c, "It returns to https://me.example/cb") &&
                         ui_shows(c, "See your to-do list") && ui_shows(c, "Add, change, complete and delete your to-dos") &&
                         ui_tree_has(c, "settings.appgrant.allow", NULL, 0) && ui_tree_has(c, "settings.appgrant.decline", NULL, 0));
         CHECK(ui_check(c, "integrations", "app_grant_request", &UI_DEFAULT) == 0);
@@ -2373,7 +2373,8 @@ static void test_app_grants_app(void) {
         /* The page goes on; the app exchanges its code for bob's user token. */
         char loc[1200] = "", authcode[200] = "", body[1200], tok[200] = "";
         int st = 0;
-        for (int k = 0; k < 40 && (st = ui_http(r.f.d, "GET", reload, NULL, NULL, NULL, g_resp, sizeof g_resp)) != 302; k++) ui_sync(c);
+        ui_sync(c);
+        st = ui_http(r.f.d, "GET", reload, NULL, NULL, NULL, g_resp, sizeof g_resp);
         CHECK(st == 302 && resp_header("Location", loc, sizeof loc) && field_of(loc, "code", authcode, sizeof authcode));
         snprintf(body, sizeof body, "client_id=standup&code=%s&code_verifier=%s&redirect_uri=https%%3A%%2F%%2Fme.example%%2Fcb", authcode, ver);
         CHECK(ui_http(r.f.d, "POST", "/api/oauth.v2.access", NULL, "application/x-www-form-urlencoded", body, g_resp, sizeof g_resp) == 200);
@@ -2385,10 +2386,10 @@ static void test_app_grants_app(void) {
               strstr(g_resp, "\"ok\":true"));
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM todo_items WHERE text='water the plants' AND user_id=(SELECT id FROM users WHERE subject='local:bob')") == 1);
         /* Listed: what it may do, approved and last used, Revoke. */
-        for (int k = 0; k < 40 && !ui_tree_has(c, "settings.appgrant.0.revoke", NULL, 0); k++) ui_sync(c);
+        ui_sync(c);
         if (!ui_tree_has(c, "settings.appgrant.0.revoke", NULL, 0)) {                     /* listed when the page is opened again */
             CHECK(ui_click_id(c, "prefs.cat.appearance") == 0 && ui_sync(c) == 0 && ui_click_id(c, "prefs.cat.aiclients") == 0 && ui_sync(c) == 0);
-            for (int k = 0; k < 40 && !ui_tree_has(c, "settings.appgrant.0.revoke", NULL, 0); k++) ui_sync(c);
+            ui_sync(c);
         }
         CHECK_SCREEN(c, ui_tree_has(c, "settings.appgrant.0.revoke", nm, sizeof nm) && strstr(nm, "Standup") &&
                         ui_shows(c, "todos:read todos:write") && !ui_shows(c, "None."));
@@ -2396,7 +2397,7 @@ static void test_app_grants_app(void) {
         CHECK(ui_click_id(c, "settings.appgrant.0.revoke") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_shows(c, "Stop Standup acting as you?"));
         CHECK(ui_click_id(c, "modal.button.revoke") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "None.", 40));
+        CHECK_SCREEN(c, shows_synced(c, "None."));
         CHECK(ui_http(r.f.d, "POST", "/api/auth.test", hdr, "application/x-www-form-urlencoded", "", g_resp, sizeof g_resp) == 200 &&
               strstr(g_resp, "\"error\":\"invalid_auth\""));
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM audit_log WHERE action='app.user_token.revoke'") == 1);
@@ -2448,14 +2449,14 @@ static void test_webhooks_out_limits(void) {
             CHECK(ui_click_id(c, "rail.admin") == 0 && ui_sync(c) == 0 && ui_click_id(c, "admin.tab.webhooks") == 0 && ui_sync(c) == 0);
             CHECK(ui_click_id(c, "admin.webhooks.new") == 0 && ui_sync(c) == 0 && field_type(c, url) == 0 && ui_key(c, "Tab", 0, 0) == 0 && ui_text(c, "#general") == 0);
             CHECK(ui_click_id(c, "form.2") == 0 && ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
-            CHECK_SCREEN(c, shows_soon(c, "This workspace has 32 outgoing webhooks, the most it can have. Delete one to add another.", 20));
+            CHECK_SCREEN(c, shows_synced(c, "This workspace has 32 outgoing webhooks, the most it can have. Delete one to add another."));
             CHECK(ui_check(c, "integrations", "outwh_limit", &UI_DEFAULT) == 0);
             /* The newest, scrolled to. */
             snprintf(did, sizeof did, "admin.webhook.%lld.delete", ui_db_int(r.f.d, "SELECT MAX(id) FROM outgoing_webhooks"));
-            for (int k = 0; k < 40 && !ui_tree_has(c, did, NULL, 0); k++) { ui_wheel(c, 560, 420, k < 20 ? -3 : 3); ui_sync(c); }
+            ui_reveal(c, 560, 420, -3, did);
             CHECK(ui_check_end(c, "integrations", "outwh_list_end", &UI_DEFAULT) == 0);
             CHECK(ui_click_id(c, did) == 0 && ui_sync(c) == 0 && ui_click_id(c, "modal.button.delete") == 0 && ui_sync(c) == 0);
-            for (int k = 0; k < 40 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM outgoing_webhooks") != 31; k++) ui_sync(c);
+            ui_sync(c);
             CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM outgoing_webhooks") == 31);
         }
     }
@@ -2474,7 +2475,7 @@ static void test_webhooks_out_limits(void) {
         CHECK(person_in(&r.alice, r.f.d, "alice") == 0);
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM webhook_deliveries") >= 1);
         stub_web_target(web, "/later", 200, 1);
-        for (int k = 0; k < 8 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM webhook_deliveries") > 0; k++) deliver(&r, 4);
+        deliver(&r, 2);                                                           /* due a second after it failed */
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM webhook_deliveries") == 0);
         char *lg = stub_web_log(web);
         int n = 0;
@@ -2559,7 +2560,7 @@ static void test_link_previews_more(void) {
         snprintf(text, sizeof text, "https://news.example.test:%d/og", P);
         CHECK(e2e > 0);
         CHECK(chan_post(&r.bob, e2e, text) == 0);                                /* its own sealed bytes, as the daemon sees them */
-        for (int k = 0; k < 4; k++) synced(&r.alice);
+        synced(&r.alice);
         CHECK(stub_web_count(web, "/og") == before && ui_db_int(r.f.d, "SELECT COUNT(*) FROM unfurls u JOIN channels c ON c.id=u.channel_id WHERE c.e2e=1") == 0);
     }
     /* On the desktop: a card with its bar, title and description. */
@@ -2568,7 +2569,7 @@ static void test_link_previews_more(void) {
     if (c) {
         snprintf(text, sizeof text, "a card: https://news.example.test:%d/og", P);
         CHECK(post_and_fetch(&r, &r.bob, text) > 0);
-        CHECK_SCREEN(c, shows_soon(c, "Card title", 40) && ui_shows(c, "Card description"));
+        CHECK_SCREEN(c, shows_synced(c, "Card title") && ui_shows(c, "Card description"));
         CHECK(ui_check(c, "integrations", "link_preview_card", &UI_DEFAULT) == 0);
         CHECK(ui_check_end(c, "integrations", "link_previews_more_end", &UI_DEFAULT) == 0);
     }

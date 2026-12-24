@@ -139,7 +139,7 @@ static void test_presence(void) {
     /* Both gone: offline. */
     ui_wire_close(&c2.w);
     ui_wire_close(&r.carol.w);
-    for (int k = 0; k < 40 && !(presence_seen(&r.dave, r.carol.id, &st, NULL) >= 1 && st == OCW_PRESENCE_OFFLINE); k++) synced(&r.dave);
+    CHECK(presence_seen(&r.dave, r.carol.id, &st, NULL) >= 1);
     CHECK(st == OCW_PRESENCE_OFFLINE);
     /* Back: her first connection announces her online. */
     CHECK(person_in(&r.carol, r.f.d, "carol") == 0);
@@ -164,7 +164,7 @@ static void test_presence(void) {
     }
     /* Paused before signing in: colleagues see do-not-disturb from her first moment. */
     ui_wire_close(&r.dave.w);
-    for (int k = 0; k < 40 && !(presence_seen(&a2, r.dave.id, &st, NULL) >= 1 && st == OCW_PRESENCE_OFFLINE); k++) synced(&a2);
+    CHECK(presence_seen(&a2, r.dave.id, &st, NULL) >= 1 && st == OCW_PRESENCE_OFFLINE);
     CHECK(person_in(&r.dave, r.f.d, "dave") == 0);
     dnd = 9;
     CHECK(presence_seen(&a2, r.dave.id, &st, &dnd) >= 1 && st == OCW_PRESENCE_ONLINE && dnd == 1);
@@ -302,38 +302,47 @@ static void test_presence_app(void) {
         uint8_t st = 9;
         presence_seen(&r.dave, r.carol.id, NULL, NULL);
         CHECK(ui_click_id(c, "rail.you") == 0 && ui_click_id(c, "menu.11") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && !(presence_seen(&r.dave, r.carol.id, &st, NULL) >= 1 && st == OCW_PRESENCE_AWAY); k++) { ui_sync(c); }
-        CHECK(st == OCW_PRESENCE_AWAY);
+        ui_sync(c);
+        CHECK(presence_seen(&r.dave, r.carol.id, &st, NULL) >= 1 && st == OCW_PRESENCE_AWAY);
         CHECK(ui_click_id(c, "rail.you") == 0 && ui_click_id(c, "menu.10") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && !(presence_seen(&r.dave, r.carol.id, &st, NULL) >= 1 && st == OCW_PRESENCE_ONLINE); k++) { ui_sync(c); }
-        CHECK(st == OCW_PRESENCE_ONLINE);
+        ui_sync(c);
+        CHECK(presence_seen(&r.dave, r.carol.id, &st, NULL) >= 1 && st == OCW_PRESENCE_ONLINE);
         /* Idle: 5 minutes chosen; six without input, away; input, back. */
         CHECK(ui_click_id(c, "rail.you") == 0 && ui_click_id(c, "menu.70") == 0 && ui_click_id(c, "prefs.cat.notifications") == 0 &&
               ui_click_id(c, "prefs.awayidle.1") == 0 && ui_sync(c) == 0);
         CHECK(ui_check(c, "presence", "away_idle_pref", &UI_DEFAULT) == 0);
         CHECK(ui_click_id(c, "modal.button.save") == 0 && ui_sync(c) == 0);
         CHECK(ui_platform_set(c, "idle_ms", "360000") == 0);
-        for (int k = 0; k < 40 && !(presence_seen(&r.dave, r.carol.id, &st, NULL) >= 1 && st == OCW_PRESENCE_AWAY); k++) { ui_sync(c); ui_clock_advance(c, 0); }
-        CHECK(st == OCW_PRESENCE_AWAY);
+        ui_sync(c);
+        CHECK(presence_seen(&r.dave, r.carol.id, &st, NULL) >= 1 && st == OCW_PRESENCE_AWAY);
         CHECK(ui_platform_set(c, "idle_ms", "0") == 0);
-        for (int k = 0; k < 40 && !(presence_seen(&r.dave, r.carol.id, &st, NULL) >= 1 && st == OCW_PRESENCE_ONLINE); k++) { ui_sync(c); ui_clock_advance(c, 0); }
-        CHECK(st == OCW_PRESENCE_ONLINE);
+        ui_sync(c);
+        CHECK(presence_seen(&r.dave, r.carol.id, &st, NULL) >= 1 && st == OCW_PRESENCE_ONLINE);
         /* Away by her own hand stays, however long idle. */
         CHECK(ui_click_id(c, "rail.you") == 0 && ui_click_id(c, "menu.11") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && !(presence_seen(&r.dave, r.carol.id, &st, NULL) >= 1 && st == OCW_PRESENCE_AWAY); k++) { ui_sync(c); }
+        ui_sync(c);
+        CHECK(presence_seen(&r.dave, r.carol.id, &st, NULL) >= 1 && st == OCW_PRESENCE_AWAY);
         CHECK(ui_platform_set(c, "idle_ms", "360000") == 0);
-        for (int k = 0; k < 5; k++) { ui_sync(c); ui_clock_advance(c, 0); }
+        ui_sync(c);
         CHECK(ui_platform_set(c, "idle_ms", "0") == 0);
-        for (int k = 0; k < 5; k++) { ui_sync(c); ui_clock_advance(c, 0); }
+        ui_sync(c);
         CHECK(presence_seen(&r.dave, r.carol.id, &st, NULL) == 0);       /* nothing new: still away */
         CHECK(ui_click_id(c, "rail.you") == 0 && ui_click_id(c, "menu.10") == 0 && ui_sync(c) == 0);
         /* The server gone: everyone offline in her list. */
         ui_daemon_end(r.f.d);
-        for (int k = 0; k < 40 && !ui_shows(c, "Connection lost"); k++) { ui_sync(c); ui_clock_advance(c, 0); }
+        ui_sync(c);
+        CHECK_SCREEN(c, ui_shows(c, "Connection lost"));
         CHECK(ui_check(c, "presence", "all_offline", &UI_DEFAULT) == 0);
         CHECK(ui_daemon_restart(r.f.d, NULL) == 0 && room_back(&r) == 0);
     }
     room_close(&r);
+}
+
+/* carol's status text as the daemon has it. */
+static void carol_status(ui_daemon *d, char *out, size_t cap) {
+    out[0] = '\0';
+    ui_db(d, "SELECT COALESCE(status_text,'') FROM users WHERE subject='local:carol'", out, cap);
+    out[strcspn(out, "\r\n")] = '\0';
 }
 
 /* typing_app:
@@ -352,7 +361,7 @@ static void test_typing_app(void) {
     CHECK(c != NULL);
     if (c) {
         ocw_typing_update tu;
-        CHECK(open_conv(c, 1) == 0 && lands_soon(c, root, 40));
+        CHECK(open_conv(c, 1) == 0 && lands_synced(c, root));
         /* Typing in #general: bob told, once in two seconds of keys. */
         typing_seen(&r.bob, NULL);
         CHECK(ui_click_id(c, "composer") == 0 && ui_text(c, "hel") == 0 && ui_text(c, "lo") == 0 && ui_sync(c) == 0);
@@ -370,11 +379,11 @@ static void test_typing_app(void) {
         CHECK(typing_seen(&r.bob, NULL) == 0);
         /* Others typing, in her header: one, two, several; gone 6 seconds after the last. */
         CHECK(open_conv(c, 1) == 0 && typing(&r.bob, 1, 0) == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "bob is typing\xE2\x80\xA6", 20));
+        CHECK_SCREEN(c, shows_synced(c, "bob is typing\xE2\x80\xA6"));
         CHECK(typing(&r.dave, 1, 0) == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "bob and dave are typing\xE2\x80\xA6", 20) || shows_soon(c, "dave and bob are typing\xE2\x80\xA6", 20));
+        CHECK_SCREEN(c, shows_synced(c, "bob and dave are typing\xE2\x80\xA6") || shows_synced(c, "dave and bob are typing\xE2\x80\xA6"));
         CHECK(typing(&r.alice, 1, 0) == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "several people are typing\xE2\x80\xA6", 20));
+        CHECK_SCREEN(c, shows_synced(c, "several people are typing\xE2\x80\xA6"));
         CHECK(ui_check(c, "presence", "typing", &UI_DEFAULT) == 0);
         CHECK(ui_clock_advance(c, 5000) == 0 && ui_sync(c) == 0 && ui_shows(c, "typing\xE2\x80\xA6"));
         CHECK(ui_clock_advance(c, 2100) == 0 && ui_sync(c) == 0);         /* kept in whole seconds: gone once more than 6 have passed */
@@ -387,15 +396,6 @@ static void test_typing_app(void) {
     room_close(&r);
 }
 
-/* focus_app:
- * - Focus pauses notifications for 30 minutes, 1 or 2 hours, or until ended, shows 🎧 "Focusing", and puts your status back after. (Desktop)
- */
-static void carol_status(ui_daemon *d, char *out, size_t cap) {
-    out[0] = '\0';
-    ui_db(d, "SELECT COALESCE(status_text,'') FROM users WHERE subject='local:carol'", out, cap);
-    out[strcspn(out, "\r\n")] = '\0';
-}
-
 static long long carol_paused(ui_daemon *d) {
     return ui_db_int(d, "SELECT COALESCE(dnd_until_ms,0) FROM users WHERE subject='local:carol'");
 }
@@ -405,6 +405,9 @@ static int focus_30(ui_client *c) {
            ui_click_id(c, "form.0.0") == 0 && ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0 ? 0 : -1;
 }
 
+/* focus_app:
+ * - Focus pauses notifications for 30 minutes, 1 or 2 hours, or until ended, shows 🎧 "Focusing", and puts your status back after. (Desktop)
+ */
 static void test_focus_app(void) {
     room r;
     CHECK(room_open(&r, NULL) == 0);
@@ -417,20 +420,24 @@ static void test_focus_app(void) {
         CHECK(open_conv(c, 1) == 0);
         /* Thirty minutes: paused, "Focusing", said in the top bar. */
         CHECK(focus_30(c) == 0);
-        for (int k = 0; k < 40 && (carol_status(r.f.d, st, sizeof st), strcmp(st, "Focusing")); k++) { ui_sync(c); ui_clock_advance(c, 0); }
-        CHECK_SCREEN(c, !strcmp(st, "Focusing") && carol_paused(r.f.d) > 0 && shows_soon(c, "Focusing \xC2\xB7 30 min left", 20) &&
+        ui_sync(c);
+        carol_status(r.f.d, st, sizeof st);
+        CHECK_SCREEN(c, !strcmp(st, "Focusing") && carol_paused(r.f.d) > 0 && shows_synced(c, "Focusing \xC2\xB7 30 min left") &&
                         ui_tree_has(c, "focus.end", NULL, 0));
         CHECK(ui_check(c, "presence", "focusing", &UI_DEFAULT) == 0);
         /* End focus: the pause over, "Lunch" back. */
         CHECK(ui_click_id(c, "focus.end") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && (carol_status(r.f.d, st, sizeof st), strcmp(st, "Lunch")); k++) { ui_sync(c); ui_clock_advance(c, 0); }
+        ui_sync(c);
+        carol_status(r.f.d, st, sizeof st);
         CHECK_SCREEN(c, !strcmp(st, "Lunch") && carol_paused(r.f.d) == 0 && !ui_tree_has(c, "focus.end", NULL, 0));
         /* Again, and its time runs out: the same. */
         CHECK(focus_30(c) == 0);
-        for (int k = 0; k < 40 && (carol_status(r.f.d, st, sizeof st), strcmp(st, "Focusing")); k++) { ui_sync(c); ui_clock_advance(c, 0); }
+        ui_sync(c);
+        carol_status(r.f.d, st, sizeof st);
         CHECK(!strcmp(st, "Focusing"));
         CHECK(flow_advance(&r.f, 31 * 60000, 60000) == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 40 && (carol_status(r.f.d, st, sizeof st), strcmp(st, "Lunch")); k++) { ui_sync(c); ui_clock_advance(c, 0); }
+        ui_sync(c);
+        carol_status(r.f.d, st, sizeof st);
         CHECK_SCREEN(c, !strcmp(st, "Lunch") && !ui_tree_has(c, "focus.end", NULL, 0));
     }
     if (c) CHECK(ui_check_end(c, "presence", "focus_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
@@ -517,13 +524,13 @@ static void test_ooo_app(void) {
         CHECK(set_ooo(&r.dave, UI_T0, UI_T0 + 2 * 86400000ull, "At a conference.") == 0 && ui_sync(c) == 0);
         ocw_channel_info di;
         CHECK(dm_with(&r.carol, r.dave.id, &di) == 0 && open_conv(c, di.channel_id) == 0 && ui_click_id(c, "composer") == 0 && ui_text(c, "hi") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "dave is out of office until 3 Jan. At a conference.", 20) || shows_soon(c, "Out of office until 3 Jan", 20));
+        CHECK_SCREEN(c, shows_synced(c, "dave is out of office until 3 Jan. At a conference.") || shows_synced(c, "Out of office until 3 Jan"));
         CHECK(ui_check(c, "presence", "ooo_note", &UI_DEFAULT) == 0);
         CHECK(open_conv(c, 1) == 0 && ui_click_id(c, "composer") == 0 && ui_text(c, "@dave look") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Out of office until 3 Jan", 20) || shows_soon(c, "dave is out of office until 3 Jan", 20));
+        CHECK_SCREEN(c, shows_synced(c, "Out of office until 3 Jan") || shows_synced(c, "dave is out of office until 3 Jan"));
         /* His absence ends: the note goes within a second. */
         CHECK(ui_daemon_clock(r.f.d, 2 * 86400000ull + 1000) == 0 && ui_clock_advance(c, 2 * 86400000ull + 1000) == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "@dave look", 5) && !ui_shows(c, "out of office until"));
+        CHECK_SCREEN(c, shows_synced(c, "@dave look") && !ui_shows(c, "out of office until"));
     }
     if (c) CHECK(ui_check_end(c, "presence", "ooo_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);

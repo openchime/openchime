@@ -799,9 +799,10 @@ shows is the same on every run and on every machine of the same image:
   sent another taken in, so a frame shows the picture due at the time it reads.
   The media clock starts at a fixed time, and a picture is encoded on one thread,
   since both show in it.
-- **Waits.** A wait that moves a client's clock takes as many steps as it takes.
-  A frame after one is taken once `ui_clock_upto` has brought the clock to a
-  fixed moment.
+- **Waits.** A step is the act, its barrier and one look (§2.3), never a loop of
+  small clock steps until something shows. A clock goes to the moment a thing
+  falls due, in one advance; `ui_clock_upto` brings it to a fixed moment before
+  a frame.
 - **Names.** Each frame has a name of its own; one used twice in a run fails.
 
 Frames are captured and compared on the runner only: a baseline by
@@ -974,7 +975,7 @@ the client through `OPENCHIME_DEV_HARNESS_CLIENT_RESOLVE`
 | The web | `stubweb.h` | the sites a link preview reads, an AI client's metadata, the summary model's files, the targets an outgoing webhook posts to |
 | Speech | `OPENCHIME_DEV_HARNESS_SPEECH` | fixed read-aloud and recognition engines: a tone a segment, and the phrases `OPENCHIME_DEV_HARNESS_STT_SAY` names |
 | Cameras, screens, microphones | `OPENCHIME_DEV_AUDIO`, `OPENCHIME_DEV_CAPTURE` | the synthetic devices, and their denied variants |
-| The machine | `OPENCHIME_DEV_HARNESS_LOAD`, `OPENCHIME_DEV_HARNESS_KEYRING` | the load the summaries' gate reads; a machine with no keyring |
+| The machine | `OPENCHIME_DEV_HARNESS_LOAD`, `OPENCHIME_DEV_HARNESS_KEYRING` | the load the summaries' gate reads, a quiet machine's when it names none; a machine with no keyring |
 
 **The suites.** One per area of [FEATURES.md](./FEATURES.md), each a `tests/nightly/<suite>.c`
 defining `run_<suite>_tests`, its flows run by `FLOW` (`check.h`); and
@@ -1101,8 +1102,8 @@ Unit tests must be reproducible and independent of wall-clock or environment:
   atomic, so the code's threads may read while the test moves it.
   `test_call_rejoin_grace` in `tests/test/netloop.c` passes a call's grace this
   way, by advancing past it. Not held, by design: how long work really took
-  (`ocs_clock_real_ns`, a render's real-time factor), a thread's CPU time, and
-  and the deadline handed to the kernel for a timed wait (`ocs_clock_deadline`);
+  (`ocs_clock_real_ns`, a render's real-time factor), which no test asserts, and
+  the deadline handed to the kernel for a timed wait (`ocs_clock_deadline`);
   `clock.h` lists the rest. A worker that sleeps until a time waits in
   `ocs_clock_wait_until` (or `ocs_clock_sleep_ms`) instead: with the clock
   held it ends only when the held clock reaches the time or it is signalled,
@@ -1112,8 +1113,16 @@ Unit tests must be reproducible and independent of wall-clock or environment:
   done; a thread whose step needs the very loop that is advancing the clock
   (the certificate worker, whose CA dials back into the daemon's listener) is
   exempt (`ocs_clock_settle_exempt_harness`) and counts its own work instead.
-  `tests/test/clock.c` checks the clock itself against real time passing, the one
-  suite that does.
+  `tests/test/clock.c` checks the held clock; no suite compares it with real time.
+- **An app's processor time is the test's too.** A run is stopped by the
+  processor time it uses, which differs on every machine, so in the test and
+  harness builds a run is taken to use what the test says, all of it at its
+  start (`ocd_apprt_cpu_harness(ms)`, over `wk_cpu_harness` and
+  `pyk_cpu_harness`; nothing unless a test says so): a run allowed no more than
+  that is stopped, every other runs to its end. The fuzzing builds keep the real
+  limit. The unit suites wait for apps on one barrier,
+  `ocd_netloop_seam_apprt_settle`: back once every app event handed over has
+  been run and everything it said has been taken in.
 - **Where time passing is the behaviour under test, the test moves the clock
   the code reads** rather than sitting the time out: the one clock above, which the event loop's seam and its sweeps
   (`ocd_netloop_seam_tick`) read too (a session's last-seen interval, a device
@@ -1144,8 +1153,8 @@ Unit tests must be reproducible and independent of wall-clock or environment:
   is offered next shows what was queued before it. The nightly suite never
   waits either: its check that something did not happen stands behind a later
   answer that must follow it (`sync`, `ui_daemon_clock`'s `CLOCK_ADVANCE_DONE`,
-  a client's next frame), and no step sleeps or has a timeout. A negative check that sits out a five-second read timeout
-  costs five seconds on every run and proves no more.
+  a client's next frame), and no step sleeps or has a timeout. A negative check
+  that sits out a read timeout proves nothing: the thing may come a moment later.
 - **A recording is as long as its checks need, not longer:** the shared one
   crosses the 2 s keyframe the poster and the slow-decoder check need; the
   screen recording is a second and a half, enough for the narrator's pause and
@@ -1153,14 +1162,10 @@ Unit tests must be reproducible and independent of wall-clock or environment:
 - **Every `test_dbwriter` database starts as a copy of one migrated template**
   (`start_db` in `tests/test/dbwriter.c`) rather than migrating from nothing; the
   other suites start their writers on fresh paths, which migrate on boot.
-- **A real-time rate is reported, not asserted narrowly.** Capture and recording
-  run in real time unless a test holds the media clock, so how many frames a
-  second of them yields is then a property of the machine. A narrow band around
-  the nominal count therefore tests the host. What a rate check may assert is
-  what belongs to the code: that it never runs *faster* than it was asked to,
-  that the timestamps go forwards, that there is no hole in the run, and a
-  **generous floor**. A test that asserts a recording's frame count, its length,
-  its frames' spacing or how its tracks end holds the media clock instead.
+- **No rate is measured.** How many frames a second of real time yields is a
+  property of the machine. A test of a recording's frame count, its length, its
+  frames' spacing or how its tracks end holds the media clock and asserts the
+  exact number (`CHECK_IS`, which prints the number it got).
 - Unit tests reach no network: what they open is a socket pair, or a socket
   bound to loopback (the relay's UDP socket, a loopback listener).
   **Several suites use real files on disk**, not
@@ -1224,20 +1229,33 @@ A literal that is the test's own data — given to the code and looked for again
 contract whose shape is not obvious says so, on the line or the line before:
 `/* contract: <why> */` (an HTTP header, a signature, a decoded claim).
 
-**No waiting in the test suite.** A test in `tests/test/` does not wait: it
-drives the code's steps itself, on its own thread, with the clock held, and
-checks what came out ([WRITING-TESTS.md](WRITING-TESTS.md)). Nothing in it
-sleeps, polls, retries or gives up at a deadline, and
-`tools/policy/structure.sh` fails a suite, or a helper header of its folder,
-that calls a sleep (or a helper of its own named for one) or starts a thread or
-a process. Elapsed time that is itself the behaviour under test is the held
-clock moved by the test (§2.3).
+**One wait, one look.** The rule for every test of every suite: act, wait for the
+event itself, look once. The wait has no limit of any kind: no timeout, no count
+of tries, no cap on a loop. A broken test waits forever, and the last line of its
+log is where it waits; a limit would turn a missing event into a guess about how
+long is long enough, and a guess fails on a slower day. What is looked for is the
+exact thing: a value, never a range it may fall in.
 
-The nightly suite does not wait either. It runs real programs, so a step ends
-on what they say: the daemon's readiness word, a command's answer, the
-daemon's barrier. Nothing in `tests/nightly/` sleeps, polls a time or gives up
-at a deadline, and neither runner has a guard against a hang: a run the
-programs never answer is stopped by the workflow's own limit.
+- **The test suite does not wait at all.** A test in `tests/test/` drives the
+  code's steps itself, on its own thread, with the clock held, and checks what
+  came out ([WRITING-TESTS.md](WRITING-TESTS.md)). A reader of frames reads until
+  the frame it wants, or until the seam says nothing more will come.
+- **The nightly suite waits on what the programs say:** the daemon's readiness
+  word, a command's answer, the client's barrier (`ui_sync`), the daemon's
+  (`ui_daemon_clock`), a process's exit, a closed connection. When one barrier
+  comes back before some work is done, that work is counted in the barrier
+  (`OCD_HARNESS_WORK_BEGIN`, the client's `hs_sync`); the test never repeats it.
+- **Time** is a held clock, moved once to the moment a thing falls due (§2.3). A
+  database another connection has locked is waited for without a limit
+  (`oc_test_db_waits`).
+- A loop may repeat an input (sixty renames, ten key presses) or walk a list; it
+  may not repeat a look.
+
+`tools/policy/structure.sh` fails a change to either suite, a library's suites or
+a helper header that calls a sleep, sets a socket's or a database's time limit,
+waits on a descriptor with a time, reads a real clock, or repeats a step up to a
+count until something is so. The test suite may not start a thread or a process
+either. Neither runner has a guard against a hang, and no workflow sets one.
 - A fake that models a slow peer on purpose says so:
   `/* slow-on-purpose: <why> */`.
 

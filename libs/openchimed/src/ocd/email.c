@@ -226,17 +226,21 @@ uint64_t ocd_email_step(ocd_email *e, uint64_t now_ms) {
 
 static void *worker(void *arg) {
     ocd_email *e = arg;
+    int counted = 1;                         /* the start's step, by who started it (harness.h) */
     while (!stopping(e)) {
         uint64_t wall = ocs_clock_wall_ms(), due = ocd_email_step(e, wall);
+        if (counted) OCD_HARNESS_WORK_END();
         pthread_mutex_lock(&e->mu);
         uint64_t until = due == UINT64_MAX ? UINT64_MAX : ocs_clock_mono_ms() + (due > wall ? due - wall : 0);
         while (!e->woken && !stopping(e)) {
             if (until != UINT64_MAX && ocs_clock_mono_ms() >= until) break;
             ocs_clock_wait_until(&e->cv, &e->mu, CLOCK_MONOTONIC, until);
         }
+        counted = e->woken;
         e->woken = 0;
         pthread_mutex_unlock(&e->mu);
     }
+    if (counted) OCD_HARNESS_WORK_END();
     return NULL;
 }
 
@@ -244,7 +248,8 @@ ocd_email *ocd_email_start(const char *db_path, ocd_dbwriter *dbw, const ocd_ema
                            const ocd_email_provider *invites) {
     ocd_email *e = ocd_email_new(db_path, dbw, mail, invites);
     if (!e) return NULL;
-    if (pthread_create(&e->thread, NULL, worker, e) != 0) { ocd_email_stop(e); return NULL; }
+    OCD_HARNESS_WORK_BEGIN();                /* until its first step is done (harness.h) */
+    if (pthread_create(&e->thread, NULL, worker, e) != 0) { OCD_HARNESS_WORK_END(); ocd_email_stop(e); return NULL; }
     e->threaded = 1;
     return e;
 }
@@ -252,6 +257,7 @@ ocd_email *ocd_email_start(const char *db_path, ocd_dbwriter *dbw, const ocd_ema
 void ocd_email_wake(ocd_email *e) {
     if (!e) return;
     pthread_mutex_lock(&e->mu);
+    if (e->threaded && !e->woken) OCD_HARNESS_WORK_BEGIN();   /* until a step has looked (harness.h) */
     e->woken = 1;
     pthread_cond_signal(&e->cv);
     pthread_mutex_unlock(&e->mu);
@@ -263,7 +269,10 @@ void ocd_email_stop(ocd_email *e) {
     __atomic_store_n(&e->stopping, 1, __ATOMIC_RELEASE);
     pthread_cond_broadcast(&e->cv);
     pthread_mutex_unlock(&e->mu);
-    if (e->threaded) pthread_join(e->thread, NULL);
+    if (e->threaded) {
+        pthread_join(e->thread, NULL);
+        if (e->woken) OCD_HARNESS_WORK_END();   /* a wake no step took */
+    }
     pthread_cond_destroy(&e->cv);
     pthread_mutex_destroy(&e->mu);
     sqlite3_close(e->db);

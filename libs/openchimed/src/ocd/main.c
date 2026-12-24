@@ -685,18 +685,19 @@ static void *sum_off(const char *fmt, const char *why) {
     return NULL;
 }
 
-/* The machine's load as the summaries' gate reads it: the harness's when it
- * names one (OPENCHIME_DEV_HARNESS_LOAD), else the system's. */
+/* The machine's load as the summaries' gate reads it: the system's; in the
+ * harness and test builds what OPENCHIME_DEV_HARNESS_LOAD names, a quiet
+ * machine when it names nothing. */
 static const ocd_sum_probe *sum_probe(void) {
 #if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
     const char *spec = ocd_config_get()->harness.load;
-    if (spec && *spec) {
-        const ocd_sum_probe *p = ocd_sum_probe_harness(spec);
-        if (p) return p;
-        fprintf(stderr, "openchimed: OPENCHIME_DEV_HARNESS_LOAD=%s does not parse; the machine's own load is read\n", spec);
-    }
-#endif
+    const ocd_sum_probe *p = ocd_sum_probe_harness(spec);
+    if (p) return p;
+    fprintf(stderr, "openchimed: OPENCHIME_DEV_HARNESS_LOAD=%s does not parse; a quiet machine is taken\n", spec);
+    return ocd_sum_probe_harness("");
+#else
     return ocd_sum_probe_system();
+#endif
 }
 
 /* The worker over `e`, and the loop told summaries exist. */

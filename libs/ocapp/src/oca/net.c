@@ -850,12 +850,23 @@ static void push_attachments(oca_queue *to_ui, uint64_t channel_id, uint64_t mes
 
 /* Send as many UPLOAD_CHUNKs as the window allows, then UPLOAD_END once the whole
  * file has been streamed. Called on UPLOAD_READY and each UPLOAD_ACK. */
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+/* An upload stopped by the driver once this much of it is sent, until let go
+ * (oca_net_upload_hold_harness): what a drop, a cancel or a refusal midway
+ * meets is then always the same. */
+static _Atomic uint64_t g_upload_hold = UINT64_MAX;
+void oca_net_upload_hold_harness(uint64_t bytes) { atomic_store(&g_upload_hold, bytes); }
+static int upload_held(const xfer_entry *x) { return x->mode == 1 && x->id && !x->ended && x->done >= atomic_load(&g_upload_hold); }
+#else
+static int upload_held(const xfer_entry *x) { (void)x; return 0; }
+#endif
+
 static void upload_pump(disp_ctx *ctx) {
     xfer_entry *x = ctx->xfer;
     if (x->mode != 1 || x->id == 0 || x->ended) return;
     static uint8_t frame[OCW_MAX_FRAME_SIZE];
     uint8_t data[OCW_ATTACH_CHUNK_SIZE];
-    while (x->done < x->total && (x->next_seq - x->acked_seq) < x->win_chunks) {
+    while (x->done < x->total && (x->next_seq - x->acked_seq) < x->win_chunks && !upload_held(x)) {
         size_t want = (x->total - x->done) < x->chunk ? (size_t)(x->total - x->done) : x->chunk;
         size_t got = want;
         if (x->src) memcpy(data, x->src + x->done, want);
@@ -870,7 +881,7 @@ static void upload_pump(disp_ctx *ctx) {
         x->next_seq++; x->done += got;
     }
     if (x->done) xfer_progress(ctx);
-    if (x->done == x->total && !x->ended) {
+    if (x->done == x->total && !x->ended && !upload_held(x)) {
         ocw_upload_end ue = { x->id };
         ocw_wbuf w; ocw_wbuf_init(&w, frame, sizeof frame);
         if (ocw_encode_upload_end(&w, OCW_PROTOCOL_VERSION, &ue) == OCW_OK)
@@ -1227,6 +1238,10 @@ static void fetch_answer(disp_ctx *ctx) {
  * have gone idle: after the command queue drains and after server frames. */
 static void xq_pump(disp_ctx *ctx) {
     xqueue *q = ctx->xq;
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+    /* All that was sent of it answered: held, or now let go. */
+    if (ctx->xfer->mode == 1 && ctx->xfer->id && ctx->xfer->next_seq == ctx->xfer->acked_seq && !upload_held(ctx->xfer)) upload_pump(ctx);
+#endif
     while (ctx->xfer->mode == 0 && !q->unsent) {
         if (q->active) { fetch_answer(ctx); oca_cmd_free(q->active); q->active = NULL; }
         q->answered = q->dropped = 0;
@@ -5043,7 +5058,11 @@ static void net_rests(oca_net *n, uint64_t until) {
 }
 static void net_works(oca_net *n) { atomic_store(&n->rests, 0); }
 /* Told only once what a finished one had for the UI is in its queue. */
-static void net_xfers(oca_net *n) { atomic_store(&n->xfers, (int)(n->xq.n + n->xq.n_sent + (n->xq.active ? 1 : 0))); }
+static void net_xfers(oca_net *n, const xfer_entry *x) {
+    /* One held is at rest once all it sent is answered, and those behind it wait for it. */
+    int held = upload_held(x) && x->next_seq == x->acked_seq;
+    atomic_store(&n->xfers, (int)(n->xq.n_sent + (held ? 0 : n->xq.n + (n->xq.active ? 1 : 0))));
+}
 int oca_net_transfers_harness(oca_net *n) { return n ? atomic_load(&n->xfers) : 0; }
 
 int oca_net_idle_harness(oca_net *n) {
@@ -5055,7 +5074,7 @@ int oca_net_idle_harness(oca_net *n) {
 #else
 static void net_rests(oca_net *n, uint64_t until) { (void)n; (void)until; }
 static void net_works(oca_net *n) { (void)n; }
-static void net_xfers(oca_net *n) { (void)n; }
+static void net_xfers(oca_net *n, const xfer_entry *x) { (void)n; (void)x; }
 #endif
 
 /* One turn of a served connection: media, timers, the frontend's commands, the
@@ -5836,7 +5855,7 @@ static int conn_turn(oca_net *n, net_conn *k, conn_store *cs, hwtab *hw) {
                 (void)write_all(&k->link, buf, w.len, &n->stop);
         }
         if (c->type == OCA_CMD_SYNC) {
-            net_xfers(n);                      /* those asked for before it are counted by its answer */
+            net_xfers(n, &k->xfer);                      /* those asked for before it are counted by its answer */
             uint8_t buf[32]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
             ocw_sync m = { c->message_id };
             if (ocw_encode_sync(&w, OCW_PROTOCOL_VERSION, &m) == OCW_OK)
@@ -6398,7 +6417,7 @@ static int run_connection(oca_net *n, int reconnecting,
         n->serving = 1;
         while (!n->stop) {
             int t = conn_turn(n, &k, cs, hw);
-            net_xfers(n);
+            net_xfers(n, &k.xfer);
             if (t != RC_SERVING) { rc = t; break; }
         }
         n->serving = 0;

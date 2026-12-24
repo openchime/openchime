@@ -83,7 +83,7 @@ static int open_thread(person *p, uint64_t ch, uint64_t root, uint64_t *ids, uin
     synced(p);
     if (ocw_encode_list_thread(&w, p->w.version, &lt) != OCW_OK || ui_wire_send(&p->w, buf, w.len) != 0) return -9999;
     int n = 0;
-    for (int i = 0; i < 2000; i++) {
+    for (;;) {
         ocw_header h; ocw_rbuf r;
         int ty = ui_wire_until(&p->w, 0, fr, sizeof fr, &h, &r);
         if (ty < 0) return -9999;
@@ -102,7 +102,6 @@ static int open_thread(person *p, uint64_t ch, uint64_t root, uint64_t *ids, uin
             }
         }
     }
-    return -9999;
 }
 
 /* A thread followed (`on` 1) or not (0) by `p`: the THREAD_SUMMARY it was answered with, into `s`. */
@@ -112,14 +111,13 @@ static int follow(person *p, uint64_t ch, uint64_t root, int on, ocw_thread_summ
     static uint8_t fr[OCW_MAX_FRAME_SIZE];
     synced(p);
     if (ocw_encode_set_thread_follow(&w, p->w.version, &f) != OCW_OK || ui_wire_send(&p->w, buf, w.len) != 0) return -1;
-    for (int i = 0; i < 400; i++) {
+    for (;;) {
         ocw_header h; ocw_rbuf r;
         int t = ui_wire_until(&p->w, 0, fr, sizeof fr, &h, &r);
         if (t < 0) return -1;
         if (t == OCW_MSG_ERROR) { ocw_error e; return ocw_decode_error(&r, &e) == OCW_OK ? (int)e.code : -1; }
         if (t == OCW_MSG_THREAD_SUMMARY && ocw_decode_thread_summary(&r, s) == OCW_OK && s->root_id == root) return 0;
     }
-    return -1;
 }
 
 static int follow_all(person *p, uint64_t ch, int on) {
@@ -164,7 +162,7 @@ static int reply_refused(person *p, uint64_t ch, uint64_t parent, const char *te
     synced(p);
     if (ui_wire_send(&p->w, buf, w.len) != 0) return -1;
     static uint8_t fr[OCW_MAX_FRAME_SIZE];
-    for (int i = 0; i < 400; i++) {
+    for (;;) {
         ocw_header h; ocw_rbuf rb;
         int t = ui_wire_until(&p->w, 0, fr, sizeof fr, &h, &rb);
         if (t < 0) return -1;
@@ -176,7 +174,6 @@ static int reply_refused(person *p, uint64_t ch, uint64_t parent, const char *te
             return (int)e.code;
         }
     }
-    return -1;
 }
 
 /* reply_counts:
@@ -480,7 +477,7 @@ static void test_thread_pane_app(void) {
     if (c) {
         char id[64], nm[200];
         int l, t, rr, b;
-        CHECK(open_conv(c, 1) == 0 && lands_soon(c, busy, 40));
+        CHECK(open_conv(c, 1) == 0 && lands_synced(c, busy));
         /* The row: three faces, the count, when; lit with "View thread" under the pointer; a face names its person. */
         snprintf(id, sizeof id, "message.%llu.thread", (unsigned long long)busy);
         CHECK_SCREEN(c, ui_tree_has(c, id, nm, sizeof nm) && !strcmp(nm, "34 replies, last reply 12:00, view thread"));
@@ -509,13 +506,13 @@ static void test_thread_pane_app(void) {
         /* The thread's composer: "Also send to #general", off; on, sent: in both places, and off again. */
         CHECK_SCREEN(c, ui_tree_has(c, "composer.also_channel", nm, sizeof nm) && strstr(nm, "#general") && strstr(nm, ", off"));
         CHECK(ui_click_id(c, "composer.also_channel") == 0 && ui_click_id(c, "composer") == 0 && ui_text(c, "carol, to both") == 0 &&
-              ui_key(c, "Return", 0, 0) == 0 && synced_soon(c, 20));
+              ui_key(c, "Return", 0, 0) == 0 && online_synced(c));
         uint64_t both = (uint64_t)q2(r.f.d, "SELECT MAX(id) FROM messages WHERE author_id=%llu AND also_channel=%llu", r.carol.id, 1);
         CHECK(both != 0);
         CHECK_SCREEN(c, ui_tree_has(c, "composer.also_channel", nm, sizeof nm) && strstr(nm, ", off"));
         CHECK(ui_key(c, "Escape", 0, 0) == 0 && ui_sync(c) == 0 && !ui_shows(c, "34 replies"));
         /* In the channel: "replied to a thread"; its menu opens the thread. */
-        CHECK(lands_soon(c, both, 40));
+        CHECK(lands_synced(c, both));
         CHECK(ui_check(c, "threads", "also_in_channel", &UI_DEFAULT) == 0);      /* "replied to a thread: a busy one" */
         CHECK(msg_menu(c, both) == 0 && ui_tree_has(c, "menu.100", nm, sizeof nm) && !strcmp(nm, "Open thread"));
         CHECK(ui_click_id(c, "menu.100") == 0 && ui_sync(c) == 0);
@@ -524,7 +521,7 @@ static void test_thread_pane_app(void) {
         CHECK(ui_click_id(c, "composer.also_channel") == 0 && ui_sync(c) == 0);
         CHECK(ui_key(c, "Escape", 0, 0) == 0 && ui_sync(c) == 0);
         /* A message with none: the menu says "Reply in thread"; the pane, "No replies yet: reply below."; and also-send is off. */
-        CHECK(lands_soon(c, lonely, 40) && msg_menu(c, lonely) == 0 && ui_tree_has(c, "menu.100", nm, sizeof nm) && !strcmp(nm, "Reply in thread"));
+        CHECK(lands_synced(c, lonely) && msg_menu(c, lonely) == 0 && ui_tree_has(c, "menu.100", nm, sizeof nm) && !strcmp(nm, "Reply in thread"));
         CHECK(ui_click_id(c, "menu.100") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_shows(c, "No replies yet: reply below.") && ui_tree_has(c, "composer.also_channel", nm, sizeof nm) && strstr(nm, ", off"));
         /* bob typing in it shows under the count. */
@@ -533,11 +530,11 @@ static void test_thread_pane_app(void) {
             ocw_typing ty = { 1, lonely };
             CHECK(ocw_encode_typing(&w, r.bob.w.version, &ty) == OCW_OK && ui_wire_send(&r.bob.w, buf, w.len) == 0);
         }
-        CHECK_SCREEN(c, shows_soon(c, "bob is typing", 20));
+        CHECK_SCREEN(c, shows_synced(c, "bob is typing"));
         CHECK(ui_key(c, "Escape", 0, 0) == 0 && ui_sync(c) == 0);
         /* A double-click on a message with replies opens its thread. */
         snprintf(id, sizeof id, "message.%llu", (unsigned long long)busy);
-        CHECK(lands_soon(c, busy, 40) && item_rect(c, id, &l, &t, &rr, &b));
+        CHECK(lands_synced(c, busy) && item_rect(c, id, &l, &t, &rr, &b));
         {
             char cmd[128];
             snprintf(cmd, sizeof cmd, "{\"cmd\":\"click\",\"x\":%d,\"y\":%d,\"clicks\":2}", (l + rr) / 2, t + 8);
@@ -548,10 +545,10 @@ static void test_thread_pane_app(void) {
         /* Follow all threads, from the conversation's menu, and back. */
         CHECK(flow_advance(&r.f, 10000, 1000) == 0);
         CHECK(ui_cmd(c, "{\"cmd\":\"click\",\"id\":\"conv.1\",\"button\":\"right\"}", NULL, 0) == 0 && ui_click_id(c, "menu.24") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Following every thread here.", 20));
+        CHECK_SCREEN(c, shows_synced(c, "Following every thread here."));
         CHECK(flow_advance(&r.f, 10000, 1000) == 0);
         CHECK(ui_cmd(c, "{\"cmd\":\"click\",\"id\":\"conv.1\",\"button\":\"right\"}", NULL, 0) == 0 && ui_click_id(c, "menu.24") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, shows_soon(c, "No longer following every thread here.", 20));
+        CHECK_SCREEN(c, shows_synced(c, "No longer following every thread here."));
     }
     if (c) CHECK(ui_check_end(c, "threads", "thread_pane_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
@@ -578,11 +575,11 @@ static void test_thread_jump_app(void) {
         snprintf(id, sizeof id, "message.%llu.thread", (unsigned long long)root);
         snprintf(rid, sizeof rid, "reply.%llu", (unsigned long long)first);
         CHECK(ui_clock_advance(c, 86400000) == 0);                                /* the app's day is the 2nd too */
-        CHECK(open_conv(c, 1) == 0 && lands_soon(c, root, 40) && ui_click_id(c, id) == 0 && ui_sync(c) == 0);
+        CHECK(open_conv(c, 1) == 0 && lands_synced(c, root) && ui_click_id(c, id) == 0 && ui_sync(c) == 0);
         CHECK(!ui_tree_has(c, rid, NULL, 0));                                     /* at the newest; the first far above */
         CHECK(ui_click_id(c, "thread.jumpdate") == 0 && ui_sync(c) == 0 && (ui_tree_has(c, "jumpcal.day.20260102", NULL, 0) || ui_click_id(c, "menu.45") == 0) &&
               ui_click_id(c, "jumpcal.day.20260102") == 0 && ui_click_id(c, "modal.button.jump") == 0 && ui_sync(c) == 0);
-        for (int k = 0; k < 6; k++) { ui_sync(c); ui_sync(c); ui_clock_advance(c, 50); }
+        ui_clock_advance(c, 300); ui_sync(c);
         CHECK_SCREEN(c, ui_tree_has(c, rid, NULL, 0));
         CHECK(ui_check(c, "threads", "opened_at_reply", &UI_DEFAULT) == 0);       /* the first answer in view, lit */
     }
@@ -626,15 +623,14 @@ static void test_threads_view_app(void) {
         /* The unread toggle asks again, and the list comes. */
         CHECK(ui_click_id(c, "threads.unreadonly") == 0 && ui_sync(c) == 0 && ui_click_id(c, "threads.unreadonly") == 0 && ui_sync(c) == 0);
         snprintf(id, sizeof id, "thread.card.%llu", (unsigned long long)roots[39]);
-        CHECK_SCREEN(c, shows_soon(c, "carol's topic 39", 20) && ui_tree_has(c, id, nm, sizeof nm) &&
+        CHECK_SCREEN(c, shows_synced(c, "carol's topic 39") && ui_tree_has(c, id, nm, sizeof nm) &&
                         !strcmp(nm, "#general, carol: carol's topic 39, 2 replies, 2 new"));
-        int cards = 0;
-        for (int k = 0; k < 40; k++) { snprintf(id, sizeof id, "thread.card.%llu", (unsigned long long)roots[k]); cards += ui_tree_has(c, id, NULL, 0); }
-        for (int k = 0; cards < 32 && k < 12; k++) { ui_wheel(c, 600, 400, -5); ui_sync(c);
-            cards = 0; for (int j = 0; j < 40; j++) { snprintf(id, sizeof id, "thread.card.%llu", (unsigned long long)roots[j]); cards += ui_tree_has(c, id, NULL, 0); } }
+        snprintf(id, sizeof id, "thread.card.%llu", (unsigned long long)roots[8]);
+        CHECK(ui_reveal(c, 600, 400, -5, id));                                     /* the thirty-second */
+        ui_wheel(c, 600, 400, -400); ui_sync(c);
         snprintf(id, sizeof id, "thread.card.%llu", (unsigned long long)roots[0]);
         CHECK(!ui_tree_has(c, id, NULL, 0));                                      /* the oldest eight are past the thirty-two */
-        for (int k = 0; k < 12; k++) { ui_wheel(c, 600, 400, 5); ui_sync(c); }
+        ui_wheel(c, 600, 400, 800); ui_sync(c);
         CHECK(ui_check(c, "threads", "cards", &UI_DEFAULT) == 0);                 /* place, when, author, preview, count, pill */
         /* A card's menu: Mark as read; Turn off replies takes it away. */
         snprintf(id, sizeof id, "thread.card.%llu.menu", (unsigned long long)roots[39]);
@@ -645,12 +641,12 @@ static void test_threads_view_app(void) {
         snprintf(id, sizeof id, "thread.card.%llu.menu", (unsigned long long)roots[38]);
         CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0 && ui_click_id(c, "menu.700") == 0 && ui_sync(c) == 0);
         snprintf(id, sizeof id, "thread.card.%llu", (unsigned long long)roots[38]);
-        CHECK_SCREEN(c, gone_soon(c, "carol's topic 38", 20) && !ui_tree_has(c, id, NULL, 0));
+        CHECK_SCREEN(c, gone_synced(c, "carol's topic 38") && !ui_tree_has(c, id, NULL, 0));
         /* Unreads only, remembered across a visit elsewhere: 39 is read, 37 is not. */
         CHECK(ui_click_id(c, "threads.unreadonly") == 0 && ui_sync(c) == 0);
         CHECK(ui_click_id(c, "rail.home") == 0 && ui_sync(c) == 0 && ui_click_id(c, "shelf.threads") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_tree_has(c, "threads.unreadonly", nm, sizeof nm) && !strcmp(nm, "Unreads only") && !ui_shows(c, "carol's topic 39,") &&
-                        shows_soon(c, "carol's topic 37", 20));
+                        shows_synced(c, "carol's topic 37"));
         /* Opening one: beside #general, and read. */
         snprintf(id, sizeof id, "thread.card.%llu", (unsigned long long)roots[37]);
         CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);

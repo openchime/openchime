@@ -1,7 +1,7 @@
 /* A stand-in for central's end of webhook forwarding (hookfwd.h), over ws://
  * on loopback: it takes the daemon's WebSocket, and sends and reads the
- * contract's messages as central would. One connection at a time; blocking,
- * each wait bounded. */
+ * contract's messages as central would. One connection at a time; each wait
+ * lasts until what it waits for comes. */
 #ifndef TEST_FAKECENTRAL_H
 #define TEST_FAKECENTRAL_H
 
@@ -14,7 +14,6 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/socket.h>
-#include <sys/time.h>
 #include <unistd.h>
 
 #include <mbedtls/base64.h>
@@ -50,16 +49,18 @@ static inline void fc_close(fakecentral *f) {
     f->lfd = -1;
 }
 
-/* Take the daemon's next connection within `ms` and complete its upgrade; the
- * path it asked for in `path`. 0, or -1 when none came. */
-static inline int fc_accept(fakecentral *f, int ms, char *path, size_t pcap) {
+/* Whether the daemon has a connection waiting to be taken, now. */
+static inline int fc_waiting(fakecentral *f) {
     struct pollfd pf = { f->lfd, POLLIN, 0 };
-    if (poll(&pf, 1, ms) <= 0) return -1;
+    return poll(&pf, 1, 0) > 0;
+}
+
+/* Take the daemon's next connection and complete its upgrade; the path it asked
+ * for in `path`. 0, or -1. */
+static inline int fc_accept(fakecentral *f, char *path, size_t pcap) {
     fc_drop(f);
     f->cfd = accept(f->lfd, NULL, NULL);
     if (f->cfd < 0) return -1;
-    struct timeval tv = { 5, 0 };
-    setsockopt(f->cfd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
     char req[2048];
     size_t n = 0;
     while (n + 1 < sizeof req) {
@@ -117,12 +118,11 @@ static inline int fc_read_n(fakecentral *f, void *buf, size_t n) {
     return 0;
 }
 
-/* The daemon's next frame within `ms`: its opcode, the payload unmasked and
- * NUL-terminated in buf (cut to cap - 1); -1 when none came, or the daemon's
+/* The daemon's next frame: its opcode, the payload unmasked and
+ * NUL-terminated in buf (cut to cap - 1); -1 when it closed, or the daemon's
  * frame was not masked, as a client's must be. */
-static inline int fc_recv(fakecentral *f, char *buf, size_t cap, int ms) {
-    struct pollfd pf = { f->cfd, POLLIN, 0 };
-    if (f->cfd < 0 || poll(&pf, 1, ms) <= 0) return -1;
+static inline int fc_recv(fakecentral *f, char *buf, size_t cap) {
+    if (f->cfd < 0) return -1;
     uint8_t h[2];
     if (fc_read_n(f, h, 2) != 0) return -1;
     uint64_t len = h[1] & 0x7F;
@@ -141,14 +141,11 @@ static inline int fc_recv(fakecentral *f, char *buf, size_t cap, int ms) {
     return h[0] & 0x0F;
 }
 
-/* The next text message within `ms`, past any pong: 0, or -1. */
-static inline int fc_recv_text(fakecentral *f, char *buf, size_t cap, int ms) {
-    for (int i = 0; i < 8; i++) {
-        int op = fc_recv(f, buf, cap, ms);
-        if (op == 0x1) return 0;
-        if (op != 0xA) return -1;
-    }
-    return -1;
+/* The next text message, past any pong: 0, or -1. */
+static inline int fc_recv_text(fakecentral *f, char *buf, size_t cap) {
+    int op;
+    while ((op = fc_recv(f, buf, cap)) == 0xA) { }
+    return op == 0x1 ? 0 : -1;
 }
 
 /* A request as central hands one down: base64 of `body`, headers as pairs. */
