@@ -411,9 +411,10 @@ jobs:
         run: make test-rc
       # A frame that differs from the baseline, kept: what was drawn, and under
       # changed/ its before and after with their trees (docs/details/TESTING.md
-      # §2.2c), read from the run, never drawn again anywhere else.
+      # §2.2c), read from the run, never drawn again anywhere else. Kept too
+      # when the run is cancelled, with the trace, so a flow that hung says where.
       - name: Keep the frames that differ
-        if: failure()
+        if: failure() || cancelled()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         timeout-minutes: 10
         with:

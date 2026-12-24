@@ -51,8 +51,9 @@ static const char *volatile g_suite = "(before the first suite)";
 
 /* Checks that could not run here (tests/nightly/check.h SKIP), summed over the suites. */
 int oc_test_skips;
-/* Flows run (tests/nightly/check.h FLOW), summed over the suites. */
+/* Flows run (tests/nightly/check.h FLOW), summed over the suites, and the one running. */
 int oc_flows_run;
+const char *volatile oc_flow_name = "(none)";
 /* The run's mode and its trace (driver.h). */
 int oc_ui_baseline;
 FILE *oc_ui_trace;
@@ -76,9 +77,18 @@ static void say(const char *s) { ssize_t n = write(2, s, strlen(s)); (void)n; }
 static void on_fatal(int sig, siginfo_t *si, void *uc) {
     (void)uc;
     char line[256];
-    snprintf(line, sizeof line, "\n*** FATAL: %s in suite %s at %.1fs, address %p, thread %ld\n",
-             strsignal(sig), g_suite, elapsed_s(), si ? si->si_addr : NULL, (long)gettid());
-    say(line);
+    if (sig == SIGALRM) {
+        /* A flow past its limit (check.h OC_FLOW_SECONDS): where it is waiting. */
+        snprintf(line, sizeof line, "\n*** FATAL: flow %s in suite %s ran past %d s, at %.1fs; it is stopped, and the run with it\n",
+                 oc_flow_name, g_suite, OC_FLOW_SECONDS, elapsed_s());
+        say(line);
+        say("*** the trace's last lines (" UI_TRACE_FILE "):\n");
+        if (system("tail -n 40 " UI_TRACE_FILE " >&2") != 0) say("(no trace)\n");
+    } else {
+        snprintf(line, sizeof line, "\n*** FATAL: %s in suite %s at %.1fs, address %p, thread %ld\n",
+                 strsignal(sig), g_suite, elapsed_s(), si ? si->si_addr : NULL, (long)gettid());
+        say(line);
+    }
     const char *lf = oc_check_last_file;
     if (lf) { snprintf(line, sizeof line, "*** the last check it passed: %s:%d\n", lf, oc_check_last_line); say(line); }
     /* The crashing thread's stack, resolved by addr2line against this binary. */
@@ -131,7 +141,7 @@ static void crash_report_install(void) {
     sa.sa_sigaction = on_fatal;
     sa.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_RESETHAND;
     sigemptyset(&sa.sa_mask);
-    int sigs[] = { SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGABRT };
+    int sigs[] = { SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGABRT, SIGALRM };
     for (size_t i = 0; i < sizeof sigs / sizeof sigs[0]; i++) sigaction(sigs[i], &sa, NULL);
 }
 

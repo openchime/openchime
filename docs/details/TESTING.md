@@ -997,6 +997,15 @@ checks cover them.
 flow that checks an exit code or a log) ends on its assertions. A flow may
 compare key frames before its end too.
 
+**A flow's limit.** No wait in a flow has a limit of its own: it ends when
+the state comes, or when the page or a program says it failed. So that a
+state that never comes fails the run instead of holding it to the job's end,
+each flow runs under a limit, `OC_FLOW_SECONDS` (600 s; the longest flow takes
+about 190), set by `FLOW` (`tests/nightly/check.h`). A flow still running then
+is stopped: the runner prints the flow, the last lines of
+`build/ui-out/trace.log` and every thread's stack, and the run fails. The
+release-candidate keeps `build/ui-out/` when the run fails or is cancelled.
+
 **The baseline.** `ui_check(client, test, step, settings)` compares the tree and
 the frame with `build/nightly-store/baseline/<test>/<step>_<settings>.tree.json`
 and `.png`, exactly; a baseline frame belongs to its settings. Nothing of a
