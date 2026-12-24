@@ -5,7 +5,8 @@
  *
  * The work counter. SYNC and CLOCK_ADVANCE are answered once everything that
  * started is done: the writer's jobs (ocd_dbwriter_outstanding) and the work
- * done off the writer -- a transfer, a preview, a push, a worker's job -- and
+ * done off the writer -- a transfer, a preview, a push, a worker's job, an
+ * app's run in the runtime -- and
  * the results it hands back to the loop. Each such piece of work is counted
  * from when it is handed over until its result has been taken in (or it ends
  * with none), by OCD_HARNESS_WORK_BEGIN and OCD_HARNESS_WORK_END. Work that

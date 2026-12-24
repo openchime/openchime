@@ -18,6 +18,7 @@
  *   owner and admin told by the app's bot. */
 
 #include "ocd/netloop.priv.h"
+#include "ocd/harness.h"
 #include "ocd/apprt.h"
 #include "ocd/webapi.h"
 #include "oct/json.h"
@@ -189,6 +190,9 @@ static lapp *app_of(uint64_t install) {
     return NULL;
 }
 
+/* A run handed to the runtime, remembered until its end is taken: counted as
+ * the harness's work for as long (harness.h), so a SYNC is answered only once
+ * the app has answered and what it said is stored and sent. */
 static void tk_add(uint64_t ticket, int what, uint64_t a) {
     if (g_ntks == g_captks) {
         size_t cap = g_captks ? g_captks * 2 : 32;
@@ -198,6 +202,7 @@ static void tk_add(uint64_t ticket, int what, uint64_t a) {
         g_captks = cap;
     }
     g_tks[g_ntks++] = (ticket_t){ ticket, what, a };
+    OCD_HARNESS_WORK_BEGIN();
 }
 
 static int tk_take(uint64_t ticket, ticket_t *out) {
@@ -862,6 +867,7 @@ static void take_done(int ep, conn **conns, ocd_dbwriter *dbw, qitem *q) {
     case T_HOOK:  hook_answered(ep, conns, t.a, q->rc, q->json); break;
     default: break;
     }
+    OCD_HARNESS_WORK_END();                  /* its end taken, what it said handed on (harness.h) */
 }
 
 void ocd_nl_apprt_drain(int ep, conn **conns, ocd_dbwriter *dbw) {
@@ -951,6 +957,7 @@ void ocd_nl_apprt_stop(int ep) {
     free(g_apps);
     g_apps = NULL;
     g_napps = 0;
+    for (size_t i = 0; i < g_ntks; i++) OCD_HARNESS_WORK_END();   /* runs whose end will not come */
     free(g_tks);
     g_tks = NULL;
     g_ntks = g_captks = 0;

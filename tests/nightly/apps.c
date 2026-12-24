@@ -107,6 +107,16 @@ static int builds_in(room *r, app_t *a) {
            app_into(r, a->general, a->bot) == 0 ? 0 : -1;
 }
 
+/* The app's message in #general whose text is `text`, once a SYNC has answered
+ * (an app's run is the barrier's work, harness.h): its id, or 0. Looked up
+ * once: by then it is stored, or it was never said. */
+static uint64_t app_msg(room *r, const app_t *a, const char *text) {
+    char q[400];
+    snprintf(q, sizeof q, "SELECT COALESCE(MAX(id),0) FROM messages WHERE channel_id=%llu AND author_id=%llu AND CAST(body AS TEXT)='%s'",
+             (unsigned long long)a->general, (unsigned long long)a->bot, text);
+    return (uint64_t)ui_db_int(r->f.d, q);
+}
+
 /* Whether the app said `text` in #general, `c`'s clock stepped meanwhile. */
 static int app_said(room *r, ui_client *c, const app_t *a, const char *text) {
     char q[400];
@@ -116,23 +126,6 @@ static int app_said(room *r, ui_client *c, const app_t *a, const char *text) {
         if (ui_db_int(r->f.d, q) > 0) return 1;
         ui_clock_advance(c, 100);
         ui_sync(c);
-    }
-    return 0;
-}
-
-/* The app's newest message in general has reached `c`: on its screen, or general
- * marked unread in its sidebar. `app_said` finds a message in the database, which
- * is before it reaches a client; a frame taken between the two catches either. */
-static int app_reached(room *r, ui_client *c, const app_t *a) {
-    char q[200], conv[48], nm[160];
-    snprintf(q, sizeof q, "SELECT MAX(id) FROM messages WHERE channel_id=%llu AND author_id=%llu",
-             (unsigned long long)a->general, (unsigned long long)a->bot);
-    uint64_t mid = (uint64_t)ui_db_int(r->f.d, q);
-    snprintf(conv, sizeof conv, "conv.%llu", (unsigned long long)a->general);
-    for (int k = 0; k < 40; k++) {
-        if (on_screen(c, mid) || (ui_tree_has(c, conv, nm, sizeof nm) && strstr(nm, "unread"))) return ui_sync(c) == 0;
-        ui_sync(c);
-        ui_clock_advance(c, 0);
     }
     return 0;
 }
@@ -172,10 +165,12 @@ static void test_newer_blocks_app(void) {
     CHECK(c != NULL);
     if (c && a.bot) {
         CHECK(open_conv(c, a.general) == 0);
-        CHECK(app_command(&r, a.general, "/newer") == 0);
-        uint64_t mid = app_posted(r.f.d, c, a.general, a.bot, "Newer blocks");
+        /* The command answered, on alice's own connection and then in her client:
+         * the app has run, its message is stored, sent and drawn. */
+        CHECK(app_command(&r, a.general, "/newer") == 0 && synced(&r.alice) == 0 && ui_sync(c) == 0);
+        uint64_t mid = app_msg(&r, &a, "Newer blocks");
         CHECK(mid > 0);
-        CHECK(lands_soon(c, mid, 40));
+        CHECK_SCREEN(c, on_screen(c, mid));
         CHECK(ui_click_id(c, "header.members") == 0 && ui_sync(c) == 0);
         /* Drawn: every block's words, every control by its name. */
         static const char *const WORDS[] = { "Deploy 42", "main, 3 commits", "Hosts", "Host", "Load", "web1", "42", "web2", "Printer",
@@ -219,15 +214,10 @@ static void test_newer_blocks_app(void) {
         /* Each pressed: the app is told which, in which block, with its value. */
         for (size_t k = 0; k < sizeof CTL / sizeof CTL[0]; k++) {
             CHECK(in_view(c, bk_id(id, sizeof id, mid, CTL[k].b, CTL[k].el, CTL[k].opt)));
+            /* The press answered: the app's reply stored, sent and in her client. */
             CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
-            CHECK(app_said(&r, c, &a, CTL[k].said));
+            CHECK(app_msg(&r, &a, CTL[k].said) > 0);
         }
-        /* The last answer in Alice's client, read or unread, before anything more is drawn:
-         * both her frames and Bob's (who sees whether she has read it) depend on it. Her
-         * clock is then put at the same moment on every run, however long `app_said`
-         * stepped it, so whatever it times (a read sent) has happened or not alike. */
-        CHECK(app_reached(&r, c, &a));
-        CHECK(ui_clock_upto(c, 300000) == 0 && ui_sync(c) == 0);
 
         /* The container closed: its title stays, what is inside goes; opened again, back. */
         CHECK(in_view(c, bk_id(id, sizeof id, mid, 0, -17, 0)));
@@ -242,9 +232,10 @@ static void test_newer_blocks_app(void) {
     ui_client *b = app_as(&r, "bob");
     CHECK(b != NULL);
     if (b && a.bot) {
-        uint64_t mid = app_posted(r.f.d, b, a.general, a.bot, "Newer blocks");
+        uint64_t mid = app_msg(&r, &a, "Newer blocks");
         char id[96];
-        CHECK(open_conv(b, a.general) == 0 && ui_click_id(b, "header.members") == 0 && ui_sync(b) == 0 && lands_soon(b, mid, 40));
+        CHECK(open_conv(b, a.general) == 0 && ui_click_id(b, "header.members") == 0 && ui_sync(b) == 0);
+        CHECK_SCREEN(b, on_screen(b, mid));
         CHECK(in_view(b, bk_id(id, sizeof id, mid, 2, 0, 0)));
         CHECK_SCREEN(b, ui_tree_has(b, bk_id(id, sizeof id, mid, 2, 0, 0), NULL, 0) && ui_tree_has(b, bk_id(id, sizeof id, mid, 2, 0, 1), NULL, 0) &&
                         !ui_tree_has(b, bk_id(id, sizeof id, mid, 2, 1, -1), NULL, 0));
