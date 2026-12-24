@@ -13,17 +13,25 @@
 #include "ocg/msgtext.h"
 
 uint64_t   ocg_transcript_sv_aid(void);
+int        ocg_transcript_sv_is_file(void);   /* the viewer shows a file (View raw), not a snippet */
+/* View raw: the snippet viewer on a shared text file, plain, under its name. */
+#define OCG_TRANSCRIPT_VIEW_RAW_MAX (5u * 1024u * 1024u)
+void ocg_transcript_file_view_open(ocg_window *hwnd, const oca_attachment *at);
+/* Whether a file can be viewed so: text, JSON or XML, still stored, 5 MiB or less. */
+int  ocg_transcript_file_viewable(const char *mime, uint64_t size, int reclaimed);
 char      *ocg_transcript_sv_title(void);
 char      *ocg_transcript_sv_file(void);
 int        ocg_transcript_sv_lang(void);
+uint64_t   ocg_transcript_sv_mid(void);       /* the message it is on, 0 for a file */
+int        ocg_transcript_sv_edited(void);
 char *ocg_transcript_src_text(void);
 void  ocg_transcript_src_text_set(char *text);
 ocg_rectf ocg_transcript_src_rect(void);
 #define OCG_TRANSCRIPT_CONFIRM_URL_CAP 1024
 char *ocg_transcript_confirm_url(void);        /* OCG_TRANSCRIPT_CONFIRM_URL_CAP bytes */
 
-/* Open the viewer on a snippet (REQ-226): its text, lexed once, whole. */
-void ocg_transcript_snippet_view_open(ocg_window *hwnd, const oca_attachment *at);
+/* Open the viewer on message `mid`'s snippet (REQ-226): its text, lexed once, whole. */
+void ocg_transcript_snippet_view_open(ocg_window *hwnd, const oca_attachment *at, uint64_t mid);
 /* The viewer's body: every line, numbered, scrolled with the wheel. */
 void ocg_transcript_draw_snippet_view(ocg_gfx *rt, ocg_rectf body);
 /* View source: the message's body exactly as stored, before any formatting,
@@ -47,6 +55,9 @@ uint64_t ocg_transcript_chanref_under(int x, int y);
 /* The link under the pointer anywhere in the transcript: 1 for a bare address,
  * 2 for a labelled link (its address in `out`), or 0. */
 int ocg_transcript_link_under(int x, int y, char *out, size_t cap);
+/* Every link and #channel reference in the messages shown within `vis`, as a
+ * control (message.<id>.link.<k>): pressed, it opens as a click on it does. */
+void ocg_transcript_publish_links(ocg_rectf vis);
 /* Hand it to the shell. The scheme set is enforced in the PARSER (only http and
  * https produce a span), which is what keeps a message from pointing this call
  * at `file://` or anything else the OS would happily open — so the check lives

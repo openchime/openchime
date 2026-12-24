@@ -44,6 +44,18 @@ int ocd_factor_seal(const uint8_t key[OCD_FACTOR_KEY_LEN], uint64_t uid,
 int ocd_factor_open(const uint8_t key[OCD_FACTOR_KEY_LEN], uint64_t uid,
                    const uint8_t *sealed, size_t len, uint8_t secret[OCD_TOTP_SECRET_LEN]);
 
+/* The same for a value of any length, bound to the associated data `ad`
+ * (`adlen` bytes, naming what it is for): `out` takes OCD_SEAL_OVERHEAD more
+ * bytes than `len`. An app's secrets and its people's tokens are kept so
+ * (docs/details/APPS.md §10.4). 0, or -1. */
+#define OCD_SEAL_OVERHEAD (12u + 16u)
+int ocd_factor_seal_bytes(const uint8_t key[OCD_FACTOR_KEY_LEN], const void *ad, size_t adlen,
+                         const void *in, size_t len, uint8_t *out);
+/* Open one: 0 with the `len - OCD_SEAL_OVERHEAD` bytes in `out`, or -1 with
+ * `out` wiped. */
+int ocd_factor_open_bytes(const uint8_t key[OCD_FACTOR_KEY_LEN], const void *ad, size_t adlen,
+                         const uint8_t *sealed, size_t len, uint8_t *out);
+
 /* The factor key at `path`: read, or made -- 32 random bytes, mode 0600 -- when
  * there is none yet. 0 read, 1 made, -1 (and why in `err`) when the file is
  * there but not a key, or cannot be read or made: the caller goes on without

@@ -392,6 +392,7 @@ only the pointer and metadata. Bytes are proxied through the daemon in chunks
   deleted and hand a client back an id for something gone. NULL on every row
   predating the migration, and NULLs do not collide in a UNIQUE index.
 - `filename`, `mime` (TEXT) — original name and declared content type.
+- `alt_text` (TEXT, migration 0097) — an image's description, `''` for none (§3cj).
 - `size` (INTEGER) — byte length, verified against the streamed total on
   `UPLOAD_END`.
 - `sha256` (BLOB) — content digest, returned in `UPLOAD_OK` / `DOWNLOAD_INFO`.
@@ -579,7 +580,7 @@ moderation actions, account changes) for owner/admin review — never message co
 
 ### `audit_log`
 - `id` (INTEGER PK, AUTOINCREMENT); `at_ms` (event time).
-- `family` (INTEGER) — 1 admin, 2 account, 3 security, 4 moderation, 5 MCP access ([MCP.md](./MCP.md) §11, kept 365 days whatever the others' age).
+- `family` (INTEGER) — 1 admin, 2 account, 3 security, 4 moderation, 5 MCP access ([MCP.md](./MCP.md) §11, kept 365 days whatever the others' age), 6 content check (send-time DLP's decisions, [DLP.md](./DLP.md) §8: never what was written).
 - `action` (TEXT) — e.g. `auth.failed`, `webhook.create`.
 - `actor_id` / `actor_name` — the actor (NULL id for an unauthenticated event; the name
   is denormalized so a later-removed actor is still legible).
@@ -681,9 +682,9 @@ degrading.
 CREATE TABLE mentions (
   message_id INTEGER NOT NULL REFERENCES messages(id),
   channel_id INTEGER NOT NULL REFERENCES channels(id),
-  user_id    INTEGER REFERENCES users(id),   -- NULL for a broadcast audience
-  kind       INTEGER NOT NULL,               -- 0 user, 1 here, 2 channel, 3 everyone
-  span_start INTEGER NOT NULL,               -- byte offset of '@' in the body
+  user_id    INTEGER REFERENCES users(id),   — NULL for a broadcast audience
+  kind       INTEGER NOT NULL,               — 0 user, 1 here, 2 channel, 3 everyone
+  span_start INTEGER NOT NULL,               — byte offset of '@' in the body
   span_len   INTEGER NOT NULL,
   created_at_ms INTEGER NOT NULL);
 ```
@@ -716,7 +717,7 @@ member's messages, and the conversations they were in, all stay.
 CREATE TABLE pins (
   message_id    INTEGER PRIMARY KEY REFERENCES messages(id),
   channel_id    INTEGER NOT NULL REFERENCES channels(id),
-  pinned_by     INTEGER REFERENCES users(id),   -- nullable: the pin outlives the pinner
+  pinned_by     INTEGER REFERENCES users(id),   — nullable: the pin outlives the pinner
   created_at_ms INTEGER NOT NULL);
 CREATE INDEX idx_pins_channel ON pins(channel_id, created_at_ms DESC);
 ```
@@ -914,7 +915,7 @@ you choose one), which the original primary key could not express:
 CREATE TABLE drafts (
   id          INTEGER PRIMARY KEY,
   user_id     INTEGER NOT NULL REFERENCES users(id),
-  channel_id  INTEGER REFERENCES channels(id),   -- NULL = unaddressed
+  channel_id  INTEGER REFERENCES channels(id),   — NULL = unaddressed
   thread_root INTEGER NOT NULL DEFAULT 0,
   recipients  TEXT    NOT NULL DEFAULT '',
   body        TEXT    NOT NULL,
@@ -1227,7 +1228,7 @@ members as `CHANNEL_DESCRIPTION` when it changes ([PROTOCOL.md](./PROTOCOL.md)).
 
 `local_credentials.version` (INTEGER, `NOT NULL DEFAULT 0`) and
 `credential_version_seq`, one row (`id` 1) holding the next version to give out.
-Every write of a credential -- an account's first password, a changed one --
+Every write of a credential — an account's first password, a changed one --
 takes `next` and moves it up by one in the same transaction, so versions only
 rise and none is ever given twice. Rows written before this migration are 0,
 which the counter never gives.
@@ -1290,8 +1291,8 @@ CREATE TABLE acme_account (
 );
 CREATE TABLE tls_certificate (
   id            INTEGER PRIMARY KEY CHECK (id = 1),
-  source        TEXT NOT NULL,        -- 'acme' | 'central'
-  names         TEXT NOT NULL,        -- comma-separated
+  source        TEXT NOT NULL,        — 'acme' | 'central'
+  names         TEXT NOT NULL,        — comma-separated
   chain_pem     TEXT NOT NULL,
   key_pem       TEXT NOT NULL,
   issued_at_ms  INTEGER NOT NULL,
@@ -1506,7 +1507,7 @@ same question of its excerpt, which then keeps only the action text.
 CREATE TABLE summary_nodes (
   id             INTEGER PRIMARY KEY AUTOINCREMENT,
   channel_id     INTEGER NOT NULL,
-  kind           INTEGER NOT NULL CHECK (kind IN (0,1,2,3)),  -- chunk, thread, section, period
+  kind           INTEGER NOT NULL CHECK (kind IN (0,1,2,3)),  — chunk, thread, section, period
   ikey           TEXT NOT NULL,
   root_id        INTEGER,
   first_msg_id   INTEGER,
@@ -1524,7 +1525,7 @@ CREATE INDEX idx_sum_nodes_period ON summary_nodes(channel_id, kind, start_ms, e
 CREATE TABLE summary_inputs (
   parent_id    INTEGER NOT NULL REFERENCES summary_nodes(id) ON DELETE CASCADE,
   ord          INTEGER NOT NULL,
-  child_kind   INTEGER NOT NULL CHECK (child_kind IN (0,1)),  -- a message, a node
+  child_kind   INTEGER NOT NULL CHECK (child_kind IN (0,1)),  — a message, a node
   child_id     INTEGER NOT NULL,
   child_stamp  INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (parent_id, ord));
@@ -1619,7 +1620,7 @@ when nobody watches: its connection closed, or its person detached
 (`SUMMARY_DETACH`). At start every row is queued again, watched by nobody, so a
 request outlives the daemon. A request is deleted when answered or cancelled.
 The same person asking for the same channel, scope, zone and start (and, for a
-range, end) joins the row already there. `scope` is the span asked for
+range, end) joins the row already there (§3di). `scope` is the span asked for
 (OC_SUM_*).
 
 **`summary_notices`** holds what a request left for its person: the summary as it
@@ -1721,11 +1722,11 @@ created `IF NOT EXISTS` in `ident` with its columns unchanged, its rows copied
 from `main` only when the `ident` table is empty, and the `main` table dropped:
 
 ```sql
-CREATE TABLE IF NOT EXISTS ident.server_identity (...);   -- as 0008
-CREATE TABLE IF NOT EXISTS ident.enrollment (...);        -- as 0017
-CREATE TABLE IF NOT EXISTS ident.acme_account (...);      -- as 0049
-CREATE TABLE IF NOT EXISTS ident.tls_certificate (...);   -- as 0049
-CREATE TABLE IF NOT EXISTS ident.local_issuer (...);      -- as 0050
+CREATE TABLE IF NOT EXISTS ident.server_identity (...);   — as 0008
+CREATE TABLE IF NOT EXISTS ident.enrollment (...);        — as 0017
+CREATE TABLE IF NOT EXISTS ident.acme_account (...);      — as 0049
+CREATE TABLE IF NOT EXISTS ident.tls_certificate (...);   — as 0049
+CREATE TABLE IF NOT EXISTS ident.local_issuer (...);      — as 0050
 CREATE TABLE IF NOT EXISTS ident.factor_key (
   id            INTEGER PRIMARY KEY CHECK (id = 1),
   key           BLOB NOT NULL CHECK (length(key) = 32),
@@ -2068,7 +2069,9 @@ stored and reaches its other members, but not the blocker: the send writes a
 `withheld_messages` row for the blocker, and the fan-out, push, backfill,
 history, an opened thread, the thread list's and every other unread count,
 activity, search (messages and snippets), pins and files all leave those
-messages out for that reader. The rows outlive the block, so lifting it brings back nothing that was
+messages out for that reader. So does the fan-out of every later change to
+such a message: an edit, a link preview, a vote or poll edit, a change to its
+to-do list, a reaction, a pin, a deletion and a restore. The rows outlive the block, so lifting it brings back nothing that was
 withheld. Channels are untouched: there, muting a person is the tool. The
 workspace's own sender cannot be blocked.
 
@@ -2340,8 +2343,8 @@ nothing else's; what is kept is what happened.
   it.
 - **`call_transcripts`** and **`call_transcript_lines`** — at most one transcript a
   call: lines of speaker, start and end (milliseconds from the call's start) and
-  text, indexed by `call_transcripts_fts` for search. Nothing makes a transcript
-  yet; the daemon's transcript function stores one.
+  text, indexed by `call_transcripts_fts` for search. A transcribed call's lines
+  are stored here whenever a run of it stops ([CALLS.md](./CALLS.md) §8.5).
 - **`channels.call_id`** — the call's chat is a conversation the call owns: a
   `kind='dm'` channel with no `dm_key`, marked with its call (at most one per
   call), its members the call's invitees. Messaging, history, files and search
@@ -2442,7 +2445,7 @@ table. The writer refuses a row for any other kind.
 - `user_id` — the agent (or bot) it belongs to.
 - `name` — what the minter called it ("CI runner").
 - `scopes` — the scope names chosen at minting, space-separated, each from the
-  catalog (`libs/ocwire/src/ocw/scopes.c`, [docs/plans/APPS.md](../plans/APPS.md) §4).
+  catalog (`libs/ocwire/src/ocw/scopes.c`, [docs/details/APPS.md](./APPS.md) §4).
 - `created_by`, `created_at_ms` — who minted it, and when.
 - `last_used_at_ms`, `last_used_from` — its last use and the address it came
   from, written at most once a minute per token; 0 and empty until it is used.
@@ -2588,11 +2591,13 @@ The addresses the workspace POSTs its events to ([docs/details/WEBHOOKS.md](./WE
 - `created_by`, `created_at_ms` — the owner or admin who made it, and when.
 - `failing_since_ms` — when its deliveries began failing; 0 while they succeed.
 - `outgoing_webhook_channels` — the named channels it watches, public or
-  private, never a DM or group DM. None means it receives `user_change` alone.
+  private, never a DM or group DM. None means it receives only the events of
+  no channel (`user_change`, `team_join`, `channel_created`, `emoji_changed`).
 - `webhook_deliveries` — one event for one webhook: `event_id` is the same on
   every attempt, `payload` the envelope as sent, `attempts` how many were made,
   `next_at_ms` when the next is due, `last_reason` the last failure's
-  `X-Slack-Retry-Reason`.
+  `X-Slack-Retry-Reason`, and `first_at_ms` (migration 0135) when it was first
+  tried, 0 until the first attempt fails: retries stop 24 hours after it.
 
 *Written* by creating, enabling, disabling and deleting a webhook (owners and
 admins, audited), and by every event write, which queues a delivery for each
@@ -2618,3 +2623,981 @@ row whose instant has passed and sends each affected person their
 `NOTIFY_PREFS`, which reports a passed instant as unmuted, and by the push
 collector, which treats a muted row whose instant has passed as unmuted even
 before the sweep has run. Every row before this reads `0`.
+
+## 3cg. Migration 0094 — conversations left out of search (REQ-081)
+
+```sql
+CREATE TABLE search_excluded (
+  user_id       INTEGER NOT NULL REFERENCES users(id),
+  channel_id    INTEGER NOT NULL REFERENCES channels(id),
+  created_at_ms INTEGER NOT NULL,
+  PRIMARY KEY (user_id, channel_id)
+);
+```
+
+A conversation a person leaves out of their own search. *Written* by
+`SET_SEARCH_EXCLUDE` ([PROTOCOL.md](./PROTOCOL.md)): a row added for a conversation they can read,
+at most 256 a person, or removed. *Kept* when they leave the channel, so it holds
+again if they rejoin. *Read* by every search of theirs, which leaves these
+conversations out unless the search names one with `in:` or is scoped to it, and
+sent to them as `SEARCH_EXCLUDED`.
+
+## 3ch. Migration 0095 — a legal hold's kept originals (REQ-252)
+
+```sql
+CREATE TABLE held_originals (
+  id            INTEGER PRIMARY KEY,
+  original_id   INTEGER NOT NULL,
+  channel_id    INTEGER NOT NULL,
+  author_id     INTEGER NOT NULL,
+  body          TEXT,
+  attachments   TEXT,
+  created_at_ms INTEGER NOT NULL,
+  edited_at_ms  INTEGER,
+  action        TEXT NOT NULL CHECK (action IN ('delete','edit')),
+  by_user       INTEGER NOT NULL,
+  at_ms         INTEGER NOT NULL
+);
+CREATE INDEX idx_held_originals_message ON held_originals(original_id);
+CREATE INDEX idx_held_originals_age ON held_originals(created_at_ms);
+```
+
+The message as it stood before a delete or an edit made while the legal hold
+(`OPENCHIME_LEGAL_HOLD`) was on: its id (`original_id`), channel, author,
+body, its files' ids then (comma-separated), its created and edited times, and
+which action, by whom and when. *Written* by `DELETE` and `EDIT` while the hold
+is on, before they change the message; nothing is written while it is off.
+*Read* by nothing a client can ask for: it is compliance capture's (REQ-345).
+The message is `original_id`, not `message_id`, so the sweeps that clear every
+table naming a message by that column -- retention's and a channel purge's --
+leave it. *Removed* by retention once the hold is lifted, by `created_at_ms`,
+the message's own age.
+
+## 3ci. Migration 0096 — a member's history floor
+
+```sql
+ALTER TABLE channel_members ADD COLUMN history_from_id INTEGER NOT NULL DEFAULT 0;
+```
+
+Someone added to a DM "from now" (`ADD_TO_DM`, [PROTOCOL.md](./PROTOCOL.md)) reads nothing at or
+below the message that was newest when they were added: `history_from_id` is that
+message's id, and `0` -- every row before this, and everyone added with the full
+history -- reads all of it. *Written* by `ADD_TO_DM`. *Read* by every read path that
+leaves out what a block withheld from the reader (§3br), through the one SQL fragment
+`OCD_SQL_ABOVE_FLOOR` beside each: history and backfill, a message's neighbourhood,
+search, threads, activity and mentions, pins, files, unread counts, push and MCP reads.
+
+## 3cj. Migration 0097 — an image's description (REQ-395)
+
+```sql
+ALTER TABLE attachments ADD COLUMN alt_text TEXT NOT NULL DEFAULT '';
+```
+
+An image's description, for a reader who cannot see it: at most 1,000 bytes of
+UTF-8, `''` for none, and `''` for every file that is not an image. *Written*
+by `UPLOAD_BEGIN` and changed by `SET_ALT_TEXT`, its uploader's alone
+([PROTOCOL.md](./PROTOCOL.md) §5.14g). *Read* with a message's attachments, so
+it rides every attachment entry for an image. Every row before this reads `''`.
+
+## 3ck. Migration 0098 — profile fields' dates, people and sections (REQ-240)
+
+```sql
+CREATE TABLE profile_fields (
+  id            INTEGER PRIMARY KEY,
+  label         TEXT NOT NULL,
+  kind          TEXT NOT NULL CHECK (kind IN ('text','link','date','person')),
+  position      INTEGER NOT NULL,
+  created_at_ms INTEGER NOT NULL,
+  section       TEXT NOT NULL DEFAULT '');
+```
+
+`profile_fields` (§3bs) is made again with two more kinds and a section, its
+rows and ids kept, so `profile_field_values` still points at them; a CHECK
+cannot be widened in place. `section` is the heading the profile groups the
+field under, 0–32 bytes, `''` for none. *Written* by `SET_PROFILE_FIELD`
+([PROTOCOL.md](./PROTOCOL.md)), which also sets the section on a rename. A
+`date` value is a real day as `YYYY-MM-DD`; a `person` value is the decimal id
+of someone in the workspace who is not removed, a visitor or the workspace
+itself; both checked when the value is set, anything else refused with
+`INVALID_PROFILE_FIELD`. A person removed later keeps the value; the profile
+shows "Former member". *Read* as in §3bs, `PROFILE_FIELDS` carrying the
+section. Every row before this reads `''`.
+
+## 3cl. Migration 0099 — when a member last opened a channel (REQ-031)
+
+```sql
+ALTER TABLE channel_members ADD COLUMN last_visit_ms INTEGER NOT NULL DEFAULT 0;
+```
+
+When this member last opened this channel, `0` until the first time.
+*Written* by `CHANNEL_VISITED` ([PROTOCOL.md](./PROTOCOL.md)), which a client
+sends as its person opens a channel; a visit within an hour of the one stored
+writes nothing, so switching back and forth does not write every time.
+*Read* by `CHANNEL_LIST`, which reports it as `last_visit`, the join time when
+it is `0`, beside `may_leave` (the row's `direct`), so a client can offer to
+tidy up channels not opened for a month. Every row before this reads `0`.
+
+## 3cm. Migration 0100 — a channel's bookmarks (REQ-397)
+
+```sql
+CREATE TABLE channel_bookmarks (
+  id            INTEGER PRIMARY KEY,
+  channel_id    INTEGER NOT NULL REFERENCES channels(id),
+  title         TEXT NOT NULL,
+  address       TEXT NOT NULL,
+  position      INTEGER NOT NULL,
+  created_by    INTEGER NOT NULL,
+  created_at_ms INTEGER NOT NULL
+);
+CREATE INDEX channel_bookmarks_by_channel ON channel_bookmarks(channel_id, position);
+```
+
+A channel's standing links, in `position` order from 0 with no gaps: a removal
+or a move renumbers the rest. *Written* by `SET_BOOKMARK`, `REMOVE_BOOKMARK` and
+`MOVE_BOOKMARK` ([PROTOCOL.md](./PROTOCOL.md) §5.7b), by a manager of the
+channel, an admin or an owner. *Read* by `LIST_BOOKMARKS` and sent whole after
+every change. Kept by channel alone, with no `message_id`, so purging a channel
+removes its bookmarks with everything else it holds.
+
+## 3cn. Migration 0101 — an edited message's earlier versions (REQ-051)
+
+```sql
+CREATE TABLE message_versions (
+  id             INTEGER PRIMARY KEY,
+  message_id     INTEGER NOT NULL REFERENCES messages(id),
+  body           BLOB,
+  replaced_at_ms INTEGER NOT NULL);
+CREATE INDEX message_versions_msg ON message_versions(message_id, id);
+```
+
+*Written* by `EDIT`, in the edit's own transaction: the body it replaces, as
+stored (an encrypted DM's as its ciphertext), and when. *Read* by
+`GET_MESSAGE_VERSIONS` ([PROTOCOL.md](./PROTOCOL.md)), newest first, for
+anyone who may read the message, and never while it is deleted. Not in the
+search index, and nothing in it notifies or counts unread. A delete that keeps
+a hold (`deleted_holds`, §3aq) keeps the versions with it, so a restore brings
+them back; when the hold is purged, or a delete keeps none, they are deleted.
+
+## 3co. Migration 0102 — reminders for people and channels (REQ-283)
+
+```sql
+CREATE TABLE reminders (
+  id                INTEGER PRIMARY KEY,
+  creator_id        INTEGER NOT NULL REFERENCES users(id),
+  target_user_id    INTEGER NOT NULL DEFAULT 0,
+  target_channel_id INTEGER NOT NULL DEFAULT 0,
+  text              TEXT NOT NULL,
+  message_id        INTEGER NOT NULL DEFAULT 0,
+  next_at_ms        INTEGER NOT NULL,
+  repeat            TEXT NOT NULL DEFAULT 'none'
+                    CHECK (repeat IN ('none','daily','weekdays','weekly','monthly')),
+  anchor_day        INTEGER NOT NULL DEFAULT 1,
+  created_at_ms     INTEGER NOT NULL);
+```
+
+A reminder for a person (`target_user_id`, the creator included) or a channel
+(`target_channel_id`), never both. *Written* by `SET_REMINDER`
+([PROTOCOL.md](./PROTOCOL.md)), its creator's alone; `anchor_day` is the day
+of the month, in the creator's zone, a monthly one keeps. *Fired* by the
+reminder sweep (`OCD_JOB_FIRE_REMINDERS`): the workspace's own sender posts it,
+then a repeating one moves to its next time in the creator's zone
+(`users.tz_offset_min`) and a one-off is deleted; one whose target can no
+longer be reached is deleted and its creator told. *Read* by `REMINDERS`.
+
+## 3cp. Migration 0103 — a summary of a thread (REQ-310)
+
+```sql
+ALTER TABLE summary_requests ADD COLUMN root_id INTEGER NOT NULL DEFAULT 0;
+```
+
+The thread a queued summary request is for (`SUMMARIZE`'s thread scope,
+[PROTOCOL.md](./PROTOCOL.md)), 0 for a span of the conversation. The summary
+the worker makes of it is a period node (`summary_nodes.kind` 3) carrying that
+`root_id`; a span's period has none, and each is found only by its own kind
+of request. Every row before this reads `0`.
+
+## 3cq. Migration 0104 — files kept after a delete (REQ-052)
+
+```sql
+ALTER TABLE attachments ADD COLUMN detached_at_ms INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE attachments ADD COLUMN detached_by INTEGER NOT NULL DEFAULT 0;
+```
+
+When a person's `DELETE` detached the file, and who deleted it; `0` for every
+other file, a retention pass's or a purge's included. *Written* by `DELETE`,
+and cleared when `RESTORE` or `RESTORE_FILE` ([PROTOCOL.md](./PROTOCOL.md))
+attaches it again. *Read* by the storage pass, whose orphan sweep leaves such
+a file, and a video's poster with it, for `OPENCHIME_FILE_RECOVERY_DAYS` after
+it was detached; and by `LIST_DELETED_FILES`. Every row before this reads `0`.
+
+## 3cr. Migration 0105 — who may post in a channel (REQ-398)
+
+```sql
+ALTER TABLE channels ADD COLUMN post_policy INTEGER NOT NULL DEFAULT 0;
+```
+
+`0` everyone may post; `1` its managers, admins and owners alone. *Written* by
+`UPDATE_CHANNEL` ops 7 and 8 ([PROTOCOL.md](./PROTOCOL.md) §5.7a). *Read* by
+every post into the channel (`SEND`, `SEND_REPLY`, `MOVE_MESSAGE`), and sent
+with `CHANNEL_INFO` and `CHANNEL_LIST`. Every channel before this reads `0`.
+
+## 3cs. Migration 0106 — the workspace's linkifiers
+
+```sql
+CREATE TABLE linkifiers (
+  id            INTEGER PRIMARY KEY,
+  pattern       TEXT NOT NULL,
+  address       TEXT NOT NULL,
+  position      INTEGER NOT NULL,
+  created_at_ms INTEGER NOT NULL);
+```
+
+Patterns that turn text into links ([MARKDOWN.md](./MARKDOWN.md) §4), in
+`position` order. *Written* by `SET_LINKIFIER` ([PROTOCOL.md](./PROTOCOL.md)),
+an owner's or admin's, at most 50, each checked as every client will apply it;
+audited. *Read* at sign-in and after each change, as `LINKIFIERS`. A body is
+never rewritten by them.
+
+## 3ct. Migration 0107 — a DM closed (REQ-399)
+
+```sql
+ALTER TABLE channel_members ADD COLUMN closed INTEGER NOT NULL DEFAULT 0;
+```
+
+`1` when this member closed the DM or group DM: it is out of their sidebar.
+*Written* by `SET_CLOSED`, theirs alone; *cleared* for whoever had closed it by
+any new message in it, a thread reply included, and for the opener by
+`OPEN_DM`/`OPEN_GROUP_DM` ([PROTOCOL.md](./PROTOCOL.md) §5.12). *Read* by
+`CHANNEL_LIST`. Every row before this reads `0`.
+
+## 3cu. Migration 0108 — a DM turned into a private channel (REQ-400)
+
+```sql
+CREATE TABLE dm_conversions (
+  channel_id    INTEGER PRIMARY KEY REFERENCES channels(id),
+  proposed_by   INTEGER NOT NULL,
+  name          TEXT NOT NULL,
+  created_at_ms INTEGER NOT NULL
+);
+CREATE TABLE dm_conversion_votes (
+  channel_id    INTEGER NOT NULL REFERENCES channels(id),
+  user_id       INTEGER NOT NULL,
+  agreed_at_ms  INTEGER NOT NULL,
+  PRIMARY KEY (channel_id, user_id)
+);
+```
+
+One proposal waiting per DM, and who has agreed to it, the proposer first.
+*Written* by `PROPOSE_DM_CONVERSION` and `ANSWER_DM_CONVERSION`; *cleared* by a
+decline, a withdrawal, or the conversion itself, which in the same step makes
+the row in `channels` a private channel (`kind='channel'`, its name,
+`is_public=0`, `dm_key` NULL, `created_by` the proposer) and the proposer its
+first manager ([PROTOCOL.md](./PROTOCOL.md) §5.12).
+
+## 3cv. Migration 0109 — to-do (REQ-231, REQ-283)
+
+```sql
+ALTER TABLE saved_items ADD COLUMN done_at_ms INTEGER;
+CREATE TABLE todo_items (
+  id             INTEGER PRIMARY KEY,
+  user_id        INTEGER NOT NULL REFERENCES users(id),
+  text           TEXT NOT NULL,
+  due_ms         INTEGER,
+  remind_at_ms   INTEGER,
+  reminded_at_ms INTEGER,
+  done_at_ms     INTEGER,
+  created_at_ms  INTEGER NOT NULL
+);
+CREATE INDEX idx_todo_user ON todo_items(user_id, done_at_ms);
+CREATE INDEX idx_todo_remind ON todo_items(remind_at_ms) WHERE remind_at_ms IS NOT NULL AND reminded_at_ms IS NULL;
+```
+
+A saved message checked off, and a person's own to-do items. *Written* by
+`SAVE_ITEM`'s ops done and not done, and by `SET_TODO`; *read* by `LIST_SAVED`,
+which lists done ones for 30 days, and by the reminder tick, which fires a
+reminder once (`reminded_at_ms`) and never one that is done. A to-do item's
+fired reminder is a row of `LIST_ACTIVITY` ([PROTOCOL.md](./PROTOCOL.md)).
+
+## 3cw. Migration 0110 — a text file's summary (REQ-310)
+
+```sql
+ALTER TABLE summary_requests ADD COLUMN attachment_id INTEGER NOT NULL DEFAULT 0;
+```
+
+The file a request summarizes (`SUMMARIZE` scope 5), 0 for a conversation's
+span. Its summary is a `summary_nodes` row keyed `f:<attachment id>`.
+
+## 3cx. Migration 0111 — the daily recap (REQ-310)
+
+```sql
+CREATE TABLE recap_channels (user_id INTEGER NOT NULL REFERENCES users(id),
+                             channel_id INTEGER NOT NULL REFERENCES channels(id),
+                             PRIMARY KEY (user_id, channel_id));
+ALTER TABLE users ADD COLUMN recap_time_min INTEGER NOT NULL DEFAULT 480;
+ALTER TABLE users ADD COLUMN recap_days INTEGER NOT NULL DEFAULT 62;
+ALTER TABLE users ADD COLUMN recap_tz_min INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN recap_last_ms INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE summary_requests ADD COLUMN recap_run INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE recap_runs (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL REFERENCES users(id),
+                         pending INTEGER NOT NULL, created_at_ms INTEGER NOT NULL);
+CREATE TABLE recap_parts (run_id INTEGER NOT NULL REFERENCES recap_runs(id), channel_id INTEGER NOT NULL,
+                          ok INTEGER NOT NULL, body TEXT, PRIMARY KEY (run_id, channel_id));
+```
+
+*Written* by `RECAP_SET` (the channels, the time, the days as bits from Sunday,
+the offset) and by the recap tick: `recap_last_ms` when a person's recap was due,
+a `recap_runs` row with the requests it queued (`summary_requests.recap_run`),
+each answer as a `recap_parts` row. *Cleared* when the run's last part is in and
+the recap posted ([SUMMARIES.md](./SUMMARIES.md) §7a).
+
+## 3cy. Migration 0112 — who may start a call from a channel (REQ-301)
+
+```sql
+ALTER TABLE channels ADD COLUMN call_policy INTEGER NOT NULL DEFAULT 0;
+```
+
+`0` everyone, `1` the channel's managers, admins and owners, `2` nobody. Every
+channel before this reads `0`. *Written* by `UPDATE_CHANNEL` ops 9 to 11
+([PROTOCOL.md](./PROTOCOL.md)), by a manager of the channel, an admin or an
+owner. *Read* by `CALL_START` from the channel, which it refuses with
+`CALLS_RESTRICTED` when the starter does not meet it, and carried on
+`CHANNEL_INFO` and `CHANNEL_LIST`. A DM's is never read.
+
+## 3cz. Migration 0113 — a person's own file folders (REQ-143)
+
+```sql
+CREATE TABLE file_folders (
+  id        INTEGER PRIMARY KEY,
+  user_id   INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name      TEXT NOT NULL,
+  position  INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX file_folders_user ON file_folders(user_id, position);
+CREATE TABLE file_folder_items (
+  folder_id     INTEGER NOT NULL REFERENCES file_folders(id) ON DELETE CASCADE,
+  attachment_id INTEGER NOT NULL REFERENCES attachments(id) ON DELETE CASCADE,
+  added_at_ms   INTEGER NOT NULL,
+  PRIMARY KEY (folder_id, attachment_id)
+) WITHOUT ROWID;
+CREATE INDEX file_folder_items_attachment ON file_folder_items(attachment_id);
+```
+
+A person's folders, in their order (`position`, numbered `0..` again after each
+delete or move), and the files in each; a file may be in several. *Written* by
+`SET_FILE_FOLDER` and `FILE_FOLDER_ITEM` ([PROTOCOL.md](./PROTOCOL.md)), at most
+50 folders a person and 500 rows a folder. *Read* by `LIST_FILE_FOLDERS` and
+`LIST_FILES` by folder, which list and count only the files the person can read
+now. *Deleted* with the folder, the person or the attachment.
+
+## 3da. Migration 0114 — SCIM's id for an account (REQ-253)
+
+```sql
+ALTER TABLE users ADD COLUMN scim_external_id TEXT;
+```
+
+The identity provider's own id for an account it made or manages over SCIM
+([AUTH.md](./AUTH.md) §8.14), as it sent it in `externalId`; `NULL` for every
+other account. *Written* by SCIM's `POST`, `PUT` and `PATCH`; *read* by its
+answers and by a `GET /Users` filtered on `externalId`. The account itself
+needs no other column: it is a row like any, its `subject` `scim:<address>`
+and `email` the address, until its first verified sign-in adds its identity.
+
+## 3db. Migration 0115 — a video message's transcript (REQ-165)
+
+```sql
+ALTER TABLE attachment_media ADD COLUMN transcript_id INTEGER REFERENCES attachments(id);
+CREATE INDEX attachment_media_transcript ON attachment_media(transcript_id);
+```
+
+A video message's transcript ([VIDEO-MESSAGES.md](./VIDEO-MESSAGES.md) §10b): a `text/plain` upload of its
+timed lines, `NULL` for none. *Written* by `ATTACH_MEDIA_SET`, held to the
+poster's rules; its words, without the times, go into `snippets_fts` under the
+video's id. *Read* into a video's attachment entry. It is kept as the poster
+is: readable by whoever may read the video once the video is on a message, and
+collected with the video by the storage sweep, never on its own account.
+
+## 3dc. Migration 0116 — the web widget's sessions ([WEB-WIDGET.md](./WEB-WIDGET.md))
+
+```sql
+CREATE TABLE widget_sessions (
+  user_id       INTEGER PRIMARY KEY REFERENCES users(id),
+  token_hash    BLOB NOT NULL UNIQUE,
+  origin        TEXT NOT NULL,
+  thread_root   INTEGER NOT NULL DEFAULT 0,
+  created_at_ms INTEGER NOT NULL,
+  seen_at_ms    INTEGER NOT NULL
+);
+```
+
+One row a web visitor (`users.kind = 'visitor'`): the SHA-256 of its token, which
+is shown to the visitor once and never kept; the site it came from; and the
+thread its chat lives in, `0` until its first message. *Written* by the widget's
+session request, which makes the visitor and the row in one transaction, and by
+the visitor's first message, which sets `thread_root` in the transaction that
+posts the root. *Read* when a token is presented (`seen_at_ms` is touched), when a
+visitor posts — its post must be that thread's, or the root while there is none —
+and when its thread is read for it.
+
+## 3dd. Migration 0117 — how a name is said (REQ-240)
+
+```sql
+ALTER TABLE users ADD COLUMN pronunciation TEXT;
+```
+
+How the person says their name, as they write it for a reader ("DAH-na LEE"),
+at most 100 bytes. *Written* by `SET_PROFILE` ([PROTOCOL.md](./PROTOCOL.md)),
+an empty value clearing it to NULL. *Read* beside the name, so it rides the
+roster (`USER_LIST`) as well as `PROFILE_INFO`, and by `VOICE_PREVIEW_GET` with a
+`user_id`, which speaks it. Nullable: absent is "not said". Every row before
+this reads NULL.
+
+## 3de. Migration 0119 — search channels ([SEARCH-CHANNELS.md](./SEARCH-CHANNELS.md))
+
+`channels.kind` admits `'search'`. SQLite cannot widen a CHECK in place, so the
+table is rebuilt — made anew with every column, index and default it had, copied,
+the old one dropped and the new one renamed — with foreign keys off for this
+migration alone and every reference to `channels` checked before it commits
+(`OCD_MIGRATE_REBUILD`). The three triggers on `messages` that keep the search index
+read `channels`, so they are dropped first and made again as they were.
+
+```sql
+CREATE TABLE search_channels (
+  channel_id    INTEGER PRIMARY KEY REFERENCES channels(id),
+  query         TEXT NOT NULL,
+  scope         INTEGER NOT NULL CHECK (scope IN (0,1)),
+  created_by    INTEGER NOT NULL REFERENCES users(id),
+  created_at_ms INTEGER NOT NULL
+);
+CREATE INDEX idx_search_channels_creator ON search_channels(created_by);
+```
+
+One row a search channel: its query as typed, its scope — `0` public channels
+only, `1` also its creator's private channels and DMs, fixed when it is made — and
+its creator. Its `channels` row is `kind = 'search'`, `is_public = 0`, and its
+members are `channel_members` rows as any channel's. *Written* when one is made,
+and its query by its creator. *Read* by a page or a backfill of it, and by every
+message stored, which is asked of each query whose scope could hold it.
+## 3df. Migration 0120 — a channel's feeds (REQ-403)
+
+```sql
+CREATE TABLE channel_feeds (
+  id             INTEGER PRIMARY KEY,
+  channel_id     INTEGER NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+  url            TEXT NOT NULL,
+  title          TEXT NOT NULL DEFAULT '',
+  added_by       INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  added_at_ms    INTEGER NOT NULL,
+  etag           TEXT NOT NULL DEFAULT '',
+  last_modified  TEXT NOT NULL DEFAULT '',
+  last_item_id   TEXT NOT NULL DEFAULT '',
+  last_polled_ms INTEGER NOT NULL DEFAULT 0,
+  last_ok_ms     INTEGER NOT NULL DEFAULT 0,
+  failures       INTEGER NOT NULL DEFAULT 0,
+  paused         INTEGER NOT NULL DEFAULT 0,
+  UNIQUE(channel_id, url)
+);
+CREATE INDEX channel_feeds_due ON channel_feeds(paused, last_polled_ms);
+```
+
+The RSS and Atom feeds a channel follows, at most 10. *Written* by
+`SET_CHANNEL_FEED` ([PROTOCOL.md](./PROTOCOL.md) §5.7c); by the loop's take of
+the feeds due, which stamps `last_polled_ms`; and by each fetch's outcome: its
+validators (`etag`, `last_modified`), the feed's `title`, the id of its newest
+item (`last_item_id`, the point the next fetch posts from), `last_ok_ms`, and
+`failures` in a row, ten of which set `paused`. *Read* by `LIST_CHANNEL_FEEDS`
+and by the take, which passes over paused feeds and those in archived
+channels. *Deleted* by `SET_CHANNEL_FEED` and with the channel.
+
+## 3dg. Migration 0121 — who invited a person
+
+```sql
+ALTER TABLE users ADD COLUMN invited_by INTEGER;
+```
+
+The member whose invitation made this account: by the sign-up page
+([AUTH.md](./AUTH.md) §8.10), or by an invitation bound to the person's address
+at their first sign-in (§8.4) -- the newest such invitation's maker. `NULL`
+for every other way in -- the first-run setup token, a join rule, SCIM, the
+demo -- and for every account made before this. *Written* once, as the account
+is made; *read* as it is announced, so the inviter is sent `INVITEE_JOINED`
+([PROTOCOL.md](./PROTOCOL.md)).
+
+## 3dh. Migration 0122 — a snippet edited
+
+```sql
+ALTER TABLE attachment_media ADD COLUMN edited_at_ms INTEGER NOT NULL DEFAULT 0;
+```
+
+When a snippet was last edited by its uploader (REQ-226), 0 for one never
+edited. An edit puts a new upload on the message in the old one's place, so this
+is on the new text's row. *Written* by `EDIT_SNIPPET`
+([PROTOCOL.md](./PROTOCOL.md) §5.14e); *read* with the attachment, as
+`edited_at_ms` on its entry, so clients show "(edited)".
+
+## 3di. Migration 0123 — who else watches a summary
+
+```sql
+CREATE TABLE summary_watchers (
+  id         INTEGER PRIMARY KEY,
+  request_id INTEGER NOT NULL REFERENCES summary_requests(id) ON DELETE CASCADE,
+  conn_id    INTEGER NOT NULL,
+  req_id     INTEGER NOT NULL
+);
+CREATE INDEX idx_sum_watchers_request ON summary_watchers(request_id);
+CREATE INDEX idx_sum_watchers_conn ON summary_watchers(conn_id);
+```
+
+The connections watching a request besides the one on it
+(`summary_requests.conn_id`, §3ax, the last to ask): the same person asking for
+the same span from another device joins the request already waiting, and all of
+them are answered ([PROTOCOL.md](./PROTOCOL.md) §5.16m). When the one on the
+request closes, detaches or cancels, the latest of these takes its place, so a
+request with `conn_id` 0 is watched by nobody. *Written* as a span is asked for
+again; *read* as the queue moves and as the summary is made; *deleted* with the
+request, as each stops watching, and all at start.
+
+## 3dj. Migration 0124 — starred and recent files (REQ-143)
+
+```sql
+ALTER TABLE file_folders ADD COLUMN kind INTEGER NOT NULL DEFAULT 0;
+CREATE UNIQUE INDEX file_folders_reserved ON file_folders(user_id, kind) WHERE kind > 0;
+```
+
+`0` a folder of the person's own, `1` their **Starred**, `2` their **Recent**,
+at most one of each. *Written* by `FILE_FOLDER_ITEM` when a file is first
+starred or opened. In Recent `added_at_ms` is when the file was last opened,
+and each opening drops the rows past the 20 newest. *Read* with the folders.
+
+## 3dk. Migration 0125 — links as tabs, and tabs hidden (REQ-397)
+
+```sql
+ALTER TABLE channel_bookmarks ADD COLUMN as_tab INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE channels ADD COLUMN hidden_tabs INTEGER NOT NULL DEFAULT 0;
+```
+
+`as_tab` `1` shows a bookmark as a tab, at most five in a channel. *Written* by
+`SET_BOOKMARK`; *read* with the bookmarks. `hidden_tabs` is a mask, `1` Files &
+links and `2` Pins. *Written* by `UPDATE_CHANNEL` ops 12 to 15; *read* with the
+channel, on `CHANNEL_INFO` and `CHANNEL_LIST` ([PROTOCOL.md](./PROTOCOL.md) §5.7b).
+
+## 33dl. Migration 0126 — email (REQ-280, ARCH-126)
+
+```sql
+CREATE TABLE email_outbox (
+  id INTEGER PRIMARY KEY, kind TEXT NOT NULL, message_id TEXT NOT NULL UNIQUE,
+  user_id INTEGER REFERENCES users(id) ON DELETE CASCADE, recipient TEXT NOT NULL,
+  fields TEXT NOT NULL, state INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0,
+  created_at_ms INTEGER NOT NULL, due_at_ms INTEGER NOT NULL, done_at_ms INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE email_conversations (
+  user_id INTEGER NOT NULL, channel_id INTEGER NOT NULL, mailed_at_ms INTEGER NOT NULL,
+  message_id INTEGER NOT NULL, PRIMARY KEY (user_id, channel_id)
+);
+CREATE TABLE email_recipients (
+  address TEXT PRIMARY KEY, asked_at_ms INTEGER NOT NULL DEFAULT 0,
+  confirmed_at_ms INTEGER NOT NULL DEFAULT 0, stopped_at_ms INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE user_devices (
+  user_id INTEGER NOT NULL, label TEXT NOT NULL, last_seen_ms INTEGER NOT NULL,
+  PRIMARY KEY (user_id, label)
+);
+ALTER TABLE users ADD COLUMN email_mentions INTEGER;
+ALTER TABLE users ADD COLUMN email_delay_min INTEGER;
+ALTER TABLE users ADD COLUMN email_digest INTEGER;
+ALTER TABLE users ADD COLUMN email_digest_days INTEGER;
+ALTER TABLE users ADD COLUMN email_digest_min INTEGER;
+ALTER TABLE users ADD COLUMN email_digest_last_ms INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN email_signin INTEGER;
+```
+
+- **`email_outbox`**: the messages owed ([EMAIL.md](./EMAIL.md) §4), each
+  written in the transaction that owes it. `fields` is the kind's JSON members,
+  never message text; `state` is 0 waiting, 1 sent, 2 refused, 3 given up after a
+  day. *Read* by the outbox's worker; finished rows are *deleted* after a week by
+  the maintenance pass.
+- **`email_conversations`**: when a person was last mailed about a conversation,
+  and the newest message counted, which holds the next mention email back.
+- **`email_recipients`**: with the `smtp` provider, when an address was asked,
+  agreed and stopped, 0 for never. *Written* by its first question, by the links'
+  pages, and as a person saves their settings.
+- **`user_devices`**: the devices an account signs in on, by what each calls
+  itself, and when each last did. *Read* at a sign-in, for the new-device notice.
+- **`users.email_*`**: a person's settings, NULL where they chose nothing and
+  the workspace's default holds; `email_digest_days` is bits, bit 0 Sunday, and
+  `email_digest_last_ms` is when their last digest was made, or due and empty.
+
+## 33dm. Migration 0127 — email in (REQ-177, REQ-409, REQ-414)
+
+```sql
+CREATE TABLE mail_addresses (
+  id INTEGER PRIMARY KEY, kind INTEGER NOT NULL, channel_id INTEGER, user_id INTEGER,
+  nonce BLOB NOT NULL, token_hash BLOB NOT NULL UNIQUE, policy INTEGER NOT NULL DEFAULT 0,
+  allow TEXT NOT NULL DEFAULT '', created_by INTEGER NOT NULL, created_at_ms INTEGER NOT NULL,
+  retired_at_ms INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE external_conversations (
+  channel_id INTEGER PRIMARY KEY, address TEXT NOT NULL, started_by INTEGER NOT NULL,
+  created_at_ms INTEGER NOT NULL
+);
+```
+
+- **`mail_addresses`**: the addresses mail comes in at ([EMAIL.md](./EMAIL.md) §10.1).
+  `kind` is 0 a channel's, 1 a person's, 2 the one a conversation outside is answered
+  at; `policy` 0 anyone, 1 members, 2 the list in `allow`, 3 its own person.
+  `retired_at_ms` is when it stops: 0 while it stands, a day ahead once renewed.
+- **`external_conversations`**: the channels that are a conversation by email, and
+  with whom.
+
+Mail is posted by one account, `system:email`, with no sign-in and `disabled`; each
+post carries the sender's name in `messages.author_name`.
+
+## 33dn. Migration 0128 — the key exports are signed with (REQ-360)
+
+```sql
+CREATE TABLE IF NOT EXISTS ident.export_key (
+  id INTEGER PRIMARY KEY CHECK (id = 1), key_pem TEXT NOT NULL, created_at_ms INTEGER NOT NULL
+);
+```
+
+In the identity database (§3bc): one P-256 key, made the first time the daemon starts with
+the table, that signs the workspace's exports and nothing else ([EXPORT.md](./EXPORT.md)
+§2.1). A daemon that finds an identity without it, one restored from before, makes the table
+and a key again; exports signed with the old one are still checked by its fingerprint.
+
+## 33do. Migration 0129 — what an import brought (REQ-360)
+
+```sql
+CREATE TABLE imported (
+  source TEXT NOT NULL, kind TEXT NOT NULL, source_id INTEGER NOT NULL, local_id INTEGER NOT NULL,
+  PRIMARY KEY (source, kind, source_id)
+) WITHOUT ROWID;
+ALTER TABLE poll_options ADD COLUMN carried INTEGER NOT NULL DEFAULT 0;
+```
+
+- **`imported`** — each record a workspace import brought ([EXPORT.md](./EXPORT.md) §6):
+  `source` is the fingerprint of the key the export is signed with, `kind` one of `user`,
+  `field`, `group`, `channel`, `message`, `file` and `call`, `source_id` its id there and
+  `local_id` its id here. A row stays when what it names is deleted, so importing again does
+  not bring it back.
+- **`poll_options.carried`** — votes an imported anonymous poll had, whose voters are not
+  known. An option's count is this and its `poll_votes` rows together.
+
+## 33dp. Migration 0130 — where a widget chat lands (REQ-418)
+
+```sql
+ALTER TABLE widget_sessions ADD COLUMN channel_id INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE widget_sessions ADD COLUMN email TEXT;
+```
+
+- **`widget_sessions.channel_id`** — the private channel the visitor's chat has to itself
+  ([WEB-WIDGET.md](./WEB-WIDGET.md) §3), `0` for a chat that is a thread in the widget channel,
+  as every one before this is. With it, `thread_root` (§3dc) is the chat's opening message, in
+  no thread. *Written* as the channel is made, and again when that one was archived and the
+  visitor writes on.
+- **`widget_sessions.email`** — the address the visitor left to be answered at, or the one
+  the site's token gave (§33dq); NULL until then. It goes with the row, which the maintenance
+  pass deletes when the chat has been idle for `OPENCHIME_WIDGET_IDLE_DAYS`.
+
+## 33dq. Migration 0131 — who a widget visitor is (REQ-419)
+
+```sql
+ALTER TABLE widget_sessions ADD COLUMN known INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE widget_sessions ADD COLUMN name TEXT;
+```
+
+- **`widget_sessions.known`** — who the visitor is ([WEB-WIDGET.md](./WEB-WIDGET.md) §3c): `0`
+  nobody said; `1` a name it gave that nobody vouched for, which its `users.display_name`
+  shows with "(unverified)" after it; `2` one the operator's webhook vouched for, shown as
+  given; `3` the site's token said, its `users.subject` then `visitor:` and 32 hex digits of
+  SHA-256 over the token's issuer, a newline and its subject, the same for the same person
+  each time. A visitor at `3` is kept when its chat ends idle; its `thread_root` and
+  `channel_id` go back to `0`.
+- **`widget_sessions.name`** — the name the visitor gave, as it gave it, NULL until then.
+
+## 33dr. Migration 0132 — the Pulse API's group switch, repeated posts and uploads (REQ-350–354)
+
+```sql
+ALTER TABLE user_groups ADD COLUMN disabled_at_ms INTEGER;
+ALTER TABLE sent_messages ADD COLUMN request_digest BLOB;
+CREATE TABLE api_uploads (
+  attachment_id INTEGER PRIMARY KEY REFERENCES attachments(id),
+  ticket_hash   BLOB NOT NULL UNIQUE,
+  token_id      INTEGER NOT NULL,
+  expires_at_ms INTEGER NOT NULL
+);
+```
+
+- **`user_groups.disabled_at_ms`** — when `usergroups.disable` turned the group off
+  ([API.md](./API.md) §8.4), NULL while it is on. A disabled group keeps its members, is
+  left out of the groups the clients list, and a mention of its handle reaches nobody;
+  `usergroups.enable` sets it back to NULL.
+- **`sent_messages.request_digest`** — for a post made through the API under an
+  `Idempotency-Key` ([API.md](./API.md) §7), the SHA-256 of what was asked (its thread and
+  its text), so the same key with another request is refused as `idempotency_conflict`
+  rather than answered with the first message. NULL for every other send.
+- **`api_uploads`** — an upload an agent may still send ([API.md](./API.md) §9): its pending
+  `attachments` row, made by `files.getUploadURLExternal` with #general as its channel until it
+  is shared; the SHA-256 of the address's ticket, never the ticket; the token that asked, which
+  must still exist when the bytes come; and when the address expires, ten minutes on. The row
+  is deleted when the address is used, whether or not it was still good, so an address works
+  once. An unshared upload that `files.delete` lets go has its `created_at_ms` set to 0, so the
+  orphan sweep takes it at its next pass.
+
+## 33ds. Migration 0133 — apps (REQ-172, REQ-173, REQ-376–381)
+
+```sql
+CREATE TABLE app_installs (
+  id                INTEGER PRIMARY KEY,
+  app_key           TEXT NOT NULL,
+  bot_user_id       INTEGER NOT NULL REFERENCES users(id),
+  type              TEXT NOT NULL CHECK (type IN ('external','in-workspace')),
+  name              TEXT NOT NULL,
+  version           TEXT NOT NULL,
+  manifest          TEXT NOT NULL,
+  scopes            TEXT NOT NULL DEFAULT '',
+  package_digest    BLOB NOT NULL,
+  signer            TEXT NOT NULL,
+  icon              BLOB,
+  signing_secret    BLOB NOT NULL,
+  installed_by      INTEGER NOT NULL,
+  installed_via     TEXT NOT NULL CHECK (installed_via IN ('upload','oauth')),
+  installed_at_ms   INTEGER NOT NULL,
+  updated_at_ms     INTEGER NOT NULL,
+  uninstalled_at_ms INTEGER NOT NULL DEFAULT 0,
+  runtime_enabled   INTEGER NOT NULL DEFAULT 1,
+  quarantined_at_ms INTEGER NOT NULL DEFAULT 0,
+  refresh_hash      BLOB,
+  hook_hash         BLOB,
+  events            TEXT NOT NULL DEFAULT '',
+  delivery          TEXT NOT NULL DEFAULT 'http' CHECK (delivery IN ('http','socket')),
+  events_url        TEXT NOT NULL DEFAULT '',
+  commands_url      TEXT NOT NULL DEFAULT '',
+  interactivity_url TEXT NOT NULL DEFAULT ''
+);
+CREATE UNIQUE INDEX app_installs_live ON app_installs(app_key) WHERE uninstalled_at_ms=0;
+CREATE INDEX app_installs_bot ON app_installs(bot_user_id);
+CREATE TABLE app_files (
+  install_id INTEGER NOT NULL REFERENCES app_installs(id),
+  name       TEXT NOT NULL,
+  data       BLOB NOT NULL,
+  PRIMARY KEY (install_id, name)
+);
+CREATE TABLE app_deliveries (
+  id          INTEGER PRIMARY KEY,
+  install_id  INTEGER NOT NULL REFERENCES app_installs(id),
+  event_id    TEXT NOT NULL,
+  payload     TEXT NOT NULL,
+  attempts    INTEGER NOT NULL DEFAULT 0,
+  next_at_ms  INTEGER NOT NULL,
+  last_reason TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX app_deliveries_due ON app_deliveries(next_at_ms);
+CREATE INDEX app_deliveries_install ON app_deliveries(install_id);
+CREATE TABLE app_commands (
+  install_id  INTEGER NOT NULL REFERENCES app_installs(id),
+  kind        TEXT NOT NULL CHECK (kind IN ('command','global','message')),
+  name        TEXT NOT NULL,
+  callback_id TEXT NOT NULL DEFAULT '',
+  description TEXT NOT NULL DEFAULT '',
+  usage_hint  TEXT NOT NULL DEFAULT '',
+  channel     INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX app_commands_name ON app_commands(name);
+CREATE INDEX app_commands_install ON app_commands(install_id);
+CREATE TABLE app_responses (
+  id          INTEGER PRIMARY KEY,
+  install_id  INTEGER NOT NULL REFERENCES app_installs(id),
+  token_hash  BLOB NOT NULL UNIQUE,
+  user_id     INTEGER NOT NULL,
+  channel_id  INTEGER NOT NULL,
+  thread_root INTEGER NOT NULL DEFAULT 0,
+  message_id  INTEGER NOT NULL DEFAULT 0,
+  uses_left   INTEGER NOT NULL,
+  expires_at_ms INTEGER NOT NULL
+);
+CREATE INDEX app_responses_install ON app_responses(install_id);
+CREATE TABLE app_views (
+  id            INTEGER PRIMARY KEY,
+  install_id    INTEGER NOT NULL REFERENCES app_installs(id),
+  user_id       INTEGER NOT NULL,
+  type          TEXT NOT NULL CHECK (type IN ('modal','home')),
+  root_id       INTEGER NOT NULL DEFAULT 0,
+  previous_id   INTEGER NOT NULL DEFAULT 0,
+  view          TEXT NOT NULL,
+  hash          TEXT NOT NULL,
+  external_id   TEXT,
+  updated_at_ms INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX app_views_home ON app_views(install_id, user_id) WHERE type='home';
+CREATE UNIQUE INDEX app_views_external ON app_views(install_id, external_id) WHERE external_id IS NOT NULL;
+CREATE INDEX app_views_user ON app_views(user_id);
+CREATE TABLE message_blocks (
+  message_id INTEGER PRIMARY KEY REFERENCES messages(id),
+  blocks     TEXT NOT NULL
+);
+CREATE TABLE app_pending (
+  id             INTEGER PRIMARY KEY,
+  app_key        TEXT NOT NULL UNIQUE,
+  version        TEXT NOT NULL,
+  package        BLOB NOT NULL,
+  digest         BLOB NOT NULL,
+  signer         TEXT NOT NULL,
+  uploaded_by    INTEGER NOT NULL,
+  uploaded_at_ms INTEGER NOT NULL
+);
+CREATE TABLE app_kv (
+  install_id INTEGER NOT NULL REFERENCES app_installs(id),
+  key        TEXT NOT NULL,
+  value      TEXT NOT NULL,
+  PRIMARY KEY (install_id, key)
+) WITHOUT ROWID;
+CREATE TABLE app_data (
+  install_id    INTEGER NOT NULL REFERENCES app_installs(id),
+  name          TEXT NOT NULL,
+  data          BLOB NOT NULL,
+  updated_at_ms INTEGER NOT NULL,
+  PRIMARY KEY (install_id, name)
+);
+CREATE TABLE app_secrets (
+  install_id INTEGER NOT NULL REFERENCES app_installs(id),
+  name       TEXT NOT NULL,
+  sealed     BLOB NOT NULL,
+  set_by     INTEGER NOT NULL,
+  set_at_ms  INTEGER NOT NULL,
+  PRIMARY KEY (install_id, name)
+);
+CREATE TABLE app_schedules (
+  install_id  INTEGER NOT NULL REFERENCES app_installs(id),
+  name        TEXT NOT NULL,
+  last_run_ms INTEGER NOT NULL,
+  PRIMARY KEY (install_id, name)
+);
+CREATE TABLE app_links (
+  install_id      INTEGER NOT NULL REFERENCES app_installs(id),
+  user_id         INTEGER NOT NULL REFERENCES users(id),
+  provider        TEXT NOT NULL,
+  sealed          BLOB NOT NULL,
+  connected_at_ms INTEGER NOT NULL,
+  PRIMARY KEY (install_id, user_id, provider)
+);
+CREATE TABLE app_link_states (
+  hash          BLOB PRIMARY KEY,
+  install_id    INTEGER NOT NULL REFERENCES app_installs(id),
+  user_id       INTEGER NOT NULL,
+  provider      TEXT NOT NULL,
+  expires_at_ms INTEGER NOT NULL
+);
+ALTER TABLE principal_tokens ADD COLUMN purpose TEXT NOT NULL DEFAULT 'api'
+  CHECK (purpose IN ('api','bot','app'));
+ALTER TABLE principal_tokens ADD COLUMN expires_at_ms INTEGER NOT NULL DEFAULT 0;
+```
+
+What each holds is [APPS.md](./APPS.md)'s; in short:
+
+- **`app_installs`** — one row an install, live while `uninstalled_at_ms` is 0
+  (one live install an app key). Its bot (`users.kind` `bot`), the manifest as
+  approved, the scopes granted, the package's digest and signer, its signing
+  secret, how it was installed, its runtime switch and quarantine, an OAuth
+  install's refresh token's hash, an in-workspace app's inbound webhook
+  token's hash, and where and how its events go.
+- **`app_files`** — the package's files, for an in-workspace app's runtime to
+  load.
+- **`app_pending`** — an upload waiting for approval, the package whole.
+- **`app_deliveries`** — events on their way to an app, as `webhook_deliveries`
+  holds a webhook's ([WEBHOOKS.md](./WEBHOOKS.md)): retried until done, then
+  deleted.
+- **`app_commands`** — each install's slash commands and shortcuts, `channel` 1
+  for a channel-scoped command.
+- **`app_responses`** — a `response_url`: its token's SHA-256, where it posts,
+  its uses left (five) and its end (30 minutes).
+- **`app_views`** — modals, stacked through `root_id` and `previous_id`, and
+  one Home view an install and person; `hash` for `views.update`. A modal is
+  deleted when it closes, or after 24 hours.
+- **`message_blocks`** — a message's Block Kit JSON.
+- **`app_kv`**, **`app_data`** — an in-workspace app's store and files.
+- **`app_secrets`** — its secrets, sealed with AES-GCM under the factor key,
+  bound to `app-secret:<install>:<name>`.
+- **`app_schedules`** — when each schedule last ran.
+- **`app_links`**, **`app_link_states`** — a person's connected accounts,
+  their tokens sealed; and a connection on its way, by its state's SHA-256,
+  for ten minutes.
+- **`principal_tokens.purpose`** — `api` (an agent's), `bot` or `app` (an
+  app-level token); **`expires_at_ms`** — a rotating bot token's end, 0 for
+  none.
+
+The identity database gains **`app_key`** (the workspace's app-signing key) and
+**`app_delegate_key`** (the delegate keys, with when each was added).
+
+## 33dt. Migration 0134 — an external app's OAuth client secret (REQ-172)
+
+```sql
+ALTER TABLE app_pending ADD COLUMN client_secret_hash BLOB;
+ALTER TABLE app_installs ADD COLUMN client_secret_hash BLOB;
+```
+
+- **`client_secret_hash`** — the SHA-256 of an external app's OAuth client
+  secret ([APPS.md](./APPS.md) §9.2), NULL for none. Minted at the app's first
+  upload, carried from `app_pending` to its install on approval and kept
+  across updates; replaced whole when an owner or admin makes a new one. The
+  secret itself is shown once and never kept.
+
+## 33du. Migration 0135 — when a delivery was first tried
+
+```sql
+ALTER TABLE webhook_deliveries ADD COLUMN first_at_ms INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE app_deliveries ADD COLUMN first_at_ms INTEGER NOT NULL DEFAULT 0;
+```
+
+- **`first_at_ms`** — when the delivery was first tried, written at its first
+  failure (0 before). Retries follow Slack's schedule and stop 24 hours after
+  it ([WEBHOOKS.md](./WEBHOOKS.md) §5).
+
+## 33dv. Migration 0136 — the icon an app posted a message under
+
+```sql
+ALTER TABLE messages ADD COLUMN author_icon TEXT;
+```
+
+- **`author_icon`** — the icon a bot holding `chat:write.customize` posted the
+  message under ([APPS.md](./APPS.md) §7.3): an emoji's `:name:` or an https
+  address, at most 500 bytes; NULL for none. The name it posted under is
+  `author_name`, as a webhook's label is (migration 0011). Read back with the
+  message, carried to clients as `author_icon` ([PROTOCOL.md](./PROTOCOL.md) §5.3), and
+  exported as `posted_icon`.
+
+## 33dw. Migration 0137 — an app acting as a person
+
+```sql
+CREATE TABLE app_user_tokens (
+  id              INTEGER PRIMARY KEY,
+  install_id      INTEGER NOT NULL REFERENCES app_installs(id),
+  user_id         INTEGER NOT NULL REFERENCES users(id),
+  token_hash      BLOB NOT NULL,
+  refresh_hash    BLOB,
+  scopes          TEXT NOT NULL DEFAULT '',
+  created_at_ms   INTEGER NOT NULL,
+  expires_at_ms   INTEGER NOT NULL DEFAULT 0,
+  last_used_at_ms INTEGER NOT NULL DEFAULT 0,
+  last_used_from  TEXT NOT NULL DEFAULT '',
+  UNIQUE (install_id, user_id)
+);
+CREATE UNIQUE INDEX app_user_tokens_hash ON app_user_tokens(token_hash);
+CREATE UNIQUE INDEX app_user_tokens_refresh ON app_user_tokens(refresh_hash) WHERE refresh_hash IS NOT NULL;
+CREATE INDEX app_user_tokens_user ON app_user_tokens(user_id);
+ALTER TABLE oauth_approvals ADD COLUMN user_scope TEXT NOT NULL DEFAULT '';
+ALTER TABLE oauth_approvals ADD COLUMN user_only INTEGER NOT NULL DEFAULT 0;
+```
+
+- **`app_user_tokens`** — an app's user token for a person
+  ([APPS.md](./APPS.md) §4): one per person per install, replaced whole when
+  they approve it again. `token_hash` is the SHA-256 of the whole `ocpu_`
+  token and `refresh_hash` of its `ocar_` refresh token when the app rotates
+  its tokens (then `expires_at_ms` is its end; 0 for none). `scopes` are those
+  the person granted, space-separated. `last_used_at_ms` and `last_used_from`
+  are written at most once a minute. A row goes when the person or the app
+  revokes it, when the app is uninstalled and when the person is deactivated,
+  each audited `app.user_token.revoke`.
+- **`oauth_approvals.user_scope`** — what an app's authorize request asked of
+  the person approving, space-separated; `user_only` 1 when it asked only
+  that, of an installed app, so any member approves it for themself and
+  nothing is installed.

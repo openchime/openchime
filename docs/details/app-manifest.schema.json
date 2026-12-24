@@ -1,0 +1,432 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:openchime:app-manifest:1",
+  "title": "OpenChime app manifest, version 1",
+  "description": "The one definition of an OpenChime app, as UTF-8 JSON. This file is the master: every program that reads a manifest accepts what it accepts and refuses what it refuses.\n\nRules that hold for the whole file and that JSON Schema cannot say: it is at most 49152 bytes (48 KiB); no object gives a field twice; field names, and the values of `type`, `delivery`, `scope`, `scopes` and `oauth_config.scopes.user`, are written without backslash escapes; and whole numbers are written with digits alone, so 60 and never 60.0 or 6e1. Lengths count characters, not bytes. Where a field has a rule of its own that JSON Schema cannot say, its description begins that sentence with `Also:`.",
+  "type": "object",
+  "required": ["schema", "id", "name", "description", "version", "developer", "type", "scopes"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "description": "The version of this schema the manifest is written against.",
+      "type": "integer",
+      "const": 1
+    },
+    "id": {
+      "description": "The app's key, and the namespace of its commands. It stays the same for the life of the app.",
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{1,31}$",
+      "examples": ["oncall"]
+    },
+    "name": {
+      "description": "The app's name, as people see it.",
+      "$ref": "#/$defs/text",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "description": {
+      "description": "One paragraph saying what the app does, shown when it is installed.",
+      "$ref": "#/$defs/text",
+      "minLength": 1,
+      "maxLength": 500
+    },
+    "icon": {
+      "description": "The path inside the package of a square PNG, at most 512 by 512 pixels.",
+      "type": "string",
+      "maxLength": 200,
+      "pattern": "^([A-Za-z0-9_-][A-Za-z0-9._-]*/)*[A-Za-z0-9_-][A-Za-z0-9._-]*\\.png$",
+      "examples": ["icon.png"]
+    },
+    "version": {
+      "description": "The app's own version: MAJOR.MINOR.PATCH, each a number of at most 9 digits with no leading zero.",
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})$",
+      "examples": ["1.4.0"]
+    },
+    "developer": {
+      "description": "Who makes the app, and where to reach them: a url, an email address, or both.",
+      "type": "object",
+      "required": ["name"],
+      "anyOf": [{ "required": ["url"] }, { "required": ["email"] }],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "$ref": "#/$defs/text", "minLength": 1, "maxLength": 64 },
+        "url": { "$ref": "#/$defs/httpsUrl", "maxLength": 200 },
+        "email": {
+          "type": "string",
+          "maxLength": 254,
+          "pattern": "^[^@\\u0000-\\u0020\\u007F]+@[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$"
+        }
+      }
+    },
+    "type": {
+      "description": "`external`: the app runs on the developer's own servers. `in-workspace`: the package carries its code, and the workspace runs it.",
+      "enum": ["external", "in-workspace"]
+    },
+    "scopes": {
+      "description": "What the app's bot may do and hear. An owner or admin approves these at install. May be empty.",
+      "type": "array",
+      "maxItems": 48,
+      "uniqueItems": true,
+      "items": { "$ref": "#/$defs/botScope" }
+    },
+    "oauth_config": {
+      "description": "External apps only. What the app asks of each person who approves it, to act as that person.",
+      "type": "object",
+      "required": ["scopes"],
+      "additionalProperties": false,
+      "properties": {
+        "scopes": {
+          "type": "object",
+          "required": ["user"],
+          "additionalProperties": false,
+          "properties": {
+            "user": {
+              "type": "array",
+              "maxItems": 48,
+              "uniqueItems": true,
+              "items": { "anyOf": [{ "$ref": "#/$defs/botScope" }, { "$ref": "#/$defs/personScope" }] }
+            }
+          }
+        }
+      }
+    },
+    "token_rotation": {
+      "description": "External apps only. Whether the bot tokens of an OAuth install expire and are refreshed.",
+      "type": "boolean"
+    },
+    "commands": {
+      "description": "Slash commands. Needs the scope `commands`. Also: no two have the same name.",
+      "type": "array",
+      "maxItems": 25,
+      "items": {
+        "type": "object",
+        "required": ["name", "description", "scope"],
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "description": "The command, without its slash.",
+            "type": "string",
+            "pattern": "^[a-z0-9_-]{1,32}$"
+          },
+          "description": { "$ref": "#/$defs/text", "minLength": 1, "maxLength": 100 },
+          "usage_hint": {
+            "description": "What may follow the command, shown as it is typed.",
+            "$ref": "#/$defs/text",
+            "maxLength": 100
+          },
+          "scope": {
+            "description": "`workspace`: works anywhere. `channel`: works only where the app is a member.",
+            "enum": ["workspace", "channel"]
+          }
+        }
+      }
+    },
+    "shortcuts": {
+      "description": "Actions people start from a menu. Needs the scope `commands`. Also: no two have the same callback_id.",
+      "type": "array",
+      "maxItems": 10,
+      "items": {
+        "type": "object",
+        "required": ["callback_id", "name", "description", "type"],
+        "additionalProperties": false,
+        "properties": {
+          "callback_id": {
+            "description": "What the app is sent to say which shortcut was used.",
+            "$ref": "#/$defs/text",
+            "minLength": 1,
+            "maxLength": 255
+          },
+          "name": { "$ref": "#/$defs/text", "minLength": 1, "maxLength": 64 },
+          "description": { "$ref": "#/$defs/text", "minLength": 1, "maxLength": 150 },
+          "type": {
+            "description": "`global`: offered from the composer. `message`: offered on a message.",
+            "enum": ["global", "message"]
+          }
+        }
+      }
+    },
+    "events": {
+      "description": "What the app is told about. Each event needs a scope, given under `allOf` below; the last three need none.",
+      "type": "array",
+      "maxItems": 32,
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "message", "app_mention", "reaction_added", "reaction_removed",
+          "member_joined_channel", "member_left_channel",
+          "channel_created", "channel_rename", "channel_archive", "channel_unarchive",
+          "user_change", "team_join", "link_shared", "pin_added", "pin_removed", "emoji_changed", "file_shared",
+          "subteam_created", "subteam_updated", "subteam_members_changed", "subteam_self_added", "subteam_self_removed",
+          "app_home_opened", "app_uninstalled", "tokens_revoked"
+        ]
+      }
+    },
+    "delivery": {
+      "description": "External apps only, and required for them. `http`: the workspace calls the addresses in `urls`. `socket`: the app connects to the workspace.",
+      "enum": ["http", "socket"]
+    },
+    "urls": {
+      "description": "External apps only. With `socket` delivery, only `redirect` may be given.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "events": { "description": "Where events go.", "$ref": "#/$defs/httpsUrl", "maxLength": 500 },
+        "interactivity": { "description": "Where shortcuts, buttons and forms go.", "$ref": "#/$defs/httpsUrl", "maxLength": 500 },
+        "commands": { "description": "Where slash commands go.", "$ref": "#/$defs/httpsUrl", "maxLength": 500 },
+        "redirect": {
+          "description": "The addresses an OAuth install may return to. None has a query.",
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "type": "string",
+            "maxLength": 500,
+            "pattern": "^https://([A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?|\\[[0-9A-Fa-f:.]+\\])(:[0-9]{1,5})?(/[^?#\\u0000-\\u0020\\u007F]*)?$"
+          }
+        }
+      }
+    },
+    "entry": {
+      "description": "In-workspace apps only, and required for them. The path inside the package of the file the workspace runs: JavaScript, Python or WebAssembly.",
+      "type": "string",
+      "maxLength": 200,
+      "pattern": "^([A-Za-z0-9_-][A-Za-z0-9._-]*/)*[A-Za-z0-9_-][A-Za-z0-9._-]*\\.(js|py|wasm)$",
+      "examples": ["main.js"]
+    },
+    "outbound_hosts": {
+      "description": "In-workspace apps only. The hosts the app may call over HTTPS: a host name, or `*.` and a domain, in lowercase.",
+      "type": "array",
+      "maxItems": 32,
+      "items": {
+        "type": "string",
+        "pattern": "^(\\*\\.)?(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$"
+      },
+      "examples": [["api.pager.example", "*.storage.example"]]
+    },
+    "secrets": {
+      "description": "Values an owner or admin sets once the app is installed. The manifest names them and never holds one. Also: no two have the same name.",
+      "type": "array",
+      "maxItems": 32,
+      "items": {
+        "type": "object",
+        "required": ["name", "description"],
+        "additionalProperties": false,
+        "properties": {
+          "name": { "type": "string", "pattern": "^[A-Z0-9_]{1,64}$", "examples": ["PAGER_KEY"] },
+          "description": { "$ref": "#/$defs/text", "minLength": 1, "maxLength": 200 }
+        }
+      }
+    },
+    "schedules": {
+      "description": "In-workspace apps only. When the app is run by the clock. Also: no two have the same name.",
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "type": "object",
+        "required": ["name"],
+        "oneOf": [{ "required": ["every"] }, { "required": ["cron"] }],
+        "additionalProperties": false,
+        "properties": {
+          "name": { "type": "string", "pattern": "^[a-z0-9_-]{1,64}$" },
+          "every": {
+            "description": "Seconds from one run to the next: a minute to 366 days.",
+            "type": "integer",
+            "minimum": 60,
+            "maximum": 31622400
+          },
+          "cron": {
+            "description": "Five fields with one space between: minute 0-59, hour 0-23, day 1-31, month 1-12, weekday 0-7, where 0 and 7 are Sunday. A field is a comma-separated list of `*`, `N` or `N-M`, each with an optional `/step`. Also: every number is within its field's range, M is not below N, a step is from 1 to the field's highest number, and a field is at most 63 characters.",
+            "type": "string",
+            "maxLength": 100,
+            "pattern": "^[0-9*/,-]+( [0-9*/,-]+){4}$",
+            "examples": ["0 9 * * 1"]
+          }
+        }
+      }
+    },
+    "inbound_webhook": {
+      "description": "In-workspace apps only. Whether the install may have an address of its own that other services post to.",
+      "type": "boolean"
+    },
+    "auth_providers": {
+      "description": "Other services a person connects their account on. Also: no two have the same id.",
+      "type": "array",
+      "maxItems": 8,
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "authorize_url", "token_url"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "pattern": "^[a-z0-9-]{1,32}$", "examples": ["google"] },
+          "name": { "$ref": "#/$defs/text", "minLength": 1, "maxLength": 64 },
+          "authorize_url": { "$ref": "#/$defs/httpsUrl", "maxLength": 500 },
+          "token_url": { "$ref": "#/$defs/httpsUrl", "maxLength": 500 },
+          "scopes": {
+            "description": "The provider's own scopes, not OpenChime's. Also: joined with single spaces they are at most 510 bytes.",
+            "type": "array",
+            "maxItems": 32,
+            "items": { "type": "string", "minLength": 1, "maxLength": 100, "pattern": "^[^\\u0000-\\u0020\\u007F]*$" }
+          }
+        }
+      }
+    },
+    "unfurl_domains": {
+      "description": "The domains whose links the app previews, in lowercase. Needs the scope `links:read`.",
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "type": "string",
+        "pattern": "^(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$"
+      }
+    },
+    "blocks": {
+      "description": "The Block Kit version the app's messages and forms are written against, as YYYY-MM.",
+      "type": "string",
+      "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])$"
+    }
+  },
+  "allOf": [
+    {
+      "$comment": "An external app says how it is reached, and has none of an in-workspace app's fields.",
+      "if": { "required": ["type"], "properties": { "type": { "const": "external" } } },
+      "then": {
+        "required": ["delivery"],
+        "properties": { "entry": false, "outbound_hosts": false, "schedules": false, "inbound_webhook": false }
+      }
+    },
+    {
+      "$comment": "An in-workspace app carries its code, and has none of an external app's fields.",
+      "if": { "required": ["type"], "properties": { "type": { "const": "in-workspace" } } },
+      "then": {
+        "required": ["entry"],
+        "properties": { "delivery": false, "urls": false, "token_rotation": false, "oauth_config": false }
+      }
+    },
+    {
+      "$comment": "With socket delivery the app is not called, so the only addresses are the OAuth ones.",
+      "if": { "required": ["delivery"], "properties": { "delivery": { "const": "socket" } } },
+      "then": { "properties": { "urls": { "properties": { "events": false, "interactivity": false, "commands": false } } } }
+    },
+    {
+      "$comment": "With http delivery, events need an address to go to.",
+      "if": { "required": ["delivery", "events"], "properties": { "delivery": { "const": "http" }, "events": { "minItems": 1 } } },
+      "then": { "required": ["urls"], "properties": { "urls": { "required": ["events"] } } }
+    },
+    {
+      "$comment": "With http delivery, commands need an address to go to.",
+      "if": { "required": ["delivery", "commands"], "properties": { "delivery": { "const": "http" }, "commands": { "minItems": 1 } } },
+      "then": { "required": ["urls"], "properties": { "urls": { "required": ["commands"] } } }
+    },
+    {
+      "$comment": "With http delivery, shortcuts need an address to go to.",
+      "if": { "required": ["delivery", "shortcuts"], "properties": { "delivery": { "const": "http" }, "shortcuts": { "minItems": 1 } } },
+      "then": { "required": ["urls"], "properties": { "urls": { "required": ["interactivity"] } } }
+    },
+    {
+      "$comment": "Commands need the scope of that name.",
+      "if": { "required": ["commands"], "properties": { "commands": { "minItems": 1 } } },
+      "then": { "properties": { "scopes": { "contains": { "const": "commands" } } } }
+    },
+    {
+      "$comment": "Shortcuts need the scope `commands` too.",
+      "if": { "required": ["shortcuts"], "properties": { "shortcuts": { "minItems": 1 } } },
+      "then": { "properties": { "scopes": { "contains": { "const": "commands" } } } }
+    },
+    {
+      "$comment": "Link previews need links:read.",
+      "if": { "required": ["unfurl_domains"], "properties": { "unfurl_domains": { "minItems": 1 } } },
+      "then": { "properties": { "scopes": { "contains": { "const": "links:read" } } } }
+    },
+    {
+      "$comment": "Messages: from public channels, private channels or direct messages, by the scope held.",
+      "if": { "required": ["events"], "properties": { "events": { "contains": { "const": "message" } } } },
+      "then": { "properties": { "scopes": { "contains": { "enum": ["channels:history", "groups:history", "im:history"] } } } }
+    },
+    {
+      "$comment": "Mentions of the app.",
+      "if": { "required": ["events"], "properties": { "events": { "contains": { "const": "app_mention" } } } },
+      "then": { "properties": { "scopes": { "contains": { "const": "app_mentions:read" } } } }
+    },
+    {
+      "$comment": "Reactions.",
+      "if": { "required": ["events"], "properties": { "events": { "contains": { "enum": ["reaction_added", "reaction_removed"] } } } },
+      "then": { "properties": { "scopes": { "contains": { "const": "reactions:read" } } } }
+    },
+    {
+      "$comment": "A channel's members, name and state: public or private, by the scope held.",
+      "if": { "required": ["events"], "properties": { "events": { "contains": { "enum": ["member_joined_channel", "member_left_channel", "channel_rename", "channel_archive", "channel_unarchive"] } } } },
+      "then": { "properties": { "scopes": { "contains": { "enum": ["channels:read", "groups:read"] } } } }
+    },
+    {
+      "$comment": "New channels: public ones only.",
+      "if": { "required": ["events"], "properties": { "events": { "contains": { "const": "channel_created" } } } },
+      "then": { "properties": { "scopes": { "contains": { "const": "channels:read" } } } }
+    },
+    {
+      "$comment": "People.",
+      "if": { "required": ["events"], "properties": { "events": { "contains": { "enum": ["user_change", "team_join"] } } } },
+      "then": { "properties": { "scopes": { "contains": { "const": "users:read" } } } }
+    },
+    {
+      "$comment": "Links to the app's own domains.",
+      "if": { "required": ["events"], "properties": { "events": { "contains": { "const": "link_shared" } } } },
+      "then": { "properties": { "scopes": { "contains": { "const": "links:read" } } } }
+    },
+    {
+      "$comment": "Pins.",
+      "if": { "required": ["events"], "properties": { "events": { "contains": { "enum": ["pin_added", "pin_removed"] } } } },
+      "then": { "properties": { "scopes": { "contains": { "const": "pins:read" } } } }
+    },
+    {
+      "$comment": "Custom emoji.",
+      "if": { "required": ["events"], "properties": { "events": { "contains": { "const": "emoji_changed" } } } },
+      "then": { "properties": { "scopes": { "contains": { "const": "emoji:read" } } } }
+    },
+    {
+      "$comment": "Files.",
+      "if": { "required": ["events"], "properties": { "events": { "contains": { "const": "file_shared" } } } },
+      "then": { "properties": { "scopes": { "contains": { "const": "files:read" } } } }
+    },
+    {
+      "$comment": "User groups.",
+      "if": { "required": ["events"], "properties": { "events": { "contains": { "enum": ["subteam_created", "subteam_updated", "subteam_members_changed", "subteam_self_added", "subteam_self_removed"] } } } },
+      "then": { "properties": { "scopes": { "contains": { "const": "usergroups:read" } } } }
+    }
+  ],
+  "$defs": {
+    "text": {
+      "description": "Text with no control characters: no tabs and no line breaks.",
+      "type": "string",
+      "pattern": "^[^\\u0000-\\u001F\\u007F]*$"
+    },
+    "httpsUrl": {
+      "description": "An https address: a host name or IP address, with a port if it needs one, and no user name, fragment or space. A name outside ASCII is given in its `xn--` form.",
+      "type": "string",
+      "pattern": "^https://([A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?|\\[[0-9A-Fa-f:.]+\\])(:[0-9]{1,5})?([/?][^#\\u0000-\\u0020\\u007F]*)?$",
+      "examples": ["https://app.example/events"]
+    },
+    "botScope": {
+      "description": "A scope an app's bot may hold.",
+      "enum": [
+        "chat:write", "chat:write.public", "chat:write.customize",
+        "channels:read", "channels:history", "channels:join", "channels:manage",
+        "groups:read", "groups:history", "groups:write",
+        "im:read", "im:history", "im:write",
+        "mpim:read", "mpim:history", "mpim:write",
+        "users:read", "users:read.email", "users.profile:read",
+        "usergroups:read", "usergroups:write",
+        "reactions:read", "reactions:write",
+        "app_mentions:read", "commands",
+        "links:read", "links:write",
+        "pins:read", "pins:write",
+        "bookmarks:read", "bookmarks:write",
+        "files:read", "files:write",
+        "dnd:read", "team:read", "emoji:read"
+      ]
+    },
+    "personScope": {
+      "description": "A scope only a person grants, for the app to act as them. Never in `scopes`.",
+      "enum": ["reminders:read", "reminders:write", "todos:read", "todos:write", "users:write", "users.profile:write"]
+    }
+  }
+}

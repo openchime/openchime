@@ -72,7 +72,13 @@
 
 #define OCG_RAIL_W      OCG_UISW(70.0f)     /* pixel-matched to the Slack rail reference */
 
-#define OCG_SIDEBAR_W   OCG_UISW(250.0f)
+/* The sidebar's width: a person's to drag (ocg_ui_sidebar_pts), in unscaled
+ * points, 250 unless changed. */
+#define OCG_SIDEBAR_W   OCG_UISW(ocg_ui_sidebar_pts())
+#define OCG_SIDEBAR_PTS_DEFAULT 250.0f
+#define OCG_SIDEBAR_PTS_MIN     180.0f
+#define OCG_SIDEBAR_PTS_MAX     480.0f
+#define OCG_CMD_SIDEBAR_RESET   2651   /* the width back to 250, saved */
 
 /* The right-hand CONTEXT pane. It holds what is true about *people* in this
  * conversation — the member list, and a person's card when you open one. Your
@@ -150,18 +156,22 @@ enum { OCG_VIEW_HOME = 0, OCG_VIEW_DMS, OCG_VIEW_ACTIVITY, OCG_VIEW_FILES, OCG_V
 enum { OCG_DRAFT_TEXT_MAX = 4001 };       /* OCG_ED_MAX + 1, asserted where OCG_ED_MAX is defined */
 
 enum { OCG_SNDV_DEFAULT = 0, OCG_SNDV_IM, OCG_SNDV_MAIL, OCG_SNDV_REMINDER, OCG_SNDV_SILENT, OCG_SNDV_COUNT };
+/* The events a sound is chosen for (REQ-138): Preferences owns the choices. */
+enum { OCG_OCSND_MESSAGE = 0, OCG_OCSND_PRIORITY, OCG_OCSND_DM, OCG_OCSND_CALL, OCG_OCSND_COUNT };
 
-enum { OCG_TAB_MESSAGES = 0, OCG_TAB_FILES, OCG_TAB_PINS, OCG_TAB_ABOUT, OCG_TAB_COUNT };
+enum { OCG_TAB_MESSAGES = 0, OCG_TAB_FILES, OCG_TAB_PINS, OCG_TAB_ABOUT, OCG_TAB_COUNT,
+       OCG_TAB_LINK = OCG_TAB_COUNT };   /* a bookmark shown as a tab (ocg_ui_tab_link), after the fixed ones */
 
 enum { OCG_MENU_NONE = 0, OCG_MENU_WS, OCG_MENU_PROFILE, OCG_MENU_NEW, OCG_MENU_SWITCHER, OCG_MENU_SECTION,
        OCG_MENU_MSG, OCG_MENU_MEMBER, OCG_MENU_CHANNEL, OCG_MENU_THUMB, OCG_MENU_SCHED, OCG_MENU_THREAD, OCG_MENU_DRAFT,
-       OCG_MENU_SUMMARIZE, OCG_MENU_AUDIT, OCG_MENU_RAIL };
+       OCG_MENU_SUMMARIZE, OCG_MENU_AUDIT, OCG_MENU_RAIL, OCG_MENU_BOOKMARK, OCG_MENU_SPELL, OCG_MENU_HISTORY };
 
 typedef struct { int act; int icon; const char *label; int admin; const char *name; } ocg_rail_items;
 
 /* What the context pane is currently showing. MEMBERS is the resting state; the
  * others are pushed on top of it and pop back with the header's back arrow. */
-enum { OCG_RP_MEMBERS = 0, OCG_RP_PROFILE, OCG_RP_REACTORS, OCG_RP_SUMMARY, OCG_RP_VOTERS };
+/* OCG_RP_APPVIEW: an app's modal or Home tab (appviews.h). */
+enum { OCG_RP_MEMBERS = 0, OCG_RP_PROFILE, OCG_RP_REACTORS, OCG_RP_SUMMARY, OCG_RP_VOTERS, OCG_RP_APPVIEW };
 
 /* The program's dispatchers (dispatch.c, main.c), which the features reach
  * through the trampolines of the same name in ui.c: main() fills this before
@@ -210,8 +220,6 @@ static const ocg_rail_items ocg_ui_rail_items[] = {
     { OCG_VIEW_ADMIN,    OCP_ICON_SETTINGS, "Admin",    1, "admin"    },
 };
 
-int ocg_ui_dm_compose(void);
-void ocg_ui_dm_compose_set(int v);
 /* The window needs painting. Coalesced: the loop paints once when the queue
  * is empty, however many places asked. */
 int ocg_ui_dirty(void);
@@ -257,6 +265,18 @@ void ocg_ui_text_scale_set(float v);
  * nothing. So widths use a scale CAPPED against the window — never below 1.0,
  * since that is the design size. */
 float ocg_ui_shell_scale(void);
+/* The sidebar's width in points: what was chosen, held to 180..480, and
+ * narrower still when the conversation would be left under 360 points of the
+ * window last painted (ocg_ui_sidebar_window_set). */
+float ocg_ui_sidebar_pts(void);
+void  ocg_ui_sidebar_pts_set(float pts);
+void  ocg_ui_sidebar_window_set(float w, float h);
+/* The strip over the sidebar's right edge that resizes it: 6 points across,
+ * the window's height below the top bar. 0 while a dialog covers it. */
+int   ocg_ui_sidebar_strip(float *l, float *t, float *r, float *b);
+/* The chosen width as the client setting `sidebar_width`: saved, and read. */
+#define OCG_SIDEBAR_SETTING_KEY "sidebar_width"
+void  ocg_ui_sidebar_save(void);
 int ocg_ui_form_open(void);
 int *ocg_ui_form_open_ref(void);
 void ocg_ui_form_open_set(int v);
@@ -299,6 +319,10 @@ void ocg_ui_menu_set(int v);
 int ocg_ui_wsu_open(void);
 int *ocg_ui_wsu_open_ref(void);
 void ocg_ui_wsu_open_set(int v);
+/* Channel properties: a channel's details and settings in one dialog (chprops.h). */
+int ocg_ui_chprops_open(void);
+int *ocg_ui_chprops_open_ref(void);
+void ocg_ui_chprops_open_set(int v);
 /* Reduce motion (REQ-269, motion.h): Off, On, or Follow system, the default.
  * The system's answer is read at start and whenever the window gains focus. */
 int ocg_ui_pref_motion(void);
@@ -308,6 +332,9 @@ void ocg_ui_pref_motion_set(int v);
  * whenever the window gains focus and when the system's theme changes. */
 int ocg_ui_pref_contrast(void);
 void ocg_ui_pref_contrast_set(int v);
+/* Accessibility's "Remind me to describe images" (prefs.c saves it): on unless turned off. */
+int ocg_ui_pref_alt_remind(void);
+void ocg_ui_pref_alt_remind_set(int v);
 void ocg_ui_sys_contrast_set(int v);
 ocg_hooks *ocg_ui_main_hooks(void);
 oca_client *ocg_ui_call_client(void);
@@ -367,12 +394,6 @@ void ocg_ui_sv_open_set(int v);
 int ocg_ui_src_open(void);
 int *ocg_ui_src_open_ref(void);
 void ocg_ui_src_open_set(int v);
-/* The channel directory (REQ-038). No daemon work: LIST_CHANNELS already
- * returns every PUBLIC channel plus a `joined` flag — the client simply never gave
- * you a place to see them together. */
-int ocg_ui_browse_open(void);
-int *ocg_ui_browse_open_ref(void);
-void ocg_ui_browse_open_set(int v);
 int ocg_ui_sessions_open(void);
 int *ocg_ui_sessions_open_ref(void);
 void ocg_ui_sessions_open_set(int v);
@@ -486,10 +507,6 @@ int ocg_ui_dm_index_view(void);
  * set. */
 uint64_t ocg_ui_now_ms(void);
 time_t   ocg_ui_app_time(void);
-/* Held from now on, at `ocg_ui_wall_ms` on the wall clock; the monotonic clock where
- * it was held already, else clear of 0, which several timers mean "never". */
-void ocg_ui_clock_hold(uint64_t ocg_ui_wall_ms);
-void ocg_ui_clock_advance(uint64_t ms);
 void ocg_ui_invalidate(void);
 /* UTF-8 <-> UTF-16 (the composer's unit). ocg_ui_to_w returns the unit count without
  * the terminator; ocg_ui_to_u8 the byte count without it. Both always terminate. */
@@ -520,6 +537,11 @@ int  ocg_ui_contrast_on(void);
 const oca_model *ocg_ui_model(void);
 /* Our own tenant role (for gating admin actions); OCW_ROLE_MEMBER if unknown. */
 uint8_t ocg_ui_self_role(const oca_model *m);
+/* User groups (REQ-307), as the daemon decides them: owners and admins make and
+ * manage any; where the workspace lets members make groups
+ * (members_create_groups), a member makes them and manages those they made. */
+int ocg_ui_groups_may_create(const oca_model *m);
+int ocg_ui_group_may_manage(const oca_model *m, uint64_t created_by);
 const char *ocg_ui_role_label(uint8_t role);
 int ocg_ui_already_backfilled(uint64_t cid);
 /* Something is covering the MIDDLE column. Modals are not here: they cover the
@@ -548,7 +570,27 @@ void ocg_ui_channel_label(const oca_model *m, const oca_channel *c, char *out, s
 void ocg_ui_ensure_selection(const oca_model *m);
 /* Set once by main() before anything runs; a feature asks for a command or a
  * turn of the event loop through these. */
+/* The preferred microphone checked before voice input, routed to the
+ * calls component, which voice input does not include. */
+#define OCG_CMD_DEVICE_CHECK_MIC 2656
 void ocg_ui_command(ocg_window *w, int cmd);
+/* Delete your newest message in the conversation, as its Delete does: Ctrl+Z
+ * in an empty message box. */
+#define OCG_CMD_UNSEND_LAST 2650
+
+/* Focus mode (oca/focus.h): its state, the app's for as long as it runs, and
+ * the commands that start it (asking how long) and end it. */
+#include "oca/focus.h"
+oca_focus *ocg_ui_focus(void);
+#define OCG_CMD_FOCUS      2653
+#define OCG_CMD_FOCUS_END  2654
+
+/* Away when idle: whether the away showing was set by hand (never undone by
+ * input) or by the app (undone by input). */
+int  ocg_ui_away_manual(void);
+void ocg_ui_away_manual_set(int on);
+int  ocg_ui_away_auto(void);
+void ocg_ui_away_auto_set(int on);
 void ocg_ui_command_kind(ocg_window *w, int kind, int cmd);
 void ocg_ui_pump_once(void);
 /* A confirm dialog answered yes: its action, which main.c runs. */
@@ -618,6 +660,15 @@ int ocg_ui_window_is_covered(void);
  * one closes the others rather than stacking overlays — the state the tab strip
  * displays and the state the transcript renders are the same variable. */
 void ocg_ui_select_tab(int t);
+/* The bookmark tab `id`: its message shown in place, with its files and replies,
+ * or its address on a card (linktab.h). */
+void ocg_ui_select_link_tab(uint64_t id);
+uint64_t ocg_ui_tab_link(void);
+/* Where the message an address links to is, for this person. */
+enum { OCG_LINK_ELSEWHERE = 0, OCG_LINK_HERE, OCG_LINK_UNSEEN };
+int ocg_ui_link_where(const char *address);
+/* The channel's bookmark `id`, when it is a tab; NULL otherwise. */
+const oca_bookmark *ocg_ui_tab_bookmark(const oca_channel *c, uint64_t id);
 const oca_msg *ocg_ui_find_msg(const oca_channel *c, uint64_t mid);
 void ocg_ui_copy_to_clipboard(ocg_window *hwnd, const char *utf8);
 /* Whether a message may be edited from here, the one test both the message
@@ -677,6 +728,8 @@ int ocg_ui_rail_opts_save(const oca_model *m);
 void ocg_ui_ws_display_name(const oca_model *m, char *out, size_t cap);
 void ocg_ui_ws_mode_line(const oca_model *m, char *out, size_t cap);
 int ocg_ui_have_camera(void);
+/* A microphone to record from: an audio clip's button shows only then. */
+int ocg_ui_have_mic(void);
 /* Does this tab exist for this conversation?
  *
  * Pins and Files are genuinely right for a DM — the daemon's pin and file paths

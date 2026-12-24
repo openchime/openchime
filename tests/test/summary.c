@@ -7,6 +7,9 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
 
 #include "check.h"
 #include "testenv.h"
@@ -626,6 +629,51 @@ static void test_model_fetch(void) {
     oc_test_rmtree(srv_dir);
 }
 
+/* The harness's release (OPENCHIME_DEV_HARNESS_SUMMARY_ORIGIN and _PINS): the same
+ * fetch from the harness's origin against the pins in its file, in place of
+ * the release's; a pins file with no pack pin, or none at all, is refused. */
+static void test_model_fetch_harness(void) {
+    char srv_dir[512], tmp[512], err[512] = "", out[1200];
+    CHECK(oc_test_mkdtemp("sumfetch-src", srv_dir, sizeof srv_dir) == 0);
+    CHECK(oc_test_sumkit_model(srv_dir, SKF_NONE) == 0);
+    char pack[1200], pack_hex[65];
+    snprintf(pack, sizeof pack, "%s/expected.bin", srv_dir);
+    CHECK(sk_summary_pack(srv_dir, pack, 0, NULL, NULL, NULL, NULL, err, sizeof err) == 0);
+    hex_sha_file(pack, pack_hex);
+    unlink(pack);
+    static const char *const names[4] = { "config.json", "tokenizer.json", "LICENSE", "model.safetensors" };
+    char pins[1200], path[1200], hex[65];
+    snprintf(pins, sizeof pins, "%s/pins", srv_dir);
+    FILE *f = fopen(pins, "w");
+    CHECK(f != NULL);
+    for (int i = 0; f && i < 4; i++) {
+        snprintf(path, sizeof path, "%s/%s", srv_dir, names[i]);
+        hex_sha_file(path, hex);
+        fprintf(f, "file %s %s %s %u\n", names[i], names[i], hex, 64u << 20);
+    }
+    if (f) { fprintf(f, "pack %s\n", pack_hex); fclose(f); }
+    filesrv s;
+    memset(&s, 0, sizeof s);
+    snprintf(s.dir, sizeof s.dir, "%s", srv_dir);
+    ocd_https_seam_set_hook(filesrv_hook, &s);
+    ocd_sum_source src;
+    CHECK(ocd_sum_source_harness("https://models.test/m/", pins, &src, err, sizeof err) == 0);
+    CHECK(src.n_files == 4 && !strcmp(src.base_url, "https://models.test/m/") && !strcmp(src.pack_sha256, pack_hex));
+    volatile int stop = 0;
+    CHECK(oc_test_mkdtemp("sumfetch", tmp, sizeof tmp) == 0);
+    CHECK(ocd_sum_model_ensure(tmp, &src, &stop, pause_never, NULL, out, sizeof out, err, sizeof err) == 0);
+    CHECK(s.served == 4 && exists(tmp, "summary.bin") && exists(tmp, "LICENSE"));
+    oc_test_rmtree(tmp);
+    /* Pins with no pack, and no pins file at all. */
+    f = fopen(pins, "w");
+    if (f) { fprintf(f, "file config.json config.json %s 100\n", pack_hex); fclose(f); }
+    CHECK(ocd_sum_source_harness("https://models.test/m/", pins, &src, err, sizeof err) == -1);
+    snprintf(path, sizeof path, "%s/no-such-pins", srv_dir);
+    CHECK(ocd_sum_source_harness("https://models.test/m/", path, &src, err, sizeof err) == -1);
+    ocd_https_seam_set_hook(NULL, NULL);
+    oc_test_rmtree(srv_dir);
+}
+
 /* --- the store, its guard and the purge ---------------------------------------- */
 
 /* Every migration, each its own committed transaction, run once into a
@@ -1241,7 +1289,7 @@ static void test_queue(void) {
      * someone asks meanwhile -- their request joins the queue, and the
      * worker is told -- and idle work gives way. Steps until the machine
      * has settled enough for idle work to start. */
-    for (int i = 0; i < 16 && g_q_calls < 1; i++) ocd_sum_worker_step(w, ocs_clock_mono_ms());
+    while (g_q_calls < 1) ocd_sum_worker_step(w, ocs_clock_mono_ms());
     CHECK(g_q_calls >= 1 && g_q_stopped == 1 && g_q_arrive == NULL);
     /* The request, made next. */
     CHECK(ocd_sum_worker_step(w, ocs_clock_mono_ms()) == 1);
@@ -1249,7 +1297,7 @@ static void test_queue(void) {
     CHECK(g_q_stopped == 1 && k.answered_ok);
     CHECK(count_where(db, "SELECT COUNT(*) FROM summary_requests;") == 0);
     /* Then the idle work it gave way to, until there is none left. */
-    for (int i = 0; i < 16 && ocd_sum_worker_step(w, ocs_clock_mono_ms()); i++) {}
+    while (ocd_sum_worker_step(w, ocs_clock_mono_ms())) {}
     ocd_sum_worker_stop(w);
     /* What idle work was doing was made for the request; the old note is left
      * for whoever asks for last month. */
@@ -1371,6 +1419,88 @@ static void test_remote_ungated(void) {
     CHECK(ocd_sum_worker_step(w, ocs_clock_mono_ms()) == 1 && k.answered);
     CHECK(k.answered_ok);
     ocd_sum_worker_stop(w);
+    sqlite3_close(db);
+    drop_db(path);
+}
+
+/* Notes on a call's transcript (CALLS.md §8.5): made before anything else the
+ * worker has, from the lines as the model reads messages, and handed to the
+ * sink one line a note -- or NULL when the model fails, or the worker stops
+ * with a transcript still waiting. A sink that takes no notes is refused. */
+static int g_cn_fail;
+static char *g_cn_prompt;
+static int cn_run(void *h, const char *system, const char *user, const char *grammar, int max_out,
+                  ocd_sum_gate_fn gate, void *gctx, char **out, ocd_sum_run_stats *st, char *err, size_t cap) {
+    (void)h; (void)system; (void)grammar; (void)max_out; (void)gate; (void)gctx;
+    if (st) memset(st, 0, sizeof *st);
+    free(g_cn_prompt);
+    g_cn_prompt = strdup(user);
+    if (g_cn_fail) { snprintf(err, cap, "stub failure"); return -1; }
+    *out = strdup("- [1] decision | Shipping | They ship on Friday.\n- [2] action | Docs | The notes get written.\n");
+    return *out ? 0 : -1;
+}
+typedef struct { int told; uint64_t call; char notes[512]; int none; } cnsink;
+static void cn_notes(void *ctx, const ocd_sum_call *who, const char *notes) {
+    cnsink *k = ctx;
+    k->told++;
+    k->call = who->call_id;
+    k->none = notes == NULL;
+    snprintf(k->notes, sizeof k->notes, "%s", notes ? notes : "");
+}
+static int cn_store(void *ctx, const ocd_sum_answer *a, ocd_sum_new *nodes, int n) {
+    (void)ctx; (void)a; (void)nodes; (void)n;
+    return 0;
+}
+
+static void test_call_notes(void) {
+    char pathb[320];
+    const char *path = db_at("callnotes.db", pathb, sizeof pathb);
+    drop_db(path);
+    sqlite3 *db = fresh_db(path);
+    CHECK(db != NULL);
+    if (!db) return;
+    static ocd_sum_engine eng = { NULL, "notes", q_open, q_close, cn_run, 1 };
+    eng.ctx = &eng;
+    static ocd_sum_probe quiet = { q_cpu, q_mem, q_net, q_now, NULL };
+    cnsink k = {0};
+    ocd_sum_worker_cfg cfg;
+    memset(&cfg, 0, sizeof cfg);
+    cfg.db_path = path;
+    cfg.engine = &eng;
+    cfg.probe = &quiet;
+    cfg.sink.store = cn_store;
+    cfg.sink.ctx = &k;
+    char err[256] = "";
+    ocd_sum_worker *w = ocd_sum_worker_new(&cfg, err, sizeof err);
+    CHECK(w != NULL);
+    if (!w) { sqlite3_close(db); return; }
+    ocd_sum_call who = { 77, 10, 0 };
+    const char *lines = "alice: We ship on Friday.\nbob: I will write the notes.\n";
+    CHECK(ocd_sum_worker_call_notes(w, &who, lines) == -1);              /* this sink takes none */
+    ocd_sum_worker_stop(w);
+
+    cfg.sink.call_notes = cn_notes;
+    w = ocd_sum_worker_new(&cfg, err, sizeof err);
+    CHECK(w != NULL);
+    if (!w) { sqlite3_close(db); return; }
+    g_cn_fail = 0;
+    CHECK(ocd_sum_worker_call_notes(w, &who, lines) == 0);
+    CHECK(ocd_sum_worker_step(w, ocs_clock_mono_ms()) == 1);
+    CHECK(k.told == 1 && k.call == 77 && !k.none);
+    CHECK(!strcmp(k.notes, "- (decision) Shipping: They ship on Friday.\n- (action) Docs: The notes get written."));
+    CHECK(g_cn_prompt && strstr(g_cn_prompt, "alice: We ship on Friday.") && strstr(g_cn_prompt, "bob: I will write the notes."));
+    /* The model fails: no notes, and the transcript is still told. */
+    g_cn_fail = 1;
+    CHECK(ocd_sum_worker_call_notes(w, &who, lines) == 0);
+    CHECK(ocd_sum_worker_step(w, ocs_clock_mono_ms()) == 1);
+    CHECK(k.told == 2 && k.none);
+    /* Stopped with one waiting: told without notes. */
+    g_cn_fail = 0;
+    CHECK(ocd_sum_worker_call_notes(w, &who, lines) == 0);
+    ocd_sum_worker_stop(w);
+    CHECK(k.told == 3 && k.none);
+    free(g_cn_prompt);
+    g_cn_prompt = NULL;
     sqlite3_close(db);
     drop_db(path);
 }
@@ -1499,6 +1629,42 @@ static int only_standard(const oct_json *d) {
                  "\"usage\":{\"completion_tokens\":1,\"completion_tokens_details\":{\"reasoning_tokens\":0}}}"
 #define REASONED "{\"choices\":[{\"message\":{\"content\":\"\"},\"finish_reason\":\"length\"}]," \
                  "\"usage\":{\"completion_tokens\":16,\"completion_tokens_details\":{\"reasoning_tokens\":16}}}"
+
+/* A gate that lets the run start, then says to stop. */
+static int g_gate_asked;
+static int gate_second(void *ctx) { (void)ctx; return g_gate_asked++ >= 1; }
+
+/* A hosted model that takes the request and never answers (a loopback
+ * listener nobody accepts on): the run ends as stopped when its gate says so
+ * while it waits, not after the request's ten minutes. */
+static void test_cloud_stopped(void) {
+    int l = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in a; memset(&a, 0, sizeof a);
+    a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(INADDR_LOOPBACK); a.sin_port = 0;
+    socklen_t al = sizeof a;
+    CHECK(l >= 0 && bind(l, (struct sockaddr *)&a, sizeof a) == 0 && listen(l, 4) == 0 &&
+          getsockname(l, (struct sockaddr *)&a, &al) == 0);
+    char url[64], err[300] = "";
+    snprintf(url, sizeof url, "http://127.0.0.1:%u/v1/", (unsigned)ntohs(a.sin_port));
+    /* Opened over the fake API (its one-line prompt answered), then run
+     * against the silent listener. */
+    static fake_api f;
+    ocd_https_seam_set_hook(fake_api_hook, &f);
+    const ocd_sum_engine *e = ocd_sum_cloud_engine(url, "m-1", "");
+    f.answer = PLAIN_OK;
+    fake_api_one(&f);
+    void *h = e->open(e->ctx, err, sizeof err);
+    CHECK(h != NULL);
+    ocd_https_seam_set_hook(NULL, NULL);
+    char *out = NULL;
+    ocd_sum_run_stats st;
+    g_gate_asked = 0;
+    int rc = h ? e->run(h, "sys", "user", NULL, 100, gate_second, NULL, &out, &st, err, sizeof err) : 0;
+    CHECK(rc != 0 && st.fail == OCD_SUM_FAIL_STOPPED && !strcmp(err, "stopped") && g_gate_asked >= 2);
+    free(out);
+    if (h) e->close(h);
+    close(l);
+}
 
 static void test_cloud(void) {
     static fake_api f;
@@ -1735,6 +1901,7 @@ int run_summary_tests(void) {
     test_parse();
     test_split();
     test_model_fetch();
+    test_model_fetch_harness();
     test_store();
     test_gate();
     test_build();
@@ -1744,7 +1911,9 @@ int run_summary_tests(void) {
     test_requeue_at_start();
     test_notice_prune();
     test_client_body();
+    test_call_notes();
     test_cloud();
+    test_cloud_stopped();
     oc_test_rmtree(g_dir);
     return failures;
 }

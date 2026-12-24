@@ -12,11 +12,15 @@
  * dbwriter.<part>.c, one per feature; what they share is in dbwriter.priv.h.
  */
 
+#include "ocd/exportkey.h"
+#include "ocd/apppkg.h"
+#include "ocw/manifest.h"   /* ocw_app_event_allowed */
 #include "ocd/dbwriter.priv.h"
 
 static void auth_read_credential(ocd_dbwriter *w, sqlite3 *rdb, ocd_job *j);
 static void calls_close_stopped(sqlite3 *db);
 static void retention_audit(sqlite3 *db, int days);
+static void legal_hold_audit(sqlite3 *db, int on);
 static void maybe_prune_idem(ocd_dbwriter *w);
 static void owh_member(sqlite3 *db, uint64_t channel_id, uint64_t uid, int joined);
 static void index_mentions(sqlite3 *db);
@@ -173,6 +177,7 @@ void ocd_dbw_job_free(ocd_job *j) {
     free(j->todo_name); free(j->todo_desc);
     free(j->token);
     free(j->proof);
+    free(j->app_pkg); free(j->app_text);
     free(j->email);
     free(j->wa_cred); free(j->wa_cd); free(j->wa_ad); free(j->wa_sig); free(j->wa_att);
     free(j->direct);
@@ -188,6 +193,7 @@ void ocd_dbw_job_free(ocd_job *j) {
     free(j->pf_title);
     free(j->pf_pronouns);
     free(j->pf_voice_id);
+    free(j->pf_pronunciation);
     free(j->tts_model_version);
     free(j->tts_voices);
     free(j->tts_text);
@@ -198,10 +204,21 @@ void ocd_dbw_job_free(ocd_job *j) {
     for (int i = 0; i < 2; i++) { free(j->pv_keys[i]); free(j->pv_mime[i]); }
     free(j->agent_name); free(j->token_name); free(j->token_scopes); free(j->token_from);
     free(j->owh_url); free(j->owh_events); free(j->owh_reason);
+    free(j->fld_name);
+    free(j->feed_url); free(j->feed_title); free(j->feed_etag); free(j->feed_lm); free(j->feed_last_item);
+    for (int i = 0; j->feed_posts && i < j->feed_n_posts; i++) free(j->feed_posts[i]);
+    free(j->feed_posts);
+    free(j->mail_allow);
+    for (int i = 0; j->mail_files && i < j->n_mail_files; i++) { free(j->mail_files[i].key); free(j->mail_files[i].name); free(j->mail_files[i].mime); }
+    free(j->mail_files);
     free(j->mcp_query); free(j->mcp_from); free(j->mcp_action); free(j->mcp_target); free(j->mcp_detail);
+    free(j->scim);
+    if (j->wa_args) { ocd_webapi_args_free(j->wa_args); free(j->wa_args); }
+    free(j->wa_scopes); free(j->wa_base); free(j->wa_idem);
     free(j->oa_client_id); free(j->oa_name); free(j->oa_uris); free(j->oa_redirect); free(j->oa_challenge);
-    free(j->oa_state); free(j->oa_resource); free(j->oa_request); free(j->oa_code); free(j->oa_verifier);
-    free(j->oa_refresh); free(j->via);
+    free(j->oa_state); free(j->oa_resource); free(j->oa_request); free(j->oa_code); free(j->oa_verifier); free(j->oa_client_secret);
+    free(j->oa_user_scope);
+    free(j->oa_refresh); free(j->via); free(j->blocks); free(j->author_name); free(j->author_icon);
     free(j->pf_phone);
     free(j->pf_timezone);
     free(j->emoji);
@@ -212,11 +229,21 @@ void ocd_dbw_job_free(ocd_job *j) {
     free(j->enroll_audience);
     free(j->filename);
     free(j->mime);
+    free(j->alt);
+    free(j->ch_topic);
+    free(j->ch_descr);
+    free(j->bm_title);
+    free(j->bm_address);
+    free(j->files_name);
     free(j->cs_client_type);
     free(j->cs_key);
     free(j->cs_value);
     free(j->recipients);
+    free(j->draft_name);
     free(j->pf_name);
+    free(j->pf_section);
+    free(j->rem_text);
+    free(j->lk_pattern); free(j->lk_address);
     free(j->pf_new_pw);
     free(j->device_token);
     free(j->unf_url);
@@ -227,16 +254,19 @@ void ocd_dbw_job_free(ocd_job *j) {
     free(j->call_subject);
     free(j->call_spool);
     free(j->tr_lang);
+    free(j->wg_origin);
+    free(j->wg_id_token); free(j->wg_name); free(j->wg_email);
     for (size_t i = 0; i < j->n_tr_lines; i++) free(j->tr_lines[i].text);
     free(j->tr_lines);
-    free(j->grp_handle); free(j->grp_name); free(j->grp_desc); free(j->grp_uids);
+    free(j->tr_notes);
+    free(j->grp_handle); free(j->grp_name); free(j->grp_desc); free(j->grp_uids); free(j->grp_rm_uids);
     free(j);
 }
 
 /* Free the heap metadata of an attachment list (filename/mime per entry). */
 static void free_attach_meta(ocd_attach_meta *a, size_t n) {
     for (size_t i = 0; i < n; i++) {
-        free(a[i].filename); free(a[i].mime); free(a[i].title); free(a[i].language);
+        free(a[i].filename); free(a[i].mime); free(a[i].title); free(a[i].language); free(a[i].alt);
     }
 }
 
@@ -278,9 +308,18 @@ void ocd_dbw_append_action(sqlite3 *db, ocd_dbres *r, uint64_t mid, uint64_t cha
 
 void ocd_dbres_free(ocd_dbres *r) {
     if (!r) return;
+    free(r->wg_gone);
+    free(r->wg_kept);
+    free(r->wg_vouch);
+    for (size_t i = 0; i < r->n_bm; i++) { free(r->bm_rows[i].title); free(r->bm_rows[i].address); }
+    free(r->bm_rows);
+    free(r->dmc.name);
+    for (size_t i = 0; i < r->n_dmc_pending; i++) free(r->dmc_pending[i].name);
+    free(r->dmc_pending);
     free(r->dest_members);
     free(r->usage);
     free(r->mu_ids);
+    free(r->se_ids);
     free(r->bl_ids);
     free(r->blk_entries);
     free(r->alert_rows);
@@ -297,10 +336,15 @@ void ocd_dbres_free(ocd_dbres *r) {
     }
     free(r->elist);
     free(r->body);
+    free(r->wa_body); free(r->wa_target); free(r->wa_detail);
+    free(r->sc_query);
+    for (size_t i = 0; i < r->n_sc_hits; i++) { free(r->sc_hits[i].query); free(r->sc_hits[i].members); }
+    free(r->sc_hits);
     free(r->pk_creds);
     /* 53's profile strings, alongside every other heap field. */
     free(r->st_emoji); free(r->st_text); free(r->pf_title); free(r->pf_tz);
     free(r->pf_full_name); free(r->pf_pronouns); free(r->pf_phone); free(r->pf_voice_id);
+    free(r->pf_pronunciation);
     free(r->pfd); free(r->pfv);
     free(r->pf_ooo_message);
     free(r->tts_text); free(r->tts_blob_key);
@@ -311,8 +355,28 @@ void ocd_dbres_free(ocd_dbres *r) {
     }
     free(r->ptokens);
     free(r->tok_scopes);
+    free(r->tok_purpose);
+    for (size_t i = 0; i < r->n_apps; i++) {
+        ocd_app_row *a = &r->apps[i];
+        free(a->app_key); free(a->name); free(a->version); free(a->manifest); free(a->signer); free(a->installed_version);
+        free(a->secrets_set);
+    }
+    free(r->apps);
+    free(r->app_delegates);
+    free(r->app_bot_token); free(r->app_level_token); free(r->app_signing_secret); free(r->app_err);
+    free(r->app_client_secret);
+    free(r->app_icon);
+    free(r->app_code); free(r->app_redirect); free(r->app_json); free(r->app_user_scope);
+    free(r->app_cmds); free(r->app_form); free(r->app_name);
+    for (size_t i = 0; i < r->n_rt_rows; i++) {
+        ocd_apprt_row *a = &r->rt_rows[i];
+        free(a->name); free(a->scopes); free(a->manifest); free(a->entry); free(a->source);
+    }
+    free(r->rt_rows);
+    free(r->app_links);
+    free(r->app_grants);
     free(r->oa_client_id); free(r->oa_name); free(r->oa_uris); free(r->oa_request); free(r->oa_code);
-    free(r->oa_redirect); free(r->oa_state); free(r->oa_error); free(r->oa_access); free(r->oa_refresh); free(r->via);
+    free(r->oa_redirect); free(r->oa_state); free(r->oa_error); free(r->oa_access); free(r->oa_refresh); free(r->via); free(r->blocks);
     for (size_t i = 0; i < r->n_oa_conns; i++) { free(r->oa_conns[i].user_name); free(r->oa_conns[i].client_name); }
     free(r->oa_conns);
     free(r->owh_url); free(r->owh_events);
@@ -320,10 +384,29 @@ void ocd_dbres_free(ocd_dbres *r) {
         free(r->owh_rows[i].url); free(r->owh_rows[i].events); free(r->owh_rows[i].disabled_reason);
     }
     free(r->owh_rows);
+    for (size_t i = 0; i < r->n_mv_rows; i++) free(r->mv_rows[i].body);
+    free(r->mv_rows);
+    for (size_t i = 0; i < r->n_rem_rows; i++) free(r->rem_rows[i].text);
+    free(r->rem_rows);
+    for (size_t i = 0; i < r->n_df_rows; i++) free(r->df_rows[i].name);
+    free(r->df_rows);
+    for (size_t i = 0; i < r->n_lk_rows; i++) { free(r->lk_rows[i].pattern); free(r->lk_rows[i].address); }
+    free(r->lk_rows);
     for (size_t i = 0; i < r->n_owh_due; i++) {
         free(r->owh_due[i].url); free(r->owh_due[i].event_id); free(r->owh_due[i].payload);
+        memset(r->owh_due[i].app_secret, 0, sizeof r->owh_due[i].app_secret);
     }
     free(r->owh_due);
+    free(r->fa_name);
+    for (size_t i = 0; i < r->n_folders; i++) free(r->folders[i].name);
+    free(r->folders);
+    free(r->starred);
+    for (size_t i = 0; i < r->n_feeds; i++) { free(r->feeds[i].url); free(r->feeds[i].title); }
+    free(r->feeds);
+    for (size_t i = 0; i < r->n_feed_due; i++) {
+        free(r->feed_due[i].url); free(r->feed_due[i].etag); free(r->feed_due[i].last_modified); free(r->feed_due[i].last_item);
+    }
+    free(r->feed_due);
     for (size_t i = 0; i < r->n_mcp_chans; i++) free(r->mcp_chans[i].name);
     free(r->mcp_chans);
     for (size_t i = 0; i < r->n_mcp_rows; i++) {
@@ -333,7 +416,7 @@ void ocd_dbres_free(ocd_dbres *r) {
         free(m->file_names); free(m->file_types); free(m->file_sizes);
     }
     free(r->mcp_rows);
-    free(r->sum_body); free(r->sum_version); free(r->sum_places); free(r->sum_notices);
+    free(r->sum_body); free(r->sum_version); free(r->sum_places); free(r->sum_also); free(r->sum_notices);
     for (size_t i = 0; i < r->n_stt_names; i++) free(r->stt_names[i]);
     free(r->stt_names);
     free(r->call_uids);
@@ -348,8 +431,10 @@ void ocd_dbres_free(ocd_dbres *r) {
     free(r->members);
     free(r->member_participant);
     free(r->author_name);
+    free(r->author_icon);
+    free(r->mail_allow);
     free_attach_meta(r->attach, r->n_attach);
-    for (size_t i = 0; i < r->n_replay; i++) { free(r->replay[i].body); free(r->replay[i].author_name); free(r->replay[i].via); free_attach_meta(r->replay[i].attach, r->replay[i].n_attach); }
+    for (size_t i = 0; i < r->n_replay; i++) { free(r->replay[i].body); free(r->replay[i].author_name); free(r->replay[i].author_icon); free(r->replay[i].via); free(r->replay[i].blocks); free_attach_meta(r->replay[i].attach, r->replay[i].n_attach); }
     free(r->replay);
     for (size_t i = 0; i < r->n_rreact; i++) free(r->rreact[i].emoji);
     free(r->rreact);
@@ -378,6 +463,10 @@ void ocd_dbres_free(ocd_dbres *r) {
     free(r->plist);
     free(r->cmlist);
     for (size_t i = 0; i < r->n_slist; i++) { free(r->slist[i].body); free(r->slist[i].attach_name); }
+    for (size_t i = 0; i < r->n_todos; i++) free(r->todos[i].text);
+    free(r->todos);
+    free(r->todo_item.text);
+    free(r->todo_text);
     free(r->slist);
     for (size_t i = 0; i < r->n_alist; i++) free(r->alist[i].text);
     free(r->alist);
@@ -400,6 +489,7 @@ void ocd_dbres_free(ocd_dbres *r) {
         free(r->ulist[i].title); free(r->ulist[i].timezone);
         free(r->ulist[i].status_emoji); free(r->ulist[i].status_text);
         free(r->ulist[i].full_name); free(r->ulist[i].pronouns); free(r->ulist[i].voice_id);
+        free(r->ulist[i].pronunciation);
         free(r->ulist[i].ooo_message);
     }
     free(r->ulist);
@@ -408,9 +498,9 @@ void ocd_dbres_free(ocd_dbres *r) {
     free(r->react_adj_minus);
     for (size_t i = 0; i < r->n_rlist; i++) free(r->rlist[i].emoji);
     free(r->rlist);
-    for (size_t i = 0; i < r->n_thread; i++) { free(r->thread[i].body); free(r->thread[i].author_name); free(r->thread[i].via); free_attach_meta(r->thread[i].attach, r->thread[i].n_attach); }
+    for (size_t i = 0; i < r->n_thread; i++) { free(r->thread[i].body); free(r->thread[i].author_name); free(r->thread[i].author_icon); free(r->thread[i].via); free(r->thread[i].blocks); free_attach_meta(r->thread[i].attach, r->thread[i].n_attach); }
     free(r->thread);
-    for (size_t i = 0; i < r->n_search; i++) { free(r->search[i].body); free(r->search[i].author_name); free(r->search[i].via); free_attach_meta(r->search[i].attach, r->search[i].n_attach); }
+    for (size_t i = 0; i < r->n_search; i++) { free(r->search[i].body); free(r->search[i].author_name); free(r->search[i].author_icon); free(r->search[i].via); free(r->search[i].blocks); free_attach_meta(r->search[i].attach, r->search[i].n_attach); }
     free(r->search);
     free(r->cert_pem);
     free(r->key_pem);
@@ -433,8 +523,8 @@ void ocd_dbres_free(ocd_dbres *r) {
     free(r->cs_client_type);
     for (size_t i = 0; i < r->n_cslist; i++) { free(r->cslist[i].key); free(r->cslist[i].value); }
     free(r->cslist);
-    free(r->draft.body); free(r->draft.recipients);
-    for (size_t i = 0; i < r->n_drafts; i++) { free(r->drafts[i].body); free(r->drafts[i].recipients); }
+    free(r->draft.body); free(r->draft.recipients); free(r->draft.name);
+    for (size_t i = 0; i < r->n_drafts; i++) { free(r->drafts[i].body); free(r->drafts[i].recipients); free(r->drafts[i].name); }
     free(r->drafts);
     free(r->sched.body); free(r->sched.fail_reason);
     for (size_t i = 0; i < r->n_scheds; i++) { free(r->scheds[i].body); free(r->scheds[i].fail_reason); }
@@ -450,6 +540,46 @@ int ocd_dbw_demo;
 /* The public, unarchived channels OPENCHIME_DEFAULT_CHANNELS names, by name:
  * `user_id` joins each (a new member); with `report` set, each name that
  * matches none is said in the log instead (once, at start). */
+/* The workspace's sidebar folders (REQ-234), each "Name: #a #b", resolved to
+ * the ids of the public, unarchived channels they name and told to clients as
+ * "Name:id,id"; each name that is no such channel said in the log, once. */
+static void resolve_sidebar_folders(sqlite3 *db) {
+    const ocd_config *cfg = ocd_config_get();
+    for (int k = 0; k < OCD_SIDEBAR_FOLDERS; k++) {
+        const char *spec = cfg->sidebar_folder[k];
+        const char *colon = spec[0] ? strchr(spec, ':') : NULL;
+        if (!colon) { ocd_config_sidebar_folder_set(k, ""); continue; }
+        char out[1024];
+        const char *a = spec, *b = colon;
+        while (a < b && *a == ' ') a++;
+        while (b > a && b[-1] == ' ') b--;
+        size_t at = (size_t)snprintf(out, sizeof out, "%.*s:", (int)(b - a), a);
+        int n = 0;
+        for (const char *p = colon + 1; *p && n < OCD_SIDEBAR_FOLDER_CHANNELS; ) {
+            while (*p == ' ' || *p == ',') p++;
+            if (!*p) break;
+            const char *e = p;
+            while (*e && *e != ' ' && *e != ',') e++;
+            const char *nm = *p == '#' ? p + 1 : p;
+            char name[OCW_MAX_CHANNEL_NAME + 1];
+            snprintf(name, sizeof name, "%.*s", (int)(e - nm), nm);
+            p = e;
+            sqlite3_stmt *st = NULL;
+            uint64_t cid = 0;
+            sqlite3_prepare_v2(db, "SELECT id FROM channels WHERE kind='channel' AND name=?1 AND is_public=1 "
+                                   "AND archived_at_ms IS NULL;", -1, &st, NULL);
+            sqlite3_bind_text(st, 1, name, -1, SQLITE_TRANSIENT);
+            if (sqlite3_step(st) == SQLITE_ROW) cid = (uint64_t)sqlite3_column_int64(st, 0);
+            sqlite3_finalize(st);
+            if (!cid) { fprintf(stderr, "openchimed: OPENCHIME_SIDEBAR_FOLDER_%d: no public channel named %s; it is skipped\n", k + 1, name); continue; }
+            int w = snprintf(out + at, sizeof out - at, "%s%llu", n ? "," : "", (unsigned long long)cid);
+            if (w <= 0 || (size_t)w >= sizeof out - at) break;
+            at += (size_t)w; n++;
+        }
+        ocd_config_sidebar_folder_set(k, n ? out : "");
+    }
+}
+
 static void join_default_channels(sqlite3 *db, uint64_t user_id, int report) {
     const char *list = ocd_config_get()->default_channels;
     if (!list || !list[0]) return;
@@ -475,6 +605,34 @@ static void join_default_channels(sqlite3 *db, uint64_t user_id, int report) {
     }
 }
 
+/* The public, unarchived channels OPENCHIME_PINNED_CHANNELS names, at most
+ * OCD_PINNED_MAX, in order: their ids are what clients are told; each name
+ * that matches none is said in the log, once, at start. */
+static void resolve_pinned_channels(sqlite3 *db) {
+    const char *list = ocd_config_get()->pinned_channels;
+    char buf[1024], ids[OCD_PINNED_MAX * 21 + 1] = "";
+    size_t at = 0;
+    int n = 0;
+    snprintf(buf, sizeof buf, "%s", list ? list : "");
+    for (char *save = NULL, *nm = strtok_r(buf, ",", &save); nm && n < OCD_PINNED_MAX; nm = strtok_r(NULL, ",", &save)) {
+        while (*nm == ' ' || *nm == '#') nm++;
+        size_t l = strlen(nm);
+        while (l && nm[l - 1] == ' ') nm[--l] = '\0';
+        if (!l) continue;
+        sqlite3_stmt *st = NULL;
+        uint64_t cid = 0;
+        sqlite3_prepare_v2(db, "SELECT id FROM channels WHERE kind='channel' AND name=?1 AND is_public=1 "
+                               "AND archived_at_ms IS NULL;", -1, &st, NULL);
+        sqlite3_bind_text(st, 1, nm, -1, SQLITE_TRANSIENT);
+        if (sqlite3_step(st) == SQLITE_ROW) cid = (uint64_t)sqlite3_column_int64(st, 0);
+        sqlite3_finalize(st);
+        if (!cid) { fprintf(stderr, "openchimed: OPENCHIME_PINNED_CHANNELS: no public channel named %s; it is skipped\n", nm); continue; }
+        int w = snprintf(ids + at, sizeof ids - at, "%s%llu", at ? "," : "", (unsigned long long)cid);
+        if (w > 0 && (size_t)w < sizeof ids - at) { at += (size_t)w; n++; }
+    }
+    ocd_config_pinned_ids_set(ids);
+}
+
 /* Notices (SCHEMA.md §3be): messages the workspace's own sender posts, each a
  * result of its own (OCD_RES_NOTICE) chained onto the job's answer by the
  * writer loop, so connected members see it arrive. */
@@ -484,7 +642,6 @@ static __thread ocd_dbres *g_notices;
  * told its roster row, so their clients know it before its first notice. */
 static __thread uint64_t g_sender_made;
 
-static uint64_t workspace_sender(sqlite3 *db);
 
 /* A local account's stored credential and its version (migration 0047), for the
  * auth pool to check a password against. 1 found, 0 no such account (or no
@@ -589,7 +746,7 @@ uint32_t ocd_dbwriter_outstanding(ocd_dbwriter *w, uint64_t conn) {
 #endif
     pthread_mutex_lock(&w->mu);
     for (int i = 0; i < 256; i++)
-        if (w->work[i].n && (w->work[i].conn == conn || w->work[i].conn == 0)) n += w->work[i].n;
+        if (w->work[i].n && (conn == OCD_DBW_EVERY || w->work[i].conn == conn || w->work[i].conn == 0)) n += w->work[i].n;
     /* A result queued is not yet sent: until the net thread has taken it --
      * and with it the answer and the fan-out -- the work behind it is not done. */
     if (hooks && w->res_head) n++;
@@ -598,8 +755,8 @@ uint32_t ocd_dbwriter_outstanding(ocd_dbwriter *w, uint64_t conn) {
 }
 
 void ocd_dbwriter_sweep_now(ocd_dbwriter *w) {
-    static const int types[3] = { OCD_JOB_FIRE_SCHEDULED, OCD_JOB_FIRE_REMINDERS, OCD_JOB_EXPIRE_MUTES };
-    for (int i = 0; i < 3; i++) {
+    static const int types[5] = { OCD_JOB_FIRE_SCHEDULED, OCD_JOB_FIRE_REMINDERS, OCD_JOB_EXPIRE_MUTES, OCD_JOB_RECAP_DUE, OCD_JOB_EMAIL_DUE };
+    for (int i = 0; i < 5; i++) {
         ocd_job *j = ocd_job_new(types[i], 0);
         if (j) ocd_dbwriter_submit(w, j);
     }
@@ -612,15 +769,20 @@ static int is_read_job(int type) {
     return type == OCD_JOB_BACKFILL || type == OCD_JOB_HISTORY || type == OCD_JOB_SEARCH ||
            type == OCD_JOB_LIST_CHANNELS || type == OCD_JOB_LIST_USERS ||
            type == OCD_JOB_LIST_REACTIONS || type == OCD_JOB_LIST_PINS ||
-           type == OCD_JOB_LIST_MEMBERS || type == OCD_JOB_LIST_FILES ||
+           type == OCD_JOB_LIST_MEMBERS || type == OCD_JOB_LIST_FILES || type == OCD_JOB_LIST_FILE_FOLDERS ||
+           type == OCD_JOB_LIST_CHANNEL_FEEDS ||
+           type == OCD_JOB_FILE_ACCESS || type == OCD_JOB_SIDEBAR_SUGGESTIONS ||
            type == OCD_JOB_LIST_SAVED || type == OCD_JOB_LIST_THREAD ||
            type == OCD_JOB_TYPING || type == OCD_JOB_ATTACH_LOOKUP ||
            type == OCD_JOB_LIST_WEBHOOKS || type == OCD_JOB_LIST_NOTIFY_PREFS ||
+           type == OCD_JOB_MESSAGE_VERSIONS ||
+           type == OCD_JOB_LIST_DELETED_FILES ||
            /* Read-only, so it goes to the reader thread (ARCH-66) like every other
             * list. Its three siblings — revoke, set-state, rotate — write. */
-           type == OCD_JOB_LIST_INVITES || type == OCD_JOB_GET_PROFILE ||
+           type == OCD_JOB_LIST_INVITES || type == OCD_JOB_GET_PROFILE || type == OCD_JOB_LIST_BOOKMARKS ||
            type == OCD_JOB_LIST_FILE_CHANNELS || type == OCD_JOB_LIST_SESSIONS ||
            type == OCD_JOB_LIST_EMOJI || type == OCD_JOB_GET_CHANNEL_DESCRIPTION ||
+           type == OCD_JOB_GET_CHANNEL_INFO ||
            type == OCD_JOB_LIST_CLIENT_SETTINGS ||
            type == OCD_JOB_CALL_AUTH || type == OCD_JOB_CALL_HISTORY || type == OCD_JOB_CALL_DETAIL ||
            type == OCD_JOB_RECORDINGS_PENDING || type == OCD_JOB_REC_PEOPLE ||
@@ -630,7 +792,7 @@ static int is_read_job(int type) {
            type == OCD_JOB_EXPORT_LOOKUP || type == OCD_JOB_PREVIEW_LOOKUP ||
            type == OCD_JOB_MCP_CHANNELS || type == OCD_JOB_MCP_READ || type == OCD_JOB_MCP_SEARCH ||
            type == OCD_JOB_STT_PREP || type == OCD_JOB_LIST_GROUPS ||
-           type == OCD_JOB_SUMMARY_LOOKUP || type == OCD_JOB_LIST_POLL_VOTERS;
+           type == OCD_JOB_SUMMARY_LOOKUP || type == OCD_JOB_LIST_POLL_VOTERS || type == OCD_JOB_WEBAPI;
 }
 
 /* Dispatch a read-only job against `rdb`. */
@@ -646,7 +808,12 @@ static ocd_dbres *process_read(sqlite3 *rdb, const ocd_job *j) {
     if (j->type == OCD_JOB_LIST_PINS)      return ocd_dbw_process_list_pins(rdb, j);
     if (j->type == OCD_JOB_LIST_MEMBERS)   return ocd_dbw_process_list_members(rdb, j);
     if (j->type == OCD_JOB_GET_CHANNEL_DESCRIPTION) return ocd_dbw_process_get_channel_description(rdb, j);
+    if (j->type == OCD_JOB_GET_CHANNEL_INFO)        return ocd_dbw_process_get_channel_info(rdb, j);
     if (j->type == OCD_JOB_LIST_FILES)     return ocd_dbw_process_list_files(rdb, j);
+    if (j->type == OCD_JOB_LIST_FILE_FOLDERS) return ocd_dbw_process_list_file_folders(rdb, j);
+    if (j->type == OCD_JOB_LIST_CHANNEL_FEEDS) return ocd_dbw_process_list_channel_feeds(rdb, j);
+    if (j->type == OCD_JOB_FILE_ACCESS)    return ocd_dbw_process_file_access(rdb, j);
+    if (j->type == OCD_JOB_SIDEBAR_SUGGESTIONS) return ocd_dbw_process_sidebar_suggestions(rdb, j);
     if (j->type == OCD_JOB_LIST_SAVED)     return ocd_dbw_process_list_saved(rdb, j);
     if (j->type == OCD_JOB_LIST_THREAD)    return ocd_dbw_process_list_thread(rdb, j);
     if (j->type == OCD_JOB_TYPING)         return ocd_dbw_process_typing(rdb, j);
@@ -662,10 +829,14 @@ static ocd_dbres *process_read(sqlite3 *rdb, const ocd_job *j) {
     if (j->type == OCD_JOB_PREVIEW_LOOKUP) return ocd_dbw_process_preview_lookup(rdb, j);
     if (j->type == OCD_JOB_MCP_CHANNELS)  return ocd_dbw_process_mcp_channels(rdb, j);
     if (j->type == OCD_JOB_MCP_READ)      return ocd_dbw_process_mcp_read(rdb, j);
+    if (j->type == OCD_JOB_WEBAPI)        return ocd_dbw_process_webapi_read(rdb, j);
     if (j->type == OCD_JOB_MCP_SEARCH)    return ocd_dbw_process_mcp_search(rdb, j);
     if (j->type == OCD_JOB_STT_PREP)       return ocd_dbw_process_stt_prep(rdb, j);
     if (j->type == OCD_JOB_LIST_WEBHOOKS)  return ocd_dbw_process_list_webhooks(rdb, j);
+    if (j->type == OCD_JOB_MESSAGE_VERSIONS) return ocd_dbw_process_message_versions(rdb, j);
+    if (j->type == OCD_JOB_LIST_DELETED_FILES) return ocd_dbw_process_list_deleted_files(rdb, j);
     if (j->type == OCD_JOB_LIST_INVITES)   return ocd_dbw_process_list_invites(rdb, j);
+    if (j->type == OCD_JOB_LIST_BOOKMARKS) return ocd_dbw_process_bookmarks(rdb, j);
     if (j->type == OCD_JOB_GET_PROFILE)    return ocd_dbw_process_get_profile(rdb, j);
     if (j->type == OCD_JOB_LIST_FILE_CHANNELS) return ocd_dbw_process_list_file_channels(rdb, j);
     if (j->type == OCD_JOB_LIST_SESSIONS)  return ocd_dbw_process_list_sessions(rdb, j);
@@ -682,6 +853,10 @@ static ocd_dbres *process_read(sqlite3 *rdb, const ocd_job *j) {
 }
 
 /* Dispatch a write (or auth) job against the single write connection. */
+static ocd_dbres *process_write(ocd_dbwriter *w, const ocd_job *j);
+
+ocd_dbres *ocd_dbw_process_write(ocd_dbwriter *w, const ocd_job *j) { return process_write(w, j); }
+
 static ocd_dbres *process_write(ocd_dbwriter *w, const ocd_job *j) {
     if (j->type == OCD_JOB_AUTH)          return ocd_dbw_process_auth(w, j);
     if (j->type == OCD_JOB_AUTH_STEP)     return ocd_dbw_process_auth_step(w, j);
@@ -689,6 +864,14 @@ static ocd_dbres *process_write(ocd_dbwriter *w, const ocd_job *j) {
     if (j->type == OCD_JOB_RESET_CREDENTIAL) return ocd_dbw_process_reset_credential(w->db, j);
     if (j->type == OCD_JOB_RESET_REDEEM)  return ocd_dbw_process_reset_redeem(w, j);
     if (j->type == OCD_JOB_ENABLE_USER)   return ocd_dbw_process_enable_user(w, j);
+    if (j->type == OCD_JOB_SCIM)          return ocd_dbw_process_scim(w, j);
+    if (j->type == OCD_JOB_WEBAPI_WRITE)  return ocd_dbw_process_webapi_write(w, j);
+    if (j->type == OCD_JOB_WEBAPI_UPLOAD) return ocd_dbw_process_webapi_upload(w->db, j);
+    if (j->type >= OCD_JOB_APP_UPLOAD && j->type <= OCD_JOB_APP_HOME) return ocd_dbw_process_app(w->db, j);
+    if (j->type >= OCD_JOB_APP_SVC && j->type <= OCD_JOB_APP_LINK_REVOKE) return ocd_dbw_process_appsvc(w, j);
+    if (j->type == OCD_JOB_APP_CLIENT_SECRET_ROTATE || j->type == OCD_JOB_APP_OPTIONS || j->type == OCD_JOB_APP_GRANTS ||
+        j->type == OCD_JOB_APP_GRANT_REVOKE)
+        return ocd_dbw_process_app(w->db, j);
     if (j->type == OCD_JOB_REVOKE_SESSION) return ocd_dbw_process_revoke_session(w->db, j);
     if (j->type == OCD_JOB_SESSIONS_SEEN) return ocd_dbw_process_sessions_seen(w->db, j);
     if (j->type == OCD_JOB_SEND)          return ocd_dbw_process_send(w->db, j);
@@ -717,8 +900,14 @@ static ocd_dbres *process_write(ocd_dbwriter *w, const ocd_job *j) {
     if (j->type == OCD_JOB_DELETE)        return ocd_dbw_process_delete(w, j);
     if (j->type == OCD_JOB_RESTORE)       return ocd_dbw_process_restore(w, j);
     if (j->type == OCD_JOB_CREATE_CHANNEL) return ocd_dbw_process_create_channel(w->db, j);
+    if (j->type == OCD_JOB_SET_BOOKMARK || j->type == OCD_JOB_REMOVE_BOOKMARK || j->type == OCD_JOB_MOVE_BOOKMARK)
+        return ocd_dbw_process_bookmarks(w->db, j);
+    if (j->type == OCD_JOB_DMCONV_PROPOSE || j->type == OCD_JOB_DMCONV_ANSWER || j->type == OCD_JOB_DMCONV_WITHDRAW)
+        return ocd_dbw_process_dm_conversion(w->db, j);
     if (j->type == OCD_JOB_JOIN_CHANNEL)   return ocd_dbw_process_join_channel(w->db, j);
     if (j->type == OCD_JOB_LEAVE_CHANNEL)  return ocd_dbw_process_leave_channel(w->db, j);
+    if (j->type == OCD_JOB_CHANNEL_VISITED) return ocd_dbw_process_channel_visited(w->db, j);
+    if (j->type == OCD_JOB_RESTORE_FILE)   return ocd_dbw_process_restore_file(w->db, j);
     if (j->type == OCD_JOB_INVITE_CHANNEL) return ocd_dbw_process_invite_channel(w->db, j);
     if (j->type == OCD_JOB_AGENT_CREATE)   return ocd_dbw_process_agent_create(w->db, j);
     if (j->type == OCD_JOB_AGENT_REMOVE)   return ocd_dbw_process_agent_remove(w->db, j);
@@ -748,6 +937,7 @@ static ocd_dbres *process_write(ocd_dbwriter *w, const ocd_job *j) {
     if (j->type == OCD_JOB_OPEN_DM)        return ocd_dbw_process_open_dm(w->db, j);
     if (j->type == OCD_JOB_E2E_CLOSE)      return ocd_dbw_process_e2e_close(w->db, j);
     if (j->type == OCD_JOB_OPEN_GROUP_DM) return ocd_dbw_process_open_group_dm(w->db, j);
+    if (j->type == OCD_JOB_ADD_TO_DM) return ocd_dbw_process_add_to_dm(w->db, j);
     if (j->type == OCD_JOB_ADD_EMOJI)      return ocd_dbw_process_add_emoji(w->db, j);
     if (j->type == OCD_JOB_DELETE_EMOJI)   return ocd_dbw_process_delete_emoji(w->db, j);
     if (j->type == OCD_JOB_RENAME_EMOJI)   return ocd_dbw_process_rename_emoji(w->db, j);
@@ -761,6 +951,17 @@ static ocd_dbres *process_write(ocd_dbwriter *w, const ocd_job *j) {
     if (j->type == OCD_JOB_INVITE_USER)    return ocd_dbw_process_invite_user(w, j);
     if (j->type == OCD_JOB_FIRE_SCHEDULED)    return ocd_dbw_process_fire_scheduled(w->db, j);
     if (j->type == OCD_JOB_FIRE_REMINDERS)    return ocd_dbw_process_fire_reminders(w->db, j);
+    if (j->type == OCD_JOB_SET_REMINDER)      return ocd_dbw_process_set_reminder(w->db, j);
+    if (j->type == OCD_JOB_RECAP_SET)         return ocd_dbw_process_recap_set(w->db, j);
+    if (j->type == OCD_JOB_RECAP_GET)         return ocd_dbw_process_recap_get(w->db, j);
+    if (j->type == OCD_JOB_RECAP_DUE)         return ocd_dbw_process_recap_due(w->db, j);
+    if (j->type == OCD_JOB_EMAIL_DUE)         return ocd_dbw_process_email_due(w->db, j);
+    if (j->type == OCD_JOB_EMAIL_DONE)        return ocd_dbw_process_email_done(w->db, j);
+    if (j->type == OCD_JOB_SET_EMAIL_PREFS)   return ocd_dbw_process_set_email_prefs(w->db, j);
+    if (j->type == OCD_JOB_EMAIL_LINK)        return ocd_dbw_process_email_link(w->db, j);
+    if (j->type == OCD_JOB_MAIL_ADDRESS)      return ocd_dbw_process_mail_address(w->db, j);
+    if (j->type == OCD_JOB_MAIL_OPEN)         return ocd_dbw_process_mail_open(w->db, j);
+    if (j->type == OCD_JOB_MAIL_POST)         return ocd_dbw_process_mail_post(w->db, j);
     if (j->type == OCD_JOB_EXPIRE_MUTES)      return ocd_dbw_process_expire_mutes(w->db, j);
     if (j->type == OCD_JOB_SCHEDULE)          return ocd_dbw_process_schedule(w->db, j);
     if (j->type == OCD_JOB_LIST_SCHEDULED)    return ocd_dbw_process_list_scheduled(w->db, j);
@@ -768,6 +969,11 @@ static ocd_dbres *process_write(ocd_dbwriter *w, const ocd_job *j) {
     if (j->type == OCD_JOB_UPDATE_SCHEDULED)  return ocd_dbw_process_update_scheduled(w->db, j);
     if (j->type == OCD_JOB_SET_DRAFT)      return ocd_dbw_process_set_draft(w->db, j);
     if (j->type == OCD_JOB_LIST_DRAFTS)    return ocd_dbw_process_list_drafts(w->db, j);
+    if (j->type == OCD_JOB_SET_FILE_FOLDER)  return ocd_dbw_process_set_file_folder(w->db, j);
+    if (j->type == OCD_JOB_FILE_FOLDER_ITEM) return ocd_dbw_process_file_folder_item(w->db, j);
+    if (j->type == OCD_JOB_SET_CHANNEL_FEED) return ocd_dbw_process_set_channel_feed(w->db, j);
+    if (j->type == OCD_JOB_FEEDS_DUE)      return ocd_dbw_process_feeds_due(w->db, j);
+    if (j->type == OCD_JOB_FEED_STORE)     return ocd_dbw_process_feed_store(w->db, j);
     if (j->type == OCD_JOB_REMOVE_USER)    return ocd_dbw_process_remove_user(w->db, j);
     if (j->type == OCD_JOB_REDEEM)         return ocd_dbw_process_redeem(w, j);
     if (j->type == OCD_JOB_REACT)          return ocd_dbw_process_react(w->db, j);
@@ -778,6 +984,8 @@ static ocd_dbres *process_write(ocd_dbwriter *w, const ocd_job *j) {
     if (j->type == OCD_JOB_CHANNEL_ADD_MANAGER)    return ocd_dbw_process_channel_manager(w->db, j, 1);
     if (j->type == OCD_JOB_CHANNEL_REMOVE_MANAGER) return ocd_dbw_process_channel_manager(w->db, j, 0);
     if (j->type == OCD_JOB_SAVE_ITEM)      return ocd_dbw_process_save_item(w->db, j);
+    if (j->type == OCD_JOB_SET_TODO)       return ocd_dbw_process_set_todo(w->db, j);
+    if (j->type == OCD_JOB_EDIT_SNIPPET)   return ocd_dbw_process_edit_snippet(w->db, j);
     if (j->type == OCD_JOB_SET_COLLAPSED)  return ocd_dbw_process_set_collapsed(w->db, j);
     if (j->type == OCD_JOB_FIND_AT_TIME)   return ocd_dbw_process_find_at_time(w->db, j);
     if (j->type == OCD_JOB_MOVE_MESSAGE)   return ocd_dbw_process_move_message(w->db, j);
@@ -803,6 +1011,7 @@ static ocd_dbres *process_write(ocd_dbwriter *w, const ocd_job *j) {
     if (j->type == OCD_JOB_ATTACH_CREATE)   return ocd_dbw_process_attach_create(w->db, j);
     if (j->type == OCD_JOB_ATTACH_FINALIZE) return ocd_dbw_process_attach_finalize(w->db, j);
     if (j->type == OCD_JOB_ATTACH_MEDIA_SET) return ocd_dbw_process_attach_media_set(w->db, j);
+    if (j->type == OCD_JOB_SET_ALT_TEXT)     return ocd_dbw_process_set_alt_text(w->db, j);
     if (j->type == OCD_JOB_CREATE_WEBHOOK)  return ocd_dbw_process_create_webhook(w->db, j);
     if (j->type == OCD_JOB_REVOKE_INVITE)     return ocd_dbw_process_revoke_invite(w->db, j);
     if (j->type == OCD_JOB_SET_WEBHOOK_STATE) return ocd_dbw_process_set_webhook_state(w->db, j);
@@ -812,6 +1021,14 @@ static ocd_dbres *process_write(ocd_dbwriter *w, const ocd_job *j) {
     if (j->type == OCD_JOB_CALL_LOG)        return ocd_dbw_process_call_log(w->db, j);
     if (j->type == OCD_JOB_CALL_DELETE)     return ocd_dbw_process_call_delete(w->db, j);
     if (j->type == OCD_JOB_CALL_TRANSCRIPT) return ocd_dbw_process_call_transcript(w->db, j);
+    if (j->type == OCD_JOB_TRANSCRIPT_POST) return ocd_dbw_process_transcript_post(w->db, j);
+    if (j->type == OCD_JOB_WIDGET_SESSION) return ocd_dbw_process_widget_session(w->db, j);
+    if (j->type == OCD_JOB_WIDGET_POLL)    return ocd_dbw_process_widget_poll(w->db, j);
+    if (j->type == OCD_JOB_WIDGET_OPEN)    return ocd_dbw_process_widget_open(w->db, j);
+    if (j->type == OCD_JOB_WIDGET_EMAIL)   return ocd_dbw_process_widget_email(w->db, j);
+    if (j->type == OCD_JOB_WIDGET_VOUCHED) return ocd_dbw_process_widget_vouched(w->db, j);
+    if (j->type == OCD_JOB_CREATE_SEARCH_CHANNEL) return ocd_dbw_process_create_search_channel(w->db, j);
+    if (j->type == OCD_JOB_SET_SEARCH_QUERY)      return ocd_dbw_process_set_search_query(w->db, j);
     if (j->type == OCD_JOB_RECORDING_START) return ocd_dbw_process_recording_start(w->db, j);
     if (j->type == OCD_JOB_RECORDING_STOP)  return ocd_dbw_process_recording_stop(w->db, j);
     if (j->type == OCD_JOB_RECORDING_DONE)  return ocd_dbw_process_recording_done(w->db, j);
@@ -819,10 +1036,12 @@ static ocd_dbres *process_write(ocd_dbwriter *w, const ocd_job *j) {
     if (j->type == OCD_JOB_SET_NOTIFY_PREF) return ocd_dbw_process_set_notify_pref(w->db, j);
     if (j->type == OCD_JOB_SET_CHANNEL_THREAD_FOLLOW) return ocd_dbw_process_set_channel_thread_follow(w->db, j);
     if (j->type == OCD_JOB_SET_MUTE)        return ocd_dbw_process_set_mute(w->db, j);
+    if (j->type == OCD_JOB_SET_CLOSED)      return ocd_dbw_process_set_closed(w->db, j);
     if (j->type == OCD_JOB_SET_NOTIFY_DEFAULT) return ocd_dbw_process_set_notify_default(w->db, j);
     if (j->type == OCD_JOB_SET_STATUS)      return ocd_dbw_process_set_status(w->db, j);
     if (j->type == OCD_JOB_SET_PROFILE)     return ocd_dbw_process_set_profile(w->db, j);
     if (j->type == OCD_JOB_SET_PROFILE_FIELD)       return ocd_dbw_process_set_profile_field(w->db, j);
+    if (j->type == OCD_JOB_SET_LINKIFIER)           return ocd_dbw_process_set_linkifier(w->db, j);
     if (j->type == OCD_JOB_SET_PROFILE_FIELD_VALUE) return ocd_dbw_process_set_profile_field_value(w->db, j);
     if (j->type == OCD_JOB_SET_OUT_OF_OFFICE) return ocd_dbw_process_set_out_of_office(w->db, j);
     if (j->type == OCD_JOB_SET_EMAIL)       return ocd_dbw_process_set_email(w->db, j);
@@ -836,6 +1055,7 @@ static ocd_dbres *process_write(ocd_dbwriter *w, const ocd_job *j) {
     if (j->type == OCD_JOB_SET_KEYWORDS)    return ocd_dbw_process_set_keywords(w->db, j);
     if (j->type == OCD_JOB_SET_PRIORITY)    return ocd_dbw_process_set_priority(w->db, j);
     if (j->type == OCD_JOB_SET_USER_MUTE)   return ocd_dbw_process_set_user_mute(w->db, j);
+    if (j->type == OCD_JOB_SET_SEARCH_EXCLUDE) return ocd_dbw_process_set_search_exclude(w->db, j);
     if (j->type == OCD_JOB_SET_BLOCK)       return ocd_dbw_process_set_block(w->db, j);
     if (j->type == OCD_JOB_SET_DM_PRIVACY)  return ocd_dbw_process_set_dm_privacy(w->db, j);
     if (j->type == OCD_JOB_SET_SNOOZE)      return ocd_dbw_process_set_snooze(w->db, j);
@@ -853,7 +1073,7 @@ static ocd_dbres *process_write(ocd_dbwriter *w, const ocd_job *j) {
 /* The workspace's own sender (SCHEMA.md §3be): its user id, made the first
  * time it is needed. No credential and no identity, so nothing signs in as
  * it. 0 if it could not be made. */
-static uint64_t workspace_sender(sqlite3 *db) {
+uint64_t ocd_dbw_workspace_sender(sqlite3 *db) {
     sqlite3_stmt *st = NULL;
     uint64_t id = 0;
     sqlite3_prepare_v2(db, "SELECT id FROM users WHERE is_system=1 ORDER BY id LIMIT 1;", -1, &st, NULL);
@@ -877,17 +1097,25 @@ static uint64_t workspace_sender(sqlite3 *db) {
  * connected. It is stored without mentions: a notice notifies nobody, and no
  * unread count includes it. The message id, or 0. */
 uint64_t ocd_dbw_notice_post(sqlite3 *db, uint64_t channel_id, const char *body, size_t len) {
-    uint64_t sys = workspace_sender(db);
+    return ocd_dbw_notice_post_as(db, channel_id, NULL, body, len);
+}
+
+/* As ocd_dbw_notice_post, under `name` in place of the workspace's (a feed's
+ * title, REQ-403) when it is not NULL. */
+uint64_t ocd_dbw_notice_post_as(sqlite3 *db, uint64_t channel_id, const char *name, const char *body, size_t len) {
+    uint64_t sys = ocd_dbw_workspace_sender(db);
     if (!sys || !channel_id || !body) return 0;
     if (len > OCW_MAX_BODY_SIZE) len = (size_t)ocd_dbw_utf8_prefix_len(body, OCW_MAX_BODY_SIZE);
     uint64_t ts = dbw_now_ms();
     sqlite3_stmt *st = NULL;
-    sqlite3_prepare_v2(db, "INSERT INTO messages(channel_id, author_id, body, created_at_ms) VALUES(?,?,?,?);",
+    sqlite3_prepare_v2(db, "INSERT INTO messages(channel_id, author_id, body, created_at_ms, author_name) VALUES(?,?,?,?,?);",
                        -1, &st, NULL);
     sqlite3_bind_int64(st, 1, (sqlite3_int64)channel_id);
     sqlite3_bind_int64(st, 2, (sqlite3_int64)sys);
     sqlite3_bind_blob(st, 3, body, (int)len, SQLITE_STATIC);
     sqlite3_bind_int64(st, 4, (sqlite3_int64)ts);
+    if (name && name[0]) sqlite3_bind_text(st, 5, name, -1, SQLITE_TRANSIENT);
+    else                 sqlite3_bind_null(st, 5);
     int ok = sqlite3_step(st) == SQLITE_DONE;
     sqlite3_finalize(st);
     if (!ok) return 0;
@@ -895,6 +1123,7 @@ uint64_t ocd_dbw_notice_post(sqlite3 *db, uint64_t channel_id, const char *body,
     ocd_dbres *r = calloc(1, sizeof *r);
     if (r) {
         r->type = OCD_RES_NOTICE;
+        r->author_name = (name && name[0]) ? strdup(name) : NULL;
         r->message_id = mid;
         r->channel_id = channel_id;
         r->author_id = sys;
@@ -904,17 +1133,22 @@ uint64_t ocd_dbw_notice_post(sqlite3 *db, uint64_t channel_id, const char *body,
         r->broadcast_stored = ocd_dbw_broadcast_stored(db, mid);
         ocd_dbw_append_action(db, r, mid, channel_id, 1);
         ocd_dbw_load_members(db, channel_id, r);
-        ocd_dbres **tail = &g_notices;
-        while (*tail) tail = &(*tail)->next;
-        *tail = r;
+        ocd_dbw_also(r);
     }
     return mid;
+}
+
+/* `r` delivered after the job's own answer, as the notices it posted are. */
+void ocd_dbw_also(ocd_dbres *r) {
+    ocd_dbres **tail = &g_notices;
+    while (*tail) tail = &(*tail)->next;
+    *tail = r;
 }
 
 /* The DM between the workspace's own sender and `uid`, made if need be; 0 if
  * it cannot be. */
 static uint64_t workspace_dm_with(sqlite3 *db, uint64_t uid) {
-    uint64_t sys = workspace_sender(db), cid = 0;
+    uint64_t sys = ocd_dbw_workspace_sender(db), cid = 0;
     if (!sys || !uid || sys == uid) return 0;
     char key[48];
     snprintf(key, sizeof key, "%llu,%llu", (unsigned long long)(sys < uid ? sys : uid),
@@ -1046,6 +1280,7 @@ static void writer_job(ocd_dbwriter *w, ocd_job *j) {
     /* And is sent the workspace's welcome, as it reads now; and the
      * workspace says they joined, where it is told to. */
     if (ocd_dbw_joined_uid) {
+        ocd_dbw_owh_user_event(w->db, ocd_dbw_joined_uid, "team_join");
         send_welcome(w->db, ocd_dbw_joined_uid);
         char *who = ocd_dbw_audit_name_of(w->db, ocd_dbw_joined_uid);
         ocd_dbw_notice_named(w->db, ocd_config_get()->notice_member_joined, "@%s joined the workspace.",
@@ -1083,6 +1318,12 @@ static void writer_job(ocd_dbwriter *w, ocd_job *j) {
     if (ocd_dbw_joined_uid && r && !r->ulist) {
         ocd_dbw_user_rows(w->db, ocd_dbw_joined_uid, r);
         r->joined = r->n_ulist != 0;
+        sqlite3_stmt *ib = NULL;
+        if (r->joined && sqlite3_prepare_v2(w->db, "SELECT COALESCE(invited_by,0) FROM users WHERE id=?1;", -1, &ib, NULL) == SQLITE_OK) {
+            sqlite3_bind_int64(ib, 1, (sqlite3_int64)ocd_dbw_joined_uid);
+            if (sqlite3_step(ib) == SQLITE_ROW) r->joined_inviter = (uint64_t)sqlite3_column_int64(ib, 0);
+        }
+        sqlite3_finalize(ib);
     }
     for (ocd_dbres *q = r; q; q = q->next) q->gen = j->gen;
     uint64_t done_conn = j->conn_id;
@@ -1448,6 +1689,8 @@ void ocd_dbwriter_set_factor_key(ocd_dbwriter *w, const uint8_t *key32) {
     if (key32) memcpy(w->factor_key, key32, OCD_FACTOR_KEY_LEN);
     else memset(w->factor_key, 0, sizeof w->factor_key);
 }
+
+const char *ocd_dbwriter_db_path(ocd_dbwriter *w) { return w ? w->db_path : NULL; }
 
 const char *ocd_dbwriter_relay_origin(ocd_dbwriter *w) {
     return w->relay_origin ? w->relay_origin : "";
@@ -1895,6 +2138,7 @@ ocd_dbwriter *ocd_dbwriter_start_boot(const char *path, ocd_dbwriter_boot *b) {
 #endif
     ocd_dbwriter *w = calloc(1, sizeof *w);
     if (!w) return NULL;
+    w->db_path = path ? strdup(path) : NULL;
     pthread_mutex_init(&w->keys_mu, NULL);
     w->evfd = -1;
     w->auth_methods = OCW_AUTH_LOCAL | OCW_AUTH_SESSION;  /* local mode by default */
@@ -1911,7 +2155,7 @@ ocd_dbwriter *ocd_dbwriter_start_boot(const char *path, ocd_dbwriter_boot *b) {
         ocd_ratelimit_free(w->auth_rl); ocd_ratelimit_free(w->source_rl);
         ocd_ratelimit_free(w->signup_rl); ocd_ratelimit_free(w->step_rl);
         pthread_mutex_destroy(&w->keys_mu);
-        free(w); return NULL;
+        free(w->db_path); free(w); return NULL;
     }
 
     if (sqlite3_open(path, &w->db) != SQLITE_OK) {
@@ -1953,6 +2197,8 @@ ocd_dbwriter *ocd_dbwriter_start_boot(const char *path, ocd_dbwriter_boot *b) {
     }
     if (schema_before < 60) index_mentions(w->db);
     join_default_channels(w->db, 0, 1);   /* a default channel that is not one, said once */
+    resolve_pinned_channels(w->db);       /* the pins, as ids clients can find */
+    resolve_sidebar_folders(w->db);       /* the workspace's folders, as ids clients can find */
     notice_report(w->db);
     receipts_start(w->db);
     /* An encrypted DM's keys were on its two devices, joined through the daemon
@@ -1974,9 +2220,21 @@ ocd_dbwriter *ocd_dbwriter_start_boot(const char *path, ocd_dbwriter_boot *b) {
     /* A call open when the daemon stopped ended then (CALLS.md §1). */
     calls_close_stopped(w->db);
     retention_audit(w->db, ocd_config_get()->retention_days);
+    ocd_dbw_legal_hold = ocd_config_get()->legal_hold ? 1 : 0;
+    legal_hold_audit(w->db, ocd_dbw_legal_hold);
     if (local_issuer_load(w) != 0) {
         fprintf(stderr, "dbwriter: the local issuer could not be made\n");
         goto fail;
+    }
+    {   /* What this workspace's exports are signed with, made once. */
+        char pem[OCD_EXPORTKEY_PEM];
+        if (ocd_exportkey_load(w->db, 1, dbw_now_ms(), pem) != 0) fprintf(stderr, "dbwriter: the export key could not be made: --export has nothing to sign with, and refuses\n");
+        ocx_e2e_wipe(pem, sizeof pem);
+        /* What signs its app packages (apppkg.h), made once; and the keys
+         * trusted for them, read now and not again until the next start. */
+        if (ocd_appkey_load(w->db, 1, dbw_now_ms(), pem) != 0) fprintf(stderr, "dbwriter: the app-signing key could not be made: --sign-app has nothing to sign with, and refuses\n");
+        ocx_e2e_wipe(pem, sizeof pem);
+        if (ocd_apppkg_trust_load(w->db) != 0) fprintf(stderr, "dbwriter: the keys trusted for app packages could not be read\n");
     }
     if (b && b->factor_key_file) {
         b->factor = factor_key_settle(w, b->factor_key_file, b->factor_why, sizeof b->factor_why);
@@ -2049,18 +2307,24 @@ fail:
     ocd_ratelimit_free(w->signup_rl); ocd_ratelimit_free(w->step_rl);
     free(w->seen_jti);
     pthread_mutex_destroy(&w->keys_mu);
+    free(w->db_path);
     free(w);
     return NULL;
+}
+
+void ocd_dbwriter_ask_stop(ocd_dbwriter *w) {
+    if (!w || !w->started) return;
+    pthread_mutex_lock(&w->mu);
+    w->stop = 1;
+    pthread_cond_signal(&w->cv);
+    for (int i = 0; i < DB_READERS; i++) pthread_cond_signal(&w->readers[i].cv);
+    pthread_mutex_unlock(&w->mu);
 }
 
 void ocd_dbwriter_stop(ocd_dbwriter *w) {
     if (!w) return;
     if (w->started) {
-        pthread_mutex_lock(&w->mu);
-        w->stop = 1;
-        pthread_cond_signal(&w->cv);
-        for (int i = 0; i < DB_READERS; i++) pthread_cond_signal(&w->readers[i].cv);
-        pthread_mutex_unlock(&w->mu);
+        ocd_dbwriter_ask_stop(w);
         /* Readers first, since one may hand the pool a check; then the pool,
          * whose finished checks go to the writer's queue; then the writer. What
          * reaches the queue after the writer has gone is freed below. */
@@ -2085,6 +2349,7 @@ void ocd_dbwriter_stop(ocd_dbwriter *w) {
     for (ocd_dbres *r = w->res_head; r; ) { ocd_dbres *n = r->next; ocd_dbres_free(r); r = n; }
     free(w->oidc_issuer); free(w->oidc_audience);
     free(w->oidc_pubkey_pem); free(w->oidc_keyset_pem); free(w->relay_origin);
+    free(w->db_path);
     free(w->seen_jti);
     ocd_local_issuer_close(w->local_iss);
     ocd_join_rules_free(w->join_rules);
@@ -2162,7 +2427,7 @@ void ocd_dbw_user_rows(sqlite3 *db, uint64_t only, ocd_dbres *r) {
         "       COALESCE(avatar_attachment_id,0), COALESCE(title,''), COALESCE(timezone,''), "
         "       COALESCE(status_emoji,''), COALESCE(status_text,''), status_expires_ms, "
         "       COALESCE(full_name,''), COALESCE(pronouns,''), COALESCE(voice_id,''), is_system, "
-        "       ooo_start_ms, ooo_end_ms, ooo_message, kind='agent' "
+        "       ooo_start_ms, ooo_end_ms, ooo_message, kind='agent', COALESCE(pronunciation,''), kind='bot' "
         "FROM users WHERE (?1 = 0 AND kind <> 'visitor') OR id = ?1 ORDER BY id;", -1, &st, NULL);
     sqlite3_bind_int64(st, 1, (sqlite3_int64)only);
     size_t cap = 8, n = 0;
@@ -2170,6 +2435,7 @@ void ocd_dbw_user_rows(sqlite3 *db, uint64_t only, ocd_dbres *r) {
     while (arr && sqlite3_step(st) == SQLITE_ROW) {
         if (n == cap) { cap *= 2; ocd_user_row *g = realloc(arr, cap * sizeof *arr); if (!g) break; arr = g; }
         arr[n].user_id      = (uint64_t)sqlite3_column_int64(st, 0);
+        arr[n].last_seen    = 0;   /* LIST_USERS fills it for an owner or an admin alone */
         arr[n].role         = ocd_dbw_role_to_u8((const char *)sqlite3_column_text(st, 1));
         arr[n].disabled     = (uint8_t)(sqlite3_column_int(st, 2) != 0);
         arr[n].email        = strdup((const char *)sqlite3_column_text(st, 3));
@@ -2192,10 +2458,12 @@ void ocd_dbw_user_rows(sqlite3 *db, uint64_t only, ocd_dbres *r) {
         arr[n].pronouns     = strdup((const char *)sqlite3_column_text(st, 12));
         arr[n].voice_id     = strdup((const char *)sqlite3_column_text(st, 13));
         arr[n].flags        = (uint8_t)((sqlite3_column_int(st, 14) ? OCW_USER_SYSTEM : 0) |
-                                        (sqlite3_column_int(st, 18) ? OCW_USER_AGENT : 0));
+                                        (sqlite3_column_int(st, 18) ? OCW_USER_AGENT : 0) |
+                                        (sqlite3_column_int(st, 20) ? OCW_USER_BOT : 0));
         arr[n].ooo_start    = (uint64_t)sqlite3_column_int64(st, 15);
         arr[n].ooo_end      = (uint64_t)sqlite3_column_int64(st, 16);
         arr[n].ooo_message  = strdup((const char *)sqlite3_column_text(st, 17));
+        arr[n].pronunciation = strdup((const char *)sqlite3_column_text(st, 19));
         n++;
     }
     sqlite3_finalize(st);
@@ -2293,6 +2561,23 @@ static void retention_audit(sqlite3 *db, int days) {
     char detail[64];
     snprintf(detail, sizeof detail, "old=%d new=%d", was, days);
     ocd_dbw_audit_log(db, OCD_AUDIT_ADMIN, "retention.change", 0, NULL, 0, "workspace", 1, detail);
+}
+
+/* Placing or lifting the legal hold is audited (REQ-252), as retention is: the
+ * operator's setting, compared at start with the newest `legal_hold.change`
+ * entry (none: off), one administrative entry when they differ. */
+static void legal_hold_audit(sqlite3 *db, int on) {
+    int was = 0;
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(db, "SELECT detail FROM audit_log WHERE action = 'legal_hold.change' ORDER BY id DESC LIMIT 1;",
+                           -1, &st, NULL) == SQLITE_OK && sqlite3_step(st) == SQLITE_ROW) {
+        const char *d = (const char *)sqlite3_column_text(st, 0);
+        was = d && strstr(d, "new=on") != NULL;
+    }
+    sqlite3_finalize(st);
+    if (was == on) return;
+    ocd_dbw_audit_log(db, OCD_AUDIT_ADMIN, "legal_hold.change", 0, NULL, 0, "workspace", 1,
+                      on ? "old=off new=on" : "old=on new=off");
 }
 
 /* Prune the idempotency map (ARCH-44) at most once per interval, dropping
@@ -2437,7 +2722,7 @@ void ocd_dbw_sb_jstr(owh_sb *b, const char *s) { ocd_dbw_sb_json(b, s ? s : "", 
 
 /* The workspace's id in an envelope: `T` and its audience id's short form
  * (the `ws_` dropped), or `T0` when it is not enrolled. */
-static void owh_team(sqlite3 *db, char *out, size_t cap) {
+void ocd_dbw_team_id(sqlite3 *db, char *out, size_t cap) {
     snprintf(out, cap, "T0");
     sqlite3_stmt *st = NULL;
     if (sqlite3_prepare_v2(db, "SELECT audience FROM ident.enrollment WHERE id=1;", -1, &st, NULL) == SQLITE_OK &&
@@ -2491,13 +2776,72 @@ static uint64_t *owh_targets(sqlite3 *db, uint64_t channel_id, const char *type,
     return ids;
 }
 
-/* Who is to receive an event of `type` in `channel_id`: the webhooks, or NULL
- * when none -- then the event is not even built. A DM's and a group DM's
- * events go nowhere. */
+char ocd_dbw_owh_prefix(sqlite3 *db, uint64_t channel_id) {
+    sqlite3_stmt *st = NULL;
+    char p = 'C';
+    if (sqlite3_prepare_v2(db, "SELECT kind='dm' FROM channels WHERE id=?1;", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)channel_id);
+        if (sqlite3_step(st) == SQLITE_ROW && sqlite3_column_int(st, 0)) p = 'D';
+    }
+    sqlite3_finalize(st);
+    return p;
+}
+
+/* The apps to hear `type` in `channel_id` (0: of no conversation), appended to
+ * `ids` (*n of them) as install ids marked OCD_OWH_APP: an app's live install
+ * (an in-workspace one's with its runtime on) that subscribed to it and holds its scope for that kind of
+ * conversation (`kind` 'C', 'G', 'D', or 0), and whose bot is in it.
+ * Returns the array, grown, or `ids` as it was. */
+static uint64_t *app_targets(sqlite3 *db, uint64_t channel_id, char kind, const char *type, uint64_t *ids, size_t *n) {
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(db,
+            "SELECT i.id, i.scopes FROM app_installs i JOIN users u ON u.id=i.bot_user_id"
+            " WHERE i.uninstalled_at_ms=0 AND i.quarantined_at_ms=0 AND (i.type='external' OR i.runtime_enabled=1) AND u.disabled=0"
+            " AND (' ' || i.events || ' ') LIKE ('% ' || ?2 || ' %')"
+            " AND (?1 = 0 OR EXISTS(SELECT 1 FROM channel_members m WHERE m.channel_id=?1 AND m.user_id=i.bot_user_id))"
+            " ORDER BY i.id;", -1, &st, NULL) != SQLITE_OK) {
+        sqlite3_finalize(st);
+        return ids;
+    }
+    sqlite3_bind_int64(st, 1, (sqlite3_int64)channel_id);
+    sqlite3_bind_text(st, 2, type, -1, SQLITE_STATIC);
+    while (sqlite3_step(st) == SQLITE_ROW) {
+        if (!ocw_app_event_allowed(type, kind, (const char *)sqlite3_column_text(st, 1))) continue;
+        uint64_t *g = realloc(ids, (*n + 1) * sizeof *g);
+        if (!g) break;
+        ids = g;
+        ids[(*n)++] = (uint64_t)sqlite3_column_int64(st, 0) | OCD_OWH_APP;
+    }
+    sqlite3_finalize(st);
+    return ids;
+}
+
+/* Who is to receive an event of `type` in `channel_id`: the webhooks, then
+ * the apps, or NULL when none -- then the event is not even built. A DM's
+ * and a group DM's events reach apps alone; an encrypted one's, nobody. */
 uint64_t *ocd_dbw_owh_wanted(sqlite3 *db, uint64_t channel_id, const char *type, size_t *n) {
     *n = 0;
-    if (channel_id && ocd_dbw_owh_channel_named(db, channel_id) != 1) return NULL;
-    return owh_targets(db, channel_id, type, n);
+    char kind = 0;
+    uint64_t *ids = NULL;
+    if (channel_id) {
+        sqlite3_stmt *st = NULL;
+        int found = 0;
+        if (sqlite3_prepare_v2(db, "SELECT kind, is_public, e2e FROM channels WHERE id=?1;", -1, &st, NULL) == SQLITE_OK) {
+            sqlite3_bind_int64(st, 1, (sqlite3_int64)channel_id);
+            if (sqlite3_step(st) == SQLITE_ROW && sqlite3_column_int(st, 2) == 0) {
+                const char *k = (const char *)sqlite3_column_text(st, 0);
+                found = 1;
+                kind = k && strcmp(k, "dm") == 0 ? 'D' : sqlite3_column_int(st, 1) ? 'C' : 'G';
+                if (!k || strcmp(k, "channel") != 0) found = kind == 'D' ? 2 : 0;
+            }
+        }
+        sqlite3_finalize(st);
+        if (!found) return NULL;
+        if (found == 1) ids = owh_targets(db, channel_id, type, n);
+    } else ids = owh_targets(db, 0, type, n);
+    ids = app_targets(db, channel_id, kind, type, ids, n);
+    if (!*n) { free(ids); return NULL; }
+    return ids;
 }
 
 /* Queue `event` (a JSON object) for each of `ids`, in its envelope. The
@@ -2505,7 +2849,7 @@ uint64_t *ocd_dbw_owh_wanted(sqlite3 *db, uint64_t channel_id, const char *type,
 void ocd_dbw_owh_queue(sqlite3 *db, const uint64_t *ids, size_t n, const char *event) {
     if (!n || !event) return;
     char team[80];
-    owh_team(db, team, sizeof team);
+    ocd_dbw_team_id(db, team, sizeof team);
     uint64_t now = dbw_now_ms();
     for (size_t i = 0; i < n; i++) {
         uint8_t rnd[10];
@@ -2513,19 +2857,35 @@ void ocd_dbw_owh_queue(sqlite3 *db, const uint64_t *ids, size_t n, const char *e
         char evid[3 + 2 * sizeof rnd];
         memcpy(evid, "Ev", 2);
         for (size_t k = 0; k < sizeof rnd; k++) snprintf(evid + 2 + 2 * k, 3, "%02x", rnd[k]);
+        int app = (ids[i] & OCD_OWH_APP) != 0;
+        uint64_t id = ids[i] & ~OCD_OWH_APP;
         owh_sb b = { 0 };
         ocd_dbw_sb_str(&b, "{\"type\":\"event_callback\",\"team_id\":");
         ocd_dbw_sb_jstr(&b, team);
-        ocd_dbw_sb_fmt(&b, ",\"api_app_id\":\"W%llu\",\"event_id\":\"%s\",\"event_time\":%llu,"
-                   "\"authorizations\":[],\"event\":",
-               (unsigned long long)ids[i], evid, (unsigned long long)(now / 1000u));
+        ocd_dbw_sb_fmt(&b, ",\"api_app_id\":\"%c%llu\",\"event_id\":\"%s\",\"event_time\":%llu,\"authorizations\":[",
+               app ? 'A' : 'W', (unsigned long long)id, evid, (unsigned long long)(now / 1000u));
+        if (app) {
+            /* Whom the event is for (APPS.md §5.2): the app's bot. */
+            sqlite3_stmt *q = NULL;
+            uint64_t bot = 0;
+            if (sqlite3_prepare_v2(db, "SELECT bot_user_id FROM app_installs WHERE id=?1;", -1, &q, NULL) == SQLITE_OK) {
+                sqlite3_bind_int64(q, 1, (sqlite3_int64)id);
+                if (sqlite3_step(q) == SQLITE_ROW) bot = (uint64_t)sqlite3_column_int64(q, 0);
+            }
+            sqlite3_finalize(q);
+            ocd_dbw_sb_str(&b, "{\"enterprise_id\":null,\"team_id\":");
+            ocd_dbw_sb_jstr(&b, team);
+            ocd_dbw_sb_fmt(&b, ",\"user_id\":\"U%llu\",\"is_bot\":true,\"is_enterprise_install\":false}", (unsigned long long)bot);
+        }
+        ocd_dbw_sb_str(&b, "],\"event\":");
         ocd_dbw_sb_str(&b, event);
         ocd_dbw_sb_str(&b, "}");
         sqlite3_stmt *st = NULL;
-        if (!b.bad && sqlite3_prepare_v2(db,
-                "INSERT INTO webhook_deliveries(webhook_id,event_id,payload,next_at_ms) VALUES(?1,?2,?3,?4);",
+        if (!b.bad && sqlite3_prepare_v2(db, app
+                ? "INSERT INTO app_deliveries(install_id,event_id,payload,next_at_ms) VALUES(?1,?2,?3,?4);"
+                : "INSERT INTO webhook_deliveries(webhook_id,event_id,payload,next_at_ms) VALUES(?1,?2,?3,?4);",
                 -1, &st, NULL) == SQLITE_OK) {
-            sqlite3_bind_int64(st, 1, (sqlite3_int64)ids[i]);
+            sqlite3_bind_int64(st, 1, (sqlite3_int64)id);
             sqlite3_bind_text(st, 2, evid, -1, SQLITE_STATIC);
             sqlite3_bind_text(st, 3, b.p, (int)b.n, SQLITE_STATIC);
             sqlite3_bind_int64(st, 4, (sqlite3_int64)now);
@@ -2536,8 +2896,40 @@ void ocd_dbw_owh_queue(sqlite3 *db, const uint64_t *ids, size_t n, const char *e
     }
 }
 
-/* `uid` joined or left `channel_id`. */
+void ocd_dbw_owh_event_ts(char out[32]) {
+    uint64_t now = dbw_now_ms();
+    snprintf(out, 32, "%llu.%06llu", (unsigned long long)(now / 1000u), (unsigned long long)(now % 1000u) * 1000u);
+}
+
+void ocd_dbw_owh_subtype(sqlite3 *db, uint64_t channel_id, uint64_t uid, const char *subtype, const char *text,
+                         const char *extra) {
+    size_t n = 0;
+    uint64_t *ids = ocd_dbw_owh_wanted(db, channel_id, "message", &n);
+    if (!n) { free(ids); return; }
+    char ets[32];
+    ocd_dbw_owh_event_ts(ets);
+    owh_sb b = { 0 };
+    ocd_dbw_sb_fmt(&b, "{\"type\":\"message\",\"subtype\":\"%s\",\"user\":\"U%llu\",\"text\":", subtype,
+                   (unsigned long long)uid);
+    ocd_dbw_sb_jstr(&b, text);
+    if (extra) ocd_dbw_sb_str(&b, extra);
+    ocd_dbw_sb_fmt(&b, ",\"ts\":\"%s\",\"channel\":\"%c%llu\",\"channel_type\":\"%s\",\"event_ts\":\"%s\"}", ets,
+                   ocd_dbw_owh_prefix(db, channel_id), (unsigned long long)channel_id,
+                   ocd_dbw_owh_channel_type(db, channel_id), ets);
+    if (!b.bad) ocd_dbw_owh_queue(db, ids, n, b.p);
+    free(b.p);
+    free(ids);
+}
+
+/* `uid` joined or left `channel_id`: member_joined_channel or
+ * member_left_channel, and, in a channel, the message Slack posts for it,
+ * channel_join or channel_leave. */
 static void owh_member(sqlite3 *db, uint64_t channel_id, uint64_t uid, int joined) {
+    if (ocd_dbw_owh_channel_named(db, channel_id) == 1) {   /* a DM's people are no join, as in Slack */
+        char text[64];
+        snprintf(text, sizeof text, "<@U%llu> has %s the channel", (unsigned long long)uid, joined ? "joined" : "left");
+        ocd_dbw_owh_subtype(db, channel_id, uid, joined ? "channel_join" : "channel_leave", text, NULL);
+    }
     const char *type = joined ? "member_joined_channel" : "member_left_channel";
     size_t n = 0;
     uint64_t *ids = ocd_dbw_owh_wanted(db, channel_id, type, &n);
@@ -2600,7 +2992,8 @@ void ocd_dbw_load_message_attachments(sqlite3 *db, uint64_t mid, ocd_attach_meta
     sqlite3_stmt *st = NULL;
     sqlite3_prepare_v2(db,
         "SELECT a.id, a.filename, a.mime, a.size, a.reclaimed_at_ms, "
-        "       m.kind, m.duration_ms, m.width, m.height, m.poster_id, m.title, m.language "
+        "       m.kind, m.duration_ms, m.width, m.height, m.poster_id, m.title, m.language, a.alt_text, m.transcript_id, "
+        "       COALESCE(m.edited_at_ms, 0) "
         "  FROM attachments a LEFT JOIN attachment_media m ON m.attachment_id = a.id "
         " WHERE a.message_id=? ORDER BY a.id LIMIT ?;", -1, &st, NULL);
     sqlite3_bind_int64(st, 1, (sqlite3_int64)mid);
@@ -2622,10 +3015,14 @@ void ocd_dbw_load_message_attachments(sqlite3 *db, uint64_t mid, ocd_attach_meta
         a->width       = (uint16_t)sqlite3_column_int(st, 7);
         a->height      = (uint16_t)sqlite3_column_int(st, 8);
         a->poster_id   = (uint64_t)sqlite3_column_int64(st, 9);
+        a->transcript_id = (uint64_t)sqlite3_column_int64(st, 13);
         /* A snippet's title and language (REQ-226). */
         const unsigned char *tt = sqlite3_column_text(st, 10), *lg = sqlite3_column_text(st, 11);
         a->title    = (a->media_kind == OCW_MEDIA_SNIPPET && tt) ? strdup((const char *)tt) : NULL;
         a->language = (a->media_kind == OCW_MEDIA_SNIPPET && lg) ? strdup((const char *)lg) : NULL;
+        const unsigned char *al = sqlite3_column_text(st, 12);   /* an image's description */
+        a->alt = strdup(al ? (const char *)al : "");
+        a->edited_at = (uint64_t)sqlite3_column_int64(st, 14);
     }
     sqlite3_finalize(st);
 }

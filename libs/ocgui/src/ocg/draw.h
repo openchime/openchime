@@ -132,13 +132,8 @@ const ocg_agtbtns *ocg_draw_agtbtns(void);        /* ocg_draw_n_agtbtns() of the
 int   ocg_draw_n_agtbtns(void);
 void  ocg_draw_n_agtbtns_set(int n);
 ocg_dl *ocg_draw_dl(void);                        /* 8 of them */
-uint64_t *ocg_draw_thumb_missing(void);            /* OCG_THUMB_CACHE of them, ocg_draw_n_thumb_missing() set */
-int   ocg_draw_n_thumb_missing(void);
-void  ocg_draw_n_thumb_missing_set(int n);
 uint64_t ocg_draw_thumb_pending(void);
 void     ocg_draw_thumb_pending_set(uint64_t key);
-uint64_t ocg_draw_thumb_deadline(void);
-void     ocg_draw_thumb_deadline_set(uint64_t at_ms);
 /* The pointer, in DIPs, updated from on_mouse_move. The file tracked a dozen
  * derived hover states (g_nav_hover, g_hover_mid, …) but never the position
  * itself, so shared chrome — the modal frame's buttons — had nothing to ask. */
@@ -277,6 +272,28 @@ void ocg_draw_emoji_fmt(ocg_gfx *rt, const char *s, ocg_rectf r, ocg_fmtw *fmt);
 void ocg_draw_emoji_glyph(ocg_gfx *rt, const char *s, ocg_rectf r);
 void ocg_draw_text(ocg_gfx *rt, const char *s, ocg_fmtw *fmt,
                       ocg_rectf r, uint32_t rgb);
+
+/* What a frame drew for reading (ARCH-99, REQ-269): every text the two calls
+ * above drew, with its rect and the layer it was drawn on, so the
+ * accessibility tree can carry the words on screen that no item of its own
+ * names -- a heading, a label, a note, an inline error (access.c). Emptied
+ * when a frame begins (ocg_draw_drawn_reset); a dialog or a menu drawn over
+ * the rest raises the layer first (ocg_draw_layer_up), so what it covers can
+ * be told from what is on top. */
+enum { OCG_DRAWN_MAX = 1200, OCG_DRAWN_TEXT = 320 };
+typedef struct { char text[OCG_DRAWN_TEXT]; ocg_rectf r; int layer; } ocg_draw_drawn;
+void ocg_draw_drawn_reset(void);
+void ocg_draw_layer_up(void);
+int  ocg_draw_layer(void);
+int  ocg_draw_drawn_n(void);
+const ocg_draw_drawn *ocg_draw_drawn_at(int i);
+/* Text drawn by a layout of the caller's own, recorded for reading as the two calls above record theirs. */
+void ocg_draw_drawn_add(const char *s, ocg_rectf r);
+/* A control a painter drew with no item of its own in the tree: published by
+ * `aid`, named `name` (access.c), and pressed by id at its centre. */
+void ocg_draw_control(const char *aid, const char *name, ocg_rectf r);
+int  ocg_draw_controls_n(void);
+const ocg_draw_drawn *ocg_draw_control_at(int i, const char **aid);
 /* Like ocg_draw_text, but tints every occurrence of a whitespace-separated term from
  * `terms`. Matching is case-insensitive and substring-based, which is
  * what the daemon's LIKE-based search does — highlighting on a stricter rule
@@ -289,6 +306,14 @@ void ocg_draw_lucide(ocg_gfx *rt, int id, ocg_rectf box, uint32_t rgb);
 float ocg_draw_textsize_mult(void);
 void ocg_draw_fmt_release(ocg_fmtw **f);
 void ocg_draw_fmts_release(void);                  /* every text format, at exit */
+
+/* Formulas (MARKDOWN.md §1f): how wide a piece of one is set in the message
+ * font at `size` (oct_math_layout's measure), and the laid-out formula drawn
+ * with its left edge at x and its baseline at y. Like a message body, its
+ * pieces are not words on screen for the accessibility tree: the message is
+ * read from its text, a formula as "formula". */
+float ocg_draw_math_measure(void *user, const char *utf8, float size, int italic);
+void  ocg_draw_math(ocg_gfx *rt, const void *box, float x, float y, uint32_t rgb);
 /* Build (or rebuild) every text format. Safe to call again: releases first, so a
  * text-size change is one call plus a relayout. */
 void ocg_draw_fonts_build(void);
@@ -333,6 +358,8 @@ void ocg_draw_mem_head_button(ocg_gfx *rt, ocg_rectf b, int icon);
 /* The tag, at `x` on `line`, vertically centred: its width and the gap after
  * it, or 0 when it would not fit before line's right edge. */
 float ocg_draw_agent_tag(ocg_gfx *rt, float x, ocg_rectf line);
+/* The same, "App": an app's bot (docs/details/APPS.md §4). */
+float ocg_draw_app_tag(ocg_gfx *rt, float x, ocg_rectf line);
 int ocg_draw_file_kind(const char *mime);
 /* A coloured badge per family, the way every file browser worth using does it:
  * the extension is the fastest thing to scan for, so give it colour and a shape
@@ -382,6 +409,12 @@ void ocg_draw_sidebar_surface(ocg_gfx *rt, float h);
  * server's declared mime — guessing from the filename would mean fetching
  * whatever someone chose to call a .png. */
 int ocg_draw_mime_is_image(const char *mime);
+/* A PDF: shown by its first page, and opened a page at a time (REQ-415, REQ-416). */
+int ocg_draw_mime_is_pdf(const char *mime);
+/* An image that was asked for and there is none of: not asked for again, until a
+ * retry forgets which those are. */
+void ocg_draw_thumb_missed(uint64_t key);
+void ocg_draw_thumbs_retry(void);
 int ocg_draw_mime_previewed(const char *mime);
 /* The cache key an attachment of type `mime` is shown under at `rung`. */
 uint64_t ocg_draw_img_key(uint64_t id, const char *mime, uint8_t rung);

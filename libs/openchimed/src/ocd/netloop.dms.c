@@ -354,6 +354,22 @@ int ocd_nl_frame_open_group_dm(int ep, conn **conns, conn *c, ocd_dbwriter *dbw,
     return FRAME_NEXT;
 }
 
+int ocd_nl_frame_add_to_dm(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame,
+                   size_t flen, ocw_header hdr, ocw_rbuf p) {
+    (void)ep; (void)conns; (void)frame; (void)flen; (void)hdr;
+    ocw_add_to_dm ad;
+    if (ocw_decode_add_to_dm(&p, &ad) != OCW_OK) return -1;
+    ocd_job *j = ocd_job_new(OCD_JOB_ADD_TO_DM, c->conn_id);
+    if (!j) return -1;
+    j->user_id = c->user_id;
+    j->channel_id = ad.channel_id;
+    j->dm_history = ad.history;
+    j->n_group_uids = ad.count;
+    for (uint16_t i = 0; i < ad.count && i < OCW_MAX_GROUP_DM; i++) j->group_uids[i] = ad.user_ids[i];
+    ocd_dbwriter_submit(dbw, j);
+    return FRAME_NEXT;
+}
+
 int ocd_nl_frame_set_block(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame,
                    size_t flen, ocw_header hdr, ocw_rbuf p) {
     (void)ep; (void)conns; (void)frame; (void)flen; (void)hdr;

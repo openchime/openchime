@@ -16,8 +16,11 @@
 static const char *const OWH_EVENTS[] = {
     "message", "reaction_added", "reaction_removed", "member_joined_channel",
     "member_left_channel", "channel_rename", "channel_archive", "channel_unarchive",
-    "user_change",
+    "user_change", "channel_created", "team_join", "pin_added", "pin_removed", "emoji_changed",
+    "file_shared", "subteam_created", "subteam_updated", "subteam_members_changed",
 };
+
+const char *ocd_dbw_owh_event_at(size_t i) { return i < OWH_N_EVENTS ? OWH_EVENTS[i] : NULL; }
 
 /* Incoming webhooks (REQ-170, ARCH-32). CREATE_WEBHOOK mints a per-channel token
  * for a client that can post to the channel; the raw 32-byte token is returned
@@ -291,11 +294,25 @@ static void fill_owh_rows(sqlite3 *db, ocd_dbres *r) {
     sqlite3_finalize(st);
 }
 
+/* Whether there are as many webhooks as the list shows: one more would be sent
+ * events that nobody could see, turn off or delete. */
+static int owh_full(sqlite3 *db) {
+    sqlite3_stmt *st = NULL;
+    int full = 1;
+    if (sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM outgoing_webhooks;", -1, &st, NULL) == SQLITE_OK &&
+        sqlite3_step(st) == SQLITE_ROW)
+        full = sqlite3_column_int(st, 0) >= (int)OCW_OUTWH_LIST_MAX;
+    sqlite3_finalize(st);
+    return full;
+}
+
+/* Asked twice for one webhook: before its endpoint is checked, and, with
+ * owh_verified, after, when everything is judged again. */
 ocd_dbres *ocd_dbw_process_owh_create(ocd_dbwriter *w, const ocd_job *j) {
     sqlite3 *db = w->db;
     if (!ocd_dbw_actor_manages(db, j->user_id)) return owh_refuse(j, OCW_ERR_FORBIDDEN);
     if (!owh_url_ok(j->owh_url)) return owh_refuse(j, OCW_ERR_WEBHOOK_URL);
-    char events[256];
+    char events[512];
     if (owh_events_canon(j->owh_events, events, sizeof events) != 0) return owh_refuse(j, OCW_ERR_WEBHOOK_EVENT);
     if (j->owh_n_channels > OCW_OUTWH_MAX_CHANNELS) return owh_refuse(j, OCW_ERR_FORBIDDEN);
     for (uint16_t i = 0; i < j->owh_n_channels; i++) {
@@ -303,6 +320,7 @@ ocd_dbres *ocd_dbw_process_owh_create(ocd_dbwriter *w, const ocd_job *j) {
         if (named < 0) return owh_refuse(j, OCW_ERR_UNKNOWN_CHANNEL);
         if (!named) return owh_refuse(j, OCW_ERR_FORBIDDEN);   /* a DM or group DM */
     }
+    if (owh_full(db)) return owh_refuse(j, OCW_ERR_WEBHOOK_LIMIT);
     ocd_dbres *r = calloc(1, sizeof *r);
     if (!r) return NULL;
     r->conn_id = j->conn_id;
@@ -400,6 +418,17 @@ static void owh_exec_id(sqlite3 *db, const char *sql, uint64_t id) {
     sqlite3_finalize(st);
 }
 
+/* ...and ?2 to `at`. */
+static void owh_exec_id_at(sqlite3 *db, const char *sql, uint64_t id, uint64_t at) {
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(db, sql, -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)id);
+        sqlite3_bind_int64(st, 2, (sqlite3_int64)at);
+        sqlite3_step(st);
+    }
+    sqlite3_finalize(st);
+}
+
 ocd_dbres *ocd_dbw_process_owh_set(sqlite3 *db, const ocd_job *j) {
     if (!ocd_dbw_actor_manages(db, j->user_id)) return owh_refuse(j, OCW_ERR_FORBIDDEN);
     char *url = owh_url_of(db, j->owh_id);
@@ -476,9 +505,42 @@ ocd_dbres *ocd_dbw_process_owh_take(sqlite3 *db, const ocd_job *j) {
         }
     }
     sqlite3_finalize(st);
+    /* Then apps' events, delivered over HTTP or to the runtime, within what is left. */
+    st = NULL;
+    if (r->n_owh_due < limit && sqlite3_prepare_v2(db,
+            "SELECT d.id, d.install_id, d.attempts, i.events_url, d.event_id, d.payload, i.signing_secret, d.last_reason,"
+            "       i.type = 'in-workspace'"
+            "  FROM app_deliveries d JOIN app_installs i ON i.id = d.install_id"
+            " WHERE i.uninstalled_at_ms = 0 AND i.quarantined_at_ms = 0"
+            "   AND ((i.type = 'external' AND i.delivery = 'http' AND i.events_url <> '') OR (i.type = 'in-workspace' AND i.runtime_enabled = 1))"
+            "   AND d.next_at_ms <= ?1 ORDER BY d.next_at_ms, d.id LIMIT ?2;", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)now);
+        sqlite3_bind_int  (st, 2, (int)(limit - r->n_owh_due));
+        while (sqlite3_step(st) == SQLITE_ROW) {
+            ocd_outwh_due *g = realloc(r->owh_due, (r->n_owh_due + 1) * sizeof *g);
+            if (!g) break;
+            r->owh_due = g;
+            ocd_outwh_due *d = &r->owh_due[r->n_owh_due++];
+            memset(d, 0, sizeof *d);
+            d->app = 1;
+            d->id = (uint64_t)sqlite3_column_int64(st, 0);
+            d->webhook_id = (uint64_t)sqlite3_column_int64(st, 1);
+            d->attempts = (uint32_t)sqlite3_column_int(st, 2);
+            d->url = strdup((const char *)sqlite3_column_text(st, 3));
+            d->event_id = strdup((const char *)sqlite3_column_text(st, 4));
+            d->payload = strdup((const char *)sqlite3_column_text(st, 5));
+            const uint8_t *sec = sqlite3_column_blob(st, 6);
+            if (sec && sqlite3_column_bytes(st, 6) == 32)
+                for (int k = 0; k < 32; k++) snprintf(d->app_secret + 2 * k, 3, "%02x", sec[k]);
+            snprintf(d->last_reason, sizeof d->last_reason, "%s", (const char *)sqlite3_column_text(st, 7));
+            d->inws = (uint8_t)sqlite3_column_int(st, 8);
+        }
+    }
+    sqlite3_finalize(st);
     for (size_t i = 0; i < r->n_owh_due; i++) {
         st = NULL;
-        if (sqlite3_prepare_v2(db, "UPDATE webhook_deliveries SET next_at_ms=?2 WHERE id=?1;", -1, &st, NULL) == SQLITE_OK) {
+        if (sqlite3_prepare_v2(db, r->owh_due[i].app ? "UPDATE app_deliveries SET next_at_ms=?2 WHERE id=?1;"
+                                                     : "UPDATE webhook_deliveries SET next_at_ms=?2 WHERE id=?1;", -1, &st, NULL) == SQLITE_OK) {
             sqlite3_bind_int64(st, 1, (sqlite3_int64)r->owh_due[i].id);
             sqlite3_bind_int64(st, 2, (sqlite3_int64)(now + OCD_OUTWH_LEASE_MS));
             sqlite3_step(st);
@@ -489,27 +551,126 @@ ocd_dbres *ocd_dbw_process_owh_take(sqlite3 *db, const ocd_job *j) {
     return r;
 }
 
+/* The retry schedule, Slack's, for apps and outgoing webhooks alike: the
+ * wait after the n-th failed attempt, the last repeated. */
+static const uint32_t RETRY_AFTER_MS[] = { 1000u, 60u * 1000u, 5u * 60u * 1000u, 60u * 60u * 1000u };
+
+uint64_t ocd_dbw_owh_retry_at(uint64_t first_at, uint32_t failed, uint64_t now) {
+    if (!failed) failed = 1;
+    size_t n = sizeof RETRY_AFTER_MS / sizeof RETRY_AFTER_MS[0];
+    uint64_t at = now + RETRY_AFTER_MS[failed <= n ? failed - 1 : n - 1];
+    return at - first_at > OCD_OUTWH_RETRY_FOR_MS ? 0 : at;
+}
+
+/* A failed delivery in `table` (attempts `attempts` before this one, first
+ * tried at `first_at`, 0 when this was the first): its next try written, or
+ * the delivery dropped when the endpoint said not to retry or the schedule
+ * has run out. */
+static void delivery_failed(sqlite3 *db, const char *table, const ocd_job *j, uint32_t attempts, uint64_t first_at, uint64_t now) {
+    const char *why = j->owh_reason ? j->owh_reason : "";
+    if (!first_at) first_at = now;
+    uint64_t at = strcmp(why, OCD_OUTWH_NO_RETRY) ? ocd_dbw_owh_retry_at(first_at, attempts + 1, now) : 0;
+    char sql[160];
+    if (!at) {
+        snprintf(sql, sizeof sql, "DELETE FROM %s WHERE id=?1;", table);
+        owh_exec_id(db, sql, j->owh_delivery);
+        return;
+    }
+    snprintf(sql, sizeof sql, "UPDATE %s SET attempts=?2, next_at_ms=?3, last_reason=?4, first_at_ms=?5 WHERE id=?1;", table);
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(db, sql, -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)j->owh_delivery);
+        sqlite3_bind_int  (st, 2, (int)(attempts + 1));
+        sqlite3_bind_int64(st, 3, (sqlite3_int64)at);
+        sqlite3_bind_text (st, 4, why, -1, SQLITE_STATIC);
+        sqlite3_bind_int64(st, 5, (sqlite3_int64)first_at);
+        sqlite3_step(st);
+    }
+    sqlite3_finalize(st);
+}
+
 /* A delivery's outcome. Success ends it and the webhook's failing; a failure
- * is tried again after 1 s, doubling, up to OCD_OUTWH_ATTEMPTS in all. A
- * webhook failing for a day is turned off, every owner and admin is told, and
- * the change is audited. */
+ * is tried again on the schedule above (delivery_failed). A webhook failing
+ * for a day is turned off, every owner and admin is told, and the change is
+ * audited. */
+/* Socket Mode's take: an install's waiting events, for its connections. */
+ocd_dbres *ocd_dbw_process_app_sock_take(sqlite3 *db, const ocd_job *j) {
+    ocd_dbres *r = calloc(1, sizeof *r);
+    if (!r) return NULL;
+    r->conn_id = j->conn_id;
+    r->type = OCD_RES_APP_SOCK_DUE;
+    r->app_install_id = j->app_install_id;
+    uint64_t now = dbw_now_ms();
+    uint16_t limit = j->owh_limit ? j->owh_limit : 1;
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(db,
+            "SELECT d.id, d.attempts, d.event_id, d.payload, d.last_reason"
+            "  FROM app_deliveries d JOIN app_installs i ON i.id = d.install_id"
+            " WHERE d.install_id = ?1 AND i.uninstalled_at_ms = 0 AND i.quarantined_at_ms = 0 AND i.delivery = 'socket' AND i.type = 'external'"
+            "   AND (?3 OR d.next_at_ms <= ?2) ORDER BY d.id LIMIT ?4;", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)j->app_install_id);
+        sqlite3_bind_int64(st, 2, (sqlite3_int64)now);
+        sqlite3_bind_int  (st, 3, j->app_on ? 1 : 0);
+        sqlite3_bind_int  (st, 4, limit);
+        while (sqlite3_step(st) == SQLITE_ROW) {
+            ocd_outwh_due *g = realloc(r->owh_due, (r->n_owh_due + 1) * sizeof *g);
+            if (!g) break;
+            r->owh_due = g;
+            ocd_outwh_due *d = &r->owh_due[r->n_owh_due++];
+            memset(d, 0, sizeof *d);
+            d->app = 1;
+            d->id = (uint64_t)sqlite3_column_int64(st, 0);
+            d->webhook_id = j->app_install_id;
+            d->attempts = (uint32_t)sqlite3_column_int(st, 1);
+            d->event_id = strdup((const char *)sqlite3_column_text(st, 2));
+            d->payload = strdup((const char *)sqlite3_column_text(st, 3));
+            snprintf(d->last_reason, sizeof d->last_reason, "%s", (const char *)sqlite3_column_text(st, 4));
+        }
+    }
+    sqlite3_finalize(st);
+    for (size_t i = 0; i < r->n_owh_due; i++)
+        owh_exec_id_at(db, "UPDATE app_deliveries SET next_at_ms=?2 WHERE id=?1;", r->owh_due[i].id, now + OCD_OUTWH_LEASE_MS);
+    return r;
+}
+
+/* An app's event's outcome: done, or tried again as a webhook's is; an app
+ * is never turned off for failing. */
+static void app_delivery_done(sqlite3 *db, const ocd_job *j) {
+    sqlite3_stmt *st = NULL;
+    int attempts = -1;
+    uint64_t first_at = 0;
+    if (sqlite3_prepare_v2(db, "SELECT attempts, first_at_ms FROM app_deliveries WHERE id=?1;", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)j->owh_delivery);
+        if (sqlite3_step(st) == SQLITE_ROW) {
+            attempts = sqlite3_column_int(st, 0);
+            first_at = (uint64_t)sqlite3_column_int64(st, 1);
+        }
+    }
+    sqlite3_finalize(st);
+    if (attempts < 0) return;                  /* its install went meanwhile */
+    if (j->owh_ok) owh_exec_id(db, "DELETE FROM app_deliveries WHERE id=?1;", j->owh_delivery);
+    else delivery_failed(db, "app_deliveries", j, (uint32_t)attempts, first_at, dbw_now_ms());
+}
+
 ocd_dbres *ocd_dbw_process_owh_done(sqlite3 *db, const ocd_job *j) {
     ocd_dbres *r = calloc(1, sizeof *r);
     if (!r) return NULL;
     r->conn_id = j->conn_id;
     r->type = OCD_RES_OUTWH_DONE;
+    if (j->owh_app) { app_delivery_done(db, j); return r; }
     uint64_t now = dbw_now_ms();
-    uint64_t hook = 0, failing = 0;
+    uint64_t hook = 0, failing = 0, first_at = 0;
     uint32_t attempts = 0;
     sqlite3_stmt *st = NULL;
     if (sqlite3_prepare_v2(db,
-            "SELECT d.webhook_id, d.attempts, w.failing_since_ms FROM webhook_deliveries d"
+            "SELECT d.webhook_id, d.attempts, w.failing_since_ms, d.first_at_ms FROM webhook_deliveries d"
             "  JOIN outgoing_webhooks w ON w.id = d.webhook_id WHERE d.id=?1;", -1, &st, NULL) == SQLITE_OK) {
         sqlite3_bind_int64(st, 1, (sqlite3_int64)j->owh_delivery);
         if (sqlite3_step(st) == SQLITE_ROW) {
             hook = (uint64_t)sqlite3_column_int64(st, 0);
             attempts = (uint32_t)sqlite3_column_int(st, 1);
             failing = (uint64_t)sqlite3_column_int64(st, 2);
+            first_at = (uint64_t)sqlite3_column_int64(st, 3);
         }
     }
     sqlite3_finalize(st);
@@ -522,21 +683,7 @@ ocd_dbres *ocd_dbw_process_owh_done(sqlite3 *db, const ocd_job *j) {
         ocd_dbw_owh_txn_end(db, own);
         return r;
     }
-    attempts++;
-    if (attempts >= OCD_OUTWH_ATTEMPTS) {
-        owh_exec_id(db, "DELETE FROM webhook_deliveries WHERE id=?1;", j->owh_delivery);
-    } else {
-        st = NULL;
-        if (sqlite3_prepare_v2(db, "UPDATE webhook_deliveries SET attempts=?2, next_at_ms=?3, last_reason=?4 WHERE id=?1;",
-                               -1, &st, NULL) == SQLITE_OK) {
-            sqlite3_bind_int64(st, 1, (sqlite3_int64)j->owh_delivery);
-            sqlite3_bind_int  (st, 2, (int)attempts);
-            sqlite3_bind_int64(st, 3, (sqlite3_int64)(now + ((uint64_t)OCD_OUTWH_FIRST_RETRY_MS << (attempts - 1))));
-            sqlite3_bind_text (st, 4, j->owh_reason ? j->owh_reason : "", -1, SQLITE_STATIC);
-            sqlite3_step(st);
-        }
-        sqlite3_finalize(st);
-    }
+    delivery_failed(db, "webhook_deliveries", j, attempts, first_at, now);
     if (!failing) {
         st = NULL;
         if (sqlite3_prepare_v2(db, "UPDATE outgoing_webhooks SET failing_since_ms=?2 WHERE id=?1;", -1, &st, NULL) == SQLITE_OK) {

@@ -90,10 +90,13 @@ void oca_callsig_info(uint64_t call_id, uint32_t epoch, uint64_t sender, uint64_
 
 /* --- events for the model --------------------------------------------------- */
 
-static void push_view(oca_queue *to_ui, int type, const oca_callsig *cs, uint64_t starter, uint64_t started) {
+/* `cam_back`: on a JOINED that got back in, the camera comes back on (op 1). */
+static void push_view(oca_queue *to_ui, int type, const oca_callsig *cs, uint64_t starter, uint64_t started,
+                      int cam_back) {
     oca_ev *e = oca_ev_new(type);
     if (!e) return;
     e->call_id = cs->call_id;
+    e->op = (uint8_t)(cam_back ? 1 : 0);
     if (!(e->call = calloc(1, sizeof *e->call))) { oca_ev_free(e); return; }
     oca_call_view *v = e->call;
     v->call_id = cs->call_id;
@@ -167,10 +170,39 @@ static void media_stop(oca_callsig *cs) {
     ocs_mutex_unlock(&cs->mu);
 }
 
+/* The share this device shows (REQ-161): the viewer's choice while that
+ * person shares, else whoever began sharing last who is not this device; 0 for
+ * none. A change tells the engine, which starts the new share from a keyframe,
+ * and the relay, which then sends this device that share alone. The engine is
+ * also told whether this device is among the sharers: its own share goes out
+ * only once it is. */
+static void watch_update(oca_callsig *cs, oca_callsig_write write, void *wctx) {
+    uint64_t want = 0;
+    int self = 0;
+    for (int i = 0; i < cs->n_sharers; i++) {
+        if (cs->sharers[i] == cs->self_user) { self = 1; continue; }
+        if (cs->sharers[i] == cs->watch_pref) want = cs->watch_pref;
+    }
+    for (int i = cs->n_sharers - 1; !want && i >= 0; i--)
+        if (cs->sharers[i] != cs->self_user) want = cs->sharers[i];
+    ocs_mutex_lock(&cs->mu);
+    if (cs->media && cs->media->sharing) cs->media->sharing(cs->mctx, self);
+    if (want != cs->watching && cs->media && cs->media->sharer) cs->media->sharer(cs->mctx, want);
+    ocs_mutex_unlock(&cs->mu);
+    if (want == cs->watching) return;
+    cs->watching = want;
+    if (!write || !cs->in_call) return;
+    ocw_call_share_sub ss = { cs->call_id, want };
+    uint8_t buf[48]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    if (ocw_encode_call_share_sub(&w, OCW_PROTOCOL_VERSION, &ss) == OCW_OK) write(wctx, buf, w.len);
+}
+
 static void leave_local(oca_callsig *cs, oca_queue *to_ui) {
     if (!cs->in_call) return;
     uint64_t call = cs->call_id;
     media_stop(cs);
+    cs->n_sharers = 0;
+    cs->watching = cs->watch_pref = 0;
     cs->in_call = 0;
     cs->n = 0;
     cs->call_id = 0;
@@ -179,12 +211,20 @@ static void leave_local(oca_callsig *cs, oca_queue *to_ui) {
 
 /* --- getting back in (PROTOCOL.md §5.17) -------------------------------------- */
 
-static uint64_t rejoin_window(const oca_callsig *cs) { return cs->rejoin_ms ? cs->rejoin_ms : OCA_CALLSIG_REJOIN_MS; }
-
 static void push_call(oca_queue *to_ui, int type, uint64_t call_id) {
     oca_ev *e = oca_ev_new(type);
     if (!e) return;
     e->call_id = call_id;
+    oca_queue_push(to_ui, e);
+}
+
+/* Still getting back in, and the next try waits until `next_at` (the model's
+ * clock): the call view counts it down. */
+static void push_rejoining(oca_queue *to_ui, uint64_t call_id, uint64_t next_at) {
+    oca_ev *e = oca_ev_new(OCA_EV_CALL_REJOINING);
+    if (!e) return;
+    e->call_id = call_id;
+    e->server_time = next_at;
     oca_queue_push(to_ui, e);
 }
 
@@ -193,6 +233,8 @@ static void push_call(oca_queue *to_ui, int type, uint64_t call_id) {
  * connection that is signed in now, as after a sweep or a moved path. */
 static void rejoin_begin(oca_callsig *cs, oca_queue *to_ui, int connected) {
     uint64_t call = cs->call_id;
+    int cam = cs->cam_on;
+    cs->cam_on = 0;
     media_stop(cs);
     cs->in_call = 0;
     cs->n = 0;
@@ -202,7 +244,13 @@ static void rejoin_begin(oca_callsig *cs, oca_queue *to_ui, int connected) {
     cs->rj.since_ms = cs->now_ms;
     cs->rj.authed_ms = connected ? cs->now_ms : 0;
     cs->rj.sent = 0;
-    push_call(to_ui, OCA_EV_CALL_REJOINING, call);
+    cs->rj.ready = connected;      /* swept or a moved path: the call is there */
+    cs->rj.cam = cam;
+    /* The backoff carries on from the last rejoin, unless the device held its
+     * place long enough since (oca_callsig_tick resets it). */
+    cs->rj.next_at = cs->rj_delay ? cs->rj_sent_at + cs->rj_delay : 0;
+    if (cs->rj.next_at < cs->now_ms) cs->rj.next_at = 0;
+    push_rejoining(to_ui, call, 0);
 }
 
 /* No more rejoining: LOST when it could not be done, LEFT when this device
@@ -225,18 +273,18 @@ static int send_join(oca_callsig *cs, uint64_t call_id, oca_callsig_write write,
     return write(wctx, buf, w.len);
 }
 
-/* The join that gets back in -- unless this device has rejoined too often
- * lately, which a path that keeps failing would make it do for ever. */
+/* The join that gets back in, when its backoff allows; otherwise it waits, and
+ * the tick sends it when due. A path that keeps failing is tried ever more
+ * slowly, never given up on: only the call ending or the person leaving ends it. */
 static void rejoin_send(oca_callsig *cs, oca_callsig_write write, void *wctx, oca_queue *to_ui) {
-    int recent = 0, oldest = 0;
-    for (int i = 0; i < OCA_CALLSIG_REJOINS; i++) {
-        if (cs->rj_at[i] && cs->now_ms - cs->rj_at[i] < rejoin_window(cs)) recent++;
-        if (cs->rj_at[i] < cs->rj_at[oldest]) oldest = i;
-    }
-    if (recent >= OCA_CALLSIG_REJOINS) { rejoin_end(cs, to_ui, OCA_EV_CALL_LOST); return; }
-    cs->rj_at[oldest] = cs->now_ms ? cs->now_ms : 1;
+    cs->rj.ready = 1;
+    if (cs->now_ms < cs->rj.next_at) { cs->rj.sent = 0; push_rejoining(to_ui, cs->rj.call_id, cs->rj.next_at); return; }
+    cs->rj_delay = cs->rj_delay ? cs->rj_delay * 2 : OCA_CALLSIG_BACKOFF_MIN_MS;
+    if (cs->rj_delay > OCA_CALLSIG_BACKOFF_MAX_MS) cs->rj_delay = OCA_CALLSIG_BACKOFF_MAX_MS;
+    cs->rj.next_at = cs->now_ms + cs->rj_delay;
+    cs->rj_sent_at = cs->now_ms;
     cs->rj.sent = 1;
-    if (send_join(cs, cs->rj.call_id, write, wctx) != 0) rejoin_end(cs, to_ui, OCA_EV_CALL_LOST);
+    if (send_join(cs, cs->rj.call_id, write, wctx) != 0) cs->rj.sent = 0;   /* the tick tries again */
 }
 
 void oca_callsig_lost(oca_callsig *cs, oca_queue *to_ui, uint64_t now_ms) {
@@ -246,12 +294,13 @@ void oca_callsig_lost(oca_callsig *cs, oca_queue *to_ui, uint64_t now_ms) {
     } else if (cs->rj.on) {
         cs->rj.authed_ms = 0;       /* lost again on the way back: wait for the next */
         cs->rj.sent = 0;
+        cs->rj.ready = 0;           /* and for the call to be reported on it */
     }
 }
 
 void oca_callsig_authed(oca_callsig *cs, uint64_t now_ms) {
     cs->now_ms = now_ms;
-    if (cs->rj.on) { cs->rj.authed_ms = now_ms ? now_ms : 1; cs->rj.sent = 0; }
+    if (cs->rj.on) { cs->rj.authed_ms = now_ms ? now_ms : 1; cs->rj.sent = 0; cs->rj.ready = 0; }
 }
 
 void oca_callsig_quit(oca_callsig *cs, oca_callsig_write write, void *wctx, oca_queue *to_ui) {
@@ -264,8 +313,15 @@ void oca_callsig_quit(oca_callsig *cs, oca_callsig_write write, void *wctx, oca_
     if (cs->rj.on) rejoin_end(cs, to_ui, OCA_EV_CALL_LEFT);
 }
 
-void oca_callsig_refused(oca_callsig *cs, oca_queue *to_ui) {
-    if (cs->rj.on && cs->rj.sent) rejoin_end(cs, to_ui, OCA_EV_CALL_LOST);
+int oca_callsig_refused(oca_callsig *cs, oca_queue *to_ui, uint16_t code) {
+    if (!cs->rj.on || !cs->rj.sent) return 0;
+    if (code == OCW_ERR_CALL_FULL) {     /* a seat can open: again, on the backoff */
+        cs->rj.sent = 0;
+        push_rejoining(to_ui, cs->rj.call_id, cs->rj.next_at);
+        return 1;
+    }
+    rejoin_end(cs, to_ui, OCA_EV_CALL_LOST);
+    return 0;
 }
 
 void oca_callsig_tick(oca_callsig *cs, uint64_t now_ms, oca_callsig_write write, void *wctx, oca_queue *to_ui) {
@@ -279,12 +335,18 @@ void oca_callsig_tick(oca_callsig *cs, uint64_t now_ms, oca_callsig_write write,
             rejoin_send(cs, write, wctx, to_ui);
         }
     }
+    /* Held its place long enough: the next loss starts the backoff afresh. */
+    if (cs->in_call && cs->rj_delay && now_ms - cs->joined_at >= OCA_CALLSIG_BACKOFF_HELD_MS) cs->rj_delay = 0;
     if (!cs->rj.on) return;
-    if (now_ms - cs->rj.since_ms >= rejoin_window(cs)) { rejoin_end(cs, to_ui, OCA_EV_CALL_LOST); return; }
     /* Signed in, and the daemon has not reported the call: it is over. */
     uint64_t wait = cs->state_wait_ms ? cs->state_wait_ms : OCA_CALLSIG_STATE_WAIT_MS;
-    if (write && cs->rj.authed_ms && !cs->rj.sent && now_ms - cs->rj.authed_ms >= wait)
+    if (write && cs->rj.authed_ms && !cs->rj.ready && now_ms - cs->rj.authed_ms >= wait) {
         rejoin_end(cs, to_ui, OCA_EV_CALL_LOST);
+        return;
+    }
+    /* A try that waited on its backoff, or a full call's: due now. */
+    if (write && cs->rj.authed_ms && cs->rj.ready && !cs->rj.sent && now_ms >= cs->rj.next_at)
+        rejoin_send(cs, write, wctx, to_ui);
 }
 
 static int find_slot(const oca_callsig *cs, uint8_t slot) {
@@ -315,7 +377,7 @@ int oca_callsig_command(oca_callsig *cs, const oca_cmd *c, oca_store *store, con
             rc = ocw_encode_call_join(&w, OCW_PROTOCOL_VERSION, &cj);
         } else {
             ocw_call_start st = { c->channel_id, ocw_slice_str(c->body ? c->body : ""), {0}, codecs,
-                                 c->n_uids, c->uids };
+                                 c->n_uids, c->uids, c->message_id /* the thread's root, or 0 */ };
             memcpy(st.device_key, cs->pk, OCW_CALL_DEVICE_KEY_LEN);
             rc = ocw_encode_call_start(&w, OCW_PROTOCOL_VERSION, &st);
         }
@@ -372,11 +434,23 @@ int oca_callsig_command(oca_callsig *cs, const oca_cmd *c, oca_store *store, con
         rc = ocw_encode_call_share(&w, OCW_PROTOCOL_VERSION, &sh);
         break;
     }
+    case OCA_CMD_CALL_TRANSCRIBE: {
+        ocw_call_transcribe tr = { c->call_id, c->op };
+        rc = ocw_encode_call_transcribe(&w, OCW_PROTOCOL_VERSION, &tr);
+        break;
+    }
     case OCA_CMD_CALL_CAMERA: {
         ocw_call_camera cm = { c->call_id, c->op ? 1 : 0 };
+        if (cs->in_call && cs->call_id == c->call_id) cs->cam_on = c->op ? 1 : 0;   /* kept across a loss */
         rc = ocw_encode_call_camera(&w, OCW_PROTOCOL_VERSION, &cm);
         break;
     }
+    case OCA_CMD_CALL_SHARE_WATCH:
+        /* The viewer chose a share to watch, or the newest (0). */
+        if (!cs->in_call || cs->call_id != c->call_id) return 0;
+        cs->watch_pref = c->n_uids ? c->uids[0] : 0;
+        watch_update(cs, write, wctx);
+        return 0;
     case OCA_CMD_CALL_VIDEO_SUB: {
         ocw_call_video_sub vs = { c->call_id, c->op ? 1 : 0, c->op ? 0 : c->n_uids, c->uids };
         rc = ocw_encode_call_video_sub(&w, OCW_PROTOCOL_VERSION, &vs);
@@ -484,7 +558,11 @@ int oca_callsig_frame(oca_callsig *cs, uint16_t type, ocw_rbuf *p, const char *h
         if (ocw_decode_call_joined(p, &jd, parts, OCW_MAX_CALL_PARTICIPANTS) != OCW_OK) return -1;
         /* In another call a moment ago: that one is over for this device. */
         if (cs->in_call) leave_local(cs, to_ui);
-        if (cs->rj.on) rejoin_end(cs, to_ui, 0);   /* back in: JOINED says so */
+        /* Back in: JOINED says so. The camera comes back if it was on. */
+        int cam_back = cs->rj.on && cs->rj.call_id == jd.call_id && cs->rj.cam;
+        if (cs->rj.on) rejoin_end(cs, to_ui, 0);
+        cs->cam_on = 0;
+        cs->joined_at = cs->now_ms;
         cs->in_call = 1;
         cs->call_id = jd.call_id;
         cs->epoch = jd.epoch;
@@ -500,7 +578,7 @@ int oca_callsig_frame(oca_callsig *cs, uint16_t type, ocw_rbuf *p, const char *h
                       cs->media->start(cs->mctx, cs->host, jd.udp_port, jd.token.ptr, jd.token.len,
                                        cs->self_user, cs->slot) == 0;
         ocs_mutex_unlock(&cs->mu);
-        push_view(to_ui, OCA_EV_CALL_JOINED, cs, jd.starter, jd.started_at);
+        push_view(to_ui, OCA_EV_CALL_JOINED, cs, jd.starter, jd.started_at, started && cam_back);
         if (!started) {
             /* Nothing here can carry the audio: leave rather than sit in the
              * roster, silent, as someone the others think can hear them. */
@@ -512,6 +590,12 @@ int oca_callsig_frame(oca_callsig *cs, uint16_t type, ocw_rbuf *p, const char *h
         }
         media_roster(cs);
         rekey(cs, write, wctx);
+        if (cam_back) {   /* PROTOCOL.md §5.17: a rejoined device may turn its camera on again */
+            uint8_t cb[32]; ocw_wbuf cw; ocw_wbuf_init(&cw, cb, sizeof cb);
+            ocw_call_camera cm = { cs->call_id, 1 };
+            if (ocw_encode_call_camera(&cw, OCW_PROTOCOL_VERSION, &cm) == OCW_OK && write(wctx, cb, cw.len) == 0)
+                cs->cam_on = 1;
+        }
         return 1;
     }
     case OCW_MSG_CALL_MEDIA: {
@@ -546,7 +630,7 @@ int oca_callsig_frame(oca_callsig *cs, uint16_t type, ocw_rbuf *p, const char *h
         cs->epoch = ro.epoch;
         cs->n = ro.count;
         memcpy(cs->parts, parts, ro.count * sizeof parts[0]);
-        push_view(to_ui, OCA_EV_CALL_ROSTER, cs, 0, 0);
+        push_view(to_ui, OCA_EV_CALL_ROSTER, cs, 0, 0, 0);
         media_roster(cs);
         if (new_epoch) rekey(cs, write, wctx);
         return 1;
@@ -583,6 +667,36 @@ int oca_callsig_frame(oca_callsig *cs, uint16_t type, ocw_rbuf *p, const char *h
         if (e) { e->call_id = d.call_id; e->op = d.what; e->message_id = d.id; oca_queue_push(to_ui, e); }
         return 1;
     }
+    case OCW_MSG_CALL_CAPTION: {
+        ocw_call_caption cc;
+        if (ocw_decode_call_caption(p, &cc) != OCW_OK) return -1;
+        oca_ev *e = oca_ev_new(OCA_EV_CALL_CAPTION);
+        if (e) {
+            e->call_id = cc.call_id;
+            e->user_id = cc.speaker;
+            e->body = strndup((const char *)cc.text.ptr, cc.text.len);
+            oca_queue_push(to_ui, e);
+        }
+        return 1;
+    }
+    case OCW_MSG_CALL_TRANSCRIPTION: {
+        uint64_t who[OCW_MAX_CALL_PARTICIPANTS];
+        ocw_call_transcription t;
+        if (ocw_decode_call_transcription(p, &t, who, OCW_MAX_CALL_PARTICIPANTS) != OCW_OK) return -1;
+        oca_ev *e = oca_ev_new(OCA_EV_CALL_TRANSCRIPTION);
+        if (e && (e->call = calloc(1, sizeof *e->call))) {
+            e->call_id = t.call_id;
+            e->call->call_id = t.call_id;
+            e->call->tr_on = t.on;
+            e->call->tr_by = t.by;
+            e->call->n_tr_consent = t.count;
+            memcpy(e->call->tr_consent, who, t.count * sizeof who[0]);
+            oca_queue_push(to_ui, e);
+        } else {
+            oca_ev_free(e);
+        }
+        return 1;
+    }
     case OCW_MSG_CALL_STATE: {
         uint64_t parts[OCW_MAX_CALL_PARTICIPANTS], inv[OCW_MAX_CALL_INVITES];
         ocw_call_state st;
@@ -606,6 +720,8 @@ int oca_callsig_frame(oca_callsig *cs, uint16_t type, ocw_rbuf *p, const char *h
             v->n_parts = st.n_parts;
             v->n_invited = st.n_invited;
             v->sharer = st.ended ? 0 : st.sharer;
+            v->n_sharers = st.ended ? 0 : st.n_sharers;
+            memcpy(v->sharers, st.sharers, sizeof v->sharers);
             memcpy(v->parts, parts, st.n_parts * sizeof parts[0]);
             memcpy(v->invited, inv, st.n_invited * sizeof inv[0]);
             oca_queue_push(to_ui, e);
@@ -613,9 +729,9 @@ int oca_callsig_frame(oca_callsig *cs, uint16_t type, ocw_rbuf *p, const char *h
             oca_ev_free(e);
         }
         if (cs->in_call && st.call_id == cs->call_id && !st.ended) {
-            ocs_mutex_lock(&cs->mu);
-            if (cs->media && cs->media->sharer) cs->media->sharer(cs->mctx, st.sharer);
-            ocs_mutex_unlock(&cs->mu);
+            cs->n_sharers = st.n_sharers;
+            memcpy(cs->sharers, st.sharers, sizeof cs->sharers);
+            watch_update(cs, write, wctx);
         }
         /* Ended for everyone -- by its starter, or its last participant left. */
         if (st.ended && cs->in_call && st.call_id == cs->call_id) leave_local(cs, to_ui);

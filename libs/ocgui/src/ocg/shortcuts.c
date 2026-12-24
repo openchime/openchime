@@ -1,5 +1,6 @@
 /* Keyboard shortcuts: the table, their dispatch, and the shortcuts page. */
 
+#include "ocg/split.h"
 #include "ocg/shortcuts.h"
 #include "ocg/activity.h"
 #include "ocg/admin.h"
@@ -44,9 +45,9 @@
  */
 enum { ACC_NONE = 0, ACC_PALETTE, ACC_SEARCH, ACC_KEYS,
        ACC_NAV_PREV, ACC_NAV_NEXT, ACC_NAV_PREV_UNREAD, ACC_NAV_NEXT_UNREAD,
-       ACC_FOCUS, ACC_PREFS, ACC_LISTEN, ACC_PTT, ACC_FREETALK, ACC_QUIT, ACC_CALL_MUTE, ACC_CALL_SHARE,
+       ACC_FOCUS, ACC_PREFS, ACC_LISTEN, ACC_PTT, ACC_FREETALK, ACC_QUIT, ACC_CALL_MUTE, ACC_CALL_SHARE, ACC_CALL_HAND,
        ACC_MARK_ALL_READ, ACC_TOAST_ACTION, ACC_HIST_BACK, ACC_HIST_FWD, ACC_PREVIEW, ACC_JUMP_DATE,
-       ACC_NEW_CALL, ACC_REACT_LAST };
+       ACC_NEW_CALL, ACC_REACT_LAST, ACC_HIST_LIST };
 
 #define AM_CTRL  1u
 
@@ -85,6 +86,7 @@ static const shortcuts_entry g_shortcuts[] = {
     { 0,                  0,          ACC_NONE,  "Tab",                "Insert the highlighted completion" },
     { 0,                  0,          ACC_NONE,  "Up / Down",          "Move through completions" },
     { 0,                  0,          ACC_NONE,  "Up (in an empty message box)", "Edit your last message" },
+    { 0,                  0,          ACC_NONE,  "Ctrl+Z (in an empty message box)", "Delete your last message" },
     { AM_ALT,             OCG_KEY_UP,      ACC_NAV_PREV,        "Alt+Up / Alt+Down",   "Previous / next conversation" },
     { AM_ALT,             OCG_KEY_DOWN,    ACC_NAV_NEXT,        NULL, NULL },
     { AM_ALT | AM_SHIFT,  OCG_KEY_UP,      ACC_NAV_PREV_UNREAD, "Alt+Shift+Up / Down", "Previous / next UNREAD conversation" },
@@ -92,6 +94,7 @@ static const shortcuts_entry g_shortcuts[] = {
     /* Back and forward through the places you have been, as a browser's. */
     { AM_ALT,             OCG_KEY_LEFT,    ACC_HIST_BACK, "Alt+Left / Alt+Right", "Back / forward to where you were" },
     { AM_ALT,             OCG_KEY_RIGHT,   ACC_HIST_FWD,  NULL, NULL },
+    { AM_CTRL | AM_SHIFT, 'Y',        ACC_HIST_LIST, "Ctrl+Shift+Y",     "Recent places" },
     { AM_CTRL,            'K',        ACC_PALETTE, "Ctrl+K",           "Command palette" },
     { AM_CTRL,            'F',        ACC_SEARCH,  "Ctrl+F",           "Search messages" },
     { AM_CTRL,            OCG_KEY_SLASH,   ACC_KEYS,    "Ctrl+/",           "This list" },
@@ -104,6 +107,7 @@ static const shortcuts_entry g_shortcuts[] = {
     { AM_CTRL | AM_SHIFT, OCG_KEY_SPACE,   ACC_PTT,     "Ctrl+Shift+Space", "Hold to talk into the message box; in a call, hold to talk while muted" },
     { AM_CTRL | AM_SHIFT, 'M',        ACC_CALL_MUTE, "Ctrl+Shift+M",   "Mute or unmute yourself in a call" },
     { AM_CTRL | AM_SHIFT, 'S',        ACC_CALL_SHARE, "Ctrl+Shift+S",  "Share your screen in a call, or stop sharing" },
+    { AM_CTRL | AM_SHIFT, 'H',        ACC_CALL_HAND,  "Ctrl+Shift+H",  "Raise or lower your hand in a call" },
     { AM_CTRL | AM_SHIFT, 'T',        ACC_FREETALK, "Ctrl+Shift+T",    "Free talk: post what you say, piece by piece" },
     /* Shift+Esc, as the reference client binds it. Plain Esc closes whatever is
      * open, so the Esc handler below stands aside while Shift is held. */
@@ -171,10 +175,16 @@ static void kb_row_move(ocg_window *hwnd, int d) {
         if (ocg_history_msgrows()[i].mid == ocg_msgtext_kb_mid()) { cur = i; break; }
     if (cur < 0) {                       /* nothing focused: start at the newest */
         ocg_msgtext_kb_mid_set(ocg_history_msgrows()[ocg_history_n_msgrows() - 1].mid);
+        ocg_a11y_focus(OCG_ACC_MESSAGE, ocg_msgtext_kb_mid());
         return;
     }
     int nx = cur + d;
-    if (nx >= 0 && nx < ocg_history_n_msgrows()) { ocg_msgtext_kb_mid_set(ocg_history_msgrows()[nx].mid); return; }
+    /* Where the keyboard is, said to the screen reader: it read none of these. */
+    if (nx >= 0 && nx < ocg_history_n_msgrows()) {
+        ocg_msgtext_kb_mid_set(ocg_history_msgrows()[nx].mid);
+        ocg_a11y_focus(OCG_ACC_MESSAGE, ocg_msgtext_kb_mid());
+        return;
+    }
     /* Off the end of what is drawn: scroll instead, and leave the focus where it
      * is. The next press finds the row that has just come into view -- which is
      * how a keyboard walks a list longer than its window. */
@@ -307,6 +317,7 @@ static void accel_run(ocg_window *hwnd, int action) {
         break; }
     case ACC_PTT:      if (!ocg_app_call_ptt(hwnd, 1)) ocg_composer_dict_ptt_down(hwnd, OCG_DH_KEY); break;
     case ACC_CALL_MUTE: if (ocg_ui_call_here(ocg_ui_model())) ocg_ui_command(hwnd, OCG_CC_MUTE); break;
+    case ACC_CALL_HAND: if (ocg_ui_call_here(ocg_ui_model())) ocg_ui_command(hwnd, OCG_CC_HAND); break;
     /* The same command the workspace menu and the palette run (73), so the three
      * ways to it cannot drift. */
     case ACC_MARK_ALL_READ: ocg_ui_command(hwnd, 73); break;
@@ -328,7 +339,14 @@ static void accel_run(ocg_window *hwnd, int action) {
     case ACC_NAV_NEXT_UNREAD: ocg_prefs_nav_conversation(hwnd,  1, 1); break;
     case ACC_HIST_BACK:       ocg_history_hist_go(-1); break;
     case ACC_HIST_FWD:        ocg_history_hist_go( 1); break;
+    case ACC_HIST_LIST:       ocg_history_recent_menu_open_at_button(); break;
     case ACC_FOCUS: {
+        /* With a split, between the two panes' message boxes. */
+        if (ocg_split_channel() && ocg_ui_main_is_conversation()) {
+            if (ocg_split_focused()) ocg_composer_ed_focus(hwnd);
+            else ocg_split_focus();
+            break;
+        }
         /* One toggle rather than an F6 handler in each control, which is how the
          * two ends drifted: the composer sent focus to the filter box even in the
          * views that have no filter box. Admin > Custom emoji has no composer:
@@ -452,9 +470,9 @@ int ocg_shortcuts_accel_dispatch(ocg_window *hwnd, int key, int up, int alt, int
     }
     if (!alt && key == OCG_KEY_ESCAPE && !ocg_ui_mod_down(OCG_KEY_SHIFT)) {
         if (ocg_composer_pch_open()) return 0;     /* the paste chooser's: it pastes nothing */
-        /* Waiting on the browser: the fields are hidden, so nothing else hears Esc. */
-        if (ocg_ui_view() == OCG_VIEW_SIGNIN && ocg_workspaces_si_connecting() && ocg_workspaces_si_browser() && ocg_workspaces_si_client()) {
-            oca_client_cancel_signin(ocg_workspaces_si_client());
+        /* Waiting on the server or the browser: the fields are hidden, so nothing else hears Esc. */
+        if (ocg_ui_view() == OCG_VIEW_SIGNIN && ocg_workspaces_si_connecting()) {
+            ocg_workspaces_si_cancel_wait(ocg_bars_main());
             return 1;
         }
         if (ocg_ui_tp_open())   { ocg_ui_tp_open_set(0); ocg_ui_invalidate(); return 1; }
@@ -463,6 +481,11 @@ int ocg_shortcuts_accel_dispatch(ocg_window *hwnd, int key, int up, int alt, int
         if (ocg_ui_menu())      { ocg_ui_menu_set(OCG_MENU_NONE); ocg_menu_hover_set(-1); ocg_ui_invalidate(); return 1; }
         if (ocg_ui_more_open()) { ocg_ui_more_open_set(0);    ocg_ui_invalidate(); return 1; }
         if (ocg_ui_lightbox())  { ocg_ui_lightbox_set(0);     ocg_ui_invalidate(); return 1; }
+        /* The emoji picker and the palette float over the transcript: closed
+         * before the message under them lets the keyboard go. In the other order
+         * one opened with R or F stayed open, and what was typed next went into it. */
+        if (ocg_ui_pick_open() && ocg_msgtext_kb_mid()) { ocg_ui_picker_close(hwnd); return 1; }
+        if (ocg_ui_pal_open() && ocg_msgtext_kb_mid())  { ocg_ui_palette_close(hwnd); return 1; }   /* F's palette, likewise */
         if (ocg_msgtext_kb_mid())    { ocg_msgtext_kb_mid_set(0);       ocg_ui_invalidate(); return 1; }
         /* Focus-specific Esc (drop the completion list, cancel an edit, clear a
          * selection) stays with the control that owns it — fall through. */
@@ -481,6 +504,10 @@ int ocg_shortcuts_accel_dispatch(ocg_window *hwnd, int key, int up, int alt, int
                 return 1;
             }
         }
+        /* The right pane steps back to the member list before a notice goes:
+         * the pane is what was opened; the notice is the last thing Esc reaches.
+         * With a toast showing, Esc dismissed it and the profile pane stayed. */
+        if (ocg_ui_rp_mode() != OCG_RP_MEMBERS && !ocg_ui_modal_open()) { ocg_ui_rp_pop(); ocg_ui_invalidate(); return 1; }
         /* Then the newest notice: Esc dismisses it, as its close button does. */
         if (ocg_feedback_fb()->n > 0 && !ocg_ui_modal_open()) {
             ocp_fb_dismiss(ocg_feedback_fb(), ocg_feedback_fb()->t[ocg_feedback_fb()->n - 1].id);

@@ -2,6 +2,7 @@
  * the audit log, usage and storage. */
 
 #include "ocd/netloop.priv.h"
+#include "ocd/heavy_budget.h"
 
 int ocd_nl_frame_audit_query(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame,
                    size_t flen, ocw_header hdr, ocw_rbuf p) {
@@ -177,7 +178,12 @@ void ocd_nl_result_usage(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r) 
     ocw_usage_channel ch[OCW_USAGE_TOP_CHANNELS];
     for (uint16_t i = 0; i < u->n_channels; i++)
         ch[i] = (ocw_usage_channel){ u->ch_id[i], u->ch_messages[i], u->ch_private[i], ocw_slice_str(u->ch_name[i]) };
-    ocw_usage us = { u->days, u->n_days, u->day, u->n_weeks, u->week, u->n_channels, ch };
+    /* And the heavy work's memory, as it is now (heavy_budget.h). */
+    ocd_heavy_status hs;
+    ocd_heavy_status_get(ocd_heavy_global(), &hs);
+    ocw_usage us = { u->days, u->n_days, u->day, u->n_weeks, u->week, u->n_channels, ch,
+                     (uint32_t)(hs.budget >> 20), (uint32_t)((hs.held + (1u << 20) - 1) >> 20), { 0 } };
+    for (int i = 0; i < OCW_HEAVY_STREAMS && i < OCD_HEAVY_STREAMS; i++) us.heavy_waiting[i] = hs.waiting[i];
     ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
     if (ocw_encode_usage(&w, OCW_PROTOCOL_VERSION, &us) == OCW_OK) ocd_nl_send_bytes(ep, conns, c->fd, ocd_nl_enc, w.len);
 }

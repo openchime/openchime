@@ -13,6 +13,7 @@
  * are wire types, and re-declaring them here would be a second definition to
  * keep in step (REQ-135/136). */
 #include "ocw/protocol.h"
+#include "oct/richtext.h"
 
 /* Storage usage, policy, and what maintenance has reclaimed (REQ-214/215),
  * carried on OCA_EV_STORAGE and folded into the model for the frontend to
@@ -31,6 +32,62 @@
  * never taken for a download or fetch of the same video, whose tag is the id. */
 #define OCA_EXPORT_TAG(attachment_id) ((uint64_t)(attachment_id) | (1ull << 63))
 
+/* One of a channel's bookmarks: its standing links, in order under its header. */
+typedef struct {
+    uint64_t id;
+    char     title[OCW_MAX_BOOKMARK_TITLE + 1];
+    char    *address;   /* heap */
+    uint8_t  as_tab;    /* shown as a tab, not among the chips */
+} oca_bookmark;
+
+/* One of the RSS or Atom feeds a channel follows (REQ-403). */
+typedef struct {
+    uint64_t id;
+    char    *url;       /* heap */
+    char     title[OCW_FEED_TITLE_MAX + 1];   /* "" until it has been fetched */
+    uint64_t added_by;
+    uint8_t  paused;    /* after failing ten times in a row */
+    uint64_t last_ok_ms;
+} oca_feed;
+
+/* An app installed, or an upload waiting for approval (docs/details/APPS.md §9),
+ * as Admin > Apps lists it: never a secret. `words` is what it asks for, as
+ * an owner or admin reads it before approving (oca_app_describe). */
+typedef struct {
+    uint64_t id;             /* the install's, or the upload's while `pending` */
+    uint64_t bot_user_id, by, at_ms, quarantined_at_ms;
+    uint8_t  pending, update, runtime_on, in_workspace;
+    uint8_t  hook_set;       /* an in-workspace app's inbound webhook address exists */
+    char     app_key[64], name[64], version[32], installed_version[32], signer[100];
+    char     secrets_set[512];   /* the secrets it declares that have a value, space-separated */
+    char     words[2048];
+} oca_app_view;
+
+/* An account a person connected to an app (APP_LINKS). */
+typedef struct {
+    uint64_t install_id, user_id, at_ms;
+    char     provider[64], app_name[96], user_name[96];
+} oca_app_link_view;
+
+/* An app acting as me by a user token (APP_GRANTS, APPS.md §4): the scopes
+ * I approved, space-separated, when, and when it last used them (0: never). */
+typedef struct {
+    uint64_t install_id, granted_ms, used_ms;
+    char     app_name[96], scopes[1024];
+} oca_app_grant_view;
+
+/* A slash command or shortcut of an app (APP_COMMANDS, docs/details/APPS.md
+ * §6): `kind` OCW_APP_RUN_*; `alias` 1 when "/name" is this one here. */
+typedef struct {
+    uint64_t install_id, bot_user_id;
+    uint8_t  kind, alias, channel_scoped;
+    char     app_key[64], app_name[96], name[64], callback_id[64], description[256], usage_hint[256];
+} oca_app_cmd;
+
+
+/* A delegate key trusted for app packages: trusted now, or from the next start. */
+typedef struct { char fingerprint[100]; uint64_t added_ms; uint8_t trusted; } oca_app_delegate_view;
+
 typedef enum {
     OCA_CERR_OTHER = 0,          /* anything not named below */
     OCA_CERR_REFUSED,            /* the daemon refused a request (err_code says which) */
@@ -46,6 +103,39 @@ typedef enum {
     OCA_CERR_PDM_CLOSED          /* an encrypted conversation is not open here: nothing was sent */
 } oca_client_err;
 
+/* An edited message's earlier versions (REQ-051): what each edit replaced,
+ * newest first, opened for an encrypted DM; each body on the heap. */
+#define OCA_MAX_VERSIONS 20
+typedef struct oca_versions {
+    uint64_t channel_id, message_id;
+    uint16_t n;
+    uint64_t replaced_at[OCA_MAX_VERSIONS];
+    char    *body[OCA_MAX_VERSIONS];
+} oca_versions;
+void oca_versions_free(oca_versions *v);
+
+/* A reminder I made (REQ-283): for me or another person (`target_user`) or a
+ * channel (`target_channel`), next at `next_at`, repeating by OCW_REPEAT_*. */
+typedef struct oca_reminder {
+    uint64_t id, target_user, target_channel, message_id, next_at;
+    uint8_t  repeat;
+    char     text[OCW_REMINDER_TEXT_MAX + 1];
+} oca_reminder;
+
+/* A file a delete detached that I may restore (REQ-052). */
+typedef struct oca_deleted_file {
+    uint64_t id, channel_id, size, deleted_at, deleted_by, uploader;
+    char     name[256];
+} oca_deleted_file;
+
+/* A workspace linkifier (MARKDOWN.md §4), as told. */
+typedef struct oca_linkifier {
+    uint64_t id;
+    uint16_t position;
+    char     pattern[OCT_RE_PATTERN_MAX + 1];
+    char     address[OCT_LINKIFY_TEMPLATE_MAX + 1];
+} oca_linkifier;
+
 typedef struct {
     uint64_t total_bytes, avail_bytes, attach_bytes, attach_count;
     uint64_t rec_orphan, rec_expired, rec_evicted, last_reclaim_ms;
@@ -58,6 +148,10 @@ typedef struct {
  * a private one the reader is not in: shown as "private channel". */
 typedef struct {
     uint16_t       days, n_days, n_weeks, n_channels;
+    /* The daemon's memory for heavy work (MiB), what it holds, and how many jobs
+     * wait per stream: voice input, read-aloud, exports, recordings, summaries. */
+    uint32_t       heavy_budget_mb, heavy_held_mb;
+    uint16_t       heavy_waiting[OCW_HEAVY_STREAMS];
     ocw_usage_day   day[OCW_USAGE_MAX_DAYS];     /* oldest first */
     ocw_usage_week  week[OCW_USAGE_MAX_WEEKS];   /* oldest first */
     struct {
@@ -113,7 +207,15 @@ typedef struct {
     uint8_t  camera[OCW_MAX_CALL_PARTICIPANTS]; /* camera on (OCW_CALL_PART_CAMERA, REQ-160) */
     uint8_t  recorder[OCW_MAX_CALL_PARTICIPANTS]; /* the Recorder (OCW_CALL_PART_RECORDER, CALLS.md §8) */
     uint64_t invited[OCW_MAX_CALL_INVITES];
-    uint64_t sharer;      /* who is sharing a screen, 0 for nobody (REQ-161) */
+    uint64_t sharer;      /* who began sharing a screen last, 0 for nobody (REQ-161) */
+    uint8_t  n_sharers;   /* everyone sharing, in the order they began */
+    uint64_t sharers[OCW_MAX_CALL_SHARERS];
+    /* Its transcript (REQ-306, CALLS.md §8.5), for the call this client is in:
+     * on, who started it, and whose speech is taken. */
+    uint8_t  tr_on;
+    uint64_t tr_by;
+    uint16_t n_tr_consent;
+    uint64_t tr_consent[OCW_MAX_CALL_PARTICIPANTS];
 } oca_call_view;
 
 /* A call as the history lists it (CALLS.md §1), as this user saw it: one row
@@ -190,6 +292,15 @@ typedef struct {
     uint16_t cap;                /* entries in `tasks` */
     oca_todo_task_view *tasks;
 } oca_todo_view;
+
+/* One of a person's own file folders (REQ-143), as FILE_FOLDERS says it. */
+typedef struct {
+    uint64_t id;
+    char     name[OCW_FOLDER_NAME_MAX + 1];
+    uint16_t position;
+    uint16_t count;        /* the files in it they can read now */
+    uint8_t  kind;         /* OCW_FOLDER_KIND_* */
+} oca_file_folder;
 void oca_todo_view_free(oca_todo_view *t);
 
 /* net thread -> UI thread */
@@ -226,7 +337,12 @@ enum {
     OCA_EV_SCHEDULE,        /* a SCHEDULE frame: the recurring allowed-hours schedule (REQ-136) */
     OCA_EV_ALERT_PREFS,     /* an ALERT_PREFS frame: my keywords + priority people (REQ-135) */
     OCA_EV_MUTED_USERS,     /* a MUTED_USERS frame: everyone I have muted, in `ids`/`n_ids` */
+    OCA_EV_SEARCH_EXCLUDED, /* a SEARCH_EXCLUDED frame: what I leave out of search, in `ids`/`n_ids` */
     OCA_EV_BLOCKS,          /* a BLOCKS frame: whom I block (`ids`/`n_ids`), my DM privacy in `status` */
+    OCA_EV_FILE_FOLDERS,    /* a FILE_FOLDERS frame: all my folders, in `folders`/`n_folders` (REQ-143) */
+    OCA_EV_INVITEE_JOINED,  /* INVITEE_JOINED: user_id, someone this person's invitation brought in */
+    OCA_EV_SIDEBAR_SUGGESTIONS, /* the sections my sidebar could have, in `suggest` (heap) */
+    OCA_EV_FILE_ACCESS,     /* FILE_ACCESS_INFO: message_id the file, channel_id where it was posted, op its kind, body its name, fa_members */
     OCA_EV_BLOCK_LIST,      /* a BLOCK_LIST: per block, blocker, blocked and since, three to an entry in `ids` */
     OCA_EV_THREAD_SUMMARY,  /* one aggregated thread (REQ-062): a list entry AND the push */
     OCA_EV_THREADS_END,     /* the thread list's terminator */
@@ -254,10 +370,11 @@ enum {
     OCA_EV_WEBHOOK,         /* a WEBHOOK_LIST entry: message_id=webhook_id + channel_id + body=label + op=disabled */
     OCA_EV_WEBHOOK_DELETED, /* a WEBHOOK_DELETED: message_id=webhook_id */
     OCA_EV_ATTACHMENT,      /* a message's attachment: channel_id + message_id + parent_id=attachment_id + server_time=size + body=filename + author_name=mime */
+    OCA_EV_SNIPPET_EDITED,  /* a snippet replaced on its message: the attachment's fields, attach_id the old one (REQ-226) */
     OCA_EV_ATTACHMENT_DATA, /* in-memory download finished: message_id=attachment_id, count=bytes, body=the bytes (NOT a C string), op=the preview rung asked for (0: the original was) */
     OCA_EV_XFER,            /* a transfer notice: op=phase (0 progress, 1 done, 2 error), body=status text
                             * (NULL on a bare progress tick), xfer_tag/xfer_done/xfer_total */
-    OCA_EV_MEDIA_POSTED,    /* a video message went out: xfer_tag, attach_id = the video, channel_id */
+    OCA_EV_MEDIA_POSTED,    /* the daemon has a video message, audio clip or snippet: xfer_tag, attach_id = the video, channel_id */
     OCA_EV_READ_STATE,      /* channel_id: mark its currently-loaded messages read (replayed cache is not "unread") */
     /* Custom emoji (REQ-072): BEGIN clears the catalogue, then one per entry —
      * the same shape as the settings snapshot below, and for the same reason: the
@@ -269,7 +386,8 @@ enum {
     OCA_EV_PROFILE,         /* a PROFILE_UPDATED: user_id + body=display_name (own = the change ack) */
     OCA_EV_READ_CURSOR,     /* a READ_CURSOR: user_id read up to message_id in channel_id (seen-by) */
     OCA_EV_STORAGE,         /* a STORAGE_STATUS: usage + policy report (REQ-214) */
-    OCA_EV_USAGE,           /* a USAGE: the workspace's usage figures (REQ-043): `usage` */
+    OCA_EV_USAGE,
+    OCA_EV_HEAVY_QUEUED,    /* HEAVY_QUEUED: status the kind (OCW_HEAVY_KIND_*), message_id the id */           /* a USAGE: the workspace's usage figures (REQ-043): `usage` */
     OCA_EV_AUDIT_BEGIN,     /* an AUDIT_PAGE starts: clears the model's page */
     OCA_EV_AUDIT,           /* one audit entry (REQ-251) */
     OCA_EV_SRVALERTS,       /* an ALERTS_SUMMARY (REQ-263): count = unacknowledged, srvalert_current */
@@ -295,6 +413,8 @@ enum {
                               level), count = how many moved */
     OCA_EV_SAVED_MSG,       /* one saved item (streamed) */
     OCA_EV_SAVED_END,       /* the saved list is complete: count */
+    OCA_EV_TODO_ITEM,       /* one to-do (REQ-231): message_id its id, body its text, due_at, remind_at, done_at,
+                             * server_time when made, op 1 when deleted */
     /* Drafts (REQ-223). One draft — a list entry AND the device-sync push, which
      * the model folds identically: channel_id, message_id = thread root,
      * server_time = updated_ms, body (empty means it is gone). END completes a
@@ -308,6 +428,8 @@ enum {
     OCA_EV_SCHEDULED_END,
     OCA_EV_ACTIVITY,        /* one activity item: status=kind, user_id=actor (REQ-139) */
     OCA_EV_ACTIVITY_END,    /* the feed is complete: count + pinned_at = seen watermark */
+    OCA_EV_FOUND,           /* a workspace started by its name was looked up: status = oca_resolve_status,
+                             * body = its server's host, count = the port */
     OCA_EV_DISCONNECTED,    /* connection dropped/closed */
     OCA_EV_BACKOFF,         /* next reconnect attempt: server_time = deadline (ms), 0 = clear */
     OCA_EV_ERROR,           /* protocol/transport error; body = human message,
@@ -362,6 +484,10 @@ enum {
     /* A segment refused: count = segment id, op = mode, status = the reason
      * code (it does not fit a uint8_t, so it rides `size`). */
     OCA_EV_STT_ERROR,
+    /* The keyring refused to keep this workspace's sign-in or the certificate
+     * the person trusted: they will be asked again at the next launch. Raised
+     * once a run per workspace. */
+    OCA_EV_KEYRING_REFUSED,
     /* Calls (REQ-150, REQ-301-305, CALLS.md §1). STATE: a call for Calls
      * home, in `call` (ended set when it is over). JOINED: this client is in
      * the call in `call`. ROSTER: that call's participants changed. LEFT: this
@@ -371,6 +497,8 @@ enum {
      * its own act -- the connection, a sweep, a moved media path -- and getting
      * back in; a JOINED ends it, or LOST, which says it could not be done
      * (PROTOCOL.md §5.17). */
+    /* SEARCH_CHANNEL_INFO: channel_id's query (body), scope (op), creator (user_id). */
+    OCA_EV_SEARCH_CHANNEL_INFO,
     OCA_EV_CALL_STATE,
     OCA_EV_CALL_JOINED,
     OCA_EV_CALL_ROSTER,
@@ -378,6 +506,11 @@ enum {
     OCA_EV_CALL_ERROR,
     OCA_EV_CALL_REJOINING,
     OCA_EV_CALL_LOST,
+    /* CALL_TRANSCRIPTION: the call's transcript on or off, and who consents
+     * (`call`'s tr_* fields; call_id). */
+    OCA_EV_CALL_TRANSCRIPTION,
+    /* CALL_CAPTION: a line heard: call_id, user_id who said it, body the words. */
+    OCA_EV_CALL_CAPTION,
     /* CALL_HISTORY: a page of this user's calls (`call_hist`), newest first.
      * CALL_PAGE: one call's page (`call_page`). CALL_DELETED: an admin deleted
      * call_id's transcript (op OCW_CALL_DEL_TRANSCRIPT) or its recording
@@ -388,6 +521,10 @@ enum {
     /* CHANNEL_DESCRIPTION (REQ-034): channel_id + description in body ("" = none).
      * The answer to a fetch and the announcement of a change are one frame. */
     OCA_EV_CHANNEL_DESCRIPTION,
+    OCA_EV_MESSAGE_VERSIONS,  /* `versions`: an edited message's earlier versions (REQ-051) */
+    OCA_EV_REMINDERS,         /* `rems`: the reminders I made (REQ-283), whole */
+    OCA_EV_DELETED_FILES,     /* `dfiles`: the files I may restore (REQ-052) */
+    OCA_EV_LINKIFIERS,        /* `lks`: the workspace's linkifiers, whole */
     /* User groups (REQ-307-309). GROUP carries `group` whole; GROUP_DELETED names
      * message_id; GROUPS_END closes a list (count); CHANNEL_GROUPS gives a
      * channel's groups in `groups`/`n_groups`. */
@@ -425,7 +562,7 @@ enum {
     OCA_EV_SUMMARY_READY,
     /* PDM: an encrypted DM's session (PRIVATE-DM.md, libs/ocapp/src/oca/pdm.h).
      * `channel_id` is the DM's channel, `user_id` the other person, `pdm_kind`
-     * what happened, `pdm_safety` the safety number, `pdm_reason` why it ended.
+     * what happened, `pdm_safety` the safety words, `pdm_reason` why it ended.
      * What is said in it comes as in any DM (OCA_EV_MESSAGE and the rest). */
     OCA_EV_PDM,
     /* PROFILE_FIELDS: the workspace's own profile fields, `pfs[0..n_pfs)`
@@ -467,20 +604,63 @@ enum {
      * channels. */
     OCA_EV_OUTWH_SECRET,
     OCA_EV_OUTWH_BEGIN,
-    OCA_EV_OUTWH_ROW
+    OCA_EV_OUTWH_ROW,
+    /* Apps (docs/details/APPS.md §9): APP_ROW one of the list (`app`, heap, the
+     * model takes it), APPS_END the list whole; APP_SECRETS an install's,
+     * once: `message_id` it, `body` the bot token, `topic` the app-level token,
+     * `preview` the signing secret; APP_REFUSED why, in `body`; APP_DELEGATES
+     * the delegate keys (`dels`, heap, the model takes it); APP_CODE the app
+     * an install by OAuth names (`app`, heap, the model takes it), `body` the
+     * code, `topic` where the app returns. */
+    OCA_EV_APP_ROW,
+    OCA_EV_APPS_END,
+    OCA_EV_APP_SECRETS,
+    OCA_EV_APP_REFUSED,
+    OCA_EV_APP_DELEGATES,
+    OCA_EV_APP_CODE,
+    /* APP_HOOK an inbound webhook's address, once: `message_id` the install,
+     * `body` it; APP_LINKS the connected accounts (`links`, heap, the model
+     * takes it), `status` 1 everyone's; APP_GRANTS the apps acting as me
+     * (`grants`, heap, the model takes it). */
+    OCA_EV_APP_HOOK,
+    OCA_EV_APP_LINKS,
+    OCA_EV_APP_GRANTS,
+    /* EPHEMERAL: a message only this person sees, never stored: message_id its
+     * id, channel_id, author_id, server_time, parent_id its thread, body. */
+    OCA_EV_EPHEMERAL,
+    OCA_EV_APP_COMMANDS,    /* APP_COMMANDS: channel_id, app_cmds/n_app_cmds the whole list (heap, taken by the model) */
+    OCA_EV_MESSAGE_BLOCKS,  /* MESSAGE_BLOCKS: channel_id, message_id, blocks its JSON ("" none) */
+    OCA_EV_APP_VIEW,        /* APP_VIEW: a modal or the Home tab (app_op, message_id, app_install, app_bot, body, blocks, app_errors) */
+    OCA_EV_APP_OPTIONS,     /* APP_OPTIONS: req_id the request, blocks the options' JSON ("" none), body why none */
+    OCA_EV_ALT_TEXT,        /* ALT_TEXT: channel/message, parent_id the attachment, body the description */
+    OCA_EV_BOOKMARKS,       /* BOOKMARKS: channel_id, bms/n_bms the whole list (heap, taken by the model) */
+    OCA_EV_CHANNEL_FEEDS,   /* CHANNEL_FEEDS: channel_id, feeds/n_feeds the whole list (heap, taken by the model) */
+    OCA_EV_CONV_CLOSED,     /* CONVERSATION_CLOSED: channel_id, op 1 closed / 0 open */
+    OCA_EV_DMCONV,          /* DM_CONVERSION: channel_id, user_id the proposer (0 none), body the name, ids/n_ids who agreed */
+    OCA_EV_EMAIL_PREFS,     /* EMAIL_PREFS (REQ-367): email */
+    OCA_EV_MAIL_ADDRESS,    /* MAIL_ADDRESS_INFO: channel_id (0 my own), mail_*; body the address, name who may write */
+    OCA_EV_RECAP,           /* RECAP (REQ-310): ids/n_ids the channels, recap_time, recap_days, tz_offset_min */
+    OCA_EV_WELCOMED,        /* the workspace answered the HELLO: signing in now */
+    OCA_EV_DM_EXISTS,       /* ADD_TO_DM refused: those people have channel_id already */
+    OCA_EV_CHANNEL_MADE,    /* what came of a channel asked for (CREATE_CHANNEL): body its name, channel_id it, or 0
+                             * with err_code why not, 0 the connection lost first */
+    OCA_EV_SEND_REFUSED     /* a message refused for good: channel_id and parent_id (its thread, or 0), body the
+                             * text as written (heap, to put back in the composer; NULL when unknown),
+                             * preview the sentence to show (heap), err_code why */
 };
 
 /* A workspace profile field (OCA_EV_PROFILE_FIELDS: `text` the label), or a
  * person's value for one (OCA_EV_PROFILE_INFO: `id` the field, `text` the value). */
 typedef struct { uint64_t id; uint8_t kind; uint16_t position;
-                 char text[OCW_PROFILE_FIELD_VALUE_MAX + 1]; } oca_ev_pf;
+                 char text[OCW_PROFILE_FIELD_VALUE_MAX + 1];
+                 char section[OCW_PROFILE_FIELD_SECTION_MAX + 1]; } oca_ev_pf;   /* section: a field's */
 
 /* What OCA_EV_PDM reports, in its pdm_kind. The DM's id is `channel_id`, the other
  * person `user_id`. */
 enum {
     OCA_PDM_EV_INVITED = 1,   /* someone asks for one; accept or decline */
     OCA_PDM_EV_OPENING,       /* this device asked; waiting for the other device */
-    OCA_PDM_EV_OPEN,          /* the handshake is done: `pdm_safety` is the safety number */
+    OCA_PDM_EV_OPEN,          /* the handshake is done: `pdm_safety` is the safety words */
     OCA_PDM_EV_KEY_CHANGED,   /* done, but the other device's key is not the one remembered;
                                 nothing is sent until the person trusts it (OCA_CMD_PDM_TRUST) */
     OCA_PDM_EV_ENDED = 7,     /* ended, `pdm_reason` an OCW_PDM_END_* */
@@ -495,6 +675,8 @@ typedef struct {
     uint64_t parent_id;    /* THREAD_REPLY: the parent message this replies to */
     uint64_t to_channel;   /* MESSAGE_MOVED: the channel it went to */
     uint64_t remind_at;    /* SAVED_UPDATED, SAVED_MSG: the reminder (REQ-283), 0 for none */
+    uint64_t done_at;      /* SAVED_UPDATED, SAVED_MSG, TODO_ITEM: checked off (REQ-231), 0 not */
+    uint64_t due_at;       /* TODO_ITEM: its due time, 0 none */
     uint64_t server_time;
     uint8_t  status;       /* PRESENCE: online/away/offline; CHANNEL: joined flag */
     uint8_t  is_public;    /* CHANNEL: 1 public, 0 private/DM */
@@ -528,6 +710,14 @@ typedef struct {
                               (REQ-221) */
     uint8_t  archived;     /* CHANNEL: the channel is archived (REQ-035) */
     uint8_t  e2e;          /* CHANNEL: an encrypted DM (PRIVATE-DM.md) */
+    /* CHANNEL from CHANNEL_LIST (visit_known): when I last opened it, or
+     * joined it, and whether I could leave it (not only through a group). */
+    uint8_t  visit_known, may_leave;
+    uint64_t last_visit;
+    uint8_t  ch_call_policy; /* CHANNEL: who may start a call from it (OCW_CALLS_*) */
+    uint8_t  ch_hidden_tabs; /* CHANNEL: the tabs hidden in it (OCW_TAB_*) */
+    uint8_t  ch_members_known; /* CHANNEL from a CHANNEL_LIST: ch_members is its member count */
+    uint32_t ch_members;
     uint8_t  ws_mode;      /* WORKSPACE_INFO: OCW_WS_MODE_* (a public demo, AUTH.md §8.12) */
     uint64_t created_at;   /* CHANNEL (from CHANNEL_INFO): when it was created */
     char    *preview;      /* heap; CHANNEL: newest message text (REQ-050 sidebar) */
@@ -537,10 +727,12 @@ typedef struct {
     uint64_t peers[9];
     uint16_t n_peers;
     uint64_t size;         /* FILE: byte size (REQ-143) */
-    uint64_t attach_id;    /* FILE: the attachment's own id */
+    uint64_t attach_id;    /* FILE: the attachment's own id; SNIPPET_EDITED: the one replaced */
+    uint64_t edited_at;    /* ATTACHMENT, SNIPPET_EDITED: a snippet's last edit, 0 none */
     uint8_t  reclaimed;    /* FILE: bytes reclaimed; the row is a tombstone */
     char     emoji[40];    /* REACTION: the emoji */
     char     author_name[64]; /* MESSAGE: author display name ("" = fall back to id) */
+    char     author_icon[64]; /* MESSAGE / THREAD_REPLY / EPHEMERAL: the icon an app posted under, "" none */
     char     via[104];     /* MESSAGE / THREAD_REPLY: the AI client it came through, "" for none */
     char    *body;         /* heap; MESSAGE/ERROR/CHANNEL(name) only, else NULL */
     char     ws_audience[132]; /* WORKSPACE_INFO: the workspace's audience id, "" when not enrolled */
@@ -554,6 +746,7 @@ typedef struct {
     uint64_t src_channel, src_message;
     uint16_t src_n_attach;
     char     src_attach_name[128];   /* the first file's name; "" = none */
+    char     mime[128];    /* FILE: the file's type, whole (an Office type runs past 70 bytes) */
     /* An action (REQ-058, ARCH-115). On ACTION: the record itself. On MESSAGE,
      * EDIT, RESTORE and THREAD_REPLY: the action the daemon paired with the
      * message, set by the net thread before the event is handed over, so the
@@ -572,6 +765,7 @@ typedef struct {
     char     pf_full_name[64];
     char     pf_pronouns[32];
     char     pf_voice[32];   /* the voice this person is read aloud in (REQ-292) */
+    char     pf_pronunciation[104];   /* how their name is said (REQ-240), at most 100 bytes */
     /* PROFILE_INFO only — a phone number is not on the roster. */
     char     pf_phone[40];
     /* The recurring schedule (REQ-136) and the two alert lists (REQ-135). Inline
@@ -592,10 +786,11 @@ typedef struct {
     uint32_t duration_ms;
     uint16_t media_w, media_h;
     uint64_t poster_id;
+    uint64_t transcript_id;   /* a video message's transcript upload, or 0 */
     /* XFER / MEDIA_POSTED: which queued transfer (the tag its command carried),
      * and bytes moved of the total. */
     uint64_t xfer_tag, xfer_done, xfer_total;
-    uint8_t  xfer_file;   /* XFER: which file of a POST_FILES job is moving (0 otherwise) */
+    uint8_t  xfer_file;   /* XFER: which file of a post is moving, or how many it has once its message is written */
     oca_call_view *call;   /* heap; the CALL_* events */
     oca_call_history_view *call_hist;   /* heap; OCA_EV_CALL_HISTORY */
     oca_call_page_view    *call_page;   /* heap; OCA_EV_CALL_PAGE */
@@ -610,8 +805,15 @@ typedef struct {
     uint16_t n_groups;
     uint64_t *ids;        /* heap; CHANNEL_VIA_GROUP */
     size_t    n_ids;
+    uint64_t        *starred;   /* heap; FILE_FOLDERS: the files in Starred */
+    uint16_t         n_starred;
+    oca_file_folder *folders;   /* heap; FILE_FOLDERS */
+    uint32_t         fa_members; /* FILE_ACCESS: the members of the conversation a file was posted in */
+    ocw_sidebar_suggestions *suggest;   /* heap; SIDEBAR_SUGGESTIONS */
+    uint16_t  n_folders;
     uint8_t  user_system; /* USER: the workspace's own sender (OCW_USER_SYSTEM), not a person */
     uint8_t  user_agent;  /* USER: an agent (OCW_USER_AGENT), not a person */
+    uint8_t  user_bot;    /* USER: an app's bot (OCW_USER_BOT) */
     uint8_t  msg_kind;    /* MESSAGE: OCW_MSG_KIND_* (a call event, REQ-304) */
     uint8_t *der;         /* heap; CERT_UNTRUSTED: the certificate (DER) */
     size_t    der_len;
@@ -625,6 +827,13 @@ typedef struct {
     uint16_t err_code;               /* ERROR: the daemon's OCW_ERR_* it answers, 0 if none */
     int64_t  rank;                   /* SEARCH_RESULT: the row's relevance (protocol.h, ocw_search) */
     oca_ev_pf *pfs;                   /* heap; PROFILE_FIELDS, and PROFILE_INFO's values */
+    struct oca_versions *versions;    /* heap; MESSAGE_VERSIONS (REQ-051) */
+    struct oca_reminder *rems;        /* heap; REMINDERS (REQ-283), `n_rems` of them */
+    uint16_t  n_rems;
+    struct oca_deleted_file *dfiles;  /* heap; DELETED_FILES (REQ-052), `n_dfiles` of them */
+    uint16_t  n_dfiles;
+    struct oca_linkifier *lks;        /* heap; LINKIFIERS (MARKDOWN.md §4), `n_lks` of them */
+    uint16_t  n_lks;
     uint8_t   n_pfs;
     /* USER and PROFILE_INFO: out of office (REQ-122), as stored. */
     uint64_t ooo_start, ooo_end;
@@ -637,6 +846,51 @@ typedef struct {
     /* SETTINGS_BEGIN: how many SETTING events follow it, so the model knows
      * when the snapshot is whole. */
     uint16_t n_settings;
+    /* BOOKMARKS: the list (heap; the model takes it). */
+    oca_bookmark *bms;
+    uint16_t      n_bms;
+    /* CHANNEL_FEEDS: the list (heap; the model takes it). */
+    oca_feed     *feeds;
+    uint16_t      n_feeds;
+    /* APP_ROW and APP_DELEGATES (heap; the model takes them). */
+    oca_app_view          *app;
+    oca_app_delegate_view *dels;
+    uint16_t               n_dels;
+    oca_app_link_view     *links;
+    uint16_t               n_links;
+    oca_app_grant_view    *grants;
+    uint16_t               n_grants;
+
+    /* USER (USER_LIST): their address, and when last seen (0 unless an admin's). */
+    char     ul_email[255];
+    uint64_t ul_last_seen;
+
+    /* CHANNEL: who may post there (OCW_POST_*). */
+    uint8_t  ch_post_policy;
+
+    /* CHANNEL from CHANNEL_LIST: closed by this person (1), open (0), unsaid (2). */
+    uint8_t  ch_closed;
+
+    ocw_email_prefs email;   /* EMAIL_PREFS */
+    uint8_t  mail_sources, mail_on, mail_policy;
+    char    *mail_allow;     /* heap */
+
+    /* RECAP (REQ-310): the minute of the day and the days (bit 0 Sunday). */
+    uint16_t recap_time;
+    uint8_t  recap_days;
+
+    /* DRAFT: a named draft's id and name (REQ-223); 0 and NULL for the
+     * composer's. */
+    uint64_t draft_id;
+    char    *draft_name;   /* heap */
+    oca_app_cmd *app_cmds;  /* APP_COMMANDS (heap) */
+    size_t   n_app_cmds;
+    char    *blocks;        /* MESSAGE_BLOCKS, EPHEMERAL: Block Kit JSON (heap); APP_VIEW: the view's */
+    /* APP_VIEW: `op` OCW_APP_VIEW_*, message_id the view, app_install and
+     * app_bot whose (body its name), app_errors the errors' JSON (heap). */
+    uint8_t  app_op;
+    uint64_t app_install, app_bot;
+    char    *app_errors;
 } oca_ev;
 
 oca_ev *oca_ev_new(int type);
@@ -654,9 +908,19 @@ enum {
     OCA_CMD_REPLY,          /* reply in a thread: `message_id` = parent, body=text */
     OCA_CMD_SEARCH,         /* full-text search: body = query */
     OCA_CMD_CREATE_CHANNEL,  /* create a public channel: body = name */
+    /* A search channel (SEARCH-CHANNELS.md): made, body = name, body2 =
+     * query, op = OCW_SEARCH_SCOPE_*; its query changed, channel_id, body. */
+    OCA_CMD_CREATE_SEARCH_CHANNEL,
+    OCA_CMD_SET_SEARCH_QUERY,
     OCA_CMD_JOIN_CHANNEL,    /* join `channel_id` */
     OCA_CMD_LEAVE_CHANNEL,   /* leave `channel_id` */
+    OCA_CMD_CHANNEL_VISITED, /* I opened `channel_id` (CHANNEL_VISITED) */
     OCA_CMD_LIST_CHANNELS,   /* refresh the channel list (discover new channels) */
+    OCA_CMD_MESSAGE_VERSIONS, /* `channel_id`'s `message_id`: its earlier versions (REQ-051) */
+    OCA_CMD_SET_REMINDER,    /* SET_REMINDER: message_id = its id, op, body = text (REQ-283) */
+    OCA_CMD_LIST_DELETED_FILES, /* the files I may restore (REQ-052) */
+    OCA_CMD_RESTORE_FILE,    /* `message_id` = the attachment to post again */
+    OCA_CMD_SET_LINKIFIER,   /* SET_LINKIFIER: message_id its id, op, count the position, body/body2 */
     OCA_CMD_LIST_USERS,      /* request the tenant roster */
     OCA_CMD_SET_PRESENCE,    /* set own presence: op = OCW_PRESENCE_ONLINE / _AWAY */
     OCA_CMD_OPEN_DM,         /* open/get a 1:1 DM with `channel_id` (reused as target user id) */
@@ -665,6 +929,7 @@ enum {
     OCA_CMD_UPDATE_CHANNEL, /* set topic / rename / archive / unarchive `channel_id`:
                               op = OCW_CHUP_*, body = the new topic or name (REQ-034/035/036) */
     OCA_CMD_SAVE_ITEM,      /* save/unsave `message_id`: op = add/remove (REQ-231) */
+    OCA_CMD_SET_TODO,       /* one of my to-dos: op OCW_TODO_*, message_id its id, body its text, server_time due, remind_at */
     OCA_CMD_SET_COLLAPSED,  /* fold `message_id` away for me (op 1) or open it (op 0) */
     OCA_CMD_FIND_AT_TIME,   /* the message at `server_time` (ms) in `channel_id`, in the thread
                               `message_id` or its main scroll (0) */
@@ -684,6 +949,7 @@ enum {
     OCA_CMD_SET_KEYWORDS,    /* replace my keyword list (REQ-135), carried in cmd->list */
     OCA_CMD_SET_PRIORITY,    /* replace my priority-people list (REQ-135) */
     OCA_CMD_SET_USER_MUTE,   /* mute or unmute one person, for me (mute_user_id, op) */
+    OCA_CMD_SET_SEARCH_EXCLUDE, /* leave channel_id out of my search (op 1) or put it back */
     OCA_CMD_SET_BLOCK,       /* block or unblock one person (block_user_id, op) */
     OCA_CMD_SET_DM_PRIVACY,  /* who may start a new DM with me (op) */
     OCA_CMD_LIST_BLOCKS,     /* owner/admin: every block in the workspace */
@@ -711,6 +977,7 @@ enum {
     OCA_CMD_MARK_READ,       /* CLIENT_ACK: read `channel_id` up to `message_id` (drives seen-by) */
     OCA_CMD_MARK_ALL_READ,   /* MARK_ALL_READ: every membership, in one frame; no fields */
     OCA_CMD_GET_CHANNEL_DESCRIPTION, /* ask for `channel_id`'s description (REQ-034) */
+    OCA_CMD_GET_CHANNEL_INFO,        /* ask for `channel_id`'s CHANNEL_INFO: creator and managers */
     OCA_CMD_STORAGE_STATUS,  /* ask for the storage usage report (owner/admin) */
     OCA_CMD_USAGE,           /* ask for the usage figures over `usage_days` days (owner/admin) */
     OCA_CMD_SRVALERTS_LIST,  /* ask for the daemon's critical failures (owner/admin) */
@@ -746,7 +1013,12 @@ enum {
     OCA_CMD_REVOKE_SESSION,       /* sign one of your sessions out: message_id = its id */
     OCA_CMD_SET_NOTIFY_DEFAULT,   /* REQ-134: op = level */
     OCA_CMD_SET_AVATAR,           /* message_id = attachment id, 0 clears */
+    OCA_CMD_SET_FILE_FOLDER,      /* REQ-143: folder_op on folder_id, name in body, folder_position */
+    OCA_CMD_FILE_FOLDER_ITEM,     /* REQ-143: folder_op, folder_id, the file in message_id */
+    OCA_CMD_SIDEBAR_SUGGESTIONS,  /* what sections my sidebar could have */
+    OCA_CMD_FILE_ACCESS,          /* REQ-143: who can see the file in message_id */
     OCA_CMD_OPEN_GROUP_DM,        /* REQ-056: gids[0..n_gids) */
+    OCA_CMD_ADD_TO_DM,            /* REQ-056: gids[0..n_gids) into channel_id, op the history they see */
     OCA_CMD_ADD_EMOJI,            /* REQ-072: body = name, message_id = attachment */
     OCA_CMD_DELETE_EMOJI,         /* REQ-072: body = name */
     OCA_CMD_RENAME_EMOJI,         /* REQ-072: body = name, body2 = the new name */
@@ -767,6 +1039,7 @@ enum {
      * language, channel_id, message_id = a thread root or 0. Uploaded as
      * text/plain, marked OCW_MEDIA_SNIPPET, then posted, as a video message. */
     OCA_CMD_POST_SNIPPET,
+    OCA_CMD_POST_AUDIO_CLIP,   /* an audio clip (REQ-273): blob the MP4, duration_ms, body the caption */
     /* Post files as ONE message (REQ-140): paths = the local files (or, with
      * mem, the names of in-memory items), body = the
      * text (may be empty), message_id = a thread root or 0. Uploads each in
@@ -804,9 +1077,11 @@ enum {
     OCA_CMD_CALL_SHARE,
     OCA_CMD_CALL_CAMERA,
     OCA_CMD_CALL_VIDEO_SUB,
+    OCA_CMD_CALL_SHARE_WATCH,   /* call_id; uids[0] the share to show, 0 the newest (REQ-161) */
     OCA_CMD_CALL_START,
     OCA_CMD_CALL_SUBJECT,
     OCA_CMD_CALL_RECORD,
+    OCA_CMD_CALL_TRANSCRIBE,  /* call_id, op OCW_TRANSCRIBE_* (REQ-306) */
     OCA_CMD_CALL_HISTORY,
     OCA_CMD_CALL_DETAIL,
     OCA_CMD_CALL_DELETE,
@@ -864,6 +1139,11 @@ enum {
      * daemon has no preview, the original's bytes do, with the same op. Queued
      * as OCA_CMD_FETCH is. */
     OCA_CMD_FETCH_PREVIEW,
+    /* One page of a PDF into memory (REQ-416): message_id = the attachment, page = which,
+     * 0 the first. Answered by OCA_EV_ATTACHMENT_DATA at op OCW_PREVIEW_RUNG_PAGE_WIRE,
+     * parent_id the page and size how many there are; with no body when it cannot be shown. */
+    OCA_CMD_FETCH_PAGE,
+    OCA_CMD_DROP_PAGES,         /* message_id: the PDF whose pages are no longer wanted */
     /* Agents and their tokens: CREATE_AGENT body = the name, body2 = its first
      * token's name, body3 = the scopes; MINT_AGENT_TOKEN message_id = the
      * agent, body = the token's name, body3 = the scopes; REMOVE_AGENT and
@@ -894,6 +1174,39 @@ enum {
     OCA_CMD_LIST_OUTWH,
     OCA_CMD_SET_OUTWH,
     OCA_CMD_DELETE_OUTWH,
+    /* Apps: LIST_APPS; UPLOAD_APP `blob` the package; DECIDE_APP `message_id`
+     * the upload, `channel_id` 1 to approve; UNINSTALL_APP and APP_RUNTIME
+     * `message_id` the install, `channel_id` 1 on; APP_DELEGATE `channel_id`
+     * the op (OCW_APP_DELEGATE_*), `body` the key or fingerprint. */
+    OCA_CMD_LIST_APPS,
+    OCA_CMD_UPLOAD_APP,
+    OCA_CMD_DECIDE_APP,
+    OCA_CMD_UNINSTALL_APP,
+    OCA_CMD_APP_RUNTIME,
+    OCA_CMD_APP_DELEGATE,
+    OCA_CMD_APP_CODE,       /* channel_id the op (OCW_APP_CODE_*), body the code */
+    OCA_CMD_APP_COMMANDS,
+    OCA_CMD_APP_RUN,
+    OCA_CMD_APP_ACTION,     /* app_kind the surface, channel_id, message_id, app_install the view, app_block, app_el, body the value */
+    OCA_CMD_APP_VIEW_SUBMIT, /* app_install the view, app_kind 1 closed, body the values */
+    OCA_CMD_APP_HOME,       /* app_install the bot */
+    OCA_CMD_SET_APP_SECRET, /* message_id the install, body the name, body2 the value ("" removes it) */
+    OCA_CMD_ROTATE_APP_HOOK, /* message_id the install */
+    OCA_CMD_ROTATE_APP_CLIENT_SECRET, /* message_id the install */
+    OCA_CMD_APP_OPTIONS,    /* as APP_ACTION, body what was typed, req_id the request */
+    OCA_CMD_APP_LINKS,      /* channel_id 1: everyone's */
+    OCA_CMD_APP_LINK_REVOKE, /* message_id the install, channel_id the person, body the provider */
+    OCA_CMD_APP_GRANTS,     /* the apps acting as me */
+    OCA_CMD_APP_GRANT_REVOKE, /* message_id the install: its user token ended */
+    OCA_CMD_SET_ALT_TEXT,   /* an image's description: `message_id` the attachment, `body` it */
+    OCA_CMD_BOOKMARK,       /* a channel's bookmarks: `op` 0 list, 1 set, 2 remove, 3 move; message_id the bookmark */
+    OCA_CMD_CHANNEL_FEED,   /* a channel's feeds: `op` 0 list, 1 add (body the address), 2 remove (message_id the feed) */
+    OCA_CMD_SET_CLOSED,     /* a DM out of my sidebar (op 1) or back (0) */
+    OCA_CMD_DMCONV,         /* a DM's conversion: op 0 propose (body the name), 1 agree, 2 decline, 3 withdraw */
+    OCA_CMD_SET_EMAIL_PREFS, /* my email settings, whole: email */
+    OCA_CMD_MAIL_ADDRESS,   /* op, channel_id (0 my own), mail_policy, body who may write */
+    OCA_CMD_OPEN_EMAIL,     /* write to an address outside: body */
+    OCA_CMD_RECAP_SET,      /* the daily recap, whole: recap_ch/recap_n, recap_time, recap_days, tz_offset_min */
     OCA_CMD_QUIT
 };
 
@@ -970,6 +1283,51 @@ typedef struct {
     /* SET_BLOCK: the person, `op` 1 blocks and 0 unblocks; SET_DM_PRIVACY: `op`
      * is the value (OCW_DM_PRIVACY_*). */
     uint64_t block_user_id;
+    /* POST_FILES: each file's description (heap), NULL for none. */
+    char    *alts[OCW_MAX_ATTACH];
+
+    /* BOOKMARK (move): where to. */
+    uint16_t bm_position;
+    uint8_t  bm_as_tab;
+    uint64_t remind_at;            /* SET_TODO: the reminder, 0 none */
+
+    ocw_email_prefs email;   /* SET_EMAIL_PREFS */
+    uint8_t  mail_policy;    /* MAIL_ADDRESS */
+
+    /* RECAP_SET (REQ-310): the channels, the minute, the days. */
+    uint64_t recap_ch[OCW_RECAP_MAX];
+    uint8_t  recap_n, recap_days;
+    uint16_t recap_time;
+
+    /* LIST_FILES: a folder of mine in place of the channel (REQ-143). SET_FILE_FOLDER,
+     * FILE_FOLDER_ITEM: the op, the folder, the place; the name in `body`, the
+     * file in `message_id`. */
+    uint64_t folder_id;
+    uint8_t  folder_op;
+    uint16_t folder_position;
+    uint64_t files_uploader;    /* LIST_FILES: one person's files only, 0 anyone's */
+
+    /* SET_DRAFT: a named draft's id, 0 a new one; its name rides in body3
+     * (REQ-223). */
+    uint64_t draft_id;
+    /* POST_SNIPPET as an edit (REQ-226): the message and the snippet it replaces. */
+    uint64_t edit_message_id, edit_attachment_id;
+    uint32_t page;          /* FETCH_PAGE: which, 0 the first */
+    uint8_t  pin;           /* SEND: pinned once the daemon has it */
+    uint8_t  pdf;           /* FETCH_PREVIEW: a PDF's, whose original is never fetched in its place */
+    uint8_t  sealed;         /* SEND, REPLY: `body` is an encrypted DM's, sealed */
+    /* A message or a queued post (REQ-093): its token, the same each time it goes; and, once that is
+     * written and not answered, what the answer is told with: the last file's index, size and id. */
+    uint8_t  idem[OCW_IDEM_SIZE];
+    uint8_t  sent_file;
+    uint64_t sent_size, sent_attach;
+    /* APP_COMMANDS: channel_id. APP_RUN: channel_id, app_thread, message_id
+     * a message shortcut's message, app_install a shortcut's app, app_kind
+     * OCW_APP_RUN_*, body the command line or the shortcut's callback_id. */
+    uint64_t app_thread, app_install;
+    uint8_t  app_kind;
+    uint16_t app_block;
+    int16_t  app_el;
 } oca_cmd;
 
 oca_cmd *oca_cmd_new(int type);

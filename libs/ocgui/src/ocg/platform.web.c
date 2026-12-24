@@ -104,6 +104,8 @@ int   ocg_plat_open_signin(const char *url) {
     EM_ASM({ location.assign(UTF8ToString($0)); }, url);
     return 1;
 }
+/* A message's link in a tab of its own, as SDL opens one; the app stays. */
+int   ocg_plat_open_link(const char *url) { return SDL_OpenURL(url) ? 1 : 0; }
 /* The token on the page's address, taken once: the address is rewritten
  * without it so a reload or a bookmark does not present it again. */
 int   ocg_plat_signin_result(char *out, size_t cap) {
@@ -121,6 +123,22 @@ int   ocg_plat_signin_result(char *out, size_t cap) {
     snprintf(out, cap, "%s", t);
     memset(t, 0, strlen(t)); free(t);
     return out[0] != 0;
+}
+/* In the origin's localStorage, written before the call returns. */
+int   ocg_plat_kept(const char *name, char **text) {
+    *text = (char *)EM_ASM_PTR({
+        try { return stringToNewUTF8(localStorage.getItem("oc.kept." + UTF8ToString($0)) || ""); } catch (e) { return 0; }
+    }, name);
+    return *text != NULL;
+}
+void  ocg_plat_keep(const char *name, const char *text) {
+    EM_ASM({
+        try {
+            const k = "oc.kept." + UTF8ToString($0);
+            const t = UTF8ToString($1);
+            if (t) localStorage.setItem(k, t); else localStorage.removeItem(k);
+        } catch (e) {}
+    }, name, text);
 }
 void  ocg_plat_quit(void) { }
 const char *ocg_plat_name(void) { return "web"; }
@@ -337,6 +355,8 @@ void  ocg_plat_window_round(SDL_Window *w) { (void)w; }
 int   ocg_plat_window_capture_exclude(SDL_Window *w, int on) { (void)w; (void)on; return 0; }
 void  ocg_plat_window_click_through(SDL_Window *w, int on) { (void)w; (void)on; }
 
+void ocg_plat_flash(SDL_Window *w) { SDL_FlashWindow(w, SDL_FLASH_UNTIL_FOCUSED); }
+
 /* The tab's title carries the count, as web applications do. */
 int ocg_plat_badge(SDL_Window *w, int count, uint32_t rgb) {
     (void)w; (void)rgb;
@@ -461,7 +481,6 @@ void ocg_plat_file_saved(const char *path) {
             a.download = path.split("/").pop();
             document.body.appendChild(a); a.click(); a.remove();
             setTimeout(() => URL.revokeObjectURL(a.href), 10000);
-            window.ocSaved = (window.ocSaved || 0) + 1;       /* what the test reads */
         } catch (e) { console.error("file_saved: " + e); }
     }, path);
 }

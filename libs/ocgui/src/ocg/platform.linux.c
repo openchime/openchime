@@ -486,9 +486,22 @@ int ocg_plat_handoff(const char *kind, const char *payload) {
 /* The desktop's back and forward are the application's own. */
 int ocg_plat_nav_push(uint32_t seq, int replace) { (void)seq; (void)replace; return 0; }
 int ocg_plat_nav_go(int delta) { (void)delta; return 0; }
+int ocg_plat_kept(const char *name, char **text) { (void)name; (void)text; return 0; }
+void ocg_plat_keep(const char *name, const char *text) { (void)name; (void)text; }
 
 /* The default browser; its result comes back to the sign-in's own listener. */
-int ocg_plat_open_signin(const char *url) { return SDL_OpenURL(url) ? 1 : 0; }
+int ocg_plat_open_signin(const char *url) {
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+    if (ocg_plat_harness_active()) return ocg_plat_harness_browser(url);   /* the driver is the browser */
+#endif
+    return SDL_OpenURL(url) ? 1 : 0;
+}
+int ocg_plat_open_link(const char *url) {
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+    if (ocg_plat_harness_active()) return ocg_plat_harness_browser(url);   /* the driver is the browser */
+#endif
+    return SDL_OpenURL(url) ? 1 : 0;
+}
 int ocg_plat_signin_result(char *out, size_t cap) { (void)out; (void)cap; return 0; }
 
 void ocg_plat_share_limits(int *max_w, int *max_h) { *max_w = 1920; *max_h = 1080; }
@@ -537,18 +550,47 @@ void ocg_plat_window_caption_dark(SDL_Window *w, int dark) { (void)w; (void)dark
 void ocg_plat_window_round(SDL_Window *w) { (void)w; }
 /* Wayland gives a client no way to keep its window out of another client's
  * capture: the screen-cast portal shows what the compositor shows. */
-int ocg_plat_window_capture_exclude(SDL_Window *w, int on) { (void)w; (void)on; return 0; }
-/* The one window that passes clicks through is the border round a shared
- * window, which is never placed here (ocg_plat_share_rect answers 0). */
+int ocg_plat_window_capture_exclude(SDL_Window *w, int on) {
+    (void)w; (void)on;
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+    if (ocg_plat_harness_active()) return ocg_plat_harness_capture_exclude();
+#endif
+    return 0;
+}
+/* The windows that pass clicks through are those over a share, the border and
+ * what viewers draw, which are never placed here (ocg_plat_share_rect answers 0). */
 void ocg_plat_window_click_through(SDL_Window *w, int on) { (void)w; (void)on; }
+void ocg_plat_flash(SDL_Window *w) {
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+    if (ocg_plat_harness_active()) { ocg_plat_harness_flash(); return; }   /* recorded, not asked of a desktop */
+#endif
+    SDL_FlashWindow(w, SDL_FLASH_UNTIL_FOCUSED);
+}
+
 /* No taskbar badge or progress is common to the desktops: the unread count
  * stays on the application's own rail. */
-int ocg_plat_badge(SDL_Window *w, int count, uint32_t rgb) { (void)w; (void)count; (void)rgb; return 0; }
-void ocg_plat_progress(SDL_Window *w, uint64_t done, uint64_t total) { (void)w; (void)done; (void)total; }
+int ocg_plat_badge(SDL_Window *w, int count, uint32_t rgb) {
+    (void)w;
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+    if (ocg_plat_harness_active()) return ocg_plat_harness_badge(count, rgb);
+#endif
+    (void)count; (void)rgb;
+    return 0;
+}
+void ocg_plat_progress(SDL_Window *w, uint64_t done, uint64_t total) {
+    (void)w;
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+    if (ocg_plat_harness_active()) ocg_plat_harness_progress(done, total);
+#endif
+    (void)done; (void)total;
+}
 /* A Wayland client cannot learn where another window, or a screen, is on the
  * desktop, and the portal chose the shared source without telling it; 0, so
  * no border window is placed. */
 int ocg_plat_share_rect(const char *id, int *x, int *y, int *w, int *h) {
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+    if (ocg_plat_harness_active()) return ocg_plat_harness_share_rect(x, y, w, h);
+#endif
     (void)id; (void)x; (void)y; (void)w; (void)h;
     return 0;
 }
@@ -587,6 +629,9 @@ static SDL_Surface *tray_icon(void) {
 
 int ocg_plat_tray_init(SDL_Window *w, const char *tooltip) {
     (void)w;
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+    if (ocg_plat_harness_active()) return ocg_plat_harness_tray(tooltip);
+#endif
     if (g_tray) return 1;
     SDL_Surface *icon = tray_icon();
     g_tray = SDL_CreateTray(icon, tooltip ? tooltip : "OpenChime");
@@ -602,6 +647,9 @@ int ocg_plat_tray_init(SDL_Window *w, const char *tooltip) {
 }
 
 void ocg_plat_tray_done(void) {
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+    if (ocg_plat_harness_active()) { ocg_plat_harness_tray_done(); return; }
+#endif
     if (g_tray) { SDL_DestroyTray(g_tray); g_tray = NULL; }
 }
 
@@ -651,6 +699,9 @@ static void pick_wait_for(pick_wait *pw) {
 int ocg_plat_pick_files(SDL_Window *owner, const char *filter, int multi, char *out, size_t cap) {
     if (!out || cap < 2) return 0;
     out[0] = out[1] = 0;
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+    if (ocg_plat_harness_active()) return ocg_plat_harness_pick_files(filter, multi, out, cap);
+#endif
     /* "Label|*.png;*.jpg" -> the label, and "png;jpg" as SDL's pattern. */
     char label[128] = "", pat[256] = "";
     SDL_DialogFileFilter f = { label, pat };
@@ -678,6 +729,9 @@ int ocg_plat_pick_files(SDL_Window *owner, const char *filter, int multi, char *
 int ocg_plat_pick_save(SDL_Window *owner, const char *suggested, char *out, size_t cap) {
     if (!out || !cap) return 0;
     out[0] = 0;
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+    if (ocg_plat_harness_active()) return ocg_plat_harness_pick_save(suggested, out, cap);
+#endif
     /* Offered in Downloads under the suggested name: a folder that exists and
      * a file that does not, which the portal opens as a new file named so. */
     char where[1200] = "";
@@ -699,7 +753,12 @@ int ocg_plat_pick_save(SDL_Window *owner, const char *suggested, char *out, size
     return 1;
 }
 
-void ocg_plat_file_saved(const char *path) { (void)path; }   /* the picker already chose where */
+void ocg_plat_file_saved(const char *path) {     /* the picker already chose where */
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+    if (ocg_plat_harness_active()) ocg_plat_harness_file_saved(path);
+#endif
+    (void)path;
+}
 
 /* No certificate viewer is common to the desktops. */
 int ocg_plat_view_certificate(SDL_Window *owner, const uint8_t *der, size_t len) {
@@ -718,6 +777,9 @@ static int autostart_path(char *out, size_t cap) {
 /* On when the file is there and not switched off inside (Hidden=true is how
  * a desktop's own settings turn an entry off without deleting it). */
 int ocg_plat_autostart_get(void) {
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+    if (ocg_plat_harness_active()) return ocg_plat_harness_autostart_get();
+#endif
     char p[700];
     if (!autostart_path(p, sizeof p)) return 0;
     char *d = read_small(p, 64 * 1024, NULL);
@@ -728,6 +790,9 @@ int ocg_plat_autostart_get(void) {
 }
 
 void ocg_plat_autostart_set(int on) {
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+    if (ocg_plat_harness_active()) { ocg_plat_harness_autostart_set(on); return; }
+#endif
     char p[700], exe[600], q[1300];
     if (!autostart_path(p, sizeof p)) return;
     if (!on) { remove(p); return; }
@@ -792,6 +857,9 @@ static char *mimeapps_with(const char *old, const char *key, const char *value) 
  * kept out of the application menus (NoDisplay): it exists for links, and the
  * menu's entry is a package's to install. */
 void ocg_plat_url_scheme_register(const char *scheme) {
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+    if (ocg_plat_harness_active()) { ocg_plat_harness_url_scheme(scheme); return; }
+#endif
     char data[600], cfg[600], exe[600], q[1300], dir[700], path[800], list[800];
     if (!scheme || !scheme[0] || !self_exe(exe, sizeof exe)) return;
     if (!xdg_dir(getenv("XDG_DATA_HOME"), ".local/share", data, sizeof data) ||
@@ -828,7 +896,12 @@ void ocg_plat_url_scheme_register(const char *scheme) {
 /* The notification server plays the sound named with each notification (the
  * freedesktop sound theme's names, osnotify.h); a sound the client plays by
  * name itself would need a sound-theme player this build does not link. */
-void ocg_plat_sound(const char *name) { (void)name; }
+void ocg_plat_sound(const char *name) {
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+    if (ocg_plat_harness_active()) ocg_plat_harness_sound(name);
+#endif
+    (void)name;
+}
 
 /* ---- the desktop, over D-Bus ------------------------------------------------ */
 
@@ -881,6 +954,9 @@ static GVariant *portal_setting(const char *ns, const char *key) {
  * a Wayland client can ask a compositor and be answered in time; elsewhere
  * there is no protocol for it, and the answer is 0, "unknown". */
 uint32_t ocg_plat_idle_ms(void) {
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+    if (ocg_plat_harness_active()) return ocg_plat_harness_idle_ms();
+#endif
     GDBusConnection *bus = session_bus();
     if (!bus) return 0;
     GVariant *r = g_dbus_connection_call_sync(bus, "org.gnome.Mutter.IdleMonitor", "/org/gnome/Mutter/IdleMonitor/Core",
@@ -897,6 +973,9 @@ uint32_t ocg_plat_idle_ms(void) {
 /* GNOME's "Animations" switch (org.gnome.desktop.interface enable-animations,
  * which the portal carries for every desktop that sets it): off means reduce. */
 int ocg_plat_reduce_motion(void) {
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+    if (ocg_plat_harness_active()) return ocg_plat_harness_desktop("reduce_motion");   /* unset: none */
+#endif
     GVariant *v = portal_setting("org.gnome.desktop.interface", "enable-animations");
     if (!v) return -1;
     int r = g_variant_is_of_type(v, G_VARIANT_TYPE_BOOLEAN) ? (g_variant_get_boolean(v) ? 0 : 1) : -1;
@@ -906,6 +985,9 @@ int ocg_plat_reduce_motion(void) {
 
 /* The appearance namespace's contrast: 0 no preference, 1 higher contrast. */
 int ocg_plat_high_contrast(void) {
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+    if (ocg_plat_harness_active()) return ocg_plat_harness_desktop("high_contrast");
+#endif
     GVariant *v = portal_setting("org.freedesktop.appearance", "contrast");
     if (!v) return -1;
     int r = g_variant_is_of_type(v, G_VARIANT_TYPE_UINT32) ? (g_variant_get_uint32(v) == 1 ? 1 : 0) : -1;
@@ -916,6 +998,9 @@ int ocg_plat_high_contrast(void) {
 /* The appearance namespace's color-scheme: 0 no preference, 1 prefer dark,
  * 2 prefer light. No preference is "cannot say", as an absent setting is. */
 int ocg_plat_prefers_light(void) {
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+    if (ocg_plat_harness_active()) return ocg_plat_harness_desktop("prefers_light");
+#endif
     GVariant *v = portal_setting("org.freedesktop.appearance", "color-scheme");
     if (!v) return -1;
     int r = -1;
@@ -931,7 +1016,12 @@ int ocg_plat_prefers_light(void) {
 
 /* SDL's clipboard is the desktop's (Wayland's data device, X11's
  * selections), text and every other type alike. */
-void ocg_plat_clipboard_set_text(const char *utf8) { SDL_SetClipboardText(utf8 ? utf8 : ""); }
+void ocg_plat_clipboard_set_text(const char *utf8) {
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+    if (ocg_plat_harness_active()) ocg_plat_harness_clipboard_set(utf8);
+#endif
+    SDL_SetClipboardText(utf8 ? utf8 : "");
+}
 
 /* The clipboard's bytes of one type, NUL-terminated past `len` so text can be
  * read as a string; NULL when the type is not there or is over 64 MiB. */
@@ -955,6 +1045,9 @@ static int hexval(int c) {
  * local files are files: file:///path or file://localhost/path, percent-
  * decoded. */
 char *ocg_plat_clipboard_files(void) {
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+    if (ocg_plat_harness_active()) return ocg_plat_harness_clipboard_files();
+#endif
     size_t n = 0;
     uint8_t *d = clip_bytes("text/uri-list", &n);
     if (!d) return NULL;
@@ -999,6 +1092,9 @@ char *ocg_plat_clipboard_files(void) {
  * text is text, not an image. */
 static uint8_t *clip_image(size_t *len, char ext[8], int with_text) {
     *len = 0; ext[0] = 0;
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+    if (ocg_plat_harness_active()) return !with_text && SDL_HasClipboardText() ? NULL : ocg_plat_harness_clipboard_image(len, ext);
+#endif
     if (!with_text && SDL_HasClipboardText()) return NULL;
     uint8_t *d = clip_bytes("image/gif", len);
     if (d) { snprintf(ext, 8, "gif"); return d; }
@@ -1013,6 +1109,9 @@ uint8_t *ocg_plat_clipboard_picture(size_t *len, char ext[8]) { return clip_imag
 /* text/html, as UTF-8. Firefox has offered it as UTF-16 with a byte order
  * mark; that is converted, and a UTF-8 mark dropped. */
 char *ocg_plat_clipboard_html(void) {
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+    if (ocg_plat_harness_active()) return ocg_plat_harness_clipboard_html();
+#endif
     size_t n = 0;
     uint8_t *d = clip_bytes("text/html", &n);
     if (!d) return NULL;

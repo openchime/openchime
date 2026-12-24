@@ -3,7 +3,7 @@
  * queue (webhook_deliveries, migration 0092); the net thread takes what is due
  * from it and hands each delivery here, and this worker, on a thread of its
  * own, opens the webhook's secret under the factor key, signs the envelope as
- * docs/plans/APPS.md §5.3 says and POSTs it. A 2xx within 3 s completes it;
+ * docs/details/APPS.md §5.2 says and POSTs it. A 2xx within 3 s completes it;
  * anything else is a failure, which the writer schedules again. The same
  * worker makes the endpoint check a webhook's creation waits on: a signed
  * url_verification whose challenge the endpoint must echo. The net loop never
@@ -23,6 +23,7 @@
 typedef struct {
     int    status;
     int    timed_out;
+    int    no_retry;    /* it answered X-Slack-No-Retry: 1 */
     char  *body;        /* heap, NUL-terminated; may be NULL */
     size_t body_len;
 } ocd_owh_reply;
@@ -42,6 +43,11 @@ typedef struct ocd_webhooks_out ocd_webhooks_out;
 typedef struct {
     uint64_t delivery;
     uint64_t check_tag;
+    int      vouch;        /* a vouch's: check_tag is its tag, ok whether it said yes */
+    int      app;          /* `delivery` is an app's (ocd_outwh_due.app) */
+    int      run;          /* an app's command or shortcut: check_tag is its tag, `body`
+                            * what the app answered (heap, the taker's to free) */
+    char    *body;
     int      ok;
     char     reason[24];
 } ocd_owh_result;
@@ -73,6 +79,16 @@ void ocd_webhooks_out_deliver(ocd_webhooks_out *o, const ocd_outwh_due *d);
 /* Check an endpoint for a creation: `tag` comes back with the outcome. */
 void ocd_webhooks_out_check(ocd_webhooks_out *o, uint64_t tag, const char *url,
                            const uint8_t secret[OCD_OUTWH_SECRET_LEN]);
+/* Ask a widget's verification webhook (WEB-WIDGET.md §3c) whether it vouches
+ * for what `body` says: POSTed to `url` signed with `secret` (its text) as a
+ * delivery is, at a public address only, answered within OCD_WIDGET_VOUCH_MS.
+ * `tag` comes back, with ok when it answered 2xx {"verified":true}. */
+void ocd_webhooks_out_vouch(ocd_webhooks_out *o, uint64_t tag, const char *url, const char *secret, const char *body);
+/* Deliver an app's slash command or shortcut (APPS.md §6): `form` POSTed
+ * form-encoded to `url`, signed with `secret` (its text) as an event is, and
+ * answered within OCD_OUTWH_TIMEOUT_MS. `tag` comes back, with ok and the
+ * answer's body for a 2xx. */
+void ocd_webhooks_out_run(ocd_webhooks_out *o, uint64_t tag, const char *url, const char *secret, const char *form);
 /* The next finished one: 1 and `r`, or 0. */
 int  ocd_webhooks_out_next(ocd_webhooks_out *o, ocd_owh_result *r);
 /* Stop: a request under way finishes, the rest are dropped -- deliveries stay

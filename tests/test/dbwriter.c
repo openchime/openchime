@@ -4,11 +4,21 @@
  * writer runs inline: no thread of its own, its readers' or its auth pool's,
  * every job done on the test's thread when the test runs it. */
 
+#include "oct/blocks.h"    /* oct_blocks_read_back */
+#include "oct/searchq.h"
+#include "ocd/voice_pick.h"
 #include "ocd/auth.h"       /* ocd_sha256, to re-derive an invitation's id */
 #include "ocs/clock.h"
 #include "ocd/config.h"     /* OCD_DEPLOY_* */
 #include "ocd/dbwriter.h"
+#include "ocd/dbwriter.priv.h"   /* apps' delegate keys, on a connection of the test's */
+#include "testpki.h"
+#include "ocd/tgz.h"
+#include <fcntl.h>
+#include <sys/mman.h>
 #include "ocd/oauth.h"      /* the authorize page's states */
+#include "ocd/webapi.h"     /* a message's ts in a webhook's envelope */
+#include "ocw/scopes.h"     /* the catalog a token is minted from */
 #include "ocd/relaykeys.h"
 #include "ocd/migrate.h"
 #include "oct/notify.h"   /* the badge asks the same rule a toast does */
@@ -71,7 +81,7 @@ static ocd_dbres *wait_result(ocd_dbwriter *w) {
 static int raw_open(const char *path, sqlite3 **db) {
     int rc = sqlite3_open(path, db);
     if (rc == SQLITE_OK) {
-        sqlite3_busy_timeout(*db, 5000);
+        oc_test_db_waits(*db);
         ocd_migrate_functions(*db);
     }
     return rc;
@@ -1507,6 +1517,31 @@ static void test_oidc_join_rules(void) {
         CHECK(oidc_signin(w, &is, 74, "g|lee-again", "i4", LEE, &role, &err) == lee);
     }
 
+    /* An account SCIM made (AUTH.md §8.14) is the person whose provider first
+     * verifies its address: bound then, and joined, where no rule admits them;
+     * never on an unverified address. */
+    {
+        ocd_job *j = ocd_job_new(OCD_JOB_SCIM, 80);
+        j->scim = calloc(1, sizeof *j->scim);
+        j->scim->route.kind = OCD_SCIM_CREATE;
+        j->scim->user.has_user_name = 1;
+        snprintf(j->scim->user.user_name, sizeof j->scim->user.user_name, "sam@partner.example");
+        j->scim->user.has_display_name = 1;
+        snprintf(j->scim->user.display_name, sizeof j->scim->user.display_name, "Sam Okafor");
+        ocd_dbwriter_submit(w, j);
+        ocd_dbres *r = wait_result(w);
+        CHECK(r && r->type == OCD_RES_SCIM && r->scim_status == 201 && r->body && strstr((const char *)r->body, "\"userName\":\"sam@partner.example\""));
+        uint64_t made = 0;
+        if (r && r->body) { const char *idp = strstr((const char *)r->body, "\"id\":\""); if (idp) made = strtoull(idp + 6, NULL, 10); }
+        ocd_dbres_free(r);
+        CHECK(made != 0);
+        const char *SAM = "\"email\":\"Sam@Partner.example\",\"email_verified\":true,\"idp\":\"google\"";
+        const char *SAM_UNVERIFIED = "\"email\":\"sam@partner.example\",\"idp\":\"google\"";
+        CHECK(oidc_signin(w, &is, 81, "g|sam-mallory", "s1", SAM_UNVERIFIED, &role, &err) == 0 && err == OCW_ERR_AUTH_NOT_ALLOWED);
+        CHECK(oidc_signin(w, &is, 82, "g|sam", "s2", SAM, &role, &err) == made && role == OCW_ROLE_MEMBER);
+        CHECK(oidc_signin(w, &is, 83, "g|sam", "s3", SAM, &role, &err) == made);   /* and again, by its identity */
+    }
+
     /* A token whose subject is not "<issuer>|<subject>" names nobody. */
     CHECK(ocd_dbwriter_configure_join_rules(w, "tenant:google:acme.example", why, sizeof why) == 0);
     CHECK(oidc_signin(w, &is, 39, "nobar", "j9", PAT, &role, &err) == 0);
@@ -1520,7 +1555,7 @@ static void test_oidc_join_rules(void) {
         CHECK(raw_open(path, &raw) == SQLITE_OK);
         sqlite3_stmt *st = NULL;
         sqlite3_prepare_v2(raw,
-            "SELECT (SELECT COUNT(*) FROM user_identities WHERE subject NOT IN ('lee-again', 'kim-oid')),"
+            "SELECT (SELECT COUNT(*) FROM user_identities WHERE subject NOT IN ('lee-again', 'kim-oid', 'sam')),"
             " (SELECT COUNT(*) FROM user_identities WHERE issuer='g' AND subject='dana'"
             "   AND idp='' AND email='dana@acme.example' AND email_verified=1"
             "   AND last_login_ms >= first_seen_ms),"
@@ -1942,6 +1977,22 @@ static void test_edit_delete(void) {
     CHECK(r && r->type == OCD_RES_EDIT_ERR && r->err_code == OCW_ERR_UNKNOWN_MESSAGE);
     ocd_dbres_free(r);
 
+    /* Nothing to post is refused: an empty or blank send, an empty or blank edit
+     * (which would blank the message; deleting is for that). */
+    {
+        uint8_t i2[OCD_IDEM_LEN];
+        memset(i2, 0xA2, sizeof i2);
+        CHECK(send_msg(w, author, i2, "") == 0);
+        memset(i2, 0xA3, sizeof i2);
+        CHECK(send_msg(w, author, i2, " \n\t ") == 0);
+        r = do_edit(w, author, OCD_DEFAULT_CHANNEL, mid, "");
+        CHECK(r && r->type == OCD_RES_EDIT_ERR && r->err_code == OCW_ERR_INVALID_MESSAGE);
+        ocd_dbres_free(r);
+        r = do_edit(w, author, OCD_DEFAULT_CHANNEL, mid, "   ");
+        CHECK(r && r->type == OCD_RES_EDIT_ERR && r->err_code == OCW_ERR_INVALID_MESSAGE);
+        ocd_dbres_free(r);
+    }
+
     /* The author edits: OK, new body echoed, fan-out spans the members. */
     r = do_edit(w, author, OCD_DEFAULT_CHANNEL, mid, "edited body");
     CHECK(r && r->type == OCD_RES_EDIT_OK);
@@ -2009,6 +2060,51 @@ static ocd_dbres *create_channel(ocd_dbwriter *w, uint64_t uid, const char *name
     j->ch_name = name ? strdup(name) : NULL;
     ocd_dbwriter_submit(w, j);
     return wait_result(w);
+}
+
+/* OPENCHIME_PINNED_CHANNELS: resolved at start to public, unarchived channels
+ * ids, in order, at most 12, and those are what clients are told. */
+static const char *told(const char *want, char *val, size_t cap) {
+    char key[64];
+    val[0] = '\0';
+    for (size_t i = 0; ocd_config_visible(i, key, sizeof key, val, cap); i++)
+        if (!strcmp(key, want)) return val;
+    val[0] = '\0';
+    return NULL;
+}
+
+static void test_pinned_channels(void) {
+    const char *path = tdb("pinned.db");
+    cleanup_db(path);
+    char cerr[256];
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    if (!w) return;
+    uint64_t own = reg(w, "pin-owner", "pw", OCW_ROLE_OWNER);
+    uint64_t ids[14] = { 0 };
+    for (int i = 0; i < 14; i++) {
+        char nm[16]; snprintf(nm, sizeof nm, "pin%d", i);
+        ocd_dbres *r = create_channel(w, own, nm, i == 1 ? 0 : 1);   /* pin1 private */
+        ids[i] = r ? r->channel_id : 0;
+        ocd_dbres_free(r);
+    }
+    ocd_dbwriter_stop(w);
+    /* Restarted with pins: private and unknown names skipped, order kept, 12 at most. */
+    setenv("OPENCHIME_PINNED_CHANNELS", "pin3, pin1, #pin0, nosuch, pin2, pin4, pin5, pin6, pin7, pin8, pin9, pin10, pin11, pin12, pin13", 1);
+    CHECK(ocd_config_load(cerr, sizeof cerr) == 0);
+    w = start_db(path);
+    CHECK(w != NULL);
+    char want[512], got[512];
+    int at = 0;
+    const int order[12] = { 3, 0, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12 };
+    for (int k = 0; k < 12; k++) at += snprintf(want + at, sizeof want - (size_t)at, "%s%llu", k ? "," : "", (unsigned long long)ids[order[k]]);
+    CHECK(told("pinned_channels", got, sizeof got) && !strcmp(got, want));
+    if (strcmp(got, want)) printf("    told \"%s\", wanted \"%s\"\n", got, want);
+    if (w) ocd_dbwriter_stop(w);
+    unsetenv("OPENCHIME_PINNED_CHANNELS");
+    CHECK(ocd_config_load(cerr, sizeof cerr) == 0);
+    ocd_config_pinned_ids_set("");
+    cleanup_db(path);
 }
 
 static ocd_dbres *list_channels(ocd_dbwriter *w, uint64_t uid) {
@@ -2094,6 +2190,183 @@ static ocd_dbres *list_files_before(ocd_dbwriter *w, uint64_t uid, uint64_t ch,
     j->files_before_ms = before_ms; j->files_before_id = before_id;
     ocd_dbwriter_submit(w, j);
     return wait_result(w);
+}
+
+/* LIST_FILES by name: a file whose name or type holds the words, any case,
+ * in channels the asker reads, and paged as an unfiltered list is. */
+static ocd_dbres *list_files_named(ocd_dbwriter *w, uint64_t uid, uint64_t ch, const char *name,
+                                   uint64_t before_ms, uint64_t before_id) {
+    ocd_job *j = ocd_job_new(OCD_JOB_LIST_FILES, 241);
+    j->user_id = uid; j->channel_id = ch; j->files_name = strdup(name);
+    j->files_before_ms = before_ms; j->files_before_id = before_id;
+    ocd_dbwriter_submit(w, j);
+    return wait_result(w);
+}
+
+static int flist_has(const ocd_dbres *r, const char *fn) {
+    for (size_t i = 0; r && i < r->n_flist; i++) if (r->flist[i].filename && !strcmp(r->flist[i].filename, fn)) return 1;
+    return 0;
+}
+
+static void test_list_files_name(void) {
+    const char *path = tdb("filesname.db");
+    cleanup_db(path);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    uint64_t alice = reg(w, "fn-alice", "pw", OCW_ROLE_OWNER), bob = reg(w, "fn-bob", "pw", OCW_ROLE_MEMBER);
+    uint64_t carol = reg(w, "fn-carol", "pw", OCW_ROLE_MEMBER);
+    ocd_dbres *r = create_channel(w, alice, "fn-secret", 0);
+    uint64_t secret = r ? r->channel_id : 0;
+    ocd_dbres_free(r);
+    r = create_channel(w, alice, "fn-hidden", 0);
+    uint64_t hidden = r ? r->channel_id : 0;
+    ocd_dbres_free(r);
+    r = create_channel(w, alice, "fn-lobby", 1);
+    uint64_t lobby = r ? r->channel_id : 0;
+    ocd_dbres_free(r);
+    ocd_dbres_free(chan_member(w, OCD_JOB_INVITE_CHANNEL, alice, secret, bob));
+    ocd_dbres_free(chan_member(w, OCD_JOB_INVITE_CHANNEL, alice, lobby, bob));
+    ocd_dbres_free(chan_member(w, OCD_JOB_INVITE_CHANNEL, alice, lobby, carol));
+    int page = (int)OCW_MAX_FILE_LIST;
+    {
+        sqlite3 *raw = NULL;
+        CHECK(raw_open(path, &raw) == SQLITE_OK);
+        const char *ins = "INSERT INTO attachments(channel_id,message_id,uploader_id,storage_key,filename,mime,size,created_at_ms) "
+                          "VALUES(?1,?2,?3,'k',?4,?5,10,?6);";
+        struct { uint64_t ch; const char *fn, *mt; } rows[] = {
+            { secret, "Q3-Report.PDF", "application/pdf" }, { secret, "notes.txt", "text/plain" },
+            { lobby, "report-draft.docx", "application/msword" }, { lobby, "photo.png", "image/png" },
+            { hidden, "report-hidden.pdf", "application/pdf" },
+        };
+        int mid = 100;
+        for (size_t i = 0; i < sizeof rows / sizeof rows[0]; i++) {
+            sqlite3_stmt *st = NULL;
+            CHECK(sqlite3_prepare_v2(raw, ins, -1, &st, NULL) == SQLITE_OK);
+            sqlite3_bind_int64(st, 1, (sqlite3_int64)rows[i].ch); sqlite3_bind_int64(st, 2, mid++);
+            sqlite3_bind_int64(st, 3, (sqlite3_int64)alice);
+            sqlite3_bind_text(st, 4, rows[i].fn, -1, SQLITE_STATIC); sqlite3_bind_text(st, 5, rows[i].mt, -1, SQLITE_STATIC);
+            sqlite3_bind_int64(st, 6, 1000 + (sqlite3_int64)i);
+            CHECK(sqlite3_step(st) == SQLITE_DONE);
+            sqlite3_finalize(st);
+        }
+        for (int k = 0; k < page + 5; k++) {         /* more than a page of logs */
+            char fn[32]; snprintf(fn, sizeof fn, "bulk-%03d.log", k);
+            sqlite3_stmt *st = NULL;
+            CHECK(sqlite3_prepare_v2(raw, ins, -1, &st, NULL) == SQLITE_OK);
+            sqlite3_bind_int64(st, 1, (sqlite3_int64)lobby); sqlite3_bind_int64(st, 2, mid++);
+            sqlite3_bind_int64(st, 3, (sqlite3_int64)alice);
+            sqlite3_bind_text(st, 4, fn, -1, SQLITE_TRANSIENT); sqlite3_bind_text(st, 5, "text/plain", -1, SQLITE_STATIC);
+            sqlite3_bind_int64(st, 6, 2000 + k);
+            CHECK(sqlite3_step(st) == SQLITE_DONE);
+            sqlite3_finalize(st);
+        }
+        sqlite3_close(raw);
+    }
+    /* By part of a name, any case, where bob reads: not the channel he is not in. */
+    r = list_files_named(w, bob, 0, "REPORT", 0, 0);
+    CHECK(r && r->type == OCD_RES_FILE_LIST && r->n_flist == 2 && flist_has(r, "Q3-Report.PDF") &&
+          flist_has(r, "report-draft.docx") && !flist_has(r, "report-hidden.pdf"));
+    ocd_dbres_free(r);
+    /* By type. */
+    r = list_files_named(w, bob, 0, "image", 0, 0);
+    CHECK(r && r->n_flist == 1 && flist_has(r, "photo.png"));
+    ocd_dbres_free(r);
+    /* Carol reads the lobby alone. */
+    r = list_files_named(w, carol, 0, "report", 0, 0);
+    CHECK(r && r->n_flist == 1 && flist_has(r, "report-draft.docx"));
+    ocd_dbres_free(r);
+    /* In one channel, and paged as any list is. */
+    r = list_files_named(w, bob, lobby, "bulk", 0, 0);
+    CHECK(r && (int)r->n_flist == page && r->flist_more);
+    uint64_t bms = r && r->n_flist ? r->flist[r->n_flist - 1].created_at : 0, bid = r && r->n_flist ? r->flist[r->n_flist - 1].id : 0;
+    ocd_dbres_free(r);
+    r = list_files_named(w, bob, lobby, "bulk", bms, bid);
+    CHECK(r && r->n_flist == 5 && !r->flist_more && flist_has(r, "bulk-000.log"));
+    ocd_dbres_free(r);
+    /* Nothing asked: every file, as before. */
+    r = list_files_named(w, bob, secret, "", 0, 0);
+    CHECK(r && r->n_flist == 2);
+    ocd_dbres_free(r);
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
+}
+
+/* One person's files (LIST_FILES' uploader_id, a profile's View files): theirs
+ * only, only where the asker can read, newest first, the cursor paging them. */
+static ocd_dbres *list_files_from(ocd_dbwriter *w, uint64_t uid, uint64_t ch, uint64_t uploader,
+                                  uint64_t before_ms, uint64_t before_id) {
+    ocd_job *j = ocd_job_new(OCD_JOB_LIST_FILES, 241);
+    j->user_id = uid; j->channel_id = ch; j->files_uploader = uploader;
+    j->files_before_ms = before_ms; j->files_before_id = before_id;
+    ocd_dbwriter_submit(w, j);
+    return wait_result(w);
+}
+
+static void test_list_files_from(void) {
+    const char *path = tdb("files_from.db");
+    cleanup_db(path);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    uint64_t alice = reg(w, "alice", "pw", OCW_ROLE_OWNER);
+    uint64_t bob   = reg(w, "bob",   "pw", OCW_ROLE_MEMBER);
+    uint64_t carol = reg(w, "carol", "pw", OCW_ROLE_MEMBER);
+    CHECK(alice && bob && carol);
+    /* "open": all three. "closed": bob's, private, without alice. */
+    ocd_dbres *r = create_channel(w, alice, "open", 1);
+    uint64_t open = r ? r->channel_id : 0;
+    ocd_dbres_free(r);
+    ocd_dbres_free(chan_member(w, OCD_JOB_INVITE_CHANNEL, alice, open, bob));
+    ocd_dbres_free(chan_member(w, OCD_JOB_INVITE_CHANNEL, alice, open, carol));
+    r = create_channel(w, bob, "closed", 0);
+    uint64_t closed = r ? r->channel_id : 0;
+    ocd_dbres_free(r);
+    CHECK(open && closed);
+    {
+        sqlite3 *raw = NULL;
+        CHECK(raw_open(path, &raw) == SQLITE_OK);
+        const char *ins =
+            "INSERT INTO attachments(id,channel_id,message_id,uploader_id,storage_key,"
+            "  filename,mime,size,created_at_ms,reclaimed_at_ms) VALUES(?,?,?,?,'k',?,'text/plain',10,?,0);";
+        struct { int id; uint64_t ch, by; int mid; const char *fn; int ts; } rows[] = {
+            { 1, open,   bob,   21, "bob-old.txt",    1000 },
+            { 2, open,   bob,   22, "bob-new.txt",    3000 },
+            { 3, open,   carol, 23, "carol.txt",      2000 },
+            { 4, closed, bob,   24, "bob-closed.txt", 4000 },
+        };
+        for (size_t i = 0; i < sizeof rows / sizeof rows[0]; i++) {
+            sqlite3_stmt *st = NULL;
+            CHECK(sqlite3_prepare_v2(raw, ins, -1, &st, NULL) == SQLITE_OK);
+            sqlite3_bind_int64(st, 1, rows[i].id);
+            sqlite3_bind_int64(st, 2, (sqlite3_int64)rows[i].ch);
+            sqlite3_bind_int64(st, 3, rows[i].mid);
+            sqlite3_bind_int64(st, 4, (sqlite3_int64)rows[i].by);
+            sqlite3_bind_text(st, 5, rows[i].fn, -1, SQLITE_STATIC);
+            sqlite3_bind_int64(st, 6, rows[i].ts);
+            CHECK(sqlite3_step(st) == SQLITE_DONE);
+            sqlite3_finalize(st);
+        }
+        sqlite3_close(raw);
+    }
+    /* Everywhere alice reads: bob's two in "open", newest first; not carol's,
+     * not the one in "closed". */
+    r = list_files_from(w, alice, 0, bob, 0, 0);
+    CHECK(r && r->type == OCD_RES_FILE_LIST && r->n_flist == 2);
+    CHECK(r && r->n_flist == 2 && r->flist[0].id == 2 && r->flist[1].id == 1);
+    ocd_dbres_free(r);
+    /* The next page from the first: the older one alone. */
+    r = list_files_from(w, alice, 0, bob, 3000, 2);
+    CHECK(r && r->type == OCD_RES_FILE_LIST && r->n_flist == 1 && r->flist[0].id == 1 && r->flist_more == 0);
+    ocd_dbres_free(r);
+    /* In one channel, and someone else's. */
+    r = list_files_from(w, alice, open, carol, 0, 0);
+    CHECK(r && r->type == OCD_RES_FILE_LIST && r->n_flist == 1 && r->flist[0].id == 3);
+    ocd_dbres_free(r);
+    /* 0: anyone's, as before. */
+    r = list_files_from(w, alice, open, 0, 0, 0);
+    CHECK(r && r->type == OCD_RES_FILE_LIST && r->n_flist == 3);
+    ocd_dbres_free(r);
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
 }
 
 static void test_channel_details(void) {
@@ -2565,6 +2838,17 @@ static ocd_dbres *set_draft(ocd_dbwriter *w, uint64_t uid, uint64_t cid,
     return wait_result(w);
 }
 
+/* A NAMED draft (REQ-223): `id` 0 a new one; an empty body deletes `id`. */
+static ocd_dbres *set_named_draft(ocd_dbwriter *w, uint64_t uid, uint64_t cid, uint64_t id,
+                                  const char *name, const char *body) {
+    ocd_job *j = ocd_job_new(OCD_JOB_SET_DRAFT, 900);
+    j->user_id = uid; j->channel_id = cid; j->draft_id = id;
+    j->draft_name = strdup(name ? name : "");
+    if (body && *body) ocd_job_set_body(j, body, strlen(body));
+    ocd_dbwriter_submit(w, j);
+    return wait_result(w);
+}
+
 static ocd_dbres *list_drafts(ocd_dbwriter *w, uint64_t uid) {
     ocd_job *j = ocd_job_new(OCD_JOB_LIST_DRAFTS, 901);
     j->user_id = uid;
@@ -2726,6 +3010,62 @@ static void test_drafts(void) {
     }
     r = list_drafts(w, bob); CHECK(r && r->n_drafts == 0); ocd_dbres_free(r);
 
+    /* NAMED drafts (REQ-223): rows of their own beside the composer's, by id;
+     * replaced and deleted by id; ten a conversation at most; and a send takes
+     * the composer's draft alone. */
+    {
+        r = set_draft(w, alice, OCD_DEFAULT_CHANNEL, 0, "in the box"); ocd_dbres_free(r);
+        uint64_t ids[OCW_MAX_NAMED_DRAFTS];
+        for (int k = 0; k < (int)OCW_MAX_NAMED_DRAFTS; k++) {
+            char nm[24], body[32];
+            snprintf(nm, sizeof nm, "plan %d", k); snprintf(body, sizeof body, "set aside %d", k);
+            r = set_named_draft(w, alice, OCD_DEFAULT_CHANNEL, 0, nm, body);
+            CHECK(r && r->type == OCD_RES_DRAFT && r->draft.id != 0 && r->draft.name && !strcmp(r->draft.name, nm));
+            ids[k] = r ? r->draft.id : 0;
+            ocd_dbres_free(r);
+        }
+        r = set_named_draft(w, alice, OCD_DEFAULT_CHANNEL, 0, "one too many", "x");
+        CHECK(r && r->type == OCD_RES_LIST_ERR && r->err_code == OCW_ERR_TOO_MANY_DRAFTS);
+        ocd_dbres_free(r);
+        /* The composer's draft is still its own, written over as ever. */
+        r = set_draft(w, alice, OCD_DEFAULT_CHANNEL, 0, "in the box, changed"); ocd_dbres_free(r);
+        r = list_drafts(w, alice);
+        int named = 0, plain = 0;
+        for (size_t i = 0; r && i < r->n_drafts; i++) {
+            if (r->drafts[i].channel_id != OCD_DEFAULT_CHANNEL) continue;
+            if (r->drafts[i].name[0]) named++;
+            else { plain++; CHECK(!strcmp(r->drafts[i].body, "in the box, changed")); }
+        }
+        CHECK(named == (int)OCW_MAX_NAMED_DRAFTS && plain == 1);
+        ocd_dbres_free(r);
+        /* Replaced by id, deleted by id. */
+        r = set_named_draft(w, alice, OCD_DEFAULT_CHANNEL, ids[0], "plan 0", "set aside again");
+        CHECK(r && r->type == OCD_RES_DRAFT && r->draft.id == ids[0]); ocd_dbres_free(r);
+        r = set_named_draft(w, alice, OCD_DEFAULT_CHANNEL, ids[1], "plan 1", "");
+        CHECK(r && r->type == OCD_RES_DRAFT && r->draft.id == ids[1] && r->draft.body[0] == '\0'); ocd_dbres_free(r);
+        /* bob cannot touch alice's by its id. */
+        r = set_named_draft(w, bob, OCD_DEFAULT_CHANNEL, ids[2], "plan 2", ""); ocd_dbres_free(r);
+        /* Sent: the composer's draft goes, the named ones stay. */
+        uint8_t idem[OCD_IDEM_LEN]; memset(idem, 0x5d, sizeof idem);
+        CHECK(send_msg(w, alice, idem, "in the box, changed") != 0);
+        r = list_drafts(w, alice);
+        named = plain = 0;
+        int saw0 = 0, saw1 = 0, saw2 = 0;
+        for (size_t i = 0; r && i < r->n_drafts; i++) {
+            if (r->drafts[i].channel_id != OCD_DEFAULT_CHANNEL) continue;
+            if (!r->drafts[i].name[0]) { plain++; continue; }
+            named++;
+            if (r->drafts[i].id == ids[0]) saw0 = !strcmp(r->drafts[i].body, "set aside again");
+            if (r->drafts[i].id == ids[1]) saw1 = 1;
+            if (r->drafts[i].id == ids[2]) saw2 = 1;
+        }
+        CHECK(plain == 0 && named == (int)OCW_MAX_NAMED_DRAFTS - 1 && saw0 && !saw1 && saw2);
+        ocd_dbres_free(r);
+        /* Room again for one more. */
+        r = set_named_draft(w, alice, OCD_DEFAULT_CHANNEL, 0, "after all", "y");
+        CHECK(r && r->type == OCD_RES_DRAFT); ocd_dbres_free(r);
+    }
+
     /* A body over the cap is TRUNCATED, not refused: the client cannot type one
      * that long, so a frame this size is a bug or a probe, and losing the tail
      * of it is better than losing the draft. */
@@ -2736,7 +3076,13 @@ static void test_drafts(void) {
         CHECK(r && r->type == OCD_RES_DRAFT);
         ocd_dbres_free(r);
         r = list_drafts(w, alice);
-        CHECK(r && r->n_drafts == 1 && strlen(r->drafts[0].body) == OCW_DRAFT_BODY_MAX);
+        {   /* the composer's, among the named ones */
+            int found = 0;
+            for (size_t i = 0; r && i < r->n_drafts; i++)
+                if (r->drafts[i].channel_id == OCD_DEFAULT_CHANNEL && !r->drafts[i].name[0])
+                    found = strlen(r->drafts[i].body) == OCW_DRAFT_BODY_MAX;
+            CHECK(found);
+        }
         ocd_dbres_free(r);
     }
 
@@ -2861,7 +3207,7 @@ static void test_scheduled(void) {
     CHECK(r && r->type == OCD_RES_SCHEDULED);
     ocd_dbres_free(r);
     r = sched_fire(w);
-    CHECK(r && r->type == OCD_RES_REPLY_ERR);
+    CHECK(r && r->type == OCD_RES_SCHED_FIRED && r->sched.id != 0);   /* one handled: the sweep goes on */
     ocd_dbres_free(r);
     r = sched_list(w, alice);
     CHECK(r && r->n_scheds == 1 && r->scheds[0].state == OCW_SCHED_FAILED);
@@ -2878,7 +3224,7 @@ static void test_scheduled(void) {
     r = sched_list(w, alice); CHECK(r && r->n_scheds == 0); ocd_dbres_free(r);
     /* And firing again does nothing — the row is no longer pending, which is
      * also what stops a double post if the sweep runs twice. */
-    r = sched_fire(w); CHECK(r && r->type == OCD_RES_SCHED_FIRED); ocd_dbres_free(r);
+    r = sched_fire(w); CHECK(r && r->type == OCD_RES_SCHED_FIRED && r->sched.id == 0); ocd_dbres_free(r);
     (void)due;
 
     /* An archived channel cannot take it: FAILED with a reason the author sees,
@@ -2894,7 +3240,7 @@ static void test_scheduled(void) {
         ocd_dbres_free(wait_result(w));
     }
     r = sched_fire(w);
-    CHECK(r && r->type == OCD_RES_SCHED_FIRED);      /* not delivered */
+    CHECK(r && r->type == OCD_RES_SCHED_FIRED && r->sched.id != 0);      /* not delivered, but handled */
     ocd_dbres_free(r);
     r = sched_list(w, alice);
     CHECK(r && r->n_scheds == 1 && r->scheds[0].state == OCW_SCHED_FAILED);
@@ -3449,7 +3795,24 @@ static void test_channel_mutability(void) {
     /* Read-only, not gone: history is still retrievable (REQ-035). */
     r = backfill(w, alice, ch, 0);
     CHECK(r && r->n_replay == 1);
+    uint64_t kept = r && r->n_replay ? r->replay[0].message_id : 0;
     ocd_dbres_free(r);
+    /* ...and read-only for every writer: no reaction, pin or edit lands in it either. */
+    {
+        ocd_job *rj = ocd_job_new(OCD_JOB_REACT, 344);
+        rj->user_id = alice; rj->channel_id = ch; rj->message_id = kept;
+        rj->react_op = OCW_REACT_ADD; rj->emoji = strdup("\xF0\x9F\x91\x8D");
+        ocd_dbwriter_submit(w, rj);
+        ocd_dbres *rr = wait_result(w);
+        CHECK(rr && rr->type == OCD_RES_REACTION_ERR && rr->err_code == OCW_ERR_CHANNEL_ARCHIVED);
+        ocd_dbres_free(rr);
+        rr = pin(w, alice, ch, kept, OCW_PIN_ADD);
+        CHECK(rr && rr->type == OCD_RES_PIN_ERR && rr->err_code == OCW_ERR_CHANNEL_ARCHIVED);
+        ocd_dbres_free(rr);
+        rr = do_edit(w, alice, ch, kept, "rewritten");
+        CHECK(rr && rr->type == OCD_RES_EDIT_ERR && (rr->err_code == OCW_ERR_CHANNEL_ARCHIVED || rr->err_code == OCW_ERR_FORBIDDEN));
+        ocd_dbres_free(rr);
+    }
 
     /* A member still sees it listed (they need the way back); the archived flag
      * travels so a client can render it differently. */
@@ -3494,11 +3857,19 @@ static void test_channel_mutability(void) {
     cleanup_db(path);
 }
 
-static uint8_t g_send_seq = 0;
+/* A helper's idempotency key: never one a test writes by hand (those are one
+ * byte repeated) and never the same twice. */
+static uint32_t g_send_seq = 0;
+static void seq_idem(uint8_t *idem) {
+    memset(idem, 0, OCD_IDEM_LEN);
+    idem[0] = 0xA5;
+    ++g_send_seq;
+    memcpy(idem + 1, &g_send_seq, sizeof g_send_seq);
+}
 static uint16_t send_to(ocd_dbwriter *w, uint64_t uid, uint64_t channel, const char *body) {
     ocd_job *j = ocd_job_new(OCD_JOB_SEND, 94);
     j->user_id = uid; j->channel_id = channel;
-    memset(j->idem, ++g_send_seq, OCD_IDEM_LEN);
+    seq_idem(j->idem);
     ocd_job_set_body(j, body, strlen(body));
     ocd_dbwriter_submit(w, j);
     ocd_dbres *r = wait_result(w);
@@ -3514,6 +3885,54 @@ static int list_has(ocd_dbres *r, uint64_t cid, int *joined_out) {
             return 1;
         }
     return 0;
+}
+
+/* A channel made with its topic and description: both in its first
+ * CHANNEL_INFO's row, neither past its bound, and nothing made when one is. */
+static void test_create_channel_details(void) {
+    const char *path = tdb("chdetails.db");
+    cleanup_db(path);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    uint64_t alice = reg(w, "cd-alice", "pw", OCW_ROLE_MEMBER);
+    ocd_job *j = ocd_job_new(OCD_JOB_CREATE_CHANNEL, 90);
+    j->user_id = alice; j->ch_is_public = 1; j->ch_name = strdup("launch");
+    j->ch_topic = strdup("Ship on Friday"); j->ch_descr = strdup("Everything about the launch.");
+    ocd_dbwriter_submit(w, j);
+    ocd_dbres *r = wait_result(w);
+    CHECK(r && r->type == OCD_RES_CHANNEL_INFO && r->ch_topic && strcmp(r->ch_topic, "Ship on Friday") == 0);
+    uint64_t cid = r ? r->channel_id : 0;
+    ocd_dbres_free(r);
+    {
+        sqlite3 *db = NULL; sqlite3_stmt *st = NULL; int ok = 0;
+        if (raw_open(path, &db) == SQLITE_OK &&
+            sqlite3_prepare_v2(db, "SELECT description FROM channels WHERE id=?1;", -1, &st, NULL) == SQLITE_OK) {
+            sqlite3_bind_int64(st, 1, (sqlite3_int64)cid);
+            ok = sqlite3_step(st) == SQLITE_ROW && sqlite3_column_text(st, 0) &&
+                 strcmp((const char *)sqlite3_column_text(st, 0), "Everything about the launch.") == 0;
+        }
+        sqlite3_finalize(st); sqlite3_close(db);
+        CHECK(ok);
+    }
+    /* Without them: none, as before. */
+    r = create_channel(w, alice, "plain", 1);
+    CHECK(r && r->type == OCD_RES_CHANNEL_INFO && (!r->ch_topic || !r->ch_topic[0]));
+    ocd_dbres_free(r);
+    /* Past a bound: refused, and no channel made. */
+    char longt[OCW_MAX_TOPIC + 2];
+    memset(longt, 't', sizeof longt - 1); longt[sizeof longt - 1] = '\0';
+    j = ocd_job_new(OCD_JOB_CREATE_CHANNEL, 90);
+    j->user_id = alice; j->ch_is_public = 1; j->ch_name = strdup("too-long");
+    j->ch_topic = strdup(longt); j->ch_descr = strdup("");
+    ocd_dbwriter_submit(w, j);
+    r = wait_result(w);
+    CHECK(r && r->type == OCD_RES_CHANNEL_ERR && r->err_code == OCW_ERR_INVALID_CHANNEL);
+    ocd_dbres_free(r);
+    r = create_channel(w, alice, "too-long", 1);   /* the name is still free */
+    CHECK(r && r->type == OCD_RES_CHANNEL_INFO);
+    ocd_dbres_free(r);
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
 }
 
 static void test_channels(void) {
@@ -3560,9 +3979,9 @@ static void test_channels(void) {
     CHECK(r && list_has(r, OCD_DEFAULT_CHANNEL, NULL) && !list_has(r, secret, NULL));
     ocd_dbres_free(r);
 
-    /* bob cannot self-join a private channel, nor post to it. */
+    /* bob cannot self-join a private channel, nor post to it; to him it is no channel at all. */
     r = chan_ref(w, OCD_JOB_JOIN_CHANNEL, bob, secret);
-    CHECK(r && r->type == OCD_RES_CHANNEL_ERR && r->err_code == OCW_ERR_FORBIDDEN);
+    CHECK(r && r->type == OCD_RES_CHANNEL_ERR && r->err_code == OCW_ERR_UNKNOWN_CHANNEL);
     ocd_dbres_free(r);
     CHECK(send_to(w, bob, secret, "sneaking in") == OCW_ERR_NOT_A_MEMBER);
 
@@ -3692,6 +4111,44 @@ static ocd_dbres *list_users(ocd_dbwriter *w, uint64_t actor) {
     return wait_result(w);
 }
 
+/* When each member was last around: the newest of their sessions, to an owner
+ * or an admin; 0 to a member. */
+static void test_last_seen_admin_only(void) {
+    const char *path = tdb("lastseen.db");
+    cleanup_db(path);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    uint64_t own = reg(w, "ls-owner", "pw", OCW_ROLE_OWNER), adm = reg(w, "ls-admin", "pw", OCW_ROLE_ADMIN);
+    uint64_t mem = reg(w, "ls-member", "pw", OCW_ROLE_MEMBER);
+    {
+        sqlite3 *raw = NULL;
+        CHECK(raw_open(path, &raw) == SQLITE_OK);
+        char sql[400];
+        snprintf(sql, sizeof sql,
+                 "DELETE FROM sessions;"
+                 "INSERT INTO sessions(token_hash,user_id,created_at_ms,expires_at_ms,last_seen_ms) VALUES(x'01',%llu,1,9e15,5000);"
+                 "INSERT INTO sessions(token_hash,user_id,created_at_ms,expires_at_ms,last_seen_ms) VALUES(x'02',%llu,1,9e15,7000);",
+                 (unsigned long long)mem, (unsigned long long)mem);
+        CHECK(sqlite3_exec(raw, sql, NULL, NULL, NULL) == SQLITE_OK);
+        sqlite3_close(raw);
+    }
+    uint64_t askers[3] = { own, adm, mem };
+    for (int k = 0; k < 3; k++) {
+        ocd_dbres *r = list_users(w, askers[k]);
+        CHECK(r && r->type == OCD_RES_USER_LIST);
+        uint64_t seen = 1, other = 1;
+        for (size_t i = 0; r && i < r->n_ulist; i++) {
+            if (r->ulist[i].user_id == mem) seen = r->ulist[i].last_seen;
+            if (r->ulist[i].user_id == own) other = r->ulist[i].last_seen;
+        }
+        if (k < 2) CHECK(seen == 7000 && other == 0);   /* the newest; none for one never seen */
+        else       CHECK(seen == 0);                    /* not a member's to know */
+        ocd_dbres_free(r);
+    }
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
+}
+
 static uint16_t remove_user(ocd_dbwriter *w, uint64_t actor, uint64_t target) {
     ocd_job *j = ocd_job_new(OCD_JOB_REMOVE_USER, 97);
     j->user_id = actor; j->target_user_id = target;
@@ -3762,9 +4219,31 @@ static void test_deactivate_self(void) {
     /* The last active owner may not leave without another. */
     CHECK(deactivate_self(w, owner) == OCW_ERR_LAST_OWNER);
 
+    /* Each has let an app act as them (APPS.md §4). */
+    {
+        sqlite3 *db = NULL;
+        char sql[400];
+        snprintf(sql, sizeof sql, "INSERT INTO app_user_tokens(install_id, user_id, token_hash, scopes, created_at_ms)"
+                 " VALUES(1, %llu, x'01', 'todos:read', 1), (1, %llu, x'02', 'todos:read', 1);",
+                 (unsigned long long)ann, (unsigned long long)bea);
+        CHECK(raw_open(path, &db) == SQLITE_OK && sqlite3_exec(db, sql, NULL, NULL, NULL) == SQLITE_OK);
+        sqlite3_close(db);
+    }
     /* ann is removed by the owner; bea deactivates herself. */
     CHECK(remove_user(w, owner, ann) == 0);
     CHECK(deactivate_self(w, bea) == 0);
+    /* Either way, the apps acting as them stop, each audited. */
+    {
+        sqlite3 *db = NULL; sqlite3_stmt *st = NULL;
+        int left = -1;
+        if (raw_open(path, &db) == SQLITE_OK &&
+            sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM app_user_tokens;", -1, &st, NULL) == SQLITE_OK && sqlite3_step(st) == SQLITE_ROW)
+            left = sqlite3_column_int(st, 0);
+        sqlite3_finalize(st);
+        sqlite3_close(db);
+        CHECK(left == 0);
+    }
+    CHECK(audit_saw(w, owner, "app.user_token.revoke"));
     int fa[8], fb[8];
     account_footprint(path, ann, fa);
     account_footprint(path, bea, fb);
@@ -3814,7 +4293,7 @@ static void test_audit_filters(void) {
     {
         sqlite3 *db = NULL;
         CHECK(raw_open(path, &db) == SQLITE_OK);
-        sqlite3_busy_timeout(db, 5000);
+        oc_test_db_waits(db);
         sqlite3_exec(db, "BEGIN;", NULL, NULL, NULL);
         /* Six admin rows long ago, then 300 security rows since, two actors. */
         for (int i = 0; i < 306; i++) {
@@ -4018,7 +4497,7 @@ static ocd_dbres *list_reactions_r(ocd_dbwriter *w, uint64_t uid, uint64_t ch, u
 static uint64_t send_id(ocd_dbwriter *w, uint64_t uid, uint64_t ch, const char *body) {
     ocd_job *j = ocd_job_new(OCD_JOB_SEND, 112);
     j->user_id = uid; j->channel_id = ch;
-    memset(j->idem, ++g_send_seq, OCD_IDEM_LEN);
+    seq_idem(j->idem);
     ocd_job_set_body(j, body, strlen(body));
     ocd_dbwriter_submit(w, j);
     ocd_dbres *r = wait_result(w);
@@ -4155,7 +4634,7 @@ static void test_reactions(void) {
 static ocd_dbres *send_reply(ocd_dbwriter *w, uint64_t uid, uint64_t ch, uint64_t parent, const char *body) {
     ocd_job *j = ocd_job_new(OCD_JOB_SEND_REPLY, 120);
     j->user_id = uid; j->channel_id = ch; j->parent_id = parent;
-    memset(j->idem, ++g_send_seq, OCD_IDEM_LEN);
+    seq_idem(j->idem);
     ocd_job_set_body(j, body, strlen(body));
     ocd_dbwriter_submit(w, j);
     return wait_result(w);
@@ -4164,7 +4643,7 @@ static ocd_dbres *send_reply(ocd_dbwriter *w, uint64_t uid, uint64_t ch, uint64_
 static ocd_dbres *send_reply_also(ocd_dbwriter *w, uint64_t uid, uint64_t ch, uint64_t parent, const char *body) {
     ocd_job *j = ocd_job_new(OCD_JOB_SEND_REPLY, 120);
     j->user_id = uid; j->channel_id = ch; j->parent_id = parent; j->also_channel = 1;
-    memset(j->idem, ++g_send_seq, OCD_IDEM_LEN);
+    seq_idem(j->idem);
     ocd_job_set_body(j, body, strlen(body));
     ocd_dbwriter_submit(w, j);
     return wait_result(w);
@@ -4261,6 +4740,20 @@ static void test_thread_list(void) {
     }
     ocd_dbres_free(r);
 
+    /* A second reply, deleted: it keeps its place, so it is counted here as under
+     * the message, though nobody's unread. */
+    {
+        ocd_dbres *r2 = send_reply(w, bob, OCD_DEFAULT_CHANNEL, root_a, "second, soon gone");
+        uint64_t gone = r2 ? r2->message_id : 0;
+        ocd_dbres_free(r2);
+        r2 = do_delete(w, bob, OCD_DEFAULT_CHANNEL, gone);
+        ocd_dbres_free(r2);
+        r2 = list_threads_r(w, alice, OCW_THREADF_ALL);
+        const ocd_thread_row *rw = row_for(r2, root_a);
+        CHECK(rw && rw->reply_count == 2 && rw->unread == 1);
+        ocd_dbres_free(r2);
+    }
+
     r = list_threads_r(w, bob, OCW_THREADF_ALL);
     CHECK(row_for(r, root_a) != NULL);      /* he replied in it */
     row = row_for(r, root_a);
@@ -4324,7 +4817,7 @@ static void test_thread_list(void) {
     r = list_threads_r(w, alice, OCW_THREADF_ALL);
     row = row_for(r, root_a);
     CHECK(row != NULL);
-    if (row) CHECK(row->unread == 1 && row->reply_count == 2);
+    if (row) CHECK(row->unread == 1 && row->reply_count == 3);   /* the deleted one above counted too */
     ocd_dbres_free(r);
 
     /* up_to 0 means "everything in it", which is what opening a thread means. */
@@ -4843,6 +5336,143 @@ static ocd_dbres *search_f(ocd_dbwriter *w, uint64_t uid, const char *text,
     j->sq_before = before_ms;
     ocd_dbwriter_submit(w, j);
     return wait_result(w);
+}
+
+/* A conversation left out of search (REQ-081): gone from a plain search, there
+ * with in: or the scope, the searcher's alone, back once included; the list
+ * comes with every change. */
+static ocd_dbres *search_exclude(ocd_dbwriter *w, uint64_t uid, uint64_t ch, int on) {
+    ocd_job *j = ocd_job_new(OCD_JOB_SET_SEARCH_EXCLUDE, 160);
+    j->user_id = uid; j->channel_id = ch; j->mute_on = (uint8_t)on;
+    ocd_dbwriter_submit(w, j);
+    return wait_result(w);
+}
+
+static void test_search_excluded(void) {
+    const char *path = tdb("searchx.db");
+    cleanup_db(path);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    uint64_t alice = reg(w, "sx-alice", "pw", OCW_ROLE_OWNER);
+    uint64_t bob   = reg(w, "sx-bob",   "pw", OCW_ROLE_MEMBER);
+    CHECK(alice && bob);
+    uint8_t idem[OCD_IDEM_LEN];
+    memset(idem, 0xD1, sizeof idem);
+    CHECK(send_msg(w, bob, idem, "zebra crossing alert"));
+    ocd_dbres *r = search_f(w, alice, "zebra", NULL, NULL, 0, 0, 0, 0, 50);
+    CHECK(r && r->n_search == 1);
+    ocd_dbres_free(r);
+    r = search_exclude(w, alice, OCD_DEFAULT_CHANNEL, 1);
+    CHECK(r && r->type == OCD_RES_SEARCH_EXCLUDED && r->se_have && r->se_n == 1 && r->se_ids[0] == OCD_DEFAULT_CHANNEL);
+    ocd_dbres_free(r);
+    r = search_f(w, alice, "zebra", NULL, NULL, 0, 0, 0, 0, 50);
+    CHECK(r && r->n_search == 0);                                         /* left out */
+    ocd_dbres_free(r);
+    r = search_f(w, alice, "zebra", NULL, "general", 0, 0, 0, 0, 50);
+    CHECK(r && r->n_search == 1);                                         /* named with in: */
+    ocd_dbres_free(r);
+    {
+        ocd_job *j = ocd_job_new(OCD_JOB_SEARCH, 161);
+        j->user_id = alice; j->search_limit = 50; j->sq_channel = OCD_DEFAULT_CHANNEL;
+        ocd_job_set_body(j, "zebra", 5);
+        ocd_dbwriter_submit(w, j);
+        r = wait_result(w);
+        CHECK(r && r->n_search == 1);                                     /* scoped to it */
+        ocd_dbres_free(r);
+    }
+    r = search_f(w, bob, "zebra", NULL, NULL, 0, 0, 0, 0, 50);
+    CHECK(r && r->n_search == 1);                                         /* hers alone */
+    ocd_dbres_free(r);
+    r = search_exclude(w, alice, OCD_DEFAULT_CHANNEL, 0);
+    CHECK(r && r->type == OCD_RES_SEARCH_EXCLUDED && r->se_have && r->se_n == 0);
+    ocd_dbres_free(r);
+    r = search_f(w, alice, "zebra", NULL, NULL, 0, 0, 0, 0, 50);
+    CHECK(r && r->n_search == 1);                                         /* back */
+    ocd_dbres_free(r);
+    r = search_exclude(w, alice, 999999, 1);                              /* no such conversation */
+    CHECK(r && r->type == OCD_RES_SEARCH_EXCLUDED && r->se_n == 0);
+    ocd_dbres_free(r);
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
+}
+
+/* has:reaction, has:pin, is:thread and is:saved (REQ-081): each exactly its
+ * messages, alone and together, with from: and with a period. */
+static void test_search_more_operators(void) {
+    const char *path = tdb("searchmore.db");
+    cleanup_db(path);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    uint64_t alice = reg(w, "so-alice", "pw", OCW_ROLE_OWNER);
+    uint64_t bob   = reg(w, "so-bob",   "pw", OCW_ROLE_MEMBER);
+    CHECK(alice && bob);
+    uint8_t idem[OCD_IDEM_LEN];
+    uint64_t m[5];
+    for (int i = 0; i < 5; i++) {
+        memset(idem, 0xE0 + i, sizeof idem);
+        m[i] = send_msg(w, i == 2 || i == 3 ? bob : alice, idem, "quartz note");
+        CHECK(m[i] != 0);
+    }
+    uint64_t reply = 0;
+    {
+        memset(idem, 0xEA, sizeof idem);
+        ocd_job *j = ocd_job_new(OCD_JOB_SEND_REPLY, 170);
+        j->user_id = alice; j->channel_id = OCD_DEFAULT_CHANNEL; j->parent_id = m[2];
+        memcpy(j->idem, idem, OCD_IDEM_LEN);
+        ocd_job_set_body(j, "quartz reply", 12);
+        ocd_dbwriter_submit(w, j);
+        ocd_dbres *r = wait_result(w);
+        CHECK(r && r->type == OCD_RES_REPLY_OK);
+        reply = r ? r->message_id : 0;
+        ocd_dbres_free(r);
+    }
+    for (int k = 0; k < 2; k++) {   /* reactions on m0 and m2 */
+        ocd_job *j = ocd_job_new(OCD_JOB_REACT, 171);
+        j->user_id = bob; j->channel_id = OCD_DEFAULT_CHANNEL; j->message_id = k ? m[2] : m[0];
+        j->react_op = OCW_REACT_ADD; j->emoji = strdup("\xF0\x9F\x91\x8D");
+        ocd_dbwriter_submit(w, j);
+        ocd_dbres_free(wait_result(w));
+    }
+    {
+        ocd_job *j = ocd_job_new(OCD_JOB_PIN, 172);
+        j->user_id = alice; j->channel_id = OCD_DEFAULT_CHANNEL; j->message_id = m[1]; j->pin_op = OCW_PIN_ADD;
+        ocd_dbwriter_submit(w, j);
+        ocd_dbres_free(wait_result(w));
+    }
+    {
+        ocd_job *j = ocd_job_new(OCD_JOB_SAVE_ITEM, 173);
+        j->user_id = alice; j->message_id = m[3]; j->save_op = OCW_SAVE_ADD;
+        ocd_dbwriter_submit(w, j);
+        ocd_dbres_free(wait_result(w));
+    }
+#define HITS(who, from, has, a, b) ({ ocd_dbres *r_ = search_f(w, (who), "quartz", (from), NULL, (has), 0, (a), (b), 50); \
+                                      size_t n_ = r_ ? r_->n_search : 99; ocd_dbres_free(r_); n_; })
+#define HAS_ID(who, has, id) ({ ocd_dbres *r_ = search_f(w, (who), "quartz", NULL, NULL, (has), 0, 0, 0, 50); int f_ = 0; \
+                                for (size_t i_ = 0; r_ && i_ < r_->n_search; i_++) f_ |= r_->search[i_].message_id == (id); \
+                                ocd_dbres_free(r_); f_; })
+    CHECK(HITS(alice, NULL, 0, 0, 0) == 6);
+    CHECK(HITS(alice, NULL, OCT_SQ_HAS_REACTION, 0, 0) == 2 && HAS_ID(alice, OCT_SQ_HAS_REACTION, m[0]) && HAS_ID(alice, OCT_SQ_HAS_REACTION, m[2]));
+    CHECK(HITS(alice, NULL, OCT_SQ_HAS_PIN, 0, 0) == 1 && HAS_ID(alice, OCT_SQ_HAS_PIN, m[1]));
+    CHECK(HITS(alice, "so-alice", OCT_SQ_HAS_PIN, 0, 0) == 1 && HITS(alice, "so-bob", OCT_SQ_HAS_PIN, 0, 0) == 0);
+    CHECK(HITS(alice, NULL, OCT_SQ_IS_THREAD, 0, 0) == 2 && HAS_ID(alice, OCT_SQ_IS_THREAD, m[2]) && HAS_ID(alice, OCT_SQ_IS_THREAD, reply));
+    CHECK(HITS(alice, NULL, OCT_SQ_IS_SAVED, 0, 0) == 1 && HAS_ID(alice, OCT_SQ_IS_SAVED, m[3]));
+    CHECK(HITS(bob, NULL, OCT_SQ_IS_SAVED, 0, 0) == 0);                                     /* her save, not his */
+    CHECK(HITS(alice, NULL, OCT_SQ_IS_THREAD | OCT_SQ_HAS_REACTION, 0, 0) == 1 && HAS_ID(alice, OCT_SQ_IS_THREAD | OCT_SQ_HAS_REACTION, m[2]));
+    {   /* during: this year holds them all; one long past, none */
+        oct_searchq q;
+        char now_y[24], during[32];
+        time_t t = ocs_clock_wall_s(); struct tm tv; localtime_r(&t, &tv);   /* the test's held clock */
+        snprintf(now_y, sizeof now_y, "%04d", tv.tm_year + 1900);
+        snprintf(during, sizeof during, "during:%s", now_y);
+        oct_searchq_parse(during, &q);
+        CHECK(HITS(alice, NULL, OCT_SQ_HAS_REACTION, oct_day_start_ms(q.after), oct_day_end_ms(q.before)) == 2);
+        oct_searchq_parse("during:1999-04", &q);
+        CHECK(HITS(alice, NULL, 0, oct_day_start_ms(q.after), oct_day_end_ms(q.before)) == 0);
+    }
+#undef HITS
+#undef HAS_ID
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
 }
 
 static void test_search_filters_and_paging(void) {
@@ -5497,7 +6127,7 @@ static void test_setup_invite(void) {
     {
         sqlite3 *db = NULL;
         CHECK(raw_open(path, &db) == SQLITE_OK);
-        sqlite3_busy_timeout(db, 5000);
+        oc_test_db_waits(db);
         CHECK(sqlite3_exec(db, "UPDATE users SET disabled=1;", NULL, NULL, NULL) == SQLITE_OK);
         sqlite3_close(db);
     }
@@ -5715,7 +6345,7 @@ static void test_mark_all_read(void) {
         ocd_dbwriter_submit(w, b);
 
         int seen_default = 0, seen_c1 = 0, seen_c2 = 0, n = 0, barrier = 0;
-        for (int i = 0; i < 8 && !barrier; i++) {
+        while (!barrier) {
             ocd_dbres *g = wait_result(w);
             CHECK(g != NULL);
             if (!g) break;
@@ -5783,6 +6413,159 @@ static ocd_dbres *open_dm(ocd_dbwriter *w, uint64_t actor, uint64_t target) {
 /* Attachment metadata jobs (REQ-140/141, ARCH-69/70). The blob bytes never touch
  * the dbwriter — these jobs mint/finalize the pointer row and authorize a
  * download by the ordinary channel-read gate. */
+/* An image's description: stored at upload and carried on the message's
+ * entry; changed by its uploader and told to the channel's readers; refused
+ * to anyone else, past its bound, and for a file that is not an image. */
+static void test_alt_text(void) {
+    const char *path = tdb("alt.db");
+    cleanup_db(path);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    uint64_t alice = reg(w, "alt-alice", "pw", OCW_ROLE_OWNER);
+    uint64_t bob   = reg(w, "alt-bob",   "pw", OCW_ROLE_MEMBER);
+    CHECK(alice && bob);
+    uint8_t sha[32]; for (int i = 0; i < 32; i++) sha[i] = (uint8_t)i;
+    uint64_t ids[2] = { 0, 0 };
+    const char *mime[2] = { "image/png", "text/plain" };
+    for (int k = 0; k < 2; k++) {
+        ocd_job *j = ocd_job_new(OCD_JOB_ATTACH_CREATE, 1);
+        j->user_id = alice; j->channel_id = OCD_DEFAULT_CHANNEL; j->att_size = 64;
+        memset(j->idem, 0x40 + k, OCD_IDEM_LEN);
+        j->filename = strdup(k ? "notes.txt" : "cat.png"); j->mime = strdup(mime[k]);
+        j->alt = strdup(k ? "" : "A cat asleep on a keyboard");
+        ocd_dbwriter_submit(w, j);
+        ocd_dbres *r = wait_result(w);
+        CHECK(r && r->type == OCD_RES_ATTACH_CREATED);
+        ids[k] = r ? r->attachment_id : 0;
+        ocd_dbres_free(r);
+        j = ocd_job_new(OCD_JOB_ATTACH_FINALIZE, 1);
+        j->user_id = alice; j->attachment_id = ids[k]; j->att_size = 64; memcpy(j->att_sha256, sha, 32);
+        ocd_dbwriter_submit(w, j);
+        r = wait_result(w);
+        CHECK(r && r->type == OCD_RES_ATTACH_OK);
+        ocd_dbres_free(r);
+    }
+    /* Sent: the message's entry carries the image's description. */
+    ocd_job *sj = ocd_job_new(OCD_JOB_SEND, 2);
+    sj->user_id = alice; sj->channel_id = OCD_DEFAULT_CHANNEL;
+    memset(sj->idem, 0x50, OCD_IDEM_LEN);
+    ocd_job_set_body(sj, "look", 4);
+    sj->attach_ids[0] = ids[0]; sj->attach_ids[1] = ids[1]; sj->n_attach = 2;
+    ocd_dbwriter_submit(w, sj);
+    ocd_dbres *r = wait_result(w);
+    CHECK(r && r->type == OCD_RES_SEND_OK && r->n_attach == 2);
+    CHECK(r && r->attach[0].alt && strcmp(r->attach[0].alt, "A cat asleep on a keyboard") == 0);
+    CHECK(r && r->attach[1].alt && r->attach[1].alt[0] == '\0');
+    uint64_t mid = r ? r->message_id : 0;
+    ocd_dbres_free(r);
+    /* Changed by its uploader: told to the channel's readers, bob among them. */
+    ocd_job *j = ocd_job_new(OCD_JOB_SET_ALT_TEXT, 3);
+    j->user_id = alice; j->attachment_id = ids[0]; j->alt = strdup("A grey cat asleep on a keyboard");
+    ocd_dbwriter_submit(w, j);
+    r = wait_result(w);
+    CHECK(r && r->type == OCD_RES_ALT_TEXT && r->message_id == mid && r->channel_id == OCD_DEFAULT_CHANNEL);
+    CHECK(r && r->body_len == strlen("A grey cat asleep on a keyboard") && memcmp(r->body, "A grey cat", 10) == 0);
+    int told_bob = 0;
+    for (size_t i = 0; r && i < r->n_members; i++) if (r->members[i] == bob) told_bob = 1;
+    CHECK(told_bob);
+    ocd_dbres_free(r);
+    /* Anyone else is refused, and the description stays. */
+    j = ocd_job_new(OCD_JOB_SET_ALT_TEXT, 4);
+    j->user_id = bob; j->attachment_id = ids[0]; j->alt = strdup("A dog");
+    ocd_dbwriter_submit(w, j);
+    r = wait_result(w);
+    CHECK(r && r->type == OCD_RES_ALT_TEXT_ERR && r->err_code == OCW_ERR_FORBIDDEN);
+    ocd_dbres_free(r);
+    /* Past its bound, refused; 1,000 bytes is allowed. */
+    char big[OCW_ALT_TEXT_MAX + 2];
+    memset(big, 'a', sizeof big - 1); big[sizeof big - 1] = '\0';
+    j = ocd_job_new(OCD_JOB_SET_ALT_TEXT, 5);
+    j->user_id = alice; j->attachment_id = ids[0]; j->alt = strdup(big);
+    ocd_dbwriter_submit(w, j);
+    r = wait_result(w);
+    CHECK(r && r->type == OCD_RES_ALT_TEXT_ERR && r->err_code == OCW_ERR_MEDIA_INVALID);
+    ocd_dbres_free(r);
+    big[OCW_ALT_TEXT_MAX] = '\0';
+    j = ocd_job_new(OCD_JOB_SET_ALT_TEXT, 6);
+    j->user_id = alice; j->attachment_id = ids[0]; j->alt = strdup(big);
+    ocd_dbwriter_submit(w, j);
+    r = wait_result(w);
+    CHECK(r && r->type == OCD_RES_ALT_TEXT);
+    ocd_dbres_free(r);
+    /* A file that is not an image takes none. */
+    j = ocd_job_new(OCD_JOB_SET_ALT_TEXT, 7);
+    j->user_id = alice; j->attachment_id = ids[1]; j->alt = strdup("Notes");
+    ocd_dbwriter_submit(w, j);
+    r = wait_result(w);
+    CHECK(r && r->type == OCD_RES_ALT_TEXT_ERR && r->err_code == OCW_ERR_MEDIA_INVALID);
+    ocd_dbres_free(r);
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
+}
+
+/* A finished upload of alice's, under a token made of `t`: its id. */
+static uint64_t upload_of(ocd_dbwriter *w, uint64_t who, uint8_t t) {
+    ocd_job *j = ocd_job_new(OCD_JOB_ATTACH_CREATE, 1);
+    j->user_id = who; j->channel_id = OCD_DEFAULT_CHANNEL; j->att_size = 64;
+    memset(j->idem, t, OCD_IDEM_LEN);
+    j->filename = strdup("r.bin"); j->mime = strdup("application/octet-stream");
+    ocd_dbwriter_submit(w, j);
+    ocd_dbres *r = wait_result(w);
+    uint64_t id = r && r->type == OCD_RES_ATTACH_CREATED ? r->attachment_id : 0;
+    ocd_dbres_free(r);
+    j = ocd_job_new(OCD_JOB_ATTACH_FINALIZE, 1);
+    j->user_id = who; j->attachment_id = id; j->att_size = 64; memset(j->att_sha256, t, 32);
+    ocd_dbwriter_submit(w, j);
+    r = wait_result(w);
+    CHECK(id && r && r->type == OCD_RES_ATTACH_OK);
+    ocd_dbres_free(r);
+    return id;
+}
+
+/* A post whose answer was lost comes again with the same token and its file
+ * uploaded anew (REQ-093): known for the message it is, in the channel and in
+ * a thread, which keeps the file it had and gains none. */
+static void test_resend_with_new_files(void) {
+    const char *path = tdb("resend_files.db");
+    cleanup_db(path);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    uint64_t alice = reg(w, "rf-alice", "pw", OCW_ROLE_OWNER);
+    uint64_t parent = 0;
+    for (int reply = 0; reply < 2; reply++) {
+        uint64_t mid = 0, file[2];
+        for (int go = 0; go < 2; go++) {
+            file[go] = upload_of(w, alice, (uint8_t)(0x20 + reply * 2 + go));
+            ocd_job *j = ocd_job_new(reply ? OCD_JOB_SEND_REPLY : OCD_JOB_SEND, 2);
+            j->user_id = alice; j->channel_id = OCD_DEFAULT_CHANNEL; j->parent_id = parent;
+            memset(j->idem, 0x40 + reply, OCD_IDEM_LEN);
+            ocd_job_set_body(j, "with a file", 11);
+            j->attach_ids[0] = file[go]; j->n_attach = 1;
+            ocd_dbwriter_submit(w, j);
+            ocd_dbres *r = wait_result(w);
+            CHECK(r && r->type == (reply ? OCD_RES_REPLY_OK : OCD_RES_SEND_OK) && r->duplicate == go);
+            if (r && !go) mid = r->message_id;
+            CHECK(r && mid && r->message_id == mid);
+            ocd_dbres_free(r);
+        }
+        CHECK(file[0] != file[1]);
+        sqlite3 *db = NULL;
+        sqlite3_stmt *st = NULL;
+        CHECK(sqlite3_open(path, &db) == SQLITE_OK &&
+              sqlite3_prepare_v2(db, "SELECT (SELECT message_id FROM attachments WHERE id=?1), (SELECT message_id IS NULL FROM attachments WHERE id=?2), "
+                                     "(SELECT COUNT(*) FROM messages WHERE CAST(body AS TEXT)='with a file');", -1, &st, NULL) == SQLITE_OK);
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)file[0]);
+        sqlite3_bind_int64(st, 2, (sqlite3_int64)file[1]);
+        CHECK(sqlite3_step(st) == SQLITE_ROW && sqlite3_column_int64(st, 0) == (sqlite3_int64)mid &&
+              sqlite3_column_int(st, 1) == 1 && sqlite3_column_int(st, 2) == reply + 1);
+        sqlite3_finalize(st);
+        sqlite3_close(db);
+        parent = mid;
+    }
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
+}
+
 static void test_attachments(void) {
     const char *path = tdb("attach.db");
     cleanup_db(path);
@@ -5912,10 +6695,17 @@ static void test_attachments(void) {
     CHECK(r && r->type == OCD_RES_ATTACH_ERR && r->err_code == OCW_ERR_UNKNOWN_ATTACHMENT);
     ocd_dbres_free(r);
 
-    /* bob is a member of the public default channel, so his LOOKUP is authorized
-     * and returns the pointer + metadata (REQ-141). */
+    /* Not yet on a message, the upload is alice's alone: bob, though he reads
+     * the channel, is told there is no such attachment (REQ-141)... */
     j = ocd_job_new(OCD_JOB_ATTACH_LOOKUP, 7);
     j->user_id = bob; j->attachment_id = aid;
+    ocd_dbwriter_submit(w, j);
+    r = wait_result(w);
+    CHECK(r && r->type == OCD_RES_ATTACH_ERR && r->err_code == OCW_ERR_UNKNOWN_ATTACHMENT);
+    ocd_dbres_free(r);
+    /* ...while alice's LOOKUP returns the pointer and metadata. */
+    j = ocd_job_new(OCD_JOB_ATTACH_LOOKUP, 7);
+    j->user_id = alice; j->attachment_id = aid;
     ocd_dbwriter_submit(w, j);
     r = wait_result(w);
     CHECK(r && r->type == OCD_RES_ATTACH_META);
@@ -6040,7 +6830,7 @@ static void test_attachments(void) {
     j->user_id = bob; j->attachment_id = paid;
     ocd_dbwriter_submit(w, j);
     r = wait_result(w);
-    CHECK(r && r->type == OCD_RES_ATTACH_ERR && r->err_code == OCW_ERR_FORBIDDEN);
+    CHECK(r && r->type == OCD_RES_ATTACH_ERR && r->err_code == OCW_ERR_UNKNOWN_ATTACHMENT);   /* unposted, and not his */
     ocd_dbres_free(r);
 
     /* An oversized declared upload is refused up front. */
@@ -6426,6 +7216,141 @@ static void test_invites_and_webhook_lifecycle(void) {
  *
  * The interesting rule is EXPIRY: the daemon must stop reporting a status once it
  * lapses, whether or not the client that set it is still running. */
+/* How a name is said (REQ-240): stored with the profile and sent with it, on the
+ * roster too; one over 100 bytes refused; spoken as a preview is, in the voice
+ * asked, and nothing to render for someone who has not given one. */
+static void test_name_pronunciation(void) {
+    const char *path = tdb("pronounce.db");
+    cleanup_db(path);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    uint64_t dana = reg(w, "pr-dana", "pw", OCW_ROLE_OWNER);
+    uint64_t lee = reg(w, "pr-lee", "pw", OCW_ROLE_MEMBER);
+    CHECK(dana && lee);
+    ocd_job *j = ocd_job_new(OCD_JOB_SET_PROFILE, 1);
+    j->user_id = dana;
+    j->pf_pronunciation = strdup("DAH-na");
+    ocd_dbwriter_submit(w, j);
+    ocd_dbres *r = wait_result(w);
+    CHECK(r && r->type == OCD_RES_PROFILE_INFO && r->pf_pronunciation && strcmp(r->pf_pronunciation, "DAH-na") == 0);
+    ocd_dbres_free(r);
+    /* The roster carries it. */
+    j = ocd_job_new(OCD_JOB_LIST_USERS, 2);
+    j->user_id = lee;
+    ocd_dbwriter_submit(w, j);
+    r = wait_result(w);
+    int seen = 0;
+    for (size_t i = 0; r && i < r->n_ulist; i++)
+        if (r->ulist[i].user_id == dana && r->ulist[i].pronunciation && !strcmp(r->ulist[i].pronunciation, "DAH-na")) seen = 1;
+    CHECK(seen);
+    ocd_dbres_free(r);
+    /* Too long: refused, and what was there stays. */
+    char big[OCW_MAX_PRONUNCIATION + 2];
+    memset(big, 'a', sizeof big - 1); big[sizeof big - 1] = '\0';
+    j = ocd_job_new(OCD_JOB_SET_PROFILE, 3);
+    j->user_id = dana;
+    j->pf_pronunciation = strdup(big);
+    ocd_dbwriter_submit(w, j);
+    r = wait_result(w);
+    CHECK(r && r->type == OCD_RES_PROFILE_ERR && r->err_code == OCW_ERR_BODY_TOO_LARGE);
+    ocd_dbres_free(r);
+    /* Spoken: the name's text, in the voice asked. */
+    j = ocd_job_new(OCD_JOB_TTS_PREVIEW, 4);
+    j->user_id = lee; j->target_user_id = dana; j->tts_voice = 1;
+    ocd_dbwriter_submit(w, j);
+    r = wait_result(w);
+    CHECK(r && r->type == OCD_RES_TTS_META && r->tts_text && strcmp(r->tts_text, "DAH-na") == 0 && r->tts_voice == 1);
+    ocd_dbres_free(r);
+    /* None given: nothing to render. */
+    j = ocd_job_new(OCD_JOB_TTS_PREVIEW, 5);
+    j->user_id = dana; j->target_user_id = lee;
+    ocd_dbwriter_submit(w, j);
+    r = wait_result(w);
+    CHECK(r && r->type == OCD_RES_TTS_ERR && r->err_code == OCW_ERR_NOT_RENDERABLE);
+    ocd_dbres_free(r);
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
+}
+
+/* `uid`'s voice as GET_PROFILE gives it, into `out`. */
+static void voice_of(ocd_dbwriter *w, uint64_t uid, char *out, size_t cap) {
+    ocd_job *j = ocd_job_new(OCD_JOB_GET_PROFILE, 9);
+    j->user_id = uid;
+    ocd_dbwriter_submit(w, j);
+    ocd_dbres *r = wait_result(w);
+    snprintf(out, cap, "%s", r && r->type == OCD_RES_PROFILE_INFO && r->pf_voice_id ? r->pf_voice_id : "(none)");
+    ocd_dbres_free(r);
+}
+
+/* The voice message `mid` is read in, with `voices` offered: its index in them;
+ * what the lookup chose is then written back as the daemon does. */
+static int voice_read(ocd_dbwriter *w, uint64_t author, uint64_t mid, const char *voices) {
+    ocd_job *j = ocd_job_new(OCD_JOB_TTS_LOOKUP, 10);
+    j->user_id = author; j->message_id = mid;
+    j->tts_model_version = strdup("test");
+    j->tts_voices = strdup(voices);
+    j->tts_lang = strdup("en-US");
+    ocd_dbwriter_submit(w, j);
+    ocd_dbres *r = wait_result(w);
+    int v = r && r->type == OCD_RES_TTS_META ? r->tts_voice : -1, persist = r ? r->tts_persist : 0;
+    ocd_dbres_free(r);
+    if (persist) {
+        char id[32] = "";
+        const char *p = voices;
+        for (int i = 0; i < v && p; i++) { p = strchr(p, ','); if (p) p++; }
+        if (p) snprintf(id, sizeof id, "%.*s", (int)strcspn(p, ","), p);
+        j = ocd_job_new(OCD_JOB_TTS_VOICE_SET, 0);
+        j->user_id = author;
+        j->pf_voice_id = strdup(id);
+        ocd_dbwriter_submit(w, j);
+        ocd_dbres_free(wait_result(w));
+    }
+    return v;
+}
+
+/* A voice on a profile is kept as it was sent (REQ-292): one not offered is
+ * stored and given back, the person's messages read meanwhile in the voice the
+ * server would choose for them, and it stands again when it is offered. */
+static void test_voice_kept(void) {
+    const char *path = tdb("voicekept.db");
+    cleanup_db(path);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    uint64_t dana = reg(w, "vk-dana", "pw", OCW_ROLE_OWNER);
+    uint64_t mid = send_id(w, dana, 1, "read me");
+    CHECK(dana && mid);
+    char v[64];
+    /* No voice of hers: one is chosen for her -- the voice a missing one falls back to. */
+    int chosen = ocd_voice_pick("en-US", "a-m,b-f,c-m", NULL, NULL, dana, &(int){ 0 });
+    ocd_job *j = ocd_job_new(OCD_JOB_SET_PROFILE, 1);
+    j->user_id = dana;
+    j->pf_voice_id = strdup("gone-f");
+    ocd_dbwriter_submit(w, j);
+    ocd_dbres *r = wait_result(w);
+    CHECK(r && r->type == OCD_RES_PROFILE_INFO && r->pf_voice_id && !strcmp(r->pf_voice_id, "gone-f"));
+    ocd_dbres_free(r);
+    voice_of(w, dana, v, sizeof v);
+    CHECK(!strcmp(v, "gone-f"));
+    /* Read in the fallback, and hers not written over. */
+    CHECK(voice_read(w, dana, mid, "a-m,b-f,c-m") == chosen);
+    voice_of(w, dana, v, sizeof v);
+    CHECK(!strcmp(v, "gone-f"));
+    /* None offered at all, as with read-aloud off; then hers offered again. */
+    CHECK(voice_read(w, dana, mid, "") == 0);
+    voice_of(w, dana, v, sizeof v);
+    CHECK(!strcmp(v, "gone-f"));
+    CHECK(voice_read(w, dana, mid, "a-m,b-f,gone-f") == 2);
+    /* An empty voice keeps it. */
+    j = ocd_job_new(OCD_JOB_SET_PROFILE, 1);
+    j->user_id = dana;
+    ocd_dbwriter_submit(w, j);
+    ocd_dbres_free(wait_result(w));
+    voice_of(w, dana, v, sizeof v);
+    CHECK(!strcmp(v, "gone-f"));
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
+}
+
 static void test_status_and_profile(void) {
     const char *path = tdb("status.db");
     cleanup_db(path);
@@ -6508,7 +7433,7 @@ static void test_status_and_profile(void) {
 
     /* GET_PROFILE: alice's own, asked as 0, carries every field, the phone
      * among them, so a client can send them back unchanged; bob asking for
-     * hers gets the same profile without the phone, which is hers alone. */
+     * hers gets the same profile, her phone number with it. */
     uint64_t bob = reg(w, "st-bob", "pw", OCW_ROLE_MEMBER);
     CHECK(bob);
     j = ocd_job_new(OCD_JOB_GET_PROFILE, 6);
@@ -6525,7 +7450,7 @@ static void test_status_and_profile(void) {
     r = wait_result(w);
     CHECK(r && r->type == OCD_RES_PROFILE_INFO && r->user_id == alice && r->conn_id == 7);
     CHECK(r && r->pf_title && strcmp(r->pf_title, "Principal Engineer") == 0);
-    CHECK(r && (!r->pf_phone || !r->pf_phone[0]));
+    CHECK(r && r->pf_phone && strcmp(r->pf_phone, "+1 555 0100") == 0);
     ocd_dbres_free(r);
 
     /* An empty field CLEARS the column rather than leaving the old value: the
@@ -6619,7 +7544,7 @@ static void test_reset_credential(void) {
     /* Clearing the second step: the secret and the recovery codes go with it. */
     sqlite3 *db = NULL;
     CHECK(raw_open(path, &db) == SQLITE_OK);
-    sqlite3_busy_timeout(db, 5000);
+    oc_test_db_waits(db);
     char sql[200];
     snprintf(sql, sizeof sql, "INSERT INTO local_totp(user_id, secret, confirmed_at_ms) VALUES(%llu, x'00', 1);"
              "INSERT INTO local_recovery(user_id, code_hash) VALUES(%llu, x'00');",
@@ -6713,7 +7638,7 @@ static void test_session_policy(void) {
     CHECK(auth_local(w, 91, "sp-user", "pw", t2, NULL) == u);
     sqlite3 *db = NULL;
     CHECK(raw_open(path, &db) == SQLITE_OK);
-    sqlite3_busy_timeout(db, 5000);
+    oc_test_db_waits(db);
     CHECK(count_rows(db, "SELECT COUNT(*) FROM sessions WHERE expires_at_ms - created_at_ms = 172800000;") == 2);
     /* Both four days unused; one is then marked in use. */
     CHECK(sqlite3_exec(db, "UPDATE sessions SET last_seen_ms = last_seen_ms - 345600000;", NULL, NULL, NULL) == SQLITE_OK);
@@ -6862,7 +7787,7 @@ static uint64_t send_fanout(ocd_dbwriter *w, uint64_t uid, uint64_t ch, const ch
                             uint64_t who, int *reached) {
     ocd_job *j = ocd_job_new(OCD_JOB_SEND, 73);
     j->user_id = uid; j->channel_id = ch;
-    memset(j->idem, ++g_send_seq, OCD_IDEM_LEN);
+    seq_idem(j->idem);
     ocd_job_set_body(j, body, strlen(body));
     ocd_dbwriter_submit(w, j);
     ocd_dbres *r = wait_result(w);
@@ -6876,6 +7801,224 @@ static uint64_t send_fanout(ocd_dbwriter *w, uint64_t uid, uint64_t ch, const ch
 static int replay_has(const ocd_dbres *r, uint64_t mid) {
     for (size_t i = 0; r && i < r->n_replay; i++) if (r->replay[i].message_id == mid) return 1;
     return 0;
+}
+
+static void ret_sql(const char *path, const char *sql);   /* below, with retention's tests */
+
+static ocd_dbres *add_to_dm(ocd_dbwriter *w, uint64_t uid, uint64_t ch, uint8_t history, const uint64_t *ids, int n) {
+    ocd_job *j = ocd_job_new(OCD_JOB_ADD_TO_DM, 74);
+    j->user_id = uid; j->channel_id = ch; j->dm_history = history;
+    for (int i = 0; i < n && i < 8; i++) j->group_uids[i] = ids[i];
+    j->n_group_uids = (uint16_t)n;
+    ocd_dbwriter_submit(w, j);
+    return wait_result(w);
+}
+
+/* Whether `uid`'s backfill of `ch` holds the message `body`. */
+static int backfill_has(ocd_dbwriter *w, uint64_t uid, uint64_t ch, const char *body) {
+    ocd_dbres *r = backfill(w, uid, ch, 0);
+    int has = 0;
+    for (size_t i = 0; r && i < r->n_replay; i++)
+        if (r->replay[i].body_len == strlen(body) && !memcmp(r->replay[i].body, body, strlen(body))) has = 1;
+    ocd_dbres_free(r);
+    return has;
+}
+
+static int search_count(ocd_dbwriter *w, uint64_t uid, const char *q) {
+    ocd_dbres *r = search(w, uid, q, 50);
+    int n = r && r->type == OCD_RES_SEARCH ? (int)r->n_search : -1;
+    ocd_dbres_free(r);
+    return n;
+}
+
+/* People added to a DM in place (PROTOCOL.md §5.16g): its id and history kept;
+ * with the full history the new person reads everything, "from now" nothing
+ * before (in history and search); the set that already has a conversation is
+ * refused, naming it; and an encrypted DM, a non-member and the cap refused. */
+/* A group message left (REQ-056): the leaver out of it, the others told who is
+ * in it now and reading that they left, and it found again by the people left --
+ * unless they have a conversation of their own already, which stays theirs. Two
+ * people's, one's own and an encrypted one are not left. */
+static void test_leave_group_dm(void) {
+    const char *path = tdb("leave_dm.db");
+    cleanup_db(path);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    if (!w) return;
+    uint64_t alice = reg(w, "lg-alice", "pw", OCW_ROLE_OWNER), bob = reg(w, "lg-bob", "pw", OCW_ROLE_MEMBER);
+    uint64_t carol = reg(w, "lg-carol", "pw", OCW_ROLE_MEMBER), dave = reg(w, "lg-dave", "pw", OCW_ROLE_MEMBER);
+    ocd_dbres *r = open_group(w, alice, bob, carol);
+    uint64_t g = r && r->type == OCD_RES_CHANNEL_INFO ? r->channel_id : 0;
+    ocd_dbres_free(r);
+    uint64_t one[1] = { dave };
+    ocd_dbres_free(add_to_dm(w, alice, g, OCW_DM_HISTORY_FULL, one, 1));
+    CHECK(g && send_id(w, alice, g, "said by the four") != 0);
+    /* Four to three: carol out, the three told, the three's set this one. */
+    r = chan_ref(w, OCD_JOB_LEAVE_CHANNEL, carol, g);
+    CHECK(r && r->type == OCD_RES_CHANNEL_INFO && r->channel_id == g && !r->ch_joined && r->ch_fanout && r->n_members == 3 && r->n_ch_peers == 3);
+    for (size_t i = 0; r && i < r->n_members; i++) CHECK(r->members[i] != carol);
+    ocd_dbres_free(r);
+    CHECK(!backfill_has(w, carol, g, "said by the four") && backfill_has(w, bob, g, "said by the four"));
+    CHECK(rm_count(path, "SELECT COUNT(*) FROM messages WHERE channel_id=?1 AND CAST(body AS TEXT) LIKE '@%carol% left.';", g) == 1);
+    r = open_group(w, dave, alice, bob);
+    CHECK(r && r->channel_id == g);
+    ocd_dbres_free(r);
+    r = chan_ref(w, OCD_JOB_LEAVE_CHANNEL, carol, g);                                   /* not hers to leave twice */
+    CHECK(r && r->type == OCD_RES_CHANNEL_ERR && r->err_code == OCW_ERR_UNKNOWN_CHANNEL);
+    ocd_dbres_free(r);
+    /* Three to two, who have a DM already: that stays the one they open, and this
+     * keeps what it held, for both. */
+    r = open_dm(w, alice, bob);
+    uint64_t ab = r && r->type == OCD_RES_CHANNEL_INFO ? r->channel_id : 0;
+    ocd_dbres_free(r);
+    r = chan_ref(w, OCD_JOB_LEAVE_CHANNEL, dave, g);
+    CHECK(r && r->type == OCD_RES_CHANNEL_INFO && r->n_members == 2);
+    ocd_dbres_free(r);
+    CHECK(rm_count(path, "SELECT COUNT(*) FROM channels WHERE id=?1 AND dm_key IS NULL;", g) == 1);
+    CHECK(rm_count(path, "SELECT COUNT(*) FROM channels WHERE id=?1 AND dm_key IS NOT NULL;", ab) == 1);
+    CHECK(backfill_has(w, alice, g, "said by the four") && send_id(w, bob, g, "and goes on") != 0);
+    r = open_dm(w, bob, alice);
+    CHECK(ab && r && r->channel_id == ab);
+    ocd_dbres_free(r);
+    /* Three to two, who have none: the same two are found in it. */
+    r = open_group(w, carol, dave, bob);
+    uint64_t h = r && r->type == OCD_RES_CHANNEL_INFO ? r->channel_id : 0;
+    ocd_dbres_free(r);
+    /* A proposal to make it a channel goes with whoever leaves. */
+    ocd_job *j = ocd_job_new(OCD_JOB_DMCONV_PROPOSE, 92);
+    j->user_id = carol; j->channel_id = h; j->ch_name = strdup("lg-plans");
+    ocd_dbwriter_submit(w, j);
+    ocd_dbres_free(wait_result(w));
+    r = chan_ref(w, OCD_JOB_LEAVE_CHANNEL, bob, h);
+    CHECK(r && r->type == OCD_RES_DMCONV && r->dmc.channel_id == h && !r->dmc.proposer && r->dmc_converted && r->n_members == 2 && !r->ch_joined);
+    ocd_dbres_free(r);
+    CHECK(rm_count(path, "SELECT COUNT(*) FROM dm_conversions WHERE channel_id=?1;", h) == 0);
+    r = open_dm(w, dave, carol);
+    CHECK(h && r && r->channel_id == h);
+    ocd_dbres_free(r);
+    /* Two people's, and one's own: not left. */
+    r = chan_ref(w, OCD_JOB_LEAVE_CHANNEL, alice, ab);
+    CHECK(r && r->type == OCD_RES_CHANNEL_ERR && r->err_code == OCW_ERR_UNKNOWN_CHANNEL);
+    ocd_dbres_free(r);
+    r = open_dm(w, alice, alice);
+    uint64_t own = r ? r->channel_id : 0;
+    ocd_dbres_free(r);
+    r = chan_ref(w, OCD_JOB_LEAVE_CHANNEL, alice, own);
+    CHECK(r && r->type == OCD_RES_CHANNEL_ERR && r->err_code == OCW_ERR_UNKNOWN_CHANNEL);
+    ocd_dbres_free(r);
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
+}
+
+static ocd_dbres *versions_of(ocd_dbwriter *w, uint64_t uid, uint64_t ch, uint64_t mid);   /* fwd */
+static void test_add_to_dm(void) {
+    const char *path = tdb("add_to_dm.db");
+    cleanup_db(path);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    if (!w) return;
+    uint64_t alice = reg(w, "ad-alice", "pw", OCW_ROLE_OWNER);
+    uint64_t bob   = reg(w, "ad-bob",   "pw", OCW_ROLE_MEMBER);
+    uint64_t carol = reg(w, "ad-carol", "pw", OCW_ROLE_MEMBER);
+    uint64_t dave  = reg(w, "ad-dave",  "pw", OCW_ROLE_MEMBER);
+    uint64_t eve   = reg(w, "ad-eve",   "pw", OCW_ROLE_MEMBER);
+    ocd_dbres *r = open_dm(w, alice, bob);
+    uint64_t dm = r && r->type == OCD_RES_CHANNEL_INFO ? r->channel_id : 0;
+    ocd_dbres_free(r);
+    CHECK(dm != 0);
+    uint64_t early = send_id(w, alice, dm, "zebrawordearly");
+    CHECK(early != 0);
+
+    /* Carol, with the whole history: she reads what came before, in place. */
+    uint64_t one[1] = { carol };
+    r = add_to_dm(w, alice, dm, OCW_DM_HISTORY_FULL, one, 1);
+    CHECK(r && r->type == OCD_RES_CHANNEL_INFO && r->channel_id == dm && r->n_members == 3);
+    ocd_dbres_free(r);
+    CHECK(backfill_has(w, carol, dm, "zebrawordearly") && search_count(w, carol, "zebrawordearly") == 1);
+    /* Dave, from now: nothing before him, in history or search; what follows, yes. */
+    one[0] = dave;
+    r = add_to_dm(w, alice, dm, OCW_DM_HISTORY_FROM_NOW, one, 1);
+    CHECK(r && r->type == OCD_RES_CHANNEL_INFO && r->channel_id == dm && r->n_members == 4);
+    int dave_told = 0;
+    for (size_t i = 0; r && i < r->n_members; i++) dave_told |= r->members[i] == dave;
+    CHECK(dave_told);
+    ocd_dbres_free(r);
+    CHECK(!backfill_has(w, dave, dm, "zebrawordearly") && search_count(w, dave, "zebrawordearly") == 0);
+    CHECK(backfill_has(w, alice, dm, "zebrawordearly"));          /* the others keep it */
+    /* Nor what it said before an edit, nor the edit itself as it happens. */
+    r = do_edit(w, alice, dm, early, "zebrawordedited");
+    CHECK(r && r->type == OCD_RES_EDIT_OK);
+    int dave_sent = 0, carol_sent = 0;
+    for (size_t i = 0; r && i < r->n_members; i++) { dave_sent |= r->members[i] == dave; carol_sent |= r->members[i] == carol; }
+    CHECK(!dave_sent && carol_sent);
+    ocd_dbres_free(r);
+    r = versions_of(w, dave, dm, early);
+    CHECK(r && r->type == OCD_RES_MESSAGE_VERSIONS_ERR && r->err_code == OCW_ERR_FORBIDDEN);
+    ocd_dbres_free(r);
+    r = versions_of(w, carol, dm, early);
+    CHECK(r && r->type == OCD_RES_MESSAGE_VERSIONS && r->n_mv_rows == 1);
+    ocd_dbres_free(r);
+    CHECK(send_id(w, bob, dm, "zebrawordlater") != 0);
+    CHECK(backfill_has(w, dave, dm, "zebrawordlater") && search_count(w, dave, "zebrawordlater") == 1);
+    /* Said in it, by the workspace, where Dave can read it. */
+    CHECK(rm_count(path, "SELECT COUNT(*) FROM messages WHERE channel_id=?1 AND CAST(body AS TEXT) LIKE '%added @%dave%from now on.';", dm) == 1);
+    /* Its key is the four of them now. */
+    {
+        char key[128];
+        uint64_t s4[4] = { alice, bob, carol, dave };
+        for (int a = 0; a < 4; a++) for (int b = a + 1; b < 4; b++) if (s4[b] < s4[a]) { uint64_t t = s4[a]; s4[a] = s4[b]; s4[b] = t; }
+        snprintf(key, sizeof key, "%llu,%llu,%llu,%llu", (unsigned long long)s4[0], (unsigned long long)s4[1],
+                 (unsigned long long)s4[2], (unsigned long long)s4[3]);
+        char q[256];
+        snprintf(q, sizeof q, "SELECT COUNT(*) FROM channels WHERE id=?1 AND dm_key='%s';", key);
+        CHECK(rm_count(path, q, dm) == 1);
+    }
+
+    /* Alice, Bob and Eve already have a group: adding Bob to Alice and Eve's DM
+     * is refused, naming that group. */
+    r = open_group(w, alice, bob, eve);
+    uint64_t g = r && r->type == OCD_RES_CHANNEL_INFO ? r->channel_id : 0;
+    ocd_dbres_free(r);
+    r = open_dm(w, alice, eve);
+    uint64_t ae = r && r->type == OCD_RES_CHANNEL_INFO ? r->channel_id : 0;
+    ocd_dbres_free(r);
+    CHECK(g && ae);
+    one[0] = bob;
+    r = add_to_dm(w, alice, ae, OCW_DM_HISTORY_FULL, one, 1);
+    CHECK(r && r->type == OCD_RES_CHANNEL_ERR && r->err_code == OCW_ERR_DM_EXISTS && r->channel_id == g);
+    ocd_dbres_free(r);
+    /* Someone not in it cannot add to it. */
+    one[0] = eve;
+    r = add_to_dm(w, eve, dm, OCW_DM_HISTORY_FULL, one, 1);
+    CHECK(r && r->type == OCD_RES_CHANNEL_ERR && r->err_code == OCW_ERR_NOT_A_MEMBER);
+    ocd_dbres_free(r);
+    /* The cap: nine people at most. */
+    {
+        uint64_t more[8];
+        char nm[32];
+        for (int i = 0; i < 6; i++) { snprintf(nm, sizeof nm, "ad-extra%d", i); more[i] = reg(w, nm, "pw", OCW_ROLE_MEMBER); }
+        r = add_to_dm(w, alice, dm, OCW_DM_HISTORY_FULL, more, 6);      /* 4 + 6 = 10 */
+        CHECK(r && r->type == OCD_RES_CHANNEL_ERR && r->err_code == OCW_ERR_MALFORMED_FRAME);
+        ocd_dbres_free(r);
+        r = add_to_dm(w, alice, dm, OCW_DM_HISTORY_FULL, more, 5);      /* 9 */
+        CHECK(r && r->type == OCD_RES_CHANNEL_INFO && r->n_members == 9);
+        ocd_dbres_free(r);
+    }
+    /* An encrypted DM: never. */
+    r = open_dm(w, bob, carol);
+    uint64_t bc = r && r->type == OCD_RES_CHANNEL_INFO ? r->channel_id : 0;
+    ocd_dbres_free(r);
+    {
+        char q[128];
+        snprintf(q, sizeof q, "UPDATE channels SET e2e=1 WHERE id=%llu;", (unsigned long long)bc);
+        ret_sql(path, q);
+    }
+    one[0] = dave;
+    r = add_to_dm(w, bob, bc, OCW_DM_HISTORY_FULL, one, 1);
+    CHECK(r && r->type == OCD_RES_CHANNEL_ERR && r->err_code == OCW_ERR_FORBIDDEN);
+    ocd_dbres_free(r);
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
 }
 
 static void test_blocks(void) {
@@ -7030,6 +8173,153 @@ static ocd_dbres *pf_value(ocd_dbwriter *w, uint64_t uid, uint64_t id, const cha
 static const char *pfv_of(const ocd_dbres *r, uint64_t field_id) {
     for (size_t i = 0; r && i < r->n_pfv; i++) if (r->pfv[i].field_id == field_id) return r->pfv[i].value;
     return NULL;
+}
+
+/* Profile fields that are a date or a person, in sections (REQ-240): made
+ * with their section, renamed into another; a date must be a real day, a
+ * person someone in the workspace; anything else refused. */
+static void test_profile_field_kinds(void) {
+    const char *path = tdb("profile_kinds.db");
+    cleanup_db(path);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    if (!w) return;
+    uint64_t owner = reg(w, "pk-owner", "pw", OCW_ROLE_OWNER);
+    uint64_t bob   = reg(w, "pk-bob",   "pw", OCW_ROLE_MEMBER);
+    uint64_t gone  = reg(w, "pk-gone",  "pw", OCW_ROLE_MEMBER);
+    CHECK(owner && bob && gone);
+    ocd_job *j = ocd_job_new(OCD_JOB_SET_PROFILE_FIELD, 80);
+    j->user_id = owner; j->pfd_op = OCW_PROFILE_FIELD_SET; j->pfd_kind = OCW_PROFILE_FIELD_DATE;
+    j->pf_name = strdup("Start date"); j->pf_section = strdup("Work");
+    ocd_dbwriter_submit(w, j);
+    ocd_dbres *r = wait_result(w);
+    CHECK(r && r->type == OCD_RES_PROFILE_FIELDS && r->n_pfd == 1 && r->pfd[0].kind == OCW_PROFILE_FIELD_DATE &&
+          !strcmp(r->pfd[0].section, "Work"));
+    uint64_t start = r && r->n_pfd ? r->pfd[0].id : 0;
+    ocd_dbres_free(r);
+    r = pf_set(w, owner, 0, OCW_PROFILE_FIELD_SET, OCW_PROFILE_FIELD_PERSON, 0, "Manager");
+    CHECK(r && r->type == OCD_RES_PROFILE_FIELDS && r->n_pfd == 2 && r->pfd[1].kind == OCW_PROFILE_FIELD_PERSON &&
+          r->pfd[1].section[0] == '\0');
+    uint64_t mgr = r && r->n_pfd == 2 ? r->pfd[1].id : 0;
+    ocd_dbres_free(r);
+    /* A kind past person, and a section too long, are refused. */
+    r = pf_set(w, owner, 0, OCW_PROFILE_FIELD_SET, OCW_PROFILE_FIELD_PERSON + 1, 0, "Odd");
+    CHECK(r && r->type == OCD_RES_PROFILE_ERR && r->err_code == OCW_ERR_INVALID_PROFILE_FIELD);
+    ocd_dbres_free(r);
+    j = ocd_job_new(OCD_JOB_SET_PROFILE_FIELD, 80);
+    j->user_id = owner; j->pfd_op = OCW_PROFILE_FIELD_SET; j->pfd_kind = OCW_PROFILE_FIELD_TEXT;
+    j->pf_name = strdup("Long"); j->pf_section = strdup("a section name that is far longer than thirty-two bytes");
+    ocd_dbwriter_submit(w, j);
+    r = wait_result(w);
+    CHECK(r && r->type == OCD_RES_PROFILE_ERR);
+    ocd_dbres_free(r);
+    /* Renamed into a section; its kind kept. */
+    j = ocd_job_new(OCD_JOB_SET_PROFILE_FIELD, 80);
+    j->user_id = owner; j->message_id = mgr; j->pfd_op = OCW_PROFILE_FIELD_SET; j->pfd_kind = OCW_PROFILE_FIELD_PERSON;
+    j->pf_name = strdup("Manager"); j->pf_section = strdup("Work");
+    ocd_dbwriter_submit(w, j);
+    r = wait_result(w);
+    CHECK(r && r->type == OCD_RES_PROFILE_FIELDS && r->n_pfd == 2 && !strcmp(r->pfd[1].section, "Work") &&
+          r->pfd[1].kind == OCW_PROFILE_FIELD_PERSON);
+    ocd_dbres_free(r);
+
+    /* Dates: a real day, or nothing. */
+    static const char *const bad_dates[] = { "2026-13-01", "2026-02-30", "2025-02-29", "26-01-01", "2026/01/01", "2026-1-01", "tomorrow" };
+    for (size_t i = 0; i < sizeof bad_dates / sizeof bad_dates[0]; i++) {
+        r = pf_value(w, bob, start, bad_dates[i]);
+        CHECK(r && r->type == OCD_RES_PROFILE_ERR && r->err_code == OCW_ERR_INVALID_PROFILE_FIELD);
+        ocd_dbres_free(r);
+    }
+    r = pf_value(w, bob, start, "2024-02-29");               /* a leap day */
+    CHECK(r && r->type != OCD_RES_PROFILE_ERR && pfv_of(r, start) && !strcmp(pfv_of(r, start), "2024-02-29"));
+    ocd_dbres_free(r);
+    /* People: someone here, by id; not a name, nobody, or someone removed. */
+    char id[32];
+    snprintf(id, sizeof id, "%llu", (unsigned long long)owner);
+    r = pf_value(w, bob, mgr, id);
+    CHECK(r && r->type != OCD_RES_PROFILE_ERR && pfv_of(r, mgr) && !strcmp(pfv_of(r, mgr), id));
+    ocd_dbres_free(r);
+    static const char *const bad_people[] = { "pk-owner", "999999", "0", "12a" };
+    for (size_t i = 0; i < sizeof bad_people / sizeof bad_people[0]; i++) {
+        r = pf_value(w, bob, mgr, bad_people[i]);
+        CHECK(r && r->type == OCD_RES_PROFILE_ERR);
+        ocd_dbres_free(r);
+    }
+    {
+        ocd_job *rm = ocd_job_new(OCD_JOB_REMOVE_USER, 82);
+        rm->user_id = owner; rm->target_user_id = gone;
+        ocd_dbwriter_submit(w, rm);
+        ocd_dbres_free(wait_result(w));
+    }
+    snprintf(id, sizeof id, "%llu", (unsigned long long)gone);
+    r = pf_value(w, bob, mgr, id);
+    CHECK(r && r->type == OCD_RES_PROFILE_ERR);
+    ocd_dbres_free(r);
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
+}
+
+/* Workspace linkifiers (MARKDOWN.md §4): an owner's or admin's, checked
+ * before kept (a pattern that compiles, an https address naming only its
+ * groups), at most 50, the whole list for everyone after each change. */
+static ocd_dbres *lk_set(ocd_dbwriter *w, uint64_t uid, uint64_t id, uint8_t op, uint16_t pos, const char *pat, const char *addr) {
+    ocd_job *j = ocd_job_new(OCD_JOB_SET_LINKIFIER, 83);
+    j->user_id = uid; j->message_id = id; j->lk_op = op; j->lk_position = pos;
+    j->lk_pattern = strdup(pat ? pat : ""); j->lk_address = strdup(addr ? addr : "");
+    ocd_dbwriter_submit(w, j);
+    return wait_result(w);
+}
+static int lk_refused(ocd_dbres *r, uint16_t code) {   /* frees r */
+    int ok = r && r->type == OCD_RES_LINKIFIER_ERR && r->err_code == code;
+    ocd_dbres_free(r);
+    return ok;
+}
+static void test_linkifiers(void) {
+    const char *path = tdb("linkifiers.db");
+    cleanup_db(path);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    if (!w) return;
+    uint64_t owner = reg(w, "lk-owner", "pw", OCW_ROLE_OWNER);
+    uint64_t admin = reg(w, "lk-admin", "pw", OCW_ROLE_ADMIN);
+    uint64_t bob   = reg(w, "lk-bob",   "pw", OCW_ROLE_MEMBER);
+    CHECK(lk_refused(lk_set(w, bob, 0, 0, 0, "ENG-(\\d+)", "https://t.example/{1}"), OCW_ERR_FORBIDDEN));
+    CHECK(lk_refused(lk_set(w, owner, 0, 0, 0, "ENG-(\\d+", "https://t.example/{1}"), OCW_ERR_INVALID_LINKIFIER));
+    CHECK(lk_refused(lk_set(w, owner, 0, 0, 0, "ENG-(\\d+)", "http://t.example/{1}"), OCW_ERR_INVALID_LINKIFIER));
+    CHECK(lk_refused(lk_set(w, owner, 0, 0, 0, "ENG-(\\d+)", "https://t.example/{2}"), OCW_ERR_INVALID_LINKIFIER));
+    ocd_dbres *r = lk_set(w, owner, 0, 0, 0, "ENG-(\\d+)", "https://t.example/{1}");
+    CHECK(r && r->type == OCD_RES_LINKIFIERS && r->ch_fanout == 1 && r->n_lk_rows == 1 && !strcmp(r->lk_rows[0].pattern, "ENG-(\\d+)"));
+    uint64_t eng = r && r->n_lk_rows ? r->lk_rows[0].id : 0;
+    ocd_dbres_free(r);
+    r = lk_set(w, admin, 0, 0, 0, "OPS-(\\d+)", "https://ops.example/{1}");
+    CHECK(r && r->type == OCD_RES_LINKIFIERS && r->n_lk_rows == 2 && r->lk_rows[1].position > r->lk_rows[0].position);
+    uint64_t ops = r && r->n_lk_rows == 2 ? r->lk_rows[1].id : 0;
+    ocd_dbres_free(r);
+    /* Reordered: OPS first. Changed: its address. */
+    r = lk_set(w, owner, ops, 0, 1, "OPS-(\\d+)", "https://ops.example/v2/{1}");
+    ocd_dbres_free(r);
+    r = lk_set(w, owner, eng, 0, 2, "ENG-(\\d+)", "https://t.example/{1}");
+    CHECK(r && r->n_lk_rows == 2 && r->lk_rows[0].id == ops && !strcmp(r->lk_rows[0].address, "https://ops.example/v2/{1}"));
+    ocd_dbres_free(r);
+    /* Deleted; an unknown one is refused. */
+    r = lk_set(w, owner, ops, 1, 0, NULL, NULL);
+    CHECK(r && r->type == OCD_RES_LINKIFIERS && r->n_lk_rows == 1 && r->lk_rows[0].id == eng);
+    ocd_dbres_free(r);
+    CHECK(lk_refused(lk_set(w, owner, ops, 1, 0, NULL, NULL), OCW_ERR_INVALID_LINKIFIER));
+    /* The cap: fifty, and no fifty-first. */
+    for (int i = 0; i < 49; i++) ocd_dbres_free(lk_set(w, owner, 0, 0, 0, "X-(\\d+)", "https://x.example/{1}"));
+    CHECK(lk_refused(lk_set(w, owner, 0, 0, 0, "Y-(\\d+)", "https://y.example/{1}"), OCW_ERR_INVALID_LINKIFIER));
+    /* Told at sign-in. */
+    {
+        char *tok = page_signin(w, 84, "lk-bob", "pw", NULL, NULL);
+        CHECK(tok != NULL);
+        r = tok ? token_auth(w, 84, tok, NULL) : NULL;
+        CHECK(r && r->n_lk_rows == 50);
+        ocd_dbres_free(r);
+        free(tok);
+    }
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
 }
 
 static void test_profile_fields(void) {
@@ -7272,6 +8562,93 @@ static int has_manager(const ocd_dbres *r, uint64_t uid) {
     return 0;
 }
 
+/* Who may start a call from a channel (REQ-301): its managers, admins and
+ * owners set it; a member, a manager and an admin starting one find it let or
+ * refused by each policy; a call from nowhere, and a DM, are untouched; every
+ * member is told, the change is audited and said in the channel. */
+static ocd_dbres *call_from(ocd_dbwriter *w, uint64_t uid, uint64_t ch) {
+    ocd_job *j = ocd_job_new(OCD_JOB_CALL_START, 80);
+    j->user_id = uid; j->channel_id = ch;
+    j->call_subject = strdup("Standup");
+    ocd_dbwriter_submit(w, j);
+    return wait_result(w);
+}
+
+static int call_ok(ocd_dbwriter *w, uint64_t uid, uint64_t ch) {
+    ocd_dbres *r = call_from(w, uid, ch);
+    int ok = r && r->type == OCD_RES_CALL_STARTED;
+    int refused = r && r->type == OCD_RES_CALL_ERR && r->err_code == OCW_ERR_CALLS_RESTRICTED;
+    ocd_dbres_free(r);
+    return ok ? 1 : refused ? 0 : -1;
+}
+
+static void test_call_policy(void) {
+    const char *path = tdb("call_policy.db");
+    cleanup_db(path);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    uint64_t admin = reg(w, "cp-admin", "pw", OCW_ROLE_ADMIN);
+    uint64_t ann   = reg(w, "cp-ann",   "pw", OCW_ROLE_MEMBER);
+    uint64_t ben   = reg(w, "cp-ben",   "pw", OCW_ROLE_MEMBER);
+    CHECK(admin && ann && ben);
+    ocd_dbres *r = create_channel(w, ann, "cp-team", 1);       /* ann manages it */
+    uint64_t ch = r ? r->channel_id : 0;
+    CHECK(r && r->ch_call_policy == OCW_CALLS_EVERYONE);
+    ocd_dbres_free(r);
+    ocd_dbres_free(chan_ref(w, OCD_JOB_JOIN_CHANNEL, ben, ch));
+    ocd_dbres_free(chan_ref(w, OCD_JOB_JOIN_CHANNEL, admin, ch));
+
+    /* Everyone, by default. */
+    CHECK(call_ok(w, ben, ch) == 1);
+
+    /* A member may not change it. */
+    r = chan_update(w, ben, ch, OCW_CHUP_CALLS_NOBODY, "");
+    CHECK(r && r->type == OCD_RES_CHANNEL_ERR && r->err_code == OCW_ERR_FORBIDDEN);
+    ocd_dbres_free(r);
+
+    /* Managers and admins: the manager sets it, every member is told. */
+    r = chan_update(w, ann, ch, OCW_CHUP_CALLS_MANAGERS, "");
+    CHECK(r && r->type == OCD_RES_CHANNEL_INFO && r->ch_call_policy == OCW_CALLS_MANAGERS);
+    ocd_dbres_free(r);
+    CHECK(call_ok(w, ben, ch) == 0);
+    CHECK(call_ok(w, ann, ch) == 1);
+    CHECK(call_ok(w, admin, ch) == 1);
+    /* From nowhere, ben still may. */
+    CHECK(call_ok(w, ben, 0) == 1);
+
+    /* Nobody: the admin sets it; not even a manager or an admin may then. */
+    r = chan_update(w, admin, ch, OCW_CHUP_CALLS_NOBODY, "");
+    CHECK(r && r->type == OCD_RES_CHANNEL_INFO && r->ch_call_policy == OCW_CALLS_NOBODY);
+    ocd_dbres_free(r);
+    CHECK(call_ok(w, ben, ch) == 0);
+    CHECK(call_ok(w, ann, ch) == 0);
+    CHECK(call_ok(w, admin, ch) == 0);
+
+    /* The list carries it. */
+    r = list_channels(w, ben);
+    int seen = 0;
+    for (size_t i = 0; r && i < r->n_chlist; i++)
+        if (r->chlist[i].channel_id == ch) seen = r->chlist[i].call_policy == OCW_CALLS_NOBODY;
+    CHECK(seen);
+    /* ...and its member count (protocol 92). */
+    int64_t members = rm_count(path, "SELECT COUNT(*) FROM channel_members WHERE channel_id=?1;", ch);
+    seen = 0;
+    for (size_t i = 0; r && i < r->n_chlist; i++)
+        if (r->chlist[i].channel_id == ch) seen = members > 0 && r->chlist[i].member_count == (uint32_t)members;
+    CHECK(seen);
+    ocd_dbres_free(r);
+
+    /* Everyone again. */
+    r = chan_update(w, ann, ch, OCW_CHUP_CALLS_EVERYONE, "");
+    CHECK(r && r->type == OCD_RES_CHANNEL_INFO && r->ch_call_policy == OCW_CALLS_EVERYONE);
+    ocd_dbres_free(r);
+    CHECK(call_ok(w, ben, ch) == 1);
+
+    ocd_dbwriter_stop(w);
+    CHECK(rm_count(path, "SELECT COUNT(*) FROM audit_log WHERE action='channel.call_policy';", 0) == 3);
+    cleanup_db(path);
+}
+
 static void test_channel_managers(void) {
     const char *path = tdb("chan_managers.db");
     cleanup_db(path);
@@ -7442,7 +8819,7 @@ static void test_remove_user_integrations(void) {
 
     sqlite3 *db = NULL;
     CHECK(raw_open(path, &db) == SQLITE_OK);
-    sqlite3_busy_timeout(db, 5000);
+    oc_test_db_waits(db);
     CHECK(count_rows(db, "SELECT COUNT(*) FROM device_tokens;") == 0);
     CHECK(count_rows(db, "SELECT COUNT(*) FROM webhooks WHERE disabled=1;") == 1);
     /* Turned back on, it still posts nothing in a removed member's name. */
@@ -7639,6 +9016,43 @@ static void test_emoji_rename(void) {
     r = emoji_job(w, OCD_JOB_RENAME_EMOJI, carol, "party", "shipit", 0);
     CHECK(r && r->type == OCD_RES_LIST_ERR && r->err_code == OCW_ERR_CHANNEL_EXISTS);
     ocd_dbres_free(r);
+    /* 512 at most: one more is refused, not kept out of sight past the list. */
+    {
+        sqlite3 *raw = NULL;
+        CHECK(sqlite3_open(path, &raw) == SQLITE_OK);
+        char sql[400];
+        int have = 0;
+        sqlite3_stmt *st = NULL;
+        sqlite3_prepare_v2(raw, "SELECT COUNT(*) FROM custom_emoji;", -1, &st, NULL);
+        if (sqlite3_step(st) == SQLITE_ROW) have = sqlite3_column_int(st, 0);
+        sqlite3_finalize(st);
+        snprintf(sql, sizeof sql,
+                 "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<%d) "
+                 "INSERT INTO custom_emoji(name, attachment_id, created_by, created_at_ms) SELECT printf('cap%%03d', i), 12, %llu, 1 FROM n",
+                 (int)OCW_MAX_CUSTOM_EMOJI - have, (unsigned long long)carol);
+        CHECK(sqlite3_exec(raw, sql, NULL, NULL, NULL) == SQLITE_OK);
+        sqlite3_close(raw);
+        r = emoji_job(w, OCD_JOB_ADD_EMOJI, carol, "over", NULL, 12);
+        CHECK(r && r->type == OCD_RES_LIST_ERR && r->err_code == OCW_ERR_EMOJI_LIMIT);
+        ocd_dbres_free(r);
+        raw = NULL;
+        CHECK(sqlite3_open(path, &raw) == SQLITE_OK);
+        CHECK(sqlite3_exec(raw, "DELETE FROM custom_emoji WHERE name LIKE 'cap%';", NULL, NULL, NULL) == SQLITE_OK);
+        sqlite3_close(raw);
+    }
+    /* A name of 48 bytes is taken; of 49, refused (OCW_EMOJI_NAME_MAX). */
+    {
+        char n48[49], n49[50];
+        memset(n48, 'n', 48); n48[48] = 0;
+        memset(n49, 'n', 49); n49[49] = 0;
+        r = emoji_job(w, OCD_JOB_ADD_EMOJI, carol, n49, NULL, 12);
+        CHECK(r && r->type == OCD_RES_LIST_ERR && r->err_code == OCW_ERR_MALFORMED_FRAME);
+        ocd_dbres_free(r);
+        r = emoji_job(w, OCD_JOB_ADD_EMOJI, carol, n48, NULL, 12);
+        CHECK(r && r->type == OCD_RES_EMOJI_LIST && emoji_in(r, n48) != NULL);
+        ocd_dbres_free(r);
+        ocd_dbres_free(emoji_job(w, OCD_JOB_DELETE_EMOJI, carol, n48, NULL, 0));
+    }
     /* An invalid one too. */
     r = emoji_job(w, OCD_JOB_RENAME_EMOJI, bob, "launch", "no:colon", 0);
     CHECK(r && r->type == OCD_RES_LIST_ERR && r->err_code == OCW_ERR_MALFORMED_FRAME);
@@ -7667,7 +9081,7 @@ static void test_emoji_rename(void) {
     {
         char from[16] = "liftoff", to[16];
         int refused = 0;
-        for (int k = 0; k < 10 && !refused; k++) {
+        for (int k = 0; !refused; k++) {
             snprintf(to, sizeof to, "lift%d", k);
             r = emoji_job(w, OCD_JOB_RENAME_EMOJI, bob, from, to, 0);
             if (r && r->type == OCD_RES_LIST_ERR) {
@@ -8088,7 +9502,7 @@ static void test_avatar(void) {
     j->user_id = bob; j->attachment_id = 2;
     ocd_dbwriter_submit(w, j);
     r = wait_result(w);
-    CHECK(r && r->type == OCD_RES_ATTACH_ERR && r->err_code == OCW_ERR_FORBIDDEN);
+    CHECK(r && r->type == OCD_RES_ATTACH_ERR && r->err_code == OCW_ERR_UNKNOWN_ATTACHMENT);   /* unposted, and not his */
     ocd_dbres_free(r);
 
     /* Clearing with 0, and then it is forbidden to bob again — the exception is
@@ -8103,7 +9517,7 @@ static void test_avatar(void) {
     j->user_id = bob; j->attachment_id = 1;
     ocd_dbwriter_submit(w, j);
     r = wait_result(w);
-    CHECK(r && r->type == OCD_RES_ATTACH_ERR && r->err_code == OCW_ERR_FORBIDDEN);
+    CHECK(r && r->type == OCD_RES_ATTACH_ERR && r->err_code == OCW_ERR_UNKNOWN_ATTACHMENT);   /* unposted, and not his */
     ocd_dbres_free(r);
 
     /* The roster carries it, so a transcript needs no per-author round trip. */
@@ -8830,6 +10244,43 @@ static void test_invite_by_address(void) {
                                  "AND consumed_at_ms IS NOT NULL;", -1, &st, NULL) == SQLITE_OK);
     CHECK(st && sqlite3_step(st) == SQLITE_ROW && sqlite3_column_int(st, 0) == 1);
     sqlite3_finalize(st);
+    /* ...and is kept as the owner's invitee, so the owner is told they joined. */
+    st = NULL;
+    CHECK(sqlite3_prepare_v2(db, "SELECT COALESCE(invited_by,0) FROM users WHERE id=?1;", -1, &st, NULL) == SQLITE_OK);
+    sqlite3_bind_int64(st, 1, (sqlite3_int64)kai);
+    CHECK(st && sqlite3_step(st) == SQLITE_ROW && (uint64_t)sqlite3_column_int64(st, 0) == owner);
+    sqlite3_finalize(st);
+    /* Somebody a workspace import brought, whom nobody had here (wsimport.h): an address alone
+     * lets nobody in, and an invitation to it lets them in as who they were, with what they had. */
+    CHECK(sqlite3_exec(db, "INSERT INTO users(id,subject,email,display_name,created_at_ms,disabled) VALUES"
+                           " (900,'imported:x:7','Pat@Partner.example','Pat',1,1),(901,'local:old','kit@partner.example','Kit',1,1);"
+                           "INSERT INTO channels(id,kind,name,is_public,created_at_ms) VALUES (900,'channel','old',0,1);"
+                           "INSERT INTO channel_members(channel_id,user_id,joined_at_ms) VALUES (900,900,1);", NULL, NULL, NULL) == SQLITE_OK);
+    CHECK(direct_signin(w, 6, ISS[0], "pat", "pat@partner.example", 1, &err) == 0 && err == OCW_ERR_AUTH_NOT_ALLOWED);
+    r = invite_email(w, owner, "pat@partner.example");
+    CHECK(r && r->type == OCD_RES_INVITE_OK);
+    ocd_dbres_free(r);
+    CHECK(direct_signin(w, 7, ISS[0], "pat", "pat@partner.example", 0, &err) == 0);              /* nobody vouches for the address */
+    CHECK(direct_signin(w, 8, ISS[0], "pat", "pat@partner.example", 1, &err) == 900);
+    CHECK(direct_signin(w, 9, ISS[0], "pat", "pat@partner.example", 1, &err) == 900);            /* and is again */
+    st = NULL;
+    CHECK(sqlite3_prepare_v2(db, "SELECT display_name, disabled, (SELECT COUNT(*) FROM users WHERE lower(email)='pat@partner.example'), "
+                                 "(SELECT COUNT(*) FROM channel_members WHERE user_id=900 AND channel_id=900), COALESCE(invited_by,0) FROM users WHERE id=900;", -1, &st, NULL) == SQLITE_OK);
+    CHECK(st && sqlite3_step(st) == SQLITE_ROW && !strcmp((const char *)sqlite3_column_text(st, 0), "Pat") && sqlite3_column_int(st, 1) == 0 &&
+          sqlite3_column_int(st, 2) == 1 && sqlite3_column_int(st, 3) == 1 && (uint64_t)sqlite3_column_int64(st, 4) == owner);
+    sqlite3_finalize(st);
+    /* One removed here, and not brought by an import, is not brought back by one. */
+    r = invite_email(w, owner, "kit@partner.example");
+    CHECK(r && r->type == OCD_RES_INVITE_OK);
+    ocd_dbres_free(r);
+    uint64_t kit = direct_signin(w, 10, ISS[0], "kit", "kit@partner.example", 1, &err);
+    CHECK(kit != 0 && kit != 901);
+    /* Somebody let in for who they are, saying an address nobody vouches for, is not who it was. */
+    char why[200];
+    CHECK(sqlite3_exec(db, "INSERT INTO users(id,subject,email,display_name,created_at_ms,disabled) VALUES (950,'imported:x:8','mo@partner.example','Mo',1,1);", NULL, NULL, NULL) == SQLITE_OK);
+    CHECK(ocd_dbwriter_configure_join_rules(w, "subject:https://sso.partner.example|mal", why, sizeof why) == 0);
+    uint64_t mal = direct_signin(w, 11, ISS[0], "mal", "mo@partner.example", 0, &err);
+    CHECK(mal != 0 && mal != 950);
     sqlite3_close(db);
     ocd_dbwriter_stop(w);
     cleanup_db(path);
@@ -8959,6 +10410,390 @@ static ocd_dbres *chan_group(ocd_dbwriter *w, uint64_t actor, uint64_t ch, uint6
     return wait_result(w);
 }
 
+/* A channel's bookmarks: one job, its answer. */
+static ocd_dbres *bm_job(ocd_dbwriter *w, int type, uint64_t uid, uint64_t ch, uint64_t id, uint16_t pos,
+                         const char *title, const char *addr) {
+    ocd_job *j = ocd_job_new(type, 77);
+    j->user_id = uid; j->channel_id = ch; j->bm_id = id; j->bm_position = pos;
+    if (title) j->bm_title = strdup(title);
+    if (addr) j->bm_address = strdup(addr);
+    ocd_dbwriter_submit(w, j);
+    return wait_result(w);
+}
+
+/* The error a bookmark job was answered with, or 0 for the list. */
+static uint16_t bm_err(ocd_dbres *r) {
+    uint16_t e = !r ? 1 : r->type == OCD_RES_BOOKMARK_ERR ? r->err_code : r->type == OCD_RES_BOOKMARKS ? 0 : 1;
+    ocd_dbres_free(r);
+    return e;
+}
+
+/* A channel's bookmarks: who may change them, what they may hold, their order. */
+static void test_bookmarks(void) {
+    const char *path = tdb("bookmarks.db");
+    cleanup_db(path);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    uint64_t owner = reg(w, "bm-owner", "pw", OCW_ROLE_OWNER), admin = reg(w, "bm-admin", "pw", OCW_ROLE_ADMIN);
+    uint64_t mgr = reg(w, "bm-mgr", "pw", OCW_ROLE_MEMBER), mem = reg(w, "bm-mem", "pw", OCW_ROLE_MEMBER);
+    uint64_t out = reg(w, "bm-out", "pw", OCW_ROLE_MEMBER);
+    ocd_dbres *r = create_channel(w, owner, "handbook", 0);
+    uint64_t ch = r ? r->channel_id : 0;
+    ocd_dbres_free(r);
+    CHECK(ch);
+    ocd_dbres_free(chan_member(w, OCD_JOB_INVITE_CHANNEL, owner, ch, admin));
+    ocd_dbres_free(chan_member(w, OCD_JOB_INVITE_CHANNEL, owner, ch, mgr));
+    ocd_dbres_free(chan_member(w, OCD_JOB_INVITE_CHANNEL, owner, ch, mem));
+    ocd_dbres_free(chan_manager(w, 1, owner, ch, mgr));
+    /* A manager, an admin and an owner add; the list comes back whole, in order, to the members. */
+    CHECK(bm_err(bm_job(w, OCD_JOB_SET_BOOKMARK, mgr, ch, 0, 0, "Design", "https://example.com/design")) == 0);
+    CHECK(bm_err(bm_job(w, OCD_JOB_SET_BOOKMARK, admin, ch, 0, 0, "Plan", "openchime://harness/c/1/m/1")) == 0);
+    r = bm_job(w, OCD_JOB_SET_BOOKMARK, owner, ch, 0, 0, "Board", "http://example.com/board");
+    CHECK(r && r->type == OCD_RES_BOOKMARKS && r->n_bm == 3 && r->ch_fanout && r->n_members == 4);
+    uint64_t b0 = r && r->n_bm == 3 ? r->bm_rows[0].id : 0, b2 = r && r->n_bm == 3 ? r->bm_rows[2].id : 0;
+    CHECK(r && r->n_bm == 3 && !strcmp(r->bm_rows[0].title, "Design") && !strcmp(r->bm_rows[1].title, "Plan") &&
+          !strcmp(r->bm_rows[2].address, "http://example.com/board"));
+    ocd_dbres_free(r);
+    /* Edited, moved to the front, removed: the gap closes. */
+    CHECK(bm_err(bm_job(w, OCD_JOB_SET_BOOKMARK, mgr, ch, b0, 0, "Design doc", "https://example.com/design")) == 0);
+    r = bm_job(w, OCD_JOB_MOVE_BOOKMARK, admin, ch, b2, 0, NULL, NULL);
+    CHECK(r && r->n_bm == 3 && r->bm_rows[0].id == b2 && !strcmp(r->bm_rows[1].title, "Design doc"));
+    ocd_dbres_free(r);
+    r = bm_job(w, OCD_JOB_REMOVE_BOOKMARK, owner, ch, b0, 0, NULL, NULL);
+    CHECK(r && r->n_bm == 2 && r->bm_rows[0].id == b2 && !strcmp(r->bm_rows[1].title, "Plan"));
+    ocd_dbres_free(r);
+    /* Any member reads them; nobody else, and only those three change them. */
+    r = bm_job(w, OCD_JOB_LIST_BOOKMARKS, mem, ch, 0, 0, NULL, NULL);
+    CHECK(r && r->type == OCD_RES_BOOKMARKS && r->n_bm == 2 && !r->ch_fanout);
+    ocd_dbres_free(r);
+    CHECK(bm_err(bm_job(w, OCD_JOB_LIST_BOOKMARKS, out, ch, 0, 0, NULL, NULL)) == OCW_ERR_NOT_A_MEMBER);
+    CHECK(bm_err(bm_job(w, OCD_JOB_SET_BOOKMARK, mem, ch, 0, 0, "Mine", "https://example.com")) == OCW_ERR_FORBIDDEN);
+    CHECK(bm_err(bm_job(w, OCD_JOB_REMOVE_BOOKMARK, mem, ch, b2, 0, NULL, NULL)) == OCW_ERR_FORBIDDEN);
+    /* Only links: no script, mail or file address; titles 1 to 80 bytes. */
+    CHECK(bm_err(bm_job(w, OCD_JOB_SET_BOOKMARK, owner, ch, 0, 0, "x", "javascript:alert(1)")) == OCW_ERR_INVALID_BOOKMARK);
+    CHECK(bm_err(bm_job(w, OCD_JOB_SET_BOOKMARK, owner, ch, 0, 0, "x", "mailto:a@example.com")) == OCW_ERR_INVALID_BOOKMARK);
+    CHECK(bm_err(bm_job(w, OCD_JOB_SET_BOOKMARK, owner, ch, 0, 0, "x", "file:///etc/passwd")) == OCW_ERR_INVALID_BOOKMARK);
+    CHECK(bm_err(bm_job(w, OCD_JOB_SET_BOOKMARK, owner, ch, 0, 0, "", "https://example.com")) == OCW_ERR_INVALID_BOOKMARK);
+    char t81[82]; memset(t81, 't', 81); t81[81] = '\0';
+    CHECK(bm_err(bm_job(w, OCD_JOB_SET_BOOKMARK, owner, ch, 0, 0, t81, "https://example.com")) == OCW_ERR_INVALID_BOOKMARK);
+    t81[80] = '\0';
+    CHECK(bm_err(bm_job(w, OCD_JOB_SET_BOOKMARK, owner, ch, 0, 0, t81, "https://example.com/80")) == 0);
+    /* 32 at most. */
+    for (int k = 3; k < (int)OCW_MAX_BOOKMARKS; k++) {
+        char a[64]; snprintf(a, sizeof a, "https://example.com/%d", k);
+        CHECK(bm_err(bm_job(w, OCD_JOB_SET_BOOKMARK, owner, ch, 0, 0, "More", a)) == 0);
+    }
+    CHECK(bm_err(bm_job(w, OCD_JOB_SET_BOOKMARK, owner, ch, 0, 0, "One too many", "https://example.com/33")) == OCW_ERR_INVALID_BOOKMARK);
+    /* A DM has none; an archived channel takes no change, but is still read. */
+    {
+        ocd_job *j = ocd_job_new(OCD_JOB_OPEN_DM, 342);
+        j->user_id = owner; j->target_user_id = mem;
+        ocd_dbwriter_submit(w, j);
+        ocd_dbres *d = wait_result(w);
+        uint64_t dm = d ? d->channel_id : 0;
+        ocd_dbres_free(d);
+        CHECK(bm_err(bm_job(w, OCD_JOB_LIST_BOOKMARKS, owner, dm, 0, 0, NULL, NULL)) == OCW_ERR_INVALID_CHANNEL);
+    }
+    ocd_dbres_free(chan_update(w, owner, ch, OCW_CHUP_ARCHIVE, ""));
+    CHECK(bm_err(bm_job(w, OCD_JOB_REMOVE_BOOKMARK, owner, ch, b2, 0, NULL, NULL)) == OCW_ERR_CHANNEL_ARCHIVED);
+    CHECK(bm_err(bm_job(w, OCD_JOB_LIST_BOOKMARKS, mem, ch, 0, 0, NULL, NULL)) == 0);
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
+}
+
+/* Links as tabs (REQ-397): a bookmark made a tab, or made one, by those who may
+ * change bookmarks, five at most, one of the five edited without being counted
+ * twice; and the Files and Pins tabs hidden and shown, each on its own, by the
+ * same people, in no DM and no archived channel. */
+static ocd_dbres *bm_tab_at(ocd_dbwriter *w, uint64_t uid, uint64_t ch, uint64_t id, const char *title, const char *address, int tab) {
+    ocd_job *j = ocd_job_new(OCD_JOB_SET_BOOKMARK, 78);
+    j->user_id = uid; j->channel_id = ch; j->bm_id = id; j->bm_as_tab = (uint8_t)tab;
+    j->bm_title = strdup(title); j->bm_address = strdup(address);
+    ocd_dbwriter_submit(w, j);
+    return wait_result(w);
+}
+static ocd_dbres *bm_tab(ocd_dbwriter *w, uint64_t uid, uint64_t ch, uint64_t id, const char *title, int tab) {
+    return bm_tab_at(w, uid, ch, id, title, "openchime:///c/1/m/42", tab);
+}
+static void test_link_tabs(void) {
+    const char *path = tdb("link_tabs.db");
+    cleanup_db(path);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    uint64_t owner = reg(w, "lt-owner", "pw", OCW_ROLE_OWNER), mgr = reg(w, "lt-mgr", "pw", OCW_ROLE_MEMBER);
+    uint64_t mem = reg(w, "lt-mem", "pw", OCW_ROLE_MEMBER);
+    ocd_dbres *r = create_channel(w, owner, "tabbed", 0);
+    uint64_t ch = r ? r->channel_id : 0, last = 0;
+    ocd_dbres_free(r);
+    ocd_dbres_free(chan_member(w, OCD_JOB_INVITE_CHANNEL, owner, ch, mgr));
+    ocd_dbres_free(chan_member(w, OCD_JOB_INVITE_CHANNEL, owner, ch, mem));
+    ocd_dbres_free(chan_manager(w, 1, owner, ch, mgr));
+    for (unsigned k = 0; k < OCW_MAX_TAB_BOOKMARKS; k++) {
+        r = bm_tab(w, mgr, ch, 0, "Tab", 1);
+        CHECK(r && r->type == OCD_RES_BOOKMARKS && r->n_bm == k + 1 && r->bm_rows[k].as_tab && r->ch_fanout);
+        if (r && r->n_bm == k + 1) last = r->bm_rows[k].id;
+        ocd_dbres_free(r);
+    }
+    CHECK(bm_err(bm_tab(w, owner, ch, 0, "Sixth", 1)) == OCW_ERR_INVALID_BOOKMARK);
+    CHECK(bm_err(bm_tab(w, mem, ch, last, "Mine", 0)) == OCW_ERR_FORBIDDEN);
+    CHECK(bm_err(bm_tab(w, owner, ch, last, "Renamed", 1)) == 0);
+    /* Not a tab: past the five; one of the five turned back makes room for it. */
+    r = bm_tab(w, owner, ch, 0, "Chip", 0);
+    CHECK(r && r->n_bm == 6 && !r->bm_rows[5].as_tab && r->bm_rows[4].as_tab && !strcmp(r->bm_rows[4].title, "Renamed"));
+    uint64_t chip = r && r->n_bm == 6 ? r->bm_rows[5].id : 0;
+    ocd_dbres_free(r);
+    CHECK(bm_err(bm_tab(w, owner, ch, chip, "Chip", 1)) == OCW_ERR_INVALID_BOOKMARK);
+    CHECK(bm_err(bm_tab(w, owner, ch, last, "Renamed", 0)) == 0);
+    CHECK(bm_err(bm_tab(w, owner, ch, chip, "Chip", 1)) == 0);
+    /* Only a message's link: not a web address, nor a conversation's link, new
+     * or on a tab already there, which stays as it was; each is a bookmark. */
+    CHECK(bm_err(bm_tab(w, owner, ch, chip, "Chip", 0)) == 0);
+    static const char *const NOT_TAB[] = { "https://example.com/tab", "openchime:///c/1" };
+    for (size_t k = 0; k < sizeof NOT_TAB / sizeof NOT_TAB[0]; k++) {
+        CHECK(bm_err(bm_tab_at(w, owner, ch, 0, "Web", NOT_TAB[k], 1)) == OCW_ERR_INVALID_BOOKMARK);
+        CHECK(bm_err(bm_tab_at(w, owner, ch, chip, "Web", NOT_TAB[k], 1)) == OCW_ERR_INVALID_BOOKMARK);
+        r = bm_tab_at(w, owner, ch, 0, "Web", NOT_TAB[k], 0);
+        CHECK(r && r->type == OCD_RES_BOOKMARKS && r->n_bm == 7 + k && !r->bm_rows[6 + k].as_tab && !strcmp(r->bm_rows[5].title, "Chip"));
+        ocd_dbres_free(r);
+    }
+    /* Files, then Pins as well, then Files back. */
+    static const struct { uint8_t op, mask; } T[] = { { OCW_CHUP_HIDE_FILES, 1 }, { OCW_CHUP_HIDE_FILES, 1 }, { OCW_CHUP_HIDE_PINS, 3 },
+                                                      { OCW_CHUP_SHOW_FILES, 2 }, { OCW_CHUP_SHOW_PINS, 0 }, { OCW_CHUP_HIDE_PINS, 2 } };
+    for (size_t k = 0; k < sizeof T / sizeof T[0]; k++) {
+        r = chan_update(w, mgr, ch, T[k].op, "");
+        CHECK(r && r->type == OCD_RES_CHANNEL_INFO && r->ch_hidden_tabs == T[k].mask);
+        ocd_dbres_free(r);
+    }
+    r = chan_update(w, mem, ch, OCW_CHUP_HIDE_FILES, "");
+    CHECK(r && r->type == OCD_RES_CHANNEL_ERR && r->err_code == OCW_ERR_FORBIDDEN);
+    ocd_dbres_free(r);
+    /* In the list a person signs in to, too. */
+    ocd_job *j = ocd_job_new(OCD_JOB_LIST_CHANNELS, 79);
+    j->user_id = mem;
+    ocd_dbwriter_submit(w, j);
+    r = wait_result(w);
+    int seen = -1;
+    for (size_t i = 0; r && i < r->n_chlist; i++) if (r->chlist[i].channel_id == ch) seen = r->chlist[i].hidden_tabs;
+    CHECK(seen == (int)OCW_TAB_PINS);
+    ocd_dbres_free(r);
+    ocd_dbres_free(chan_update(w, owner, ch, OCW_CHUP_ARCHIVE, ""));
+    r = chan_update(w, owner, ch, OCW_CHUP_SHOW_PINS, "");
+    CHECK(r && r->type == OCD_RES_CHANNEL_ERR && r->err_code == OCW_ERR_CHANNEL_ARCHIVED);
+    ocd_dbres_free(r);
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
+}
+
+static int64_t e2e_scalar(const char *path, const char *sql, uint64_t arg);   /* below */
+
+/* A channel's feeds: one job, its answer. */
+static ocd_dbres *feed_job(ocd_dbwriter *w, int type, uint64_t uid, uint64_t ch, uint8_t op, uint64_t id, const char *url) {
+    ocd_job *j = ocd_job_new(type, 78);
+    j->user_id = uid; j->channel_id = ch; j->feed_op = op; j->feed_id = id;
+    if (url) j->feed_url = strdup(url);
+    ocd_dbwriter_submit(w, j);
+    return wait_result(w);
+}
+
+/* The error a feed job was answered with, or 0 for the list. */
+static uint16_t feed_err(ocd_dbres *r) {
+    uint16_t e = !r ? 1 : r->type == OCD_RES_FEED_ERR ? r->err_code : r->type == OCD_RES_CHANNEL_FEEDS ? 0 : 1;
+    ocd_dbres_free(r);
+    return e;
+}
+
+/* The feeds due now, taking at most `limit`: their ids into `ids`, their count. */
+static size_t feeds_due(ocd_dbwriter *w, uint16_t limit, uint64_t *ids) {
+    ocd_job *j = ocd_job_new(OCD_JOB_FEEDS_DUE, 0);
+    j->feed_limit = limit;
+    ocd_dbwriter_submit(w, j);
+    ocd_dbres *r = wait_result(w);
+    size_t n = r && r->type == OCD_RES_FEEDS_DUE ? r->n_feed_due : 0;
+    for (size_t i = 0; i < n; i++) ids[i] = r->feed_due[i].id;
+    ocd_dbres_free(r);
+    return n;
+}
+
+/* A fetch's outcome stored, as the worker hands it over; what the writer
+ * answered drained. */
+static void feed_store(ocd_dbwriter *w, uint64_t id, uint8_t outcome, const char *title, const char *last,
+                       const char *const *posts, int n_posts, int more) {
+    ocd_job *j = ocd_job_new(OCD_JOB_FEED_STORE, 0);
+    j->feed_id = id;
+    j->feed_outcome = outcome;
+    if (title) j->feed_title = strdup(title);
+    if (last) j->feed_last_item = strdup(last);
+    if (n_posts) {
+        j->feed_posts = calloc((size_t)n_posts, sizeof *j->feed_posts);
+        for (int i = 0; i < n_posts; i++) j->feed_posts[i] = strdup(posts[i]);
+        j->feed_n_posts = n_posts;
+    }
+    j->feed_more = more;
+    ocd_dbwriter_submit(w, j);
+    ocd_dbres *r;
+    while ((r = wait_result(w)) != NULL) ocd_dbres_free(r);
+}
+
+/* The newest message in a channel: its body and the name it is under ("" none). */
+static void newest_message(const char *path, uint64_t ch, char *body, size_t bcap, char *name, size_t ncap) {
+    sqlite3 *db = NULL; sqlite3_stmt *st = NULL;
+    body[0] = name[0] = '\0';
+    if (raw_open(path, &db) == SQLITE_OK &&
+        sqlite3_prepare_v2(db, "SELECT CAST(body AS TEXT), COALESCE(author_name,'') FROM messages WHERE channel_id=?1 "
+                               "ORDER BY id DESC LIMIT 1;", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)ch);
+        if (sqlite3_step(st) == SQLITE_ROW) {
+            snprintf(body, bcap, "%s", (const char *)sqlite3_column_text(st, 0));
+            snprintf(name, ncap, "%s", (const char *)sqlite3_column_text(st, 1));
+        }
+    }
+    sqlite3_finalize(st);
+    sqlite3_close(db);
+}
+
+/* A channel's feeds: a manager, an admin or an owner adds and removes them,
+ * audited; any member reads them; an http(s) address only, each once, ten at
+ * most; never in a DM. */
+static void test_channel_feeds(void) {
+    const char *path = tdb("feeds.db");
+    cleanup_db(path);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    uint64_t owner = reg(w, "fd-owner", "pw", OCW_ROLE_OWNER), admin = reg(w, "fd-admin", "pw", OCW_ROLE_ADMIN);
+    uint64_t mgr = reg(w, "fd-mgr", "pw", OCW_ROLE_MEMBER), mem = reg(w, "fd-mem", "pw", OCW_ROLE_MEMBER);
+    uint64_t out = reg(w, "fd-out", "pw", OCW_ROLE_MEMBER);
+    ocd_dbres *r = create_channel(w, owner, "newsroom", 0);
+    uint64_t ch = r ? r->channel_id : 0;
+    ocd_dbres_free(r);
+    CHECK(ch);
+    ocd_dbres_free(chan_member(w, OCD_JOB_INVITE_CHANNEL, owner, ch, admin));
+    ocd_dbres_free(chan_member(w, OCD_JOB_INVITE_CHANNEL, owner, ch, mgr));
+    ocd_dbres_free(chan_member(w, OCD_JOB_INVITE_CHANNEL, owner, ch, mem));
+    ocd_dbres_free(chan_manager(w, 1, owner, ch, mgr));
+    CHECK(feed_err(feed_job(w, OCD_JOB_SET_CHANNEL_FEED, mgr, ch, OCW_FEED_ADD, 0, "https://a.example.test/rss")) == 0);
+    CHECK(feed_err(feed_job(w, OCD_JOB_SET_CHANNEL_FEED, admin, ch, OCW_FEED_ADD, 0, "http://b.example.test/atom")) == 0);
+    r = feed_job(w, OCD_JOB_SET_CHANNEL_FEED, owner, ch, OCW_FEED_ADD, 0, "https://c.example.test/feed");
+    CHECK(r && r->type == OCD_RES_CHANNEL_FEEDS && r->n_feeds == 3 && r->ch_fanout && r->n_members == 4);
+    uint64_t f0 = r && r->n_feeds == 3 ? r->feeds[0].id : 0;
+    CHECK(r && r->n_feeds == 3 && !strcmp(r->feeds[0].url, "https://a.example.test/rss") && r->feeds[0].added_by == mgr &&
+          !strcmp(r->feeds[2].url, "https://c.example.test/feed") && r->feeds[2].title[0] == '\0' && !r->feeds[2].paused);
+    ocd_dbres_free(r);
+    CHECK(e2e_scalar(path, "SELECT COUNT(*) FROM audit_log WHERE action='channel.feed' AND outcome=1;", 0) == 3);
+    /* A member reads them and changes nothing; one not in it does neither. */
+    r = feed_job(w, OCD_JOB_LIST_CHANNEL_FEEDS, mem, ch, 0, 0, NULL);
+    CHECK(r && r->type == OCD_RES_CHANNEL_FEEDS && r->n_feeds == 3 && !r->ch_fanout);
+    ocd_dbres_free(r);
+    CHECK(feed_err(feed_job(w, OCD_JOB_LIST_CHANNEL_FEEDS, out, ch, 0, 0, NULL)) == OCW_ERR_NOT_A_MEMBER);
+    CHECK(feed_err(feed_job(w, OCD_JOB_SET_CHANNEL_FEED, mem, ch, OCW_FEED_ADD, 0, "https://d.example.test/")) == OCW_ERR_FORBIDDEN);
+    CHECK(feed_err(feed_job(w, OCD_JOB_SET_CHANNEL_FEED, mem, ch, OCW_FEED_REMOVE, f0, NULL)) == OCW_ERR_FORBIDDEN);
+    CHECK(feed_err(feed_job(w, OCD_JOB_SET_CHANNEL_FEED, out, ch, OCW_FEED_ADD, 0, "https://d.example.test/")) == OCW_ERR_FORBIDDEN);
+    /* An http(s) address with a host, followed once. */
+    CHECK(feed_err(feed_job(w, OCD_JOB_SET_CHANNEL_FEED, owner, ch, OCW_FEED_ADD, 0, "ftp://d.example.test/f")) == OCW_ERR_FEED_INVALID);
+    CHECK(feed_err(feed_job(w, OCD_JOB_SET_CHANNEL_FEED, owner, ch, OCW_FEED_ADD, 0, "javascript:alert(1)")) == OCW_ERR_FEED_INVALID);
+    CHECK(feed_err(feed_job(w, OCD_JOB_SET_CHANNEL_FEED, owner, ch, OCW_FEED_ADD, 0, "https://")) == OCW_ERR_FEED_INVALID);
+    CHECK(feed_err(feed_job(w, OCD_JOB_SET_CHANNEL_FEED, owner, ch, OCW_FEED_ADD, 0, "https://:8443/feed")) == OCW_ERR_FEED_INVALID);
+    CHECK(feed_err(feed_job(w, OCD_JOB_SET_CHANNEL_FEED, owner, ch, OCW_FEED_ADD, 0, "https://me@d.example.test/f")) == OCW_ERR_FEED_INVALID);
+    CHECK(feed_err(feed_job(w, OCD_JOB_SET_CHANNEL_FEED, owner, ch, OCW_FEED_ADD, 0, "https://d.example.test/a b")) == OCW_ERR_FEED_INVALID);
+    CHECK(feed_err(feed_job(w, OCD_JOB_SET_CHANNEL_FEED, owner, ch, OCW_FEED_ADD, 0, "https://a.example.test/rss")) == OCW_ERR_FEED_INVALID);
+    /* Removed by id, audited; an id not in the channel is refused. */
+    r = feed_job(w, OCD_JOB_SET_CHANNEL_FEED, mgr, ch, OCW_FEED_REMOVE, f0, NULL);
+    CHECK(r && r->type == OCD_RES_CHANNEL_FEEDS && r->n_feeds == 2 && r->ch_fanout);
+    ocd_dbres_free(r);
+    CHECK(feed_err(feed_job(w, OCD_JOB_SET_CHANNEL_FEED, mgr, ch, OCW_FEED_REMOVE, f0, NULL)) == OCW_ERR_FEED_INVALID);
+    CHECK(e2e_scalar(path, "SELECT COUNT(*) FROM audit_log WHERE action='channel.feed' AND outcome=1;", 0) == 4);
+    /* Ten at most. */
+    for (int k = 2; k < (int)OCW_MAX_CHANNEL_FEEDS; k++) {
+        char u[64]; snprintf(u, sizeof u, "https://more.example.test/%d", k);
+        CHECK(feed_err(feed_job(w, OCD_JOB_SET_CHANNEL_FEED, owner, ch, OCW_FEED_ADD, 0, u)) == 0);
+    }
+    CHECK(feed_err(feed_job(w, OCD_JOB_SET_CHANNEL_FEED, owner, ch, OCW_FEED_ADD, 0, "https://eleven.example.test/")) == OCW_ERR_FEED_LIMIT);
+    /* A DM follows none. */
+    {
+        ocd_job *j = ocd_job_new(OCD_JOB_OPEN_DM, 342);
+        j->user_id = owner; j->target_user_id = mem;
+        ocd_dbwriter_submit(w, j);
+        ocd_dbres *d = wait_result(w);
+        uint64_t dm = d ? d->channel_id : 0;
+        ocd_dbres_free(d);
+        CHECK(dm && feed_err(feed_job(w, OCD_JOB_SET_CHANNEL_FEED, owner, dm, OCW_FEED_ADD, 0, "https://dm.example.test/")) == OCW_ERR_FORBIDDEN);
+    }
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
+}
+
+/* Polling: a feed is due when added and then once an interval (15 minutes by
+ * default); its new items are posted under its title, oldest first, and the
+ * rest counted; ten failures in a row pause it, with one notice, and a paused
+ * feed is not fetched again. */
+static void test_channel_feed_polling(void) {
+    const char *path = tdb("feedpoll.db");
+    cleanup_db(path);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    uint64_t owner = reg(w, "fp-owner", "pw", OCW_ROLE_OWNER);
+    ocd_dbres *r = create_channel(w, owner, "headlines", 0);
+    uint64_t ch = r ? r->channel_id : 0;
+    ocd_dbres_free(r);
+    CHECK(ch);
+    r = feed_job(w, OCD_JOB_SET_CHANNEL_FEED, owner, ch, OCW_FEED_ADD, 0, "https://news.example.test/rss");
+    uint64_t fid = r && r->n_feeds == 1 ? r->feeds[0].id : 0;
+    ocd_dbres_free(r);
+    CHECK(fid);
+    uint64_t ids[8];
+    CHECK(feeds_due(w, 8, ids) == 1 && ids[0] == fid);
+    CHECK(feeds_due(w, 8, ids) == 0);                    /* taken: not again until the interval is up */
+    ocs_clock_advance(15ull * 60000 - 1);
+    CHECK(feeds_due(w, 8, ids) == 0);
+    ocs_clock_advance(1);
+    CHECK(feeds_due(w, 8, ids) == 1);
+    /* What it found: posted under its title, oldest first, then the count of the rest. */
+    int64_t before = e2e_scalar(path, "SELECT COUNT(*) FROM messages WHERE channel_id=?1;", ch);
+    const char *posts[2] = { "Post 4\nhttps://news.example.test/4", "Post 5\nhttps://news.example.test/5" };
+    feed_store(w, fid, OCD_FEED_OK, "Example news", "id-5", posts, 2, 3);
+    CHECK(e2e_scalar(path, "SELECT COUNT(*) FROM messages WHERE channel_id=?1;", ch) == before + 3);
+    char body[256], name[128];
+    newest_message(path, ch, body, sizeof body, name, sizeof name);
+    CHECK(!strcmp(body, "\xE2\x80\xA6" "and 3 more.") && !strcmp(name, "Example news"));
+    CHECK(e2e_scalar(path, "SELECT COUNT(*) FROM messages WHERE channel_id=?1 AND author_name='Example news' "
+                           "AND CAST(body AS TEXT) LIKE 'Post 4%';", ch) == 1);
+    CHECK(e2e_scalar(path, "SELECT (SELECT id FROM messages WHERE CAST(body AS TEXT) LIKE 'Post 4%') < "
+                           "(SELECT id FROM messages WHERE CAST(body AS TEXT) LIKE 'Post 5%');", 0) == 1);
+    r = feed_job(w, OCD_JOB_LIST_CHANNEL_FEEDS, owner, ch, 0, 0, NULL);
+    CHECK(r && r->n_feeds == 1 && !strcmp(r->feeds[0].title, "Example news") && r->feeds[0].last_ok_ms != 0);
+    ocd_dbres_free(r);
+    CHECK(e2e_scalar(path, "SELECT last_item_id='id-5' FROM channel_feeds WHERE id=?1;", fid) == 1);
+    /* Unchanged: nothing posted, the last item kept. */
+    feed_store(w, fid, OCD_FEED_UNCHANGED, NULL, NULL, NULL, 0, 0);
+    CHECK(e2e_scalar(path, "SELECT COUNT(*) FROM messages WHERE channel_id=?1;", ch) == before + 3);
+    CHECK(e2e_scalar(path, "SELECT last_item_id='id-5' FROM channel_feeds WHERE id=?1;", fid) == 1);
+    /* Nine failures leave it running; the tenth pauses it, with one notice. */
+    for (int k = 0; k < OCD_FEED_FAILURES_MAX - 1; k++) feed_store(w, fid, OCD_FEED_FAILED, NULL, NULL, NULL, 0, 0);
+    CHECK(e2e_scalar(path, "SELECT paused FROM channel_feeds WHERE id=?1;", fid) == 0);
+    CHECK(e2e_scalar(path, "SELECT COUNT(*) FROM messages WHERE channel_id=?1;", ch) == before + 3);
+    feed_store(w, fid, OCD_FEED_FAILED, NULL, NULL, NULL, 0, 0);
+    CHECK(e2e_scalar(path, "SELECT paused FROM channel_feeds WHERE id=?1;", fid) == 1);
+    CHECK(e2e_scalar(path, "SELECT COUNT(*) FROM messages WHERE channel_id=?1;", ch) == before + 4);
+    newest_message(path, ch, body, sizeof body, name, sizeof name);
+    CHECK(strstr(body, "Example news") && strstr(body, "paused") && name[0] == '\0');
+    feed_store(w, fid, OCD_FEED_FAILED, NULL, NULL, NULL, 0, 0);
+    CHECK(e2e_scalar(path, "SELECT COUNT(*) FROM messages WHERE channel_id=?1;", ch) == before + 4);
+    ocs_clock_advance(60ull * 60000);
+    CHECK(feeds_due(w, 8, ids) == 0);
+    /* A success before the tenth starts the count again. */
+    r = feed_job(w, OCD_JOB_SET_CHANNEL_FEED, owner, ch, OCW_FEED_ADD, 0, "https://other.example.test/atom");
+    uint64_t g = 0;
+    for (size_t i = 0; r && i < r->n_feeds; i++) if (!r->feeds[i].paused) g = r->feeds[i].id;
+    ocd_dbres_free(r);
+    CHECK(g);
+    for (int k = 0; k < OCD_FEED_FAILURES_MAX - 1; k++) feed_store(w, g, OCD_FEED_FAILED, NULL, NULL, NULL, 0, 0);
+    feed_store(w, g, OCD_FEED_UNCHANGED, NULL, NULL, NULL, 0, 0);
+    feed_store(w, g, OCD_FEED_FAILED, NULL, NULL, NULL, 0, 0);
+    CHECK(e2e_scalar(path, "SELECT failures FROM channel_feeds WHERE id=?1;", g) == 1);
+    CHECK(e2e_scalar(path, "SELECT paused FROM channel_feeds WHERE id=?1;", g) == 0);
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
+}
+
 static ocd_dbres *chan_member_op(ocd_dbwriter *w, int type, uint64_t actor, uint64_t ch, uint64_t target) {
     ocd_job *j = ocd_job_new(type, 703);
     j->user_id = actor; j->channel_id = ch; j->target_user_id = target;
@@ -9001,6 +10836,138 @@ static int has_change(const ocd_dbres *r, uint64_t ch, uint64_t uid, int joined)
 /* Managing groups: owners and admins only; handles follow the rule (what `@`
  * can name, and one namespace with people and the broadcast words, without
  * case); a rename cannot take a group's handle; everything is audited. */
+/* Members' own groups (REQ-307): by default a member makes one and manages it;
+ * another member may not touch it, an admin may; ten a day each; off, none. */
+static void test_member_groups(void) {
+    const char *path = tdb("mgroups.db");
+    cleanup_db(path);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    if (!w) return;
+    char cerr[256];
+    unsetenv("OPENCHIME_MEMBERS_CREATE_GROUPS");
+    CHECK(ocd_config_load(cerr, sizeof cerr) == 0);
+    uint64_t own = reg(w, "mg-owner", "pw", OCW_ROLE_OWNER);
+    uint64_t adm = reg(w, "mg-admin", "pw", OCW_ROLE_ADMIN);
+    uint64_t ann = reg(w, "mg-ann", "pw", OCW_ROLE_MEMBER);
+    uint64_t ben = reg(w, "mg-ben", "pw", OCW_ROLE_MEMBER);
+    CHECK(own && adm && ann && ben);
+    uint64_t g = grp_create(w, ann, "runners");
+    CHECK(g != 0);
+    /* Hers: renamed, a member added, by her. */
+    ocd_dbres *r = grp_job(w, OCD_JOB_UPDATE_GROUP, ann, g, "runners", "Runners club", "");
+    CHECK(r && r->type == OCD_RES_GROUP_CHANGED);
+    ocd_dbres_free(r);
+    r = grp_members(w, ann, g, 1, &ben, 1);
+    CHECK(r && r->type != OCD_RES_GROUP_ERR);
+    ocd_dbres_free(r);
+    /* Not his: refused, every way. */
+    r = grp_job(w, OCD_JOB_UPDATE_GROUP, ben, g, "runners", "Mine now", "");
+    CHECK(r && r->type == OCD_RES_GROUP_ERR && r->err_code == OCW_ERR_FORBIDDEN);
+    ocd_dbres_free(r);
+    r = grp_members(w, ben, g, 0, &ben, 1);
+    CHECK(r && r->type == OCD_RES_GROUP_ERR && r->err_code == OCW_ERR_FORBIDDEN);
+    ocd_dbres_free(r);
+    r = grp_job(w, OCD_JOB_DELETE_GROUP, ben, g, NULL, NULL, NULL);
+    CHECK(r && r->type == OCD_RES_GROUP_ERR && r->err_code == OCW_ERR_FORBIDDEN);
+    ocd_dbres_free(r);
+    /* An admin's, as any group. */
+    r = grp_job(w, OCD_JOB_UPDATE_GROUP, adm, g, "runners", "Runners", "");
+    CHECK(r && r->type == OCD_RES_GROUP_CHANGED);
+    ocd_dbres_free(r);
+    /* Ten a day: she has made one, so nine more, then refused. */
+    for (int i = 0; i < 9; i++) {
+        char h[16]; snprintf(h, sizeof h, "team%d", i);
+        CHECK(grp_create(w, ann, h) != 0);
+    }
+    r = grp_job(w, OCD_JOB_CREATE_GROUP, ann, 0, "team9", "team9", "");
+    CHECK(r && r->type == OCD_RES_GROUP_ERR && r->err_code == OCW_ERR_SEND_RATE_LIMITED);
+    ocd_dbres_free(r);
+    /* Off: members make and manage none, not even their own; admins still do. */
+    setenv("OPENCHIME_MEMBERS_CREATE_GROUPS", "off", 1);
+    CHECK(ocd_config_load(cerr, sizeof cerr) == 0);
+    r = grp_job(w, OCD_JOB_CREATE_GROUP, ben, 0, "bens", "Bens", "");
+    CHECK(r && r->type == OCD_RES_GROUP_ERR && r->err_code == OCW_ERR_FORBIDDEN);
+    ocd_dbres_free(r);
+    r = grp_job(w, OCD_JOB_UPDATE_GROUP, ann, g, "runners", "Again", "");
+    CHECK(r && r->type == OCD_RES_GROUP_ERR && r->err_code == OCW_ERR_FORBIDDEN);
+    ocd_dbres_free(r);
+    r = grp_job(w, OCD_JOB_DELETE_GROUP, own, g, NULL, NULL, NULL);
+    CHECK(r && r->type == OCD_RES_GROUP_DELETED);
+    ocd_dbres_free(r);
+    unsetenv("OPENCHIME_MEMBERS_CREATE_GROUPS");
+    CHECK(ocd_config_load(cerr, sizeof cerr) == 0);
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
+}
+
+/* When each member last opened each channel (CHANNEL_VISITED), for tidying up:
+ * the join time until the first visit; a visit within the hour after the last
+ * stamped writes nothing; a person not in the channel stamps nothing; and
+ * someone in only through a group cannot leave it, so the list says so. */
+static const ocd_channel_row *chrow(const ocd_dbres *r, uint64_t ch) {
+    for (size_t i = 0; r && i < r->n_chlist; i++) if (r->chlist[i].channel_id == ch) return &r->chlist[i];
+    return NULL;
+}
+static void visited(ocd_dbwriter *w, uint64_t uid, uint64_t ch) {
+    ocd_job *j = ocd_job_new(OCD_JOB_CHANNEL_VISITED, 93);
+    j->user_id = uid; j->channel_id = ch;
+    ocd_dbwriter_submit(w, j);
+    ocd_dbres_free(wait_result(w));
+}
+static uint64_t visit_of(ocd_dbwriter *w, uint64_t uid, uint64_t ch, uint8_t *may_leave) {
+    ocd_dbres *r = list_channels(w, uid);
+    const ocd_channel_row *row = chrow(r, ch);
+    uint64_t v = row ? row->last_visit : (uint64_t)-1;
+    if (may_leave) *may_leave = row ? row->may_leave : 0xFF;
+    ocd_dbres_free(r);
+    return v;
+}
+
+static void test_channel_visits(void) {
+    const char *path = tdb("channel_visits.db");
+    cleanup_db(path);
+    hold_clock(HELD_MS);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    if (!w) { hold_clock(0); return; }
+    uint64_t owner = reg(w, "cv-owner", "pw", OCW_ROLE_OWNER);
+    uint64_t bob   = reg(w, "cv-bob",   "pw", OCW_ROLE_MEMBER);
+    uint64_t carol = reg(w, "cv-carol", "pw", OCW_ROLE_MEMBER);
+    ocd_dbres *r = create_channel(w, owner, "visits", 1);
+    CHECK(r && r->type == OCD_RES_CHANNEL_INFO);
+    uint64_t ch = r ? r->channel_id : 0;
+    ocd_dbres_free(r);
+    ocd_dbres_free(chan_ref(w, OCD_JOB_JOIN_CHANNEL, bob, ch));
+    uint8_t ml = 0;
+    /* Never visited: the join time; bob joined himself, so may leave. */
+    CHECK(visit_of(w, bob, ch, &ml) == HELD_MS && ml == 1);
+    move_clock(10 * 60 * 1000);
+    visited(w, bob, ch);
+    CHECK(visit_of(w, bob, ch, NULL) == HELD_MS + 10 * 60 * 1000);
+    move_clock(30 * 60 * 1000);                 /* within the hour: kept as it was */
+    visited(w, bob, ch);
+    CHECK(visit_of(w, bob, ch, NULL) == HELD_MS + 10 * 60 * 1000);
+    move_clock(31 * 60 * 1000);                 /* past it: stamped again */
+    visited(w, bob, ch);
+    CHECK(visit_of(w, bob, ch, NULL) == HELD_MS + 71 * 60 * 1000);
+    /* Not a member: nothing stamped, nothing to leave. */
+    visited(w, carol, ch);
+    CHECK(visit_of(w, carol, ch, &ml) == 0 && ml == 0);
+    CHECK(visit_of(w, owner, ch, NULL) == HELD_MS);   /* bob's visits are his alone */
+    /* In only through a group: listed, not leavable. */
+    r = create_channel(w, owner, "via-group", 0);
+    uint64_t gch = r && r->type == OCD_RES_CHANNEL_INFO ? r->channel_id : 0;
+    ocd_dbres_free(r);
+    uint64_t gid = grp_create(w, owner, "cvteam");
+    ocd_dbres_free(grp_members(w, owner, gid, 1, &carol, 1));
+    ocd_dbres_free(chan_group(w, owner, gch, gid, 1));
+    CHECK(visit_of(w, carol, gch, &ml) == held_now() && ml == 0);
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
+    hold_clock(0);
+}
+
 static void test_groups_manage(void) {
     const char *path = tdb("groups.db");
     cleanup_db(path);
@@ -9011,9 +10978,15 @@ static void test_groups_manage(void) {
     uint64_t mem = reg(w, "member", "pw", OCW_ROLE_MEMBER);
     CHECK(own && mem);
 
+    /* Where members may not make groups, a member is refused. */
+    char cerr[256];
+    setenv("OPENCHIME_MEMBERS_CREATE_GROUPS", "off", 1);
+    CHECK(ocd_config_load(cerr, sizeof cerr) == 0);
     ocd_dbres *r = grp_job(w, OCD_JOB_CREATE_GROUP, mem, 0, "design", "Design", "");
     CHECK(r && r->type == OCD_RES_GROUP_ERR && r->err_code == OCW_ERR_FORBIDDEN);
     ocd_dbres_free(r);
+    unsetenv("OPENCHIME_MEMBERS_CREATE_GROUPS");
+    CHECK(ocd_config_load(cerr, sizeof cerr) == 0);
     uint64_t g = grp_create(w, own, "design");
     CHECK(g != 0);
     static const char *const BAD[] = { "", "9lives", ".dot", "has space", "a@b",
@@ -9646,6 +11619,104 @@ static ocd_dbres *del_or_restore(ocd_dbwriter *w, int type, uint64_t uid, uint64
     ocd_dbwriter_submit(w, j);
     return wait_result(w);
 }
+/* An edited message's earlier versions (REQ-051): each edit keeps what it
+ * replaced, served newest first to anyone who may read the message and to
+ * nobody else; not searched; hidden while deleted, back on a restore, gone
+ * once the hold is. */
+static int search_finds(ocd_dbwriter *w, uint64_t uid, const char *q, uint64_t mid);   /* fwd */
+static ocd_dbres *versions_of(ocd_dbwriter *w, uint64_t uid, uint64_t ch, uint64_t mid) {
+    ocd_job *j = ocd_job_new(OCD_JOB_MESSAGE_VERSIONS, 94);
+    j->user_id = uid; j->channel_id = ch; j->message_id = mid;
+    ocd_dbwriter_submit(w, j);
+    return wait_result(w);
+}
+static long long mv_count(const char *path, const char *sql) {
+    sqlite3 *raw = NULL;
+    long long n = -1;
+    if (raw_open(path, &raw) == SQLITE_OK) {
+        sqlite3_stmt *st = NULL;
+        if (sqlite3_prepare_v2(raw, sql, -1, &st, NULL) == SQLITE_OK && sqlite3_step(st) == SQLITE_ROW)
+            n = sqlite3_column_int64(st, 0);
+        sqlite3_finalize(st);
+    }
+    sqlite3_close(raw);
+    return n;
+}
+static void test_message_versions(void) {
+    const char *path = tdb("versions.db");
+    cleanup_db(path);
+    hold_clock(HELD_MS);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    if (!w) { hold_clock(0); return; }
+    uint64_t alice = reg(w, "mv-alice", "pw", OCW_ROLE_MEMBER);
+    uint64_t bob   = reg(w, "mv-bob",   "pw", OCW_ROLE_MEMBER);
+    uint64_t carol = reg(w, "mv-carol", "pw", OCW_ROLE_MEMBER);
+    const uint64_t ch = OCD_DEFAULT_CHANNEL;
+    uint64_t mid = send_id(w, alice, ch, "the zebrafish meeting is at noon");
+    CHECK(mid != 0);
+    /* Never edited: none. */
+    ocd_dbres *r = versions_of(w, bob, ch, mid);
+    CHECK(r && r->type == OCD_RES_MESSAGE_VERSIONS && r->n_mv_rows == 0);
+    ocd_dbres_free(r);
+    /* Three edits: three versions, newest first, each with when it went. */
+    move_clock(1000);
+    ocd_dbres_free(do_edit(w, alice, ch, mid, "the meeting is at one"));
+    move_clock(1000);
+    ocd_dbres_free(do_edit(w, alice, ch, mid, "the meeting is at two"));
+    move_clock(1000);
+    ocd_dbres_free(do_edit(w, alice, ch, mid, "the meeting is at three"));
+    r = versions_of(w, bob, ch, mid);
+    CHECK(r && r->type == OCD_RES_MESSAGE_VERSIONS && r->n_mv_rows == 3);
+    if (r && r->n_mv_rows == 3) {
+        CHECK(r->mv_rows[0].len == strlen("the meeting is at two") && !memcmp(r->mv_rows[0].body, "the meeting is at two", r->mv_rows[0].len));
+        CHECK(r->mv_rows[2].len == strlen("the zebrafish meeting is at noon") &&
+              !memcmp(r->mv_rows[2].body, "the zebrafish meeting is at noon", r->mv_rows[2].len));
+        CHECK(r->mv_rows[0].replaced_at == HELD_MS + 3000 && r->mv_rows[2].replaced_at == HELD_MS + 1000);
+    }
+    ocd_dbres_free(r);
+    /* Not searched: a word only in an earlier version finds nothing. */
+    CHECK(!search_finds(w, bob, "zebrafish", mid));
+    CHECK(search_finds(w, bob, "three", mid));
+    /* In a private channel, refused to someone outside it; an unknown message is unknown. */
+    r = create_channel(w, alice, "mv-private", 0);
+    uint64_t priv = r && r->type == OCD_RES_CHANNEL_INFO ? r->channel_id : 0;
+    ocd_dbres_free(r);
+    uint64_t pm = send_id(w, alice, priv, "first words");
+    ocd_dbres_free(do_edit(w, alice, priv, pm, "second words"));
+    r = versions_of(w, carol, priv, pm);
+    CHECK(r && r->type == OCD_RES_MESSAGE_VERSIONS_ERR && r->err_code == OCW_ERR_FORBIDDEN);
+    ocd_dbres_free(r);
+    r = versions_of(w, alice, priv, pm);
+    CHECK(r && r->type == OCD_RES_MESSAGE_VERSIONS && r->n_mv_rows == 1);
+    ocd_dbres_free(r);
+    r = versions_of(w, bob, ch, 999999);
+    CHECK(r && r->type == OCD_RES_MESSAGE_VERSIONS_ERR && r->err_code == OCW_ERR_UNKNOWN_MESSAGE);
+    ocd_dbres_free(r);
+    /* Deleted: not served; restored: back. */
+    ocd_dbres_free(do_delete(w, alice, ch, mid));
+    r = versions_of(w, bob, ch, mid);
+    CHECK(r && r->type == OCD_RES_MESSAGE_VERSIONS_ERR && r->err_code == OCW_ERR_UNKNOWN_MESSAGE);
+    ocd_dbres_free(r);
+    ocd_dbres_free(del_or_restore(w, OCD_JOB_RESTORE, alice, mid));
+    r = versions_of(w, bob, ch, mid);
+    CHECK(r && r->type == OCD_RES_MESSAGE_VERSIONS && r->n_mv_rows == 3);
+    ocd_dbres_free(r);
+    /* Deleted and left past the window: gone with the hold. */
+    ocd_dbwriter_set_restore_window_ms(w, 50);
+    ocd_dbres_free(do_delete(w, alice, ch, mid));
+    move_clock(120);
+    ocd_dbres_free(del_or_restore(w, OCD_JOB_RESTORE, alice, mid));   /* purges holds past the window */
+    ocd_dbwriter_stop(w);
+    char q[128];
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM message_versions WHERE message_id=%llu;", (unsigned long long)mid);
+    CHECK(mv_count(path, q) == 0);
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM message_versions WHERE message_id=%llu AND CAST(body AS TEXT)='first words';", (unsigned long long)pm);
+    CHECK(mv_count(path, q) == 1);   /* kept as it was stored */
+    cleanup_db(path);
+    hold_clock(0);
+}
+
 static void test_restore(void) {
     const char *path = tdb("restore.db");
     cleanup_db(path);
@@ -10107,6 +12178,10 @@ static void test_e2e_dms(void) {
         snprintf(sql, sizeof sql, "UPDATE channels SET archived_at_ms = archived_at_ms - 90000000 WHERE id=%llu;",
                  (unsigned long long)ch);
         CHECK(sqlite3_exec(db, sql, NULL, NULL, NULL) == SQLITE_OK);
+        /* A bookmark on it, as a channel would have, goes with the purge too. */
+        snprintf(sql, sizeof sql, "INSERT INTO channel_bookmarks(channel_id,title,address,position,created_by,created_at_ms) "
+                                  "VALUES(%llu,'t','https://example.com',0,1,1);", (unsigned long long)ch);
+        CHECK(sqlite3_exec(db, sql, NULL, NULL, NULL) == SQLITE_OK);
         sqlite3_close(db);
     }
     w = start_db(path);
@@ -10123,6 +12198,7 @@ static void test_e2e_dms(void) {
     CHECK(e2e_scalar(path, "SELECT COUNT(*) FROM channels WHERE id=?1;", ch) == 0);
     CHECK(e2e_scalar(path, "SELECT COUNT(*) FROM messages WHERE channel_id=?1;", ch) == 0);
     CHECK(e2e_scalar(path, "SELECT COUNT(*) FROM channel_members WHERE channel_id=?1;", ch) == 0);
+    CHECK(e2e_scalar(path, "SELECT COUNT(*) FROM channel_bookmarks WHERE channel_id=?1;", ch) == 0);
     CHECK(e2e_scalar(path, "SELECT COUNT(*) FROM channels WHERE id=?1;", ch2) == 1);
     ocd_dbwriter_stop(w);
     cleanup_db(path);
@@ -10306,7 +12382,7 @@ static const struct ocd_replay_poll *poll_of(const ocd_dbres *r, uint64_t mid) {
 static ocd_dbres *todo_send(ocd_dbwriter *w, uint64_t uid, uint64_t ch, const char *body) {
     ocd_job *j = ocd_job_new(OCD_JOB_SEND, 112);
     j->user_id = uid; j->channel_id = ch;
-    memset(j->idem, ++g_send_seq, OCD_IDEM_LEN);
+    seq_idem(j->idem);
     ocd_job_set_body(j, body, strlen(body));
     ocd_dbwriter_submit(w, j);
     return wait_result(w);
@@ -10331,6 +12407,95 @@ static const struct ocd_replay_todo *todo_of(const ocd_dbres *r, uint64_t mid) {
     for (size_t i = 0; r && i < r->n_rtodo; i++)
         if (r->rtodo[i].message_id == mid && r->rtodo[i].first == 0) return &r->rtodo[i];
     return NULL;
+}
+
+/* Whether `who` is in a result's fan-out. */
+static int fans_to(const ocd_dbres *r, uint64_t who) {
+    for (size_t i = 0; r && i < r->n_members; i++) if (r->members[i] == who) return 1;
+    return 0;
+}
+
+/* A block holds back every later change to a message it withheld, not only the
+ * send: an edit, a link preview, a vote and a poll edit, the to-do list, a
+ * reaction, a pin, a deletion and a restore reach everyone else in the
+ * conversation and never the member it was withheld from, while the block
+ * stands and after it is lifted (SCHEMA.md §3br). */
+static void test_blocks_hold_changes(void) {
+    const char *path = tdb("blocks_hold.db");
+    cleanup_db(path);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    uint64_t owner = reg(w, "bh-owner", "pw", OCW_ROLE_OWNER);
+    uint64_t bob   = reg(w, "bh-bob",   "pw", OCW_ROLE_MEMBER);
+    uint64_t carol = reg(w, "bh-carol", "pw", OCW_ROLE_MEMBER);
+    uint64_t dave  = reg(w, "bh-dave",  "pw", OCW_ROLE_MEMBER);
+    CHECK(owner && bob && carol && dave);
+    ocd_dbres *r = open_group(w, carol, bob, dave);
+    uint64_t gdm = (r && r->type == OCD_RES_CHANNEL_INFO) ? r->channel_id : 0;
+    ocd_dbres_free(r);
+    CHECK(gdm != 0);
+    r = set_block(w, bob, carol, 1); ocd_dbres_free(r);
+
+    /* carol writes a link, a poll and a to-do list: withheld from bob. */
+    int reached = 1;
+    uint64_t link = send_fanout(w, carol, gdm, "see https://example.com/x", bob, &reached);
+    CHECK(link && !reached);
+    static const char *const opts[] = { "Tea", "Coffee" };
+    r = post_poll(w, carol, gdm, 0, "Which?", opts, 2, 0, 0);
+    uint64_t poll = r ? r->message_id : 0;
+    CHECK(poll && !fans_to(r, bob));
+    ocd_dbres_free(r);
+    r = todo_send(w, carol, gdm, "/todo Errands");
+    uint64_t list = r ? r->message_id : 0;
+    CHECK(list && !fans_to(r, bob));
+    ocd_dbres_free(r);
+    CHECK(rm_count(path, "SELECT COUNT(*) FROM withheld_messages WHERE user_id=?1;", bob) == 3);
+
+    for (int round = 0; round < 2; round++) {
+        /* The fan-out of each change: carol and dave, never bob. */
+#define HOLDS(expr, want_type) do { ocd_dbres *x_ = (expr); \
+            CHECK(x_ && x_->type == (want_type)); \
+            CHECK(fans_to(x_, carol) && fans_to(x_, dave) && !fans_to(x_, bob)); \
+            ocd_dbres_free(x_); } while (0)
+        HOLDS(do_edit(w, carol, gdm, link, round ? "see https://example.com/x once more" : "see https://example.com/x again"),
+              OCD_RES_EDIT_OK);
+        {
+            ocd_job *j = ocd_job_new(OCD_JOB_UNFURL_STORE, 0);
+            j->channel_id = gdm; j->message_id = link;
+            j->unf_url = strdup("https://example.com/x");
+            j->unf_title = strdup("Example X");
+            j->unf_descr = strdup("About X");
+            ocd_dbwriter_submit(w, j);
+            HOLDS(wait_result(w), OCD_RES_UNFURL_STORED);
+        }
+        uint8_t pick = (uint8_t)round;
+        HOLDS(vote(w, dave, gdm, poll, &pick, 1), OCD_RES_POLL);
+        /* With votes cast only its deadline may move: that is the change. */
+        HOLDS(edit_poll(w, carol, gdm, poll, opts, 2, 0, 4102444800000ULL + (uint64_t)round * 60000ULL), OCD_RES_POLL_EDITED);
+        HOLDS(todo_add(w, dave, gdm, list, round ? "Post" : "Milk", ""), OCD_RES_TODO);
+        HOLDS(todo_mark(w, dave, gdm, list, 0, (uint8_t)(round == 0)), OCD_RES_TODO);
+        HOLDS(todo_rename(w, carol, gdm, list, round ? "Chores" : "Shopping"), OCD_RES_TODO);
+        HOLDS(react(w, dave, gdm, link, "thumbsup", round == 0 ? OCW_REACT_ADD : OCW_REACT_REMOVE), OCD_RES_REACTION_OK);
+        HOLDS(pin(w, dave, gdm, link, round == 0 ? OCW_PIN_ADD : OCW_PIN_REMOVE), OCD_RES_PIN_OK);
+        HOLDS(do_delete(w, carol, gdm, list), OCD_RES_DELETE_OK);
+        {
+            ocd_job *j = ocd_job_new(OCD_JOB_RESTORE, 9);
+            j->user_id = carol; j->channel_id = gdm; j->message_id = list;
+            ocd_dbwriter_submit(w, j);
+            HOLDS(wait_result(w), OCD_RES_RESTORE_OK);
+        }
+#undef HOLDS
+        /* bob's backfill never carries them. */
+        r = backfill(w, bob, gdm, 0);
+        CHECK(r && r->type == OCD_RES_BACKFILL_OK);
+        for (size_t i = 0; r && i < r->n_replay; i++)
+            CHECK(r->replay[i].message_id != link && r->replay[i].message_id != poll && r->replay[i].message_id != list);
+        ocd_dbres_free(r);
+        /* Then the block is lifted: what was withheld stays withheld. */
+        if (round == 0) { r = set_block(w, bob, carol, 0); CHECK(r && r->type == OCD_RES_BLOCKS && r->bl_n == 0); ocd_dbres_free(r); }
+    }
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
 }
 
 static void test_todos(void) {
@@ -10585,6 +12750,34 @@ static void test_todos(void) {
     cleanup_db(path);
 }
 
+/* Votes an import brought without their voters (wsimport.h) are counted with the rest, and
+ * hold a poll's options as votes do. */
+static void test_polls_carried(void) {
+    const char *path = tdb("polls_carried.db"), *opts[2] = { "Yes", "No" };
+    cleanup_db(path);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    uint64_t alice = reg(w, "pc-alice", "pw", OCW_ROLE_OWNER);
+    for (int multi = 0; multi < 2; multi++) {
+        ocd_dbres *r = post_poll(w, alice, OCD_DEFAULT_CHANNEL, 0, "Good?", opts, 2, (uint8_t)(OCW_POLL_ANONYMOUS | (multi ? OCW_POLL_MULTI : 0)), 0);
+        const uint64_t mid = r ? r->message_id : 0;
+        ocd_dbres_free(r);
+        sqlite3 *db = NULL;
+        char q[160];
+        snprintf(q, sizeof q, "UPDATE poll_options SET carried=3-idx WHERE message_id=%llu;", (unsigned long long)mid);
+        CHECK(raw_open(path, &db) == SQLITE_OK && sqlite3_exec(db, q, NULL, NULL, NULL) == SQLITE_OK);
+        sqlite3_close(db);
+        const uint8_t yes = 0;
+        r = vote(w, alice, OCD_DEFAULT_CHANNEL, mid, &yes, 1);
+        const struct ocd_replay_poll *p = poll_of(r, mid);
+        /* Three and two; who picked both cannot be known, so as few people as it could have been. */
+        CHECK(p && p->counts[0] == 4 && p->counts[1] == 2 && p->voters == (multi ? 4u : 6u));
+        ocd_dbres_free(r);
+    }
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
+}
+
 static void test_polls(void) {
     const char *path = tdb("polls.db");
     cleanup_db(path);
@@ -10819,6 +13012,103 @@ static int is_in(const char *path, uint64_t cid, uint64_t uid) {
              (unsigned long long)uid);
     return e2e_scalar(path, sql, cid) == 1;
 }
+/* RECAP_SET (REQ-310): stored whole and told back; a private channel the
+ * person is not in, or a DM, refused with what was stored kept; RECAP_GET the same. */
+static ocd_dbres *recap_job(ocd_dbwriter *w, int type, uint64_t uid, const uint64_t *ch, int n, uint16_t t, uint8_t days) {
+    ocd_job *j = ocd_job_new(type, 77);
+    j->user_id = uid;
+    j->recap.time_min = t; j->recap.days = days; j->recap.tz_offset_min = -300; j->recap.count = (uint8_t)n;
+    for (int i = 0; i < n; i++) j->recap.channels[i] = ch[i];
+    ocd_dbwriter_submit(w, j);
+    return wait_result(w);
+}
+static void test_recap_set(void) {
+    const char *path = tdb("recap.db");
+    cleanup_db(path);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    uint64_t me = reg(w, "rc-me", "pw", OCW_ROLE_MEMBER), other = reg(w, "rc-other", "pw", OCW_ROLE_MEMBER);
+    ocd_dbres *cr = create_channel(w, me, "rc-mine", 1);
+    uint64_t mine = cr ? cr->channel_id : 0;
+    ocd_dbres_free(cr);
+    cr = create_channel(w, other, "rc-secret", 0);
+    uint64_t secret = cr ? cr->channel_id : 0;
+    ocd_dbres_free(cr);
+    CHECK(mine && secret);
+    /* New: the defaults, nothing chosen. */
+    ocd_dbres *r = recap_job(w, OCD_JOB_RECAP_GET, me, NULL, 0, 0, 0);
+    CHECK(r && r->type == OCD_RES_RECAP && r->recap.count == 0 && r->recap.time_min == OCW_RECAP_DEFAULT_TIME &&
+          r->recap.days == OCW_RECAP_DEFAULT_DAYS);
+    ocd_dbres_free(r);
+    uint64_t one[1] = { mine };
+    r = recap_job(w, OCD_JOB_RECAP_SET, me, one, 1, 450, 0x02);
+    CHECK(r && r->type == OCD_RES_RECAP && r->recap_all && r->recap.count == 1 && r->recap.channels[0] == mine &&
+          r->recap.time_min == 450 && r->recap.days == 0x02 && r->recap.tz_offset_min == -300);
+    ocd_dbres_free(r);
+    uint64_t two[2] = { mine, secret };
+    r = recap_job(w, OCD_JOB_RECAP_SET, me, two, 2, 600, 0x7F);
+    CHECK(r && r->type == OCD_RES_CHANNEL_ERR && r->err_code == OCW_ERR_FORBIDDEN && r->channel_id == secret);
+    ocd_dbres_free(r);
+    ocd_job *dj = ocd_job_new(OCD_JOB_OPEN_DM, 78);
+    dj->user_id = me; dj->target_user_id = other;
+    ocd_dbwriter_submit(w, dj);
+    r = wait_result(w);
+    uint64_t dm = r ? r->channel_id : 0;
+    ocd_dbres_free(r);
+    uint64_t withdm[1] = { dm };
+    r = recap_job(w, OCD_JOB_RECAP_SET, me, withdm, 1, 600, 0x7F);
+    CHECK(r && r->type == OCD_RES_CHANNEL_ERR && r->err_code == OCW_ERR_INVALID_CHANNEL);
+    ocd_dbres_free(r);
+    r = recap_job(w, OCD_JOB_RECAP_GET, me, NULL, 0, 0, 0);   /* what was stored stands */
+    CHECK(r && r->recap.count == 1 && r->recap.time_min == 450 && r->recap.days == 0x02 && !r->recap_all);
+    ocd_dbres_free(r);
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
+}
+
+/* OPENCHIME_SIDEBAR_FOLDER_<n> (REQ-234): resolved at start to the public,
+ * unarchived channels it names, in its order, the others skipped; told to
+ * clients as sidebar_folder_<n> = "Name:id,id"; a folder naming none is not told. */
+static int visible(const char *key, char *val, size_t cap) {
+    char k[64];
+    for (size_t i = 0; ocd_config_visible(i, k, sizeof k, val, cap); i++) if (!strcmp(k, key)) return 1;
+    return 0;
+}
+static void test_sidebar_folders(void) {
+    const char *path = tdb("folders.db");
+    cleanup_db(path);
+    char err[256], v[1024];
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    uint64_t owner = reg(w, "sf-owner", "pw", OCW_ROLE_OWNER);
+    ocd_dbres *cr = create_channel(w, owner, "builds", 1);
+    uint64_t builds = cr ? cr->channel_id : 0;
+    ocd_dbres_free(cr);
+    cr = create_channel(w, owner, "deploys", 1);
+    uint64_t deploys = cr ? cr->channel_id : 0;
+    ocd_dbres_free(cr);
+    cr = create_channel(w, owner, "hidden", 0);
+    ocd_dbres_free(cr);
+    CHECK(builds && deploys);
+    ocd_dbwriter_stop(w);
+    setenv("OPENCHIME_SIDEBAR_FOLDER_2", "Engineering: #deploys, hidden #nowhere #builds", 1);
+    setenv("OPENCHIME_SIDEBAR_FOLDER_5", "Empty: #nowhere", 1);
+    CHECK(ocd_config_load(err, sizeof err) == 0);
+    w = start_db(path);                                   /* resolved as it starts */
+    char want[96];
+    snprintf(want, sizeof want, "Engineering:%llu,%llu", (unsigned long long)deploys, (unsigned long long)builds);
+    CHECK(visible("sidebar_folder_2", v, sizeof v) && !strcmp(v, want));
+    CHECK(!visible("sidebar_folder_5", v, sizeof v) && !visible("sidebar_folder_1", v, sizeof v));
+    unsetenv("OPENCHIME_SIDEBAR_FOLDER_2");
+    unsetenv("OPENCHIME_SIDEBAR_FOLDER_5");
+    CHECK(ocd_config_load(err, sizeof err) == 0);
+    ocd_dbwriter_stop(w);
+    w = start_db(path);
+    CHECK(!visible("sidebar_folder_2", v, sizeof v));    /* gone with its setting */
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
+}
+
 static void test_default_channels(void) {
     const char *path = tdb("defchan.db");
     cleanup_db(path);
@@ -10839,7 +13129,7 @@ static void test_default_channels(void) {
     CHECK(ann && old && sec);
     sqlite3 *db = NULL;
     CHECK(raw_open(path, &db) == SQLITE_OK);
-    sqlite3_busy_timeout(db, 5000);
+    oc_test_db_waits(db);
     char upd[128];
     snprintf(upd, sizeof upd, "UPDATE channels SET archived_at_ms=1 WHERE id=%llu;", (unsigned long long)old);
     CHECK(sqlite3_exec(db, upd, NULL, NULL, NULL) == SQLITE_OK);
@@ -10914,7 +13204,7 @@ static void age_message(const char *path, uint64_t mid, int64_t ago_ms) {
     snprintf(sql, sizeof sql, "UPDATE messages SET created_at_ms=%lld WHERE id=%llu;",
              (long long)((int64_t)held_now() - ago_ms), (unsigned long long)mid);
     CHECK(raw_open(path, &db) == SQLITE_OK);
-    sqlite3_busy_timeout(db, 5000);
+    oc_test_db_waits(db);
     CHECK(sqlite3_exec(db, sql, NULL, NULL, NULL) == SQLITE_OK);
     sqlite3_close(db);
 }
@@ -11810,7 +14100,7 @@ static ocd_dbres *find_at(ocd_dbwriter *w, uint64_t uid, uint64_t ch, uint64_t p
 static void set_time(const char *path, uint64_t mid, uint64_t ms) {
     sqlite3 *raw = NULL;
     if (raw_open(path, &raw) != SQLITE_OK) return;
-    sqlite3_busy_timeout(raw, 2000);
+    oc_test_db_waits(raw);
     sqlite3_stmt *st = NULL;
     if (sqlite3_prepare_v2(raw, "UPDATE messages SET created_at_ms=?2 WHERE id=?1;", -1, &st, NULL) == SQLITE_OK) {
         sqlite3_bind_int64(st, 1, (sqlite3_int64)mid);
@@ -11893,6 +14183,284 @@ static ocd_dbres *move_msg(ocd_dbwriter *w, uint64_t uid, uint64_t mid, uint64_t
     j->move_marker = (uint8_t)marker;
     ocd_dbwriter_submit(w, j);
     return wait_result(w);
+}
+
+/* A channel's posting policy: set by its managers, admins and owners; while
+ * it holds, a member's send, reply and move into it are refused, theirs are
+ * not; it rides CHANNEL_INFO; a DM has none. */
+static int64_t raw_num(const char *path, const char *sql, uint64_t id);   /* below */
+static ocd_dbres *pp_send(ocd_dbwriter *w, uint64_t uid, uint64_t ch, const char *body) {
+    ocd_job *j = ocd_job_new(OCD_JOB_SEND, 64);
+    j->user_id = uid; j->channel_id = ch;
+    seq_idem(j->idem);
+    ocd_job_set_body(j, body, strlen(body));
+    ocd_dbwriter_submit(w, j);
+    return wait_result(w);
+}
+
+static void test_post_policy(void) {
+    const char *path = tdb("postpolicy.db");
+    cleanup_db(path);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    uint64_t own = reg(w, "pp-owner", "pw", OCW_ROLE_OWNER), mgr = reg(w, "pp-mgr", "pw", OCW_ROLE_MEMBER);
+    uint64_t mem = reg(w, "pp-mem", "pw", OCW_ROLE_MEMBER);
+    ocd_dbres *r = create_channel(w, own, "announcements", 1);
+    uint64_t ch = r ? r->channel_id : 0;
+    CHECK(r && r->ch_post_policy == OCW_POST_EVERYONE);
+    ocd_dbres_free(r);
+    ocd_dbres_free(chan_member(w, OCD_JOB_INVITE_CHANNEL, own, ch, mgr));
+    ocd_dbres_free(chan_member(w, OCD_JOB_INVITE_CHANNEL, own, ch, mem));
+    ocd_dbres_free(chan_manager(w, 1, own, ch, mgr));
+    r = pp_send(w, mem, ch, "before");                 /* everyone, to start with */
+    CHECK(r && r->type == OCD_RES_SEND_OK);
+    uint64_t mid = r ? r->message_id : 0;
+    ocd_dbres_free(r);
+    /* A member may not restrict it; a manager may, and every member is told. */
+    r = chan_update(w, mem, ch, OCW_CHUP_POST_MANAGERS, "");
+    CHECK(r && r->type == OCD_RES_CHANNEL_ERR && r->err_code == OCW_ERR_FORBIDDEN);
+    ocd_dbres_free(r);
+    r = chan_update(w, mgr, ch, OCW_CHUP_POST_MANAGERS, "");
+    CHECK(r && r->type == OCD_RES_CHANNEL_INFO && r->ch_post_policy == OCW_POST_MANAGERS && r->ch_fanout);
+    ocd_dbres_free(r);
+    CHECK(raw_num(path, "SELECT COUNT(*) FROM audit_log WHERE action='channel.post_policy' AND channel_id=?1", ch) == 1);
+    /* Now: the member's send, reply and move refused; the manager's and the owner's not. */
+    r = pp_send(w, mem, ch, "no");
+    CHECK(r && r->type == OCD_RES_SEND_ERR && r->err_code == OCW_ERR_POSTING_RESTRICTED);
+    ocd_dbres_free(r);
+    r = send_reply(w, mem, ch, mid, "no");
+    CHECK(r && r->type == OCD_RES_REPLY_ERR && r->err_code == OCW_ERR_POSTING_RESTRICTED);
+    ocd_dbres_free(r);
+    r = pp_send(w, mem, OCD_DEFAULT_CHANNEL, "from general");
+    uint64_t gm = r ? r->message_id : 0;
+    ocd_dbres_free(r);
+    r = move_msg(w, mem, gm, ch, 0, 0);
+    CHECK(r && r->err_code == OCW_ERR_POSTING_RESTRICTED);
+    ocd_dbres_free(r);
+    r = pp_send(w, mgr, ch, "manager");
+    CHECK(r && r->type == OCD_RES_SEND_OK);
+    ocd_dbres_free(r);
+    r = pp_send(w, own, ch, "owner");
+    CHECK(r && r->type == OCD_RES_SEND_OK);
+    ocd_dbres_free(r);
+    /* Open again: the member posts. */
+    r = chan_update(w, own, ch, OCW_CHUP_POST_EVERYONE, "");
+    CHECK(r && r->type == OCD_RES_CHANNEL_INFO && r->ch_post_policy == OCW_POST_EVERYONE);
+    ocd_dbres_free(r);
+    r = pp_send(w, mem, ch, "after");
+    CHECK(r && r->type == OCD_RES_SEND_OK);
+    ocd_dbres_free(r);
+    /* A DM has no policy. */
+    {
+        ocd_job *jd = ocd_job_new(OCD_JOB_OPEN_DM, 342);
+        jd->user_id = own; jd->target_user_id = mem;
+        ocd_dbwriter_submit(w, jd);
+        ocd_dbres *d = wait_result(w);
+        uint64_t dm = d ? d->channel_id : 0;
+        ocd_dbres_free(d);
+        r = chan_update(w, own, dm, OCW_CHUP_POST_MANAGERS, "");
+        CHECK(r && r->type == OCD_RES_CHANNEL_ERR && r->err_code == OCW_ERR_INVALID_CHANNEL);
+        ocd_dbres_free(r);
+    }
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
+}
+
+/* A DM closed: out of the closer's list alone; open again by any message, a
+ * thread reply too, or by opening it; never a channel, an end-to-end DM, or
+ * one the caller is not in. */
+static ocd_dbres *cc_job(ocd_dbwriter *w, uint64_t uid, uint64_t ch, int close) {
+    ocd_job *j = ocd_job_new(OCD_JOB_SET_CLOSED, 71);
+    j->user_id = uid; j->channel_id = ch; j->conv_close = (uint8_t)close;
+    ocd_dbwriter_submit(w, j);
+    return wait_result(w);
+}
+
+static int cc_listed_closed(ocd_dbwriter *w, uint64_t uid, uint64_t ch) {
+    ocd_dbres *r = list_channels(w, uid);
+    int c = -1;
+    for (size_t i = 0; r && i < r->n_chlist; i++) if (r->chlist[i].channel_id == ch) c = r->chlist[i].closed;
+    ocd_dbres_free(r);
+    return c;
+}
+
+static ocd_dbres *cc_open_dm(ocd_dbwriter *w, uint64_t self, uint64_t other, int e2e) {
+    ocd_job *j = ocd_job_new(OCD_JOB_OPEN_DM, 342);
+    j->user_id = self; j->target_user_id = other; j->e2e = (uint8_t)e2e;
+    ocd_dbwriter_submit(w, j);
+    return wait_result(w);
+}
+
+static ocd_dbres *pp_send_cc(ocd_dbwriter *w, uint64_t uid, uint64_t ch, const char *body) {
+    ocd_job *j = ocd_job_new(OCD_JOB_SEND, 64);
+    j->user_id = uid; j->channel_id = ch;
+    seq_idem(j->idem);
+    ocd_job_set_body(j, body, strlen(body));
+    ocd_dbwriter_submit(w, j);
+    return wait_result(w);
+}
+
+static void test_close_conversation(void) {
+    const char *path = tdb("closeconv.db");
+    cleanup_db(path);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    uint64_t alice = reg(w, "cc-alice", "pw", OCW_ROLE_OWNER), bob = reg(w, "cc-bob", "pw", OCW_ROLE_MEMBER);
+    uint64_t carol = reg(w, "cc-carol", "pw", OCW_ROLE_MEMBER);
+    ocd_dbres *r = cc_open_dm(w, alice, bob, 0);
+    uint64_t dm = r ? r->channel_id : 0;
+    ocd_dbres_free(r);
+    CHECK(dm);
+    r = pp_send_cc(w, bob, dm, "hi");
+    uint64_t root = r ? r->message_id : 0;
+    ocd_dbres_free(r);
+    /* Closed for alice alone, and told to her. */
+    r = cc_job(w, alice, dm, 1);
+    CHECK(r && r->type == OCD_RES_CONV_CLOSED && r->user_id == alice && r->channel_id == dm && r->conv_close == 1);
+    ocd_dbres_free(r);
+    CHECK(cc_listed_closed(w, alice, dm) == 1 && cc_listed_closed(w, bob, dm) == 0);
+    /* A message from bob opens it again. */
+    ocd_dbres_free(pp_send_cc(w, bob, dm, "still there?"));
+    CHECK(cc_listed_closed(w, alice, dm) == 0);
+    /* So does a thread reply, her own included. */
+    ocd_dbres_free(cc_job(w, alice, dm, 1));
+    ocd_dbres_free(send_reply(w, alice, dm, root, "from my phone"));
+    CHECK(cc_listed_closed(w, alice, dm) == 0);
+    /* And opening it again, which tells her other devices. */
+    ocd_dbres_free(cc_job(w, alice, dm, 1));
+    r = cc_open_dm(w, alice, bob, 0);
+    CHECK(r && r->type == OCD_RES_CHANNEL_INFO && r->channel_id == dm && r->conv_reopened == 1 && r->user_id == alice);
+    ocd_dbres_free(r);
+    CHECK(cc_listed_closed(w, alice, dm) == 0);
+    r = cc_open_dm(w, alice, bob, 0);                     /* open already: nothing to tell */
+    CHECK(r && r->conv_reopened == 0);
+    ocd_dbres_free(r);
+    /* Refused: a channel, one she is not in, an end-to-end DM. */
+    r = cc_job(w, alice, OCD_DEFAULT_CHANNEL, 1);
+    CHECK(r && r->type == OCD_RES_CHANNEL_ERR && r->err_code == OCW_ERR_INVALID_CHANNEL);
+    ocd_dbres_free(r);
+    r = cc_job(w, carol, dm, 1);
+    CHECK(r && r->type == OCD_RES_CHANNEL_ERR && r->err_code == OCW_ERR_NOT_A_MEMBER);
+    ocd_dbres_free(r);
+    {
+        sqlite3 *raw = NULL;
+        CHECK(raw_open(path, &raw) == SQLITE_OK);
+        char sql[200];
+        snprintf(sql, sizeof sql, "UPDATE channels SET e2e=1 WHERE id=%llu;", (unsigned long long)dm);
+        CHECK(sqlite3_exec(raw, sql, NULL, NULL, NULL) == SQLITE_OK);
+        sqlite3_close(raw);
+    }
+    r = cc_job(w, alice, dm, 1);
+    CHECK(r && r->type == OCD_RES_CHANNEL_ERR && r->err_code == OCW_ERR_FORBIDDEN);
+    ocd_dbres_free(r);
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
+}
+static int64_t raw_num(const char *path, const char *sql, uint64_t id);   /* below */
+
+/* A DM turned into a private channel: proposed, agreed by all, converted with
+ * its history; one decline or a withdrawal ends a proposal; one at a time; a
+ * taken name refused; never an end-to-end DM or a DM with oneself; the pair
+ * opening a DM again gets a new one. */
+static ocd_dbres *dmc_job(ocd_dbwriter *w, int type, uint64_t uid, uint64_t ch, const char *name, int agree) {
+    ocd_job *j = ocd_job_new(type, 81);
+    j->user_id = uid; j->channel_id = ch; j->dmc_agree = (uint8_t)agree;
+    if (name) j->ch_name = strdup(name);
+    ocd_dbwriter_submit(w, j);
+    return wait_result(w);
+}
+
+static uint64_t dmc_group(ocd_dbwriter *w, uint64_t a, uint64_t b, uint64_t c) {
+    ocd_job *j = ocd_job_new(OCD_JOB_OPEN_GROUP_DM, 1);
+    j->user_id = a; j->group_uids[0] = b; j->group_uids[1] = c; j->n_group_uids = 2;
+    ocd_dbwriter_submit(w, j);
+    ocd_dbres *r = wait_result(w);
+    uint64_t id = (r && r->type == OCD_RES_CHANNEL_INFO) ? r->channel_id : 0;
+    ocd_dbres_free(r);
+    return id;
+}
+
+static void test_dm_conversion(void) {
+    const char *path = tdb("dmconv.db");
+    cleanup_db(path);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    uint64_t ana = reg(w, "dc-ana", "pw", OCW_ROLE_MEMBER), ben = reg(w, "dc-ben", "pw", OCW_ROLE_MEMBER);
+    uint64_t cy = reg(w, "dc-cy", "pw", OCW_ROLE_MEMBER), out = reg(w, "dc-out", "pw", OCW_ROLE_MEMBER);
+    uint64_t gdm = dmc_group(w, ana, ben, cy);
+    CHECK(gdm != 0);
+    CHECK(send_id(w, ben, gdm, "kept history") != 0);
+    /* Proposed: ana agrees by proposing; one at a time; someone not in it is refused. */
+    ocd_dbres *r = dmc_job(w, OCD_JOB_DMCONV_PROPOSE, ana, gdm, "design-crew", 0);
+    CHECK(r && r->type == OCD_RES_DMCONV && r->dmc.proposer == ana && r->dmc.n == 1 && r->dmc.agreed[0] == ana &&
+          r->n_members == 3 && !r->dmc_converted && r->dmc.name && !strcmp(r->dmc.name, "design-crew"));
+    ocd_dbres_free(r);
+    r = dmc_job(w, OCD_JOB_DMCONV_PROPOSE, ben, gdm, "other", 0);
+    CHECK(r && r->type == OCD_RES_CHANNEL_ERR && r->err_code == OCW_ERR_FORBIDDEN);
+    ocd_dbres_free(r);
+    r = dmc_job(w, OCD_JOB_DMCONV_ANSWER, out, gdm, NULL, 1);
+    CHECK(r && r->type == OCD_RES_CHANNEL_ERR && r->err_code == OCW_ERR_NOT_A_MEMBER);
+    ocd_dbres_free(r);
+    /* A decline ends it, said in the conversation. */
+    r = dmc_job(w, OCD_JOB_DMCONV_ANSWER, cy, gdm, NULL, 0);
+    CHECK(r && r->type == OCD_RES_DMCONV && r->dmc.proposer == 0);
+    ocd_dbres_free(r);
+    CHECK(raw_num(path, "SELECT COUNT(*) FROM messages WHERE channel_id=?1 AND CAST(body AS TEXT) LIKE '%declined, so the proposal is withdrawn%'", gdm) == 1);
+    /* Withdrawn by its proposer alone. */
+    ocd_dbres_free(dmc_job(w, OCD_JOB_DMCONV_PROPOSE, ana, gdm, "design-crew", 0));
+    r = dmc_job(w, OCD_JOB_DMCONV_WITHDRAW, ben, gdm, NULL, 0);
+    CHECK(r && r->type == OCD_RES_CHANNEL_ERR && r->err_code == OCW_ERR_FORBIDDEN);
+    ocd_dbres_free(r);
+    r = dmc_job(w, OCD_JOB_DMCONV_WITHDRAW, ana, gdm, NULL, 0);
+    CHECK(r && r->type == OCD_RES_DMCONV && r->dmc.proposer == 0);
+    ocd_dbres_free(r);
+    /* A taken name is refused. */
+    ocd_dbres_free(create_channel(w, out, "taken-name", 1));
+    r = dmc_job(w, OCD_JOB_DMCONV_PROPOSE, ana, gdm, "taken-name", 0);
+    CHECK(r && r->type == OCD_RES_CHANNEL_ERR && r->err_code == OCW_ERR_CHANNEL_EXISTS);
+    ocd_dbres_free(r);
+    /* Everyone agrees: a private channel, its history kept, the proposer its manager. */
+    ocd_dbres_free(dmc_job(w, OCD_JOB_DMCONV_PROPOSE, ana, gdm, "design-crew", 0));
+    r = dmc_job(w, OCD_JOB_DMCONV_ANSWER, ben, gdm, NULL, 1);
+    CHECK(r && r->type == OCD_RES_DMCONV && r->dmc.n == 2 && !r->dmc_converted);
+    ocd_dbres_free(r);
+    r = dmc_job(w, OCD_JOB_DMCONV_ANSWER, cy, gdm, NULL, 1);
+    CHECK(r && r->type == OCD_RES_DMCONV && r->dmc_converted && r->dmc.proposer == 0 && r->ch_kind == OCW_CHANNEL_KIND &&
+          r->ch_is_public == 0 && r->ch_name && !strcmp(r->ch_name, "design-crew") && r->ch_fanout && r->n_members == 3);
+    ocd_dbres_free(r);
+    CHECK(raw_num(path, "SELECT COUNT(*) FROM messages WHERE channel_id=?1 AND CAST(body AS TEXT)='kept history'", gdm) == 1);
+    CHECK(raw_num(path, "SELECT COUNT(*) FROM channel_managers WHERE channel_id=?1", gdm) == 1);
+    CHECK(raw_num(path, "SELECT dm_key IS NULL FROM channels WHERE id=?1", gdm) == 1);
+    CHECK(raw_num(path, "SELECT COUNT(*) FROM dm_conversions WHERE channel_id=?1", gdm) == 0);
+    /* A channel now: nothing more to propose; the same three open a new DM. */
+    r = dmc_job(w, OCD_JOB_DMCONV_PROPOSE, ana, gdm, "again", 0);
+    CHECK(r && r->type == OCD_RES_CHANNEL_ERR && r->err_code == OCW_ERR_INVALID_CHANNEL);
+    ocd_dbres_free(r);
+    uint64_t again = dmc_group(w, ana, ben, cy);
+    CHECK(again != 0 && again != gdm);
+    /* Never a DM with oneself; never an end-to-end DM. */
+    {
+        ocd_job *jd = ocd_job_new(OCD_JOB_OPEN_DM, 342);
+        jd->user_id = ana; jd->target_user_id = ana;
+        ocd_dbwriter_submit(w, jd);
+        ocd_dbres *d = wait_result(w);
+        uint64_t notes = d ? d->channel_id : 0;
+        ocd_dbres_free(d);
+        r = dmc_job(w, OCD_JOB_DMCONV_PROPOSE, ana, notes, "notes", 0);
+        CHECK(r && r->type == OCD_RES_CHANNEL_ERR && r->err_code == OCW_ERR_INVALID_CHANNEL);
+        ocd_dbres_free(r);
+        sqlite3 *raw = NULL;
+        CHECK(raw_open(path, &raw) == SQLITE_OK);
+        char sql[120];
+        snprintf(sql, sizeof sql, "UPDATE channels SET e2e=1 WHERE id=%llu;", (unsigned long long)again);
+        CHECK(sqlite3_exec(raw, sql, NULL, NULL, NULL) == SQLITE_OK);
+        sqlite3_close(raw);
+        r = dmc_job(w, OCD_JOB_DMCONV_PROPOSE, ana, again, "secret", 0);
+        CHECK(r && r->type == OCD_RES_CHANNEL_ERR && r->err_code == OCW_ERR_FORBIDDEN);
+        ocd_dbres_free(r);
+    }
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
 }
 /* One number from the file, by a query with one id bound. */
 static int64_t raw_num(const char *path, const char *sql, uint64_t id) {
@@ -12097,6 +14665,116 @@ static int raw_count(const char *path, const char *sql) {
     sqlite3_close(raw);
     return n;
 }
+/* Reminders for people and channels (REQ-283): refused when they cannot be
+ * kept; posted by the workspace's own sender when due; a weekdays one over a
+ * Friday comes back on Monday, a monthly one on the 31st on the next month's
+ * last day, both in the creator's own zone; one whose person left is removed
+ * and its creator told. */
+static ocd_dbres *set_rem(ocd_dbwriter *w, uint64_t uid, uint64_t id, uint8_t op, uint64_t to_user, uint64_t to_ch,
+                          uint64_t at, uint8_t repeat, const char *text) {
+    ocd_job *j = ocd_job_new(OCD_JOB_SET_REMINDER, 66);
+    j->user_id = uid; j->message_id = id; j->rem_op = op; j->rem_user = to_user; j->rem_channel = to_ch;
+    j->rem_at = at; j->rem_repeat = repeat; j->rem_text = text ? strdup(text) : NULL;
+    ocd_dbwriter_submit(w, j);
+    return wait_result(w);
+}
+static int rem_ok(ocd_dbres *r, size_t want) {   /* frees r */
+    int ok = r && r->type == OCD_RES_REMINDERS && r->n_rem_rows == want;
+    ocd_dbres_free(r);
+    return ok;
+}
+static int rem_refused(ocd_dbres *r) {   /* frees r */
+    int ok = r && r->type == OCD_RES_REMINDER_ERR && r->err_code == OCW_ERR_INVALID_REMINDER;
+    ocd_dbres_free(r);
+    return ok;
+}
+static void fire_all(ocd_dbwriter *w) {
+    ocd_dbres_free(fire_reminders(w));
+    for (ocd_dbres *x; (x = next_answer(w)) != NULL;) ocd_dbres_free(x);
+}
+static long long rem_next(const char *path, const char *text) {
+    char q[200];
+    snprintf(q, sizeof q, "SELECT COALESCE((SELECT next_at_ms FROM reminders WHERE text='%s'),0);", text);
+    return (long long)e2e_scalar(path, q, 0);
+}
+static int notice_has(const char *path, uint64_t cid, const char *want) {
+    int n = 0;
+    char *got = last_notice(path, cid, &n);
+    int ok = got && strstr(got, want);
+    if (!ok) printf("  notice in %llu: \"%s\"\n", (unsigned long long)cid, got ? got : "");
+    free(got);
+    return ok;
+}
+static void test_reminders_for_others(void) {
+    const char *path = tdb("reminders.db");
+    cleanup_db(path);
+    hold_clock(HELD_MS);                         /* Thursday 1 January 2026, 00:00 UTC */
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    if (!w) { hold_clock(0); return; }
+    uint64_t owner = reg(w, "rm-owner", "pw", OCW_ROLE_OWNER);
+    uint64_t ana   = reg(w, "rm-ana",   "pw", OCW_ROLE_MEMBER);
+    uint64_t bob   = reg(w, "rm-bob",   "pw", OCW_ROLE_MEMBER);
+    uint64_t carol = reg(w, "rm-carol", "pw", OCW_ROLE_MEMBER);
+    const uint64_t ch = OCD_DEFAULT_CHANNEL, M = 60000, H = 3600000, D = 86400000;
+    {   /* ana is five hours behind UTC */
+        ocd_job *j = ocd_job_new(OCD_JOB_SET_TZ_OFFSET, 67);
+        j->user_id = ana; j->tz_offset_min = -300;
+        ocd_dbwriter_submit(w, j);
+        ocd_dbres_free(wait_result(w));
+    }
+    /* Refused: no text, two targets, none, a bad repeat, a channel she may not post in. */
+    CHECK(rem_refused(set_rem(w, ana, 0, OCW_REMINDER_SET, bob, 0, HELD_MS + M, OCW_REPEAT_NONE, "")));
+    CHECK(rem_refused(set_rem(w, ana, 0, OCW_REMINDER_SET, bob, ch, HELD_MS + M, OCW_REPEAT_NONE, "x")));
+    CHECK(rem_refused(set_rem(w, ana, 0, OCW_REMINDER_SET, 0, 0, HELD_MS + M, OCW_REPEAT_NONE, "x")));
+    CHECK(rem_refused(set_rem(w, ana, 0, OCW_REMINDER_SET, bob, 0, HELD_MS + M, 9, "x")));
+    ocd_dbres *r = create_channel(w, owner, "rm-private", 0);
+    uint64_t priv = r && r->type == OCD_RES_CHANNEL_INFO ? r->channel_id : 0;
+    ocd_dbres_free(r);
+    CHECK(rem_refused(set_rem(w, ana, 0, OCW_REMINDER_SET, 0, priv, HELD_MS + M, OCW_REPEAT_NONE, "x")));
+    /* Kept: a person, a channel, weekdays and monthly for herself, someone who will leave. */
+    CHECK(rem_ok(set_rem(w, ana, 0, OCW_REMINDER_SET, bob, 0, HELD_MS + M, OCW_REPEAT_NONE, "call the vendor"), 1));
+    CHECK(rem_ok(set_rem(w, ana, 0, OCW_REMINDER_SET, 0, ch, HELD_MS + M, OCW_REPEAT_WEEKLY, "standup notes"), 2));
+    CHECK(rem_ok(set_rem(w, ana, 0, OCW_REMINDER_SET, ana, 0, HELD_MS + 1 * D + 14 * H, OCW_REPEAT_WEEKDAYS, "timesheet"), 3));
+    CHECK(rem_ok(set_rem(w, ana, 0, OCW_REMINDER_SET, ana, 0, HELD_MS + 30 * D + 14 * H, OCW_REPEAT_MONTHLY, "invoices"), 4));
+    CHECK(rem_ok(set_rem(w, ana, 0, OCW_REMINDER_SET, carol, 0, HELD_MS + 2 * M, OCW_REPEAT_NONE, "return the keys"), 5));
+    /* Someone else's is not hers to change; the list is her own alone. */
+    CHECK(rem_refused(set_rem(w, bob, (uint64_t)rem_next(path, "x") + 1, OCW_REMINDER_DELETE, 0, 0, 0, 0, NULL)));
+    CHECK(rem_ok(set_rem(w, bob, 0, OCW_REMINDER_LIST, 0, 0, 0, 0, NULL), 0));
+    {
+        ocd_job *rm = ocd_job_new(OCD_JOB_REMOVE_USER, 68);
+        rm->user_id = owner; rm->target_user_id = carol;
+        ocd_dbwriter_submit(w, rm);
+        ocd_dbres_free(wait_result(w));
+    }
+    /* Due: bob told directly, the channel in the channel; carol's goes, and ana hears why. */
+    move_clock(3 * M);
+    fire_all(w);
+    CHECK(notice_has(path, notice_dm_of(path, bob), "Reminder from @rm-ana: call the vendor"));
+    CHECK(notice_has(path, ch, "Reminder from @rm-ana: standup notes"));
+    CHECK(notice_has(path, notice_dm_of(path, ana), "the person it was for has left"));
+    CHECK(rem_next(path, "call the vendor") == 0 && rem_next(path, "return the keys") == 0);
+    CHECK(rem_next(path, "standup notes") == (long long)(HELD_MS + 7 * D + M));
+    /* Friday 09:00 hers: fired, then Monday 09:00 hers. */
+    move_clock(1 * D + 14 * H + M);
+    fire_all(w);
+    CHECK(notice_has(path, notice_dm_of(path, ana), "timesheet"));
+    CHECK(rem_next(path, "timesheet") == (long long)(HELD_MS + 4 * D + 14 * H));
+    /* The 31st: fired, then 28 February. */
+    move_clock(30 * D + 14 * H + M);
+    fire_all(w);
+    CHECK(rem_next(path, "invoices") == (long long)(HELD_MS + 58 * D + 14 * H));
+    /* Deleted: gone from her list. */
+    r = set_rem(w, ana, 0, OCW_REMINDER_LIST, 0, 0, 0, 0, NULL);
+    uint64_t inv = 0;
+    for (size_t i = 0; r && i < r->n_rem_rows; i++) if (r->rem_rows[i].text && !strcmp(r->rem_rows[i].text, "invoices")) inv = r->rem_rows[i].id;
+    ocd_dbres_free(r);
+    CHECK(inv && rem_ok(set_rem(w, ana, inv, OCW_REMINDER_DELETE, 0, 0, 0, 0, NULL), 2));
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
+    hold_clock(0);
+}
+
 static void test_reminders(void) {
     const char *path = tdb("remind.db");
     cleanup_db(path);
@@ -12157,6 +14835,147 @@ static void test_reminders(void) {
     cleanup_db(path);
 }
 
+/* To-do (REQ-231): a saved message checked off and back, its reminder not
+ * fired while done; only one that is saved; done ones listed for 30 days. */
+static void test_saved_done(void) {
+    const char *path = tdb("saved_done.db");
+    cleanup_db(path);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    uint64_t alice = reg(w, "sd-alice", "pw", OCW_ROLE_OWNER), bob = reg(w, "sd-bob", "pw", OCW_ROLE_MEMBER);
+    uint8_t idem[OCD_IDEM_LEN];
+    memset(idem, 0x71, sizeof idem);
+    uint64_t mid = send_msg(w, bob, idem, "review the deck");
+    memset(idem, 0x72, sizeof idem);
+    uint64_t other = send_msg(w, bob, idem, "not saved");
+    uint64_t now = held_now();
+    ocd_dbres_free(remind(w, alice, mid, now - 1));            /* saved, its reminder due */
+    ocd_dbres *r = save_item(w, alice, mid, OCW_SAVE_DONE);
+    CHECK(r && r->type == OCD_RES_SAVED_OK && r->save_op == OCW_SAVE_DONE && r->saved_done_at == now &&
+          r->remind_at == now - 1 && r->saved_at != 0);
+    ocd_dbres_free(r);
+    CHECK(fired_for(fire_reminders(w), alice, mid) == 0);      /* done: it does not fire */
+    r = list_saved(w, alice);
+    CHECK(r && r->n_slist == 1 && r->slist[0].done_at == now);
+    ocd_dbres_free(r);
+    r = save_item(w, alice, other, OCW_SAVE_DONE);              /* not saved: nothing to check off */
+    CHECK(r && r->type == OCD_RES_LIST_ERR && r->err_code == OCW_ERR_UNKNOWN_MESSAGE);
+    ocd_dbres_free(r);
+    /* Done 31 days ago: kept, but no longer listed. */
+    clock_ahead(31ull * 24 * 3600 * 1000);
+    r = list_saved(w, alice);
+    CHECK(r && r->n_slist == 0);
+    ocd_dbres_free(r);
+    CHECK(raw_count(path, "SELECT COUNT(*) FROM saved_items WHERE done_at_ms IS NOT NULL;") == 1);
+    /* Not done again: listed, and its reminder fires once more when set. */
+    r = save_item(w, alice, mid, OCW_SAVE_UNDONE);
+    CHECK(r && r->type == OCD_RES_SAVED_OK && r->saved_done_at == 0);
+    ocd_dbres_free(r);
+    r = list_saved(w, alice);
+    CHECK(r && r->n_slist == 1 && r->slist[0].done_at == 0);
+    ocd_dbres_free(r);
+    clock_ahead(0);
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
+}
+
+/* To-do items (REQ-231, REQ-283): added, edited, done and not, deleted; told
+ * whole each time; another person's is not there to them; text from 1 to 500
+ * bytes; no more than 500 open; listed with saved items, done ones for 30
+ * days; a reminder fires once, not while done, into activity. */
+static ocd_dbres *todo_job(ocd_dbwriter *w, uint64_t uid, uint8_t op, uint64_t id, const char *text, uint64_t due, uint64_t remind) {
+    ocd_job *j = ocd_job_new(OCD_JOB_SET_TODO, 71);
+    j->user_id = uid; j->todo_op = op; j->todo_id = id; j->todo_due_ms = due; j->remind_at_ms = remind;
+    if (text) { j->body_len = strlen(text); j->body = malloc(j->body_len + 1); memcpy(j->body, text, j->body_len + 1); }
+    ocd_dbwriter_submit(w, j);
+    return wait_result(w);
+}
+
+static void test_todo_items(void) {
+    const char *path = tdb("todo_items.db");
+    cleanup_db(path);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    uint64_t alice = reg(w, "td-alice", "pw", OCW_ROLE_OWNER), bob = reg(w, "td-bob", "pw", OCW_ROLE_MEMBER);
+    uint64_t now = held_now(), day = 24ull * 3600 * 1000;
+    ocd_dbres *r = todo_job(w, alice, OCW_TODO_ADD, 0, "Send the report", now + day, now + 3600000);
+    CHECK(r && r->type == OCD_RES_TODO_ITEM && r->user_id == alice && r->todo_item.id != 0 &&
+          !strcmp(r->todo_item.text, "Send the report") && r->todo_item.due_ms == now + day &&
+          r->todo_item.remind_at_ms == now + 3600000 && r->todo_item.created_at_ms == now && !r->todo_item.deleted);
+    uint64_t id = r ? r->todo_item.id : 0;
+    ocd_dbres_free(r);
+    /* Edited: its text and due time; a reminder moved fires afresh. */
+    r = todo_job(w, alice, OCW_TODO_EDIT, id, "Send the Q3 report", now + 2 * day, now - 1);
+    CHECK(r && r->type == OCD_RES_TODO_ITEM && !strcmp(r->todo_item.text, "Send the Q3 report") && r->todo_item.due_ms == now + 2 * day);
+    ocd_dbres_free(r);
+    /* Its reminder fires once, into her activity with its text. */
+    r = fire_reminders(w);
+    int fired = 0;
+    for (ocd_dbres *t = r; t; t = t->next)
+        if (t->type == OCD_RES_REMINDER_DUE && t->todo_reminder && t->user_id == alice && t->message_id == id &&
+            t->todo_text && !strcmp(t->todo_text, "Send the Q3 report")) fired++;
+    ocd_dbres_free(r);
+    CHECK(fired == 1);
+    CHECK(fired_for(fire_reminders(w), alice, id) == 0);
+    CHECK(activity_has(w, alice, OCW_ACT_TODO, id) && !activity_has(w, bob, OCW_ACT_TODO, id));
+    /* Bob cannot touch it; empty and over-long text refused. */
+    r = todo_job(w, bob, OCW_TODO_DONE, id, NULL, 0, 0);
+    CHECK(r && r->type == OCD_RES_LIST_ERR && r->err_code == OCW_ERR_UNKNOWN_MESSAGE);
+    ocd_dbres_free(r);
+    r = todo_job(w, alice, OCW_TODO_ADD, 0, "", 0, 0);
+    CHECK(r && r->type == OCD_RES_LIST_ERR && r->err_code == OCW_ERR_INVALID_MESSAGE);
+    ocd_dbres_free(r);
+    char longtext[OCW_TODO_TEXT_MAX + 2];
+    memset(longtext, 'x', sizeof longtext - 1); longtext[sizeof longtext - 1] = 0;
+    r = todo_job(w, alice, OCW_TODO_ADD, 0, longtext, 0, 0);
+    CHECK(r && r->type == OCD_RES_LIST_ERR && r->err_code == OCW_ERR_INVALID_MESSAGE);
+    ocd_dbres_free(r);
+    /* Done; a reminder set on a done one does not fire. */
+    r = todo_job(w, alice, OCW_TODO_DONE, id, NULL, 0, 0);
+    CHECK(r && r->type == OCD_RES_TODO_ITEM && r->todo_item.done_at_ms == now);
+    ocd_dbres_free(r);
+    uint64_t id2 = 0;
+    r = todo_job(w, alice, OCW_TODO_ADD, 0, "Book the room", 0, now - 1);
+    id2 = r ? r->todo_item.id : 0;
+    ocd_dbres_free(r);
+    ocd_dbres_free(todo_job(w, alice, OCW_TODO_DONE, id2, NULL, 0, 0));
+    CHECK(fired_for(fire_reminders(w), alice, id2) == 0);
+    /* Listed with saved items; done ones for 30 days only. */
+    r = list_saved(w, alice);
+    CHECK(r && r->n_todos == 2);
+    ocd_dbres_free(r);
+    clock_ahead(31 * day);
+    ocd_dbres_free(todo_job(w, alice, OCW_TODO_UNDONE, id2, NULL, 0, 0));
+    r = list_saved(w, alice);
+    CHECK(r && r->n_todos == 1 && r->todos[0].id == id2 && r->todos[0].done_at_ms == 0);
+    ocd_dbres_free(r);
+    r = list_saved(w, bob);
+    CHECK(r && r->n_todos == 0);
+    ocd_dbres_free(r);
+    /* Deleted: told as gone, and gone. */
+    r = todo_job(w, alice, OCW_TODO_DELETE, id2, NULL, 0, 0);
+    CHECK(r && r->type == OCD_RES_TODO_ITEM && r->todo_item.id == id2 && r->todo_item.deleted);
+    ocd_dbres_free(r);
+    CHECK(raw_count(path, "SELECT COUNT(*) FROM todo_items;") == 1);
+    /* No more than 500 open. */
+    {
+        sqlite3 *raw = NULL;
+        CHECK(raw_open(path, &raw) == SQLITE_OK);
+        char sql[200];
+        snprintf(sql, sizeof sql, "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<%u) "
+                 "INSERT INTO todo_items(user_id,text,created_at_ms) SELECT %llu,'x',1 FROM n;",
+                 OCW_TODO_OPEN_MAX, (unsigned long long)bob);
+        CHECK(sqlite3_exec(raw, sql, NULL, NULL, NULL) == SQLITE_OK);
+        sqlite3_close(raw);
+        r = todo_job(w, bob, OCW_TODO_ADD, 0, "one more", 0, 0);
+        CHECK(r && r->type == OCD_RES_LIST_ERR && r->err_code == OCW_ERR_TODO_FULL);
+        ocd_dbres_free(r);
+    }
+    clock_ahead(0);
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
+}
+
 /* Snippets (REQ-226): a finished text/plain upload marked one, with its title
  * and language; refused past 1 MiB, unfinished, someone else's, or not text;
  * found by title and by body on the first page of a search, only where it can
@@ -12165,7 +14984,7 @@ static void snip_row(const char *path, uint64_t id, uint64_t uploader, uint64_t 
                      const char *mime, uint64_t size, int final) {
     sqlite3 *raw = NULL;
     CHECK(raw_open(path, &raw) == SQLITE_OK);
-    sqlite3_busy_timeout(raw, 5000);
+    oc_test_db_waits(raw);
     sqlite3_stmt *st = NULL;
     sqlite3_prepare_v2(raw,
         "INSERT INTO attachments(id, channel_id, message_id, uploader_id, storage_key, "
@@ -12232,6 +15051,562 @@ static int search_finds(ocd_dbwriter *w, uint64_t uid, const char *q, uint64_t m
     ocd_dbres_free(r);
     return found;
 }
+/* An audio clip (REQ-273): the uploader's finished audio/mp4 marked one with
+ * its duration, and the message carrying it says so; refused with a size or a
+ * poster, a duration out of bounds, another's upload, the wrong type, or past
+ * the cap. */
+static int clip_mark(ocd_dbwriter *w, uint64_t user, uint64_t aid, uint32_t dur, uint64_t cap, uint16_t width, uint64_t poster) {
+    ocd_job *j = ocd_job_new(OCD_JOB_ATTACH_MEDIA_SET, 67);
+    j->user_id = user; j->attachment_id = aid; j->att_size = cap;
+    j->media_kind = OCW_MEDIA_AUDIO_CLIP; j->media_duration_ms = dur; j->media_width = width; j->media_poster_id = poster;
+    ocd_dbwriter_submit(w, j);
+    ocd_dbres *r = wait_result(w);
+    int out = !r ? -9999 : r->type == OCD_RES_MEDIA_OK ? 0 : (int)r->err_code;
+    ocd_dbres_free(r);
+    return out;
+}
+static void test_audio_clip_media(void) {
+    const char *path = tdb("audioclip.db");
+    cleanup_db(path);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    uint64_t ana = reg(w, "ac-ana", "pw", OCW_ROLE_MEMBER), ben = reg(w, "ac-ben", "pw", OCW_ROLE_MEMBER);
+    snip_row(path, 9101, ana, OCD_DEFAULT_CHANNEL, "audio/mp4", 9000, 1);
+    snip_row(path, 9102, ana, OCD_DEFAULT_CHANNEL, "video/mp4", 9000, 1);
+    snip_row(path, 9103, ana, OCD_DEFAULT_CHANNEL, "audio/mp4", 90000, 1);
+    CHECK(clip_mark(w, ana, 9101, 0, 50000, 0, 0) == OCW_ERR_MEDIA_INVALID);
+    CHECK(clip_mark(w, ana, 9101, OCW_MEDIA_MAX_DURATION_MS + 1, 50000, 0, 0) == OCW_ERR_MEDIA_INVALID);
+    CHECK(clip_mark(w, ana, 9101, 42000, 50000, 640, 0) == OCW_ERR_MEDIA_INVALID);
+    CHECK(clip_mark(w, ana, 9101, 42000, 50000, 0, 9102) == OCW_ERR_MEDIA_INVALID);
+    CHECK(clip_mark(w, ben, 9101, 42000, 50000, 0, 0) == OCW_ERR_UNKNOWN_ATTACHMENT);
+    CHECK(clip_mark(w, ana, 9102, 42000, 50000, 0, 0) == OCW_ERR_MEDIA_INVALID);
+    CHECK(clip_mark(w, ana, 9103, 42000, 50000, 0, 0) == OCW_ERR_MEDIA_TOO_LARGE);
+    CHECK(clip_mark(w, ana, 9101, 42000, 50000, 0, 0) == 0);
+    CHECK(snip_num(path, "SELECT kind*1000000 + duration_ms + (poster_id IS NULL) FROM attachment_media WHERE attachment_id=?1", 9101) ==
+          3 * 1000000 + 42000 + 1);
+    ocd_job *j = ocd_job_new(OCD_JOB_SEND, 68);
+    j->user_id = ana; j->channel_id = OCD_DEFAULT_CHANNEL;
+    memset(j->idem, 0x97, OCD_IDEM_LEN);
+    ocd_job_set_body(j, "", 0);
+    j->attach_ids[0] = 9101; j->n_attach = 1;
+    ocd_dbwriter_submit(w, j);
+    ocd_dbres *r = wait_result(w);
+    CHECK(r && r->type == OCD_RES_SEND_OK && r->n_attach == 1 && r->attach[0].media_kind == OCW_MEDIA_AUDIO_CLIP &&
+          r->attach[0].duration_ms == 42000 && r->attach[0].poster_id == 0);
+    ocd_dbres_free(r);
+    /* On a message, not marked again. */
+    CHECK(clip_mark(w, ana, 9101, 1000, 50000, 0, 0) == OCW_ERR_MEDIA_INVALID);
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
+}
+
+/* A person's own file folders (REQ-143): made, renamed, moved and deleted by
+ * their owner alone; a file they can read put in and taken out, once each, in
+ * as many folders as they like; listed and counted only while they can read
+ * it; and at most 50 folders of 500 files. */
+static ocd_dbres *folder_set(ocd_dbwriter *w, uint64_t uid, uint8_t op, uint64_t id, const char *name, uint16_t pos) {
+    ocd_job *j = ocd_job_new(OCD_JOB_SET_FILE_FOLDER, 131);
+    j->user_id = uid; j->fld_op = op; j->fld_id = id; j->fld_position = pos;
+    j->fld_name = strdup(name ? name : "");
+    ocd_dbwriter_submit(w, j);
+    return wait_result(w);
+}
+static ocd_dbres *folder_item(ocd_dbwriter *w, uint64_t uid, uint8_t op, uint64_t id, uint64_t aid) {
+    ocd_job *j = ocd_job_new(OCD_JOB_FILE_FOLDER_ITEM, 131);
+    j->user_id = uid; j->fld_op = op; j->fld_id = id; j->attachment_id = aid;
+    ocd_dbwriter_submit(w, j);
+    return wait_result(w);
+}
+static ocd_dbres *folder_list(ocd_dbwriter *w, uint64_t uid) {
+    ocd_job *j = ocd_job_new(OCD_JOB_LIST_FILE_FOLDERS, 132);
+    j->user_id = uid;
+    ocd_dbwriter_submit(w, j);
+    return wait_result(w);
+}
+static ocd_dbres *folder_files(ocd_dbwriter *w, uint64_t uid, uint64_t folder) {
+    ocd_job *j = ocd_job_new(OCD_JOB_LIST_FILES, 241);
+    j->user_id = uid; j->files_folder_id = folder;
+    ocd_dbwriter_submit(w, j);
+    return wait_result(w);
+}
+/* The count of folder `id` in a folders answer; -1 when it is not there. */
+static int folder_count(const ocd_dbres *r, uint64_t id) {
+    for (size_t i = 0; r && i < r->n_folders; i++) if (r->folders[i].id == id) return r->folders[i].count;
+    return -1;
+}
+/* A file `aid` shared by `user` in `channel`, on a message of its own. */
+static void folder_file(ocd_dbwriter *w, const char *path, uint64_t user, uint64_t channel, uint64_t aid) {
+    snip_row(path, aid, user, channel, "application/pdf", 10, 1);
+    ocd_job *j = ocd_job_new(OCD_JOB_SEND, 68);
+    j->user_id = user; j->channel_id = channel;
+    memset(j->idem, (int)(aid & 0xFF), OCD_IDEM_LEN);
+    ocd_job_set_body(j, "here", 4);
+    j->attach_ids[0] = aid; j->n_attach = 1;
+    ocd_dbwriter_submit(w, j);
+    ocd_dbres *r = wait_result(w);
+    CHECK(r && r->type == OCD_RES_SEND_OK);
+    ocd_dbres_free(r);
+}
+
+/* Starred and Recent (REQ-143): made when first wanted, listed first, neither
+ * renamed, moved nor deleted nor counted in the fifty; Recent newest opened
+ * first, the twentieth the last kept, and a file opened again back at the top;
+ * both showing only what can still be read. */
+static void test_starred_recent(void) {
+    const char *path = tdb("starred_recent.db");
+    cleanup_db(path);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    uint64_t ann = reg(w, "sr-ann", "pw", OCW_ROLE_MEMBER), ben = reg(w, "sr-ben", "pw", OCW_ROLE_MEMBER);
+    ocd_dbres *r = create_channel(w, ann, "sr-team", 1);
+    uint64_t team = r ? r->channel_id : 0;
+    ocd_dbres_free(r);
+    ocd_dbres_free(chan_ref(w, OCD_JOB_JOIN_CHANNEL, ben, team));
+    for (uint64_t k = 0; k < 22; k++) folder_file(w, path, ann, team, 9100 + k);
+    /* A folder of his own first; then a star, whose folder comes before it. */
+    r = folder_set(w, ben, OCW_FOLDER_CREATE, 0, "Mine", 0);
+    uint64_t mine = r && r->n_folders ? r->folders[0].id : 0;
+    ocd_dbres_free(r);
+    r = folder_item(w, ben, OCW_FOLDER_ITEM_UNSTAR, 0, 9100);            /* nothing to take out of */
+    CHECK(r && r->type == OCD_RES_FILE_FOLDERS && r->n_folders == 1 && r->n_starred == 0);
+    ocd_dbres_free(r);
+    ocd_dbres_free(folder_item(w, ben, OCW_FOLDER_ITEM_STAR, 0, 9100));
+    r = folder_item(w, ben, OCW_FOLDER_ITEM_STAR, 0, 9100);              /* twice, once */
+    CHECK(r && r->fld_push && r->n_folders == 2 && r->folders[0].kind == OCW_FOLDER_KIND_STARRED && !strcmp(r->folders[0].name, "Starred") &&
+          r->folders[0].count == 1 && r->folders[1].id == mine && r->n_starred == 1 && r->starred[0] == 9100);
+    uint64_t starred = r && r->n_folders ? r->folders[0].id : 0;
+    ocd_dbres_free(r);
+    r = folder_item(w, ben, OCW_FOLDER_ITEM_STAR, 0, 999999);
+    CHECK(r && r->type == OCD_RES_FOLDER_ERR && r->err_code == OCW_ERR_UNKNOWN_ATTACHMENT);
+    ocd_dbres_free(r);
+    /* Twenty-one opened, all in one millisecond: the first is gone. */
+    for (uint64_t k = 0; k < 21; k++) ocd_dbres_free(folder_item(w, ben, OCW_FOLDER_ITEM_OPENED, 0, 9100 + k));
+    r = folder_list(w, ben);
+    CHECK(r && r->n_folders == 3 && r->folders[1].kind == OCW_FOLDER_KIND_RECENT && r->folders[1].count == OCW_RECENT_FILES && r->folders[2].id == mine);
+    uint64_t recent = r && r->n_folders == 3 ? r->folders[1].id : 0;
+    ocd_dbres_free(r);
+    r = folder_files(w, ben, recent);
+    CHECK(r && r->type == OCD_RES_FILE_LIST && r->n_flist == OCW_RECENT_FILES && r->flist[0].id == 9120 && r->flist[19].id == 9101);
+    ocd_dbres_free(r);
+    /* One opened again: the top, and nothing dropped for it. */
+    ocd_dbres_free(folder_item(w, ben, OCW_FOLDER_ITEM_OPENED, 0, 9105));
+    r = folder_files(w, ben, recent);
+    CHECK(r && r->n_flist == OCW_RECENT_FILES && r->flist[0].id == 9105 && r->flist[1].id == 9120 && r->flist[19].id == 9101);
+    ocd_dbres_free(r);
+    /* Neither is renamed, moved or deleted, and nothing is put in Recent by hand. */
+    static const uint8_t OPS[3] = { OCW_FOLDER_RENAME, OCW_FOLDER_MOVE, OCW_FOLDER_DELETE };
+    for (int k = 0; k < 6; k++) {
+        r = folder_set(w, ben, OPS[k % 3], k < 3 ? starred : recent, "Other", 1);
+        CHECK(r && r->type == OCD_RES_FOLDER_ERR && r->err_code == OCW_ERR_FORBIDDEN);
+        ocd_dbres_free(r);
+    }
+    r = folder_item(w, ben, OCW_FOLDER_ITEM_ADD, recent, 9121);
+    CHECK(r && r->type == OCD_RES_FOLDER_ERR && r->err_code == OCW_ERR_FORBIDDEN);
+    ocd_dbres_free(r);
+    /* Fifty of his own beside them. */
+    for (unsigned k = 1; k < OCW_MAX_FILE_FOLDERS; k++) ocd_dbres_free(folder_set(w, ben, OCW_FOLDER_CREATE, 0, "More", 0));
+    r = folder_set(w, ben, OCW_FOLDER_CREATE, 0, "Too many", 0);
+    CHECK(r && r->type == OCD_RES_FOLDER_ERR && r->err_code == OCW_ERR_FOLDER_LIMIT);
+    ocd_dbres_free(r);
+    r = folder_list(w, ben);
+    CHECK(r && r->n_folders == OCW_MAX_FOLDER_ROWS && r->folders[0].id == starred && r->folders[1].id == recent && r->folders[2].id == mine);
+    ocd_dbres_free(r);
+    /* Out of the channel, neither shows a file; hers were never touched. */
+    ocd_dbres_free(chan_ref(w, OCD_JOB_LEAVE_CHANNEL, ben, team));
+    r = folder_files(w, ben, recent);
+    CHECK(r && r->type == OCD_RES_FILE_LIST && r->n_flist == 0);
+    ocd_dbres_free(r);
+    r = folder_files(w, ben, starred);
+    CHECK(r && r->type == OCD_RES_FILE_LIST && r->n_flist == 0);
+    ocd_dbres_free(r);
+    r = folder_item(w, ben, OCW_FOLDER_ITEM_UNSTAR, 0, 9100);
+    CHECK(r && r->type == OCD_RES_FILE_FOLDERS && r->n_starred == 0);
+    ocd_dbres_free(r);
+    r = folder_list(w, ann);
+    CHECK(r && r->n_folders == 0);
+    ocd_dbres_free(r);
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
+}
+
+static void test_file_folders(void) {
+    const char *path = tdb("file_folders.db");
+    cleanup_db(path);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    uint64_t ann = reg(w, "ff-ann", "pw", OCW_ROLE_MEMBER), ben = reg(w, "ff-ben", "pw", OCW_ROLE_MEMBER);
+    CHECK(ann && ben);
+    ocd_dbres *r = create_channel(w, ann, "ff-team", 1);
+    uint64_t team = r ? r->channel_id : 0;
+    ocd_dbres_free(r);
+    r = create_channel(w, ann, "ff-secret", 0);
+    uint64_t secret = r ? r->channel_id : 0;
+    ocd_dbres_free(r);
+    CHECK(team && secret);
+    folder_file(w, path, ann, team, 9001);
+    folder_file(w, path, ann, team, 9002);
+    folder_file(w, path, ann, secret, 9003);
+
+    /* None to start; one made, told to all of hers. */
+    r = folder_list(w, ann);
+    CHECK(r && r->type == OCD_RES_FILE_FOLDERS && r->n_folders == 0 && !r->fld_push);
+    ocd_dbres_free(r);
+    r = folder_set(w, ann, OCW_FOLDER_CREATE, 0, "Contracts", 0);
+    CHECK(r && r->type == OCD_RES_FILE_FOLDERS && r->fld_push && r->user_id == ann && r->n_folders == 1 &&
+          !strcmp(r->folders[0].name, "Contracts") && r->folders[0].count == 0);
+    uint64_t contracts = r && r->n_folders ? r->folders[0].id : 0;
+    ocd_dbres_free(r);
+    /* A blank name, and one over 64 bytes, are refused. */
+    r = folder_set(w, ann, OCW_FOLDER_CREATE, 0, "   ", 0);
+    CHECK(r && r->type == OCD_RES_FOLDER_ERR && r->err_code == OCW_ERR_UNKNOWN_FOLDER);
+    ocd_dbres_free(r);
+    char longn[OCW_FOLDER_NAME_MAX + 2];
+    memset(longn, 'n', sizeof longn - 1); longn[sizeof longn - 1] = 0;
+    r = folder_set(w, ann, OCW_FOLDER_CREATE, 0, longn, 0);
+    CHECK(r && r->type == OCD_RES_FOLDER_ERR && r->err_code == OCW_ERR_UNKNOWN_FOLDER);
+    ocd_dbres_free(r);
+
+    /* Two files in, the first twice: counted once. */
+    r = folder_item(w, ann, OCW_FOLDER_ITEM_ADD, contracts, 9001);
+    CHECK(r && r->type == OCD_RES_FILE_FOLDERS && r->fld_push && folder_count(r, contracts) == 1);
+    ocd_dbres_free(r);
+    r = folder_item(w, ann, OCW_FOLDER_ITEM_ADD, contracts, 9001);
+    CHECK(folder_count(r, contracts) == 1);
+    ocd_dbres_free(r);
+    r = folder_item(w, ann, OCW_FOLDER_ITEM_ADD, contracts, 9003);
+    CHECK(folder_count(r, contracts) == 2);
+    ocd_dbres_free(r);
+    r = folder_files(w, ann, contracts);
+    CHECK(r && r->type == OCD_RES_FILE_LIST && r->n_flist == 2);
+    ocd_dbres_free(r);
+
+    /* Not ben's: he cannot change it, put a file in it or list it. */
+    r = folder_item(w, ben, OCW_FOLDER_ITEM_ADD, contracts, 9002);
+    CHECK(r && r->type == OCD_RES_FOLDER_ERR && r->err_code == OCW_ERR_UNKNOWN_FOLDER);
+    ocd_dbres_free(r);
+    r = folder_set(w, ben, OCW_FOLDER_RENAME, contracts, "Mine", 0);
+    CHECK(r && r->type == OCD_RES_FOLDER_ERR && r->err_code == OCW_ERR_UNKNOWN_FOLDER);
+    ocd_dbres_free(r);
+    r = folder_files(w, ben, contracts);
+    CHECK(r && r->type == OCD_RES_LIST_ERR && r->err_code == OCW_ERR_UNKNOWN_FOLDER);
+    ocd_dbres_free(r);
+    /* His own folder takes only what he can read: not a private channel's he is not in. */
+    r = folder_set(w, ben, OCW_FOLDER_CREATE, 0, "Reading", 0);
+    uint64_t reading = r && r->n_folders ? r->folders[0].id : 0;
+    ocd_dbres_free(r);
+    ocd_dbres_free(chan_ref(w, OCD_JOB_JOIN_CHANNEL, ben, team));
+    r = folder_item(w, ben, OCW_FOLDER_ITEM_ADD, reading, 9003);
+    CHECK(r && r->type == OCD_RES_FOLDER_ERR && r->err_code == OCW_ERR_UNKNOWN_ATTACHMENT);
+    ocd_dbres_free(r);
+    r = folder_item(w, ben, OCW_FOLDER_ITEM_ADD, reading, 9001);       /* the same file, in his folder too */
+    CHECK(folder_count(r, reading) == 1);
+    ocd_dbres_free(r);
+    /* His list is his alone. */
+    r = folder_list(w, ben);
+    CHECK(r && r->n_folders == 1 && r->folders[0].id == reading);
+    ocd_dbres_free(r);
+
+    /* Ben leaves the channel: the file is neither listed nor counted; back, it is. */
+    ocd_dbres_free(chan_ref(w, OCD_JOB_LEAVE_CHANNEL, ben, team));
+    r = folder_list(w, ben);
+    CHECK(folder_count(r, reading) == 0);
+    ocd_dbres_free(r);
+    r = folder_files(w, ben, reading);
+    CHECK(r && r->type == OCD_RES_FILE_LIST && r->n_flist == 0);
+    ocd_dbres_free(r);
+    ocd_dbres_free(chan_ref(w, OCD_JOB_JOIN_CHANNEL, ben, team));
+    r = folder_list(w, ben);
+    CHECK(folder_count(r, reading) == 1);
+    ocd_dbres_free(r);
+
+    /* Taken out. */
+    r = folder_item(w, ann, OCW_FOLDER_ITEM_REMOVE, contracts, 9003);
+    CHECK(folder_count(r, contracts) == 1);
+    ocd_dbres_free(r);
+
+    /* A second folder, moved first, renamed; the first deleted, its file still shared. */
+    r = folder_set(w, ann, OCW_FOLDER_CREATE, 0, "Design", 0);
+    uint64_t design = r && r->n_folders == 2 ? r->folders[1].id : 0;
+    ocd_dbres_free(r);
+    r = folder_set(w, ann, OCW_FOLDER_MOVE, design, "", 0);
+    CHECK(r && r->n_folders == 2 && r->folders[0].id == design && r->folders[0].position == 0 &&
+          r->folders[1].id == contracts && r->folders[1].position == 1);
+    ocd_dbres_free(r);
+    r = folder_set(w, ann, OCW_FOLDER_RENAME, design, "Design reviews", 0);
+    CHECK(r && r->n_folders == 2 && !strcmp(r->folders[0].name, "Design reviews"));
+    ocd_dbres_free(r);
+    r = folder_set(w, ann, OCW_FOLDER_DELETE, contracts, "", 0);
+    CHECK(r && r->n_folders == 1 && r->folders[0].id == design && r->folders[0].position == 0);
+    ocd_dbres_free(r);
+    r = list_files(w, ann, team);
+    CHECK(r && r->n_flist == 2);
+    ocd_dbres_free(r);
+
+    /* At most 50 folders. */
+    for (int i = 0; i < 49; i++) {
+        char nm[16]; snprintf(nm, sizeof nm, "f%d", i);
+        ocd_dbres_free(folder_set(w, ann, OCW_FOLDER_CREATE, 0, nm, 0));
+    }
+    r = folder_set(w, ann, OCW_FOLDER_CREATE, 0, "one too many", 0);
+    CHECK(r && r->type == OCD_RES_FOLDER_ERR && r->err_code == OCW_ERR_FOLDER_LIMIT);
+    ocd_dbres_free(r);
+    /* And 500 files in one. */
+    {
+        sqlite3 *raw = NULL;
+        CHECK(raw_open(path, &raw) == SQLITE_OK);
+        oc_test_db_waits(raw);
+        char sql[600];
+        snprintf(sql, sizeof sql,
+                 "WITH RECURSIVE k(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM k WHERE n<%u) "
+                 "INSERT INTO attachments(id, channel_id, message_id, uploader_id, storage_key, filename, mime, size, created_at_ms) "
+                 "SELECT 20000+n, %llu, NULL, %llu, printf('%%016x', 20000+n), 'f', 'text/plain', 1, 1 FROM k;"
+                 "INSERT INTO file_folder_items(folder_id, attachment_id, added_at_ms) SELECT %llu, id, 1 FROM attachments WHERE id>20000;",
+                 OCW_MAX_FOLDER_FILES, (unsigned long long)team, (unsigned long long)ann, (unsigned long long)design);
+        CHECK(sqlite3_exec(raw, sql, NULL, NULL, NULL) == SQLITE_OK);
+        sqlite3_close(raw);
+    }
+    r = folder_item(w, ann, OCW_FOLDER_ITEM_ADD, design, 9002);
+    CHECK(r && r->type == OCD_RES_FOLDER_ERR && r->err_code == OCW_ERR_FOLDER_LIMIT);
+    ocd_dbres_free(r);
+
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
+}
+
+/* The sidebar's suggestions (REQ-234): each rule by messages on chosen days, the
+ * first that fits winning; two channels at least; and archived channels, ones
+ * not joined, the daemon's own notices and deleted messages not counted. */
+static void sg_msgs(const char *path, uint64_t ch, uint64_t by, int day_from, int day_to, int each) {
+    sqlite3 *db = NULL;
+    CHECK(sqlite3_open(path, &db) == SQLITE_OK);
+    oc_test_db_waits(db);
+    for (int d = day_from; d <= day_to; d++)
+        for (int k = 0; k < each; k++) {
+            char sql[256];
+            snprintf(sql, sizeof sql, "INSERT INTO messages(channel_id,author_id,body,created_at_ms) VALUES(%llu,%llu,'x',%lld);",
+                     (unsigned long long)ch, (unsigned long long)by, (long long)held_now() - d * 86400000ll);
+            CHECK(sqlite3_exec(db, sql, NULL, NULL, NULL) == SQLITE_OK);
+        }
+    sqlite3_close(db);
+}
+static void sg_exec(const char *path, const char *sql) {
+    sqlite3 *db = NULL;
+    CHECK(sqlite3_open(path, &db) == SQLITE_OK);
+    oc_test_db_waits(db);
+    CHECK(sqlite3_exec(db, sql, NULL, NULL, NULL) == SQLITE_OK);
+    sqlite3_close(db);
+}
+static ocd_dbres *suggestions(ocd_dbwriter *w, uint64_t uid) {
+    ocd_job *j = ocd_job_new(OCD_JOB_SIDEBAR_SUGGESTIONS, 243);
+    j->user_id = uid;
+    ocd_dbwriter_submit(w, j);
+    return wait_result(w);
+}
+/* Suggestion `kind` in `r` holds exactly `n` channels, `a` and `b` the first two. */
+static int sg_is(const ocd_dbres *r, unsigned kind, int n, uint64_t a, uint64_t b) {
+    for (int i = 0; r && i < r->suggest.n; i++)
+        if (r->suggest.items[i].kind == kind) return r->suggest.items[i].n == n && r->suggest.items[i].ids[0] == a && r->suggest.items[i].ids[1] == b;
+    return n == 0;
+}
+static void test_sidebar_suggestions(void) {
+    const char *path = tdb("suggestions.db");
+    cleanup_db(path);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    uint64_t ann = reg(w, "sg-ann", "pw", OCW_ROLE_MEMBER), who[4];
+    for (int k = 0; k < 4; k++) { char nm[16]; snprintf(nm, sizeof nm, "sg-%d", k); who[k] = reg(w, nm, "pw", OCW_ROLE_MEMBER); }
+    static const char *const CH[] = { "a-busy", "b-busy", "c-news", "d-news", "e-still", "f-still", "g-young", "h-seven", "i-four", "j-gone", "k-other" };
+    enum { BUSY1, BUSY2, NEWS1, NEWS2, STILL1, STILL2, YOUNG, SEVEN, FOUR, GONE, OTHER, NCH };
+    uint64_t ch[NCH];
+    for (int k = 0; k < NCH; k++) {
+        ocd_dbres *c = create_channel(w, k == OTHER ? who[0] : ann, CH[k], 1);
+        ch[k] = c ? c->channel_id : 0;
+        CHECK(ch[k]);
+        ocd_dbres_free(c);
+    }
+    /* Everything here is older than a month, but one; the general channel put out of it. */
+    sg_exec(path, "UPDATE channels SET created_at_ms = created_at_ms - 60 * 86400000 WHERE name <> 'g-young';"
+                  "DELETE FROM channel_members WHERE channel_id NOT IN (SELECT id FROM channels WHERE name GLOB '[a-k]-*');");
+    ocd_dbres *r = suggestions(w, ann);
+    CHECK(r && r->type == OCD_RES_SIDEBAR_SUGGESTIONS && r->suggest.n == 1 && sg_is(r, OCW_SUGGEST_QUIET, 9, ch[BUSY1], ch[BUSY2]));
+    ocd_dbres_free(r);
+    /* Eight days of the last fourteen: one of them by many, so news to nobody; the other by one. */
+    for (int d = 0; d < 8; d++) sg_msgs(path, ch[BUSY1], who[d % 4], d, d, 1);
+    sg_msgs(path, ch[BUSY2], ann, 6, 13, 1);
+    /* Five in the month by three or fewer; the second from long ago as well, by others. */
+    sg_msgs(path, ch[NEWS1], who[0], 20, 24, 1);
+    sg_msgs(path, ch[NEWS2], who[1], 2, 2, 3); sg_msgs(path, ch[NEWS2], who[2], 29, 29, 2); sg_msgs(path, ch[NEWS2], who[3], 31, 33, 2); sg_msgs(path, ch[NEWS2], who[0], 40, 40, 1);
+    /* Nothing this month, though much before it; nothing at all. */
+    sg_msgs(path, ch[STILL1], who[0], 31, 45, 1);
+    /* Seven days, by four: in none. Four messages: in none. Archived: in none. */
+    for (int d = 0; d < 7; d++) sg_msgs(path, ch[SEVEN], who[d % 4], d, d, 1);
+    sg_msgs(path, ch[FOUR], ann, 1, 1, 4);
+    sg_exec(path, "UPDATE channels SET archived_at_ms=1 WHERE name='j-gone';");
+    r = suggestions(w, ann);
+    CHECK(r && r->suggest.n == 3 && sg_is(r, OCW_SUGGEST_OFTEN, 2, ch[BUSY1], ch[BUSY2]) && sg_is(r, OCW_SUGGEST_ANNOUNCEMENTS, 2, ch[NEWS1], ch[NEWS2]) &&
+          sg_is(r, OCW_SUGGEST_QUIET, 2, ch[STILL1], ch[STILL2]));
+    ocd_dbres_free(r);
+    /* A day of the eight deleted, a notice in a still one: the pair is broken, and the other is not. */
+    char sql[300];
+    snprintf(sql, sizeof sql, "UPDATE messages SET deleted_at_ms=1 WHERE channel_id=%llu AND id=(SELECT MAX(id) FROM messages WHERE channel_id=%llu);"
+                              "INSERT INTO messages(channel_id,author_id,body,created_at_ms,kind) VALUES(%llu,%llu,'made',%lld,1);",
+             (unsigned long long)ch[BUSY1], (unsigned long long)ch[BUSY1], (unsigned long long)ch[STILL2], (unsigned long long)ann, (long long)held_now());
+    sg_exec(path, sql);
+    r = suggestions(w, ann);
+    CHECK(r && sg_is(r, OCW_SUGGEST_OFTEN, 0, 0, 0) && sg_is(r, OCW_SUGGEST_QUIET, 2, ch[STILL1], ch[STILL2]));
+    ocd_dbres_free(r);
+    /* In one channel alone: nothing to suggest. */
+    r = suggestions(w, who[0]);
+    CHECK(r && r->type == OCD_RES_SIDEBAR_SUGGESTIONS && r->suggest.n == 0);
+    ocd_dbres_free(r);
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
+}
+
+/* Who can see a file: asked by `uid`. */
+static ocd_dbres *file_access(ocd_dbwriter *w, uint64_t uid, uint64_t aid) {
+    ocd_job *j = ocd_job_new(OCD_JOB_FILE_ACCESS, 242);
+    j->user_id = uid; j->attachment_id = aid;
+    ocd_dbwriter_submit(w, j);
+    return wait_result(w);
+}
+
+/* Who can see a file (REQ-143): the conversation it was posted in, with its
+ * members' count, told to anyone who can read the file -- a member, or anyone
+ * where the channel is public -- and refused to anyone else; a DM by its kind,
+ * with no name; an unknown file refused as unknown. */
+static void test_file_access(void) {
+    const char *path = tdb("file_access.db");
+    cleanup_db(path);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    uint64_t ann = reg(w, "fa-ann", "pw", OCW_ROLE_MEMBER), ben = reg(w, "fa-ben", "pw", OCW_ROLE_MEMBER);
+    uint64_t cy = reg(w, "fa-cy", "pw", OCW_ROLE_MEMBER);
+    CHECK(ann && ben && cy);
+    ocd_dbres *r = create_channel(w, ann, "fa-team", 1);
+    uint64_t team = r ? r->channel_id : 0;
+    ocd_dbres_free(r);
+    r = create_channel(w, ann, "fa-secret", 0);
+    uint64_t secret = r ? r->channel_id : 0;
+    ocd_dbres_free(r);
+    CHECK(team && secret);
+    ocd_dbres_free(chan_member(w, OCD_JOB_INVITE_CHANNEL, ann, team, ben));
+    folder_file(w, path, ann, team, 9101);
+    folder_file(w, path, ann, secret, 9102);
+    /* In the public channel: its two members, to a member and to someone not in it. */
+    r = file_access(w, ben, 9101);
+    CHECK(r && r->type == OCD_RES_FILE_ACCESS && r->attachment_id == 9101 && r->channel_id == team &&
+          r->fa_kind == OCW_CHANNEL_KIND && r->fa_name && !strcmp(r->fa_name, "fa-team") && r->fa_members == 2);
+    ocd_dbres_free(r);
+    r = file_access(w, cy, 9101);
+    CHECK(r && r->type == OCD_RES_FILE_ACCESS && r->fa_members == 2);
+    ocd_dbres_free(r);
+    /* In the private one: its one member, and nobody else is told anything. */
+    r = file_access(w, ann, 9102);
+    CHECK(r && r->type == OCD_RES_FILE_ACCESS && r->channel_id == secret && r->fa_members == 1);
+    ocd_dbres_free(r);
+    r = file_access(w, ben, 9102);
+    CHECK(r && r->type == OCD_RES_FILE_ACCESS_ERR && r->err_code == OCW_ERR_FORBIDDEN && !r->fa_name && !r->fa_members);
+    ocd_dbres_free(r);
+    /* In a DM: its kind, no name, its two people. */
+    {
+        ocd_job *j = ocd_job_new(OCD_JOB_OPEN_DM, 343);
+        j->user_id = ann; j->target_user_id = ben;
+        ocd_dbwriter_submit(w, j);
+        ocd_dbres *d = wait_result(w);
+        uint64_t dm = d ? d->channel_id : 0;
+        ocd_dbres_free(d);
+        CHECK(dm);
+        folder_file(w, path, ann, dm, 9103);
+        r = file_access(w, ben, 9103);
+        CHECK(r && r->type == OCD_RES_FILE_ACCESS && r->channel_id == dm && r->fa_kind == OCW_CHANNEL_KIND_DM &&
+              r->fa_name && !r->fa_name[0] && r->fa_members == 2);
+        ocd_dbres_free(r);
+        r = file_access(w, cy, 9103);
+        CHECK(r && r->type == OCD_RES_FILE_ACCESS_ERR && r->err_code == OCW_ERR_FORBIDDEN);
+        ocd_dbres_free(r);
+    }
+    r = file_access(w, ann, 999999);
+    CHECK(r && r->type == OCD_RES_FILE_ACCESS_ERR && r->err_code == OCW_ERR_UNKNOWN_ATTACHMENT);
+    ocd_dbres_free(r);
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
+}
+
+/* A snippet edited by its uploader (REQ-226): the new text, an upload marked a
+ * snippet, takes the old one's place on the message, edited and stamped; the
+ * old one is unlinked for the orphan sweep; search finds the new words and not
+ * the old; refused to someone else, with someone else's new text, with one
+ * already sent, on a deleted message, and outside the edit window. */
+static ocd_dbres *snip_edit(ocd_dbwriter *w, uint64_t user, uint64_t mid, uint64_t old, uint64_t neu) {
+    ocd_job *j = ocd_job_new(OCD_JOB_EDIT_SNIPPET, 69);
+    j->user_id = user; j->message_id = mid; j->attachment_id = old; j->snip_new_id = neu;
+    ocd_dbwriter_submit(w, j);
+    return wait_result(w);
+}
+
+static void test_snippet_edit(void) {
+    const char *path = tdb("snippet_edit.db");
+    cleanup_db(path);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    uint64_t alice = reg(w, "se-alice", "pw", OCW_ROLE_OWNER), bob = reg(w, "se-bob", "pw", OCW_ROLE_MEMBER);
+    snip_row(path, 910, alice, OCD_DEFAULT_CHANNEL, "text/plain", 40, 1);
+    CHECK(snip_mark(w, alice, 910, "Deploy notes", "text", "first draft mentions zebrafish") == 0);
+    uint64_t mid = snip_post(w, alice, OCD_DEFAULT_CHANNEL, 0x71, 910);
+    CHECK(mid != 0);
+    CHECK(search_finds(w, alice, "zebrafish", mid));
+    snip_row(path, 911, alice, OCD_DEFAULT_CHANNEL, "text/plain", 40, 1);
+    CHECK(snip_mark(w, alice, 911, "Deploy notes v2", "c", "second draft mentions narwhal") == 0);
+    snip_row(path, 912, bob, OCD_DEFAULT_CHANNEL, "text/plain", 40, 1);
+    CHECK(snip_mark(w, bob, 912, "Bob's", "text", "bob's text") == 0);
+    /* Refused: bob editing hers; her edit with bob's text. */
+    ocd_dbres *r = snip_edit(w, bob, mid, 910, 912);
+    CHECK(r && r->type == OCD_RES_LIST_ERR && r->err_code == OCW_ERR_FORBIDDEN);
+    ocd_dbres_free(r);
+    r = snip_edit(w, alice, mid, 910, 912);
+    CHECK(r && r->type == OCD_RES_LIST_ERR && r->err_code == OCW_ERR_MEDIA_INVALID);
+    ocd_dbres_free(r);
+    /* Hers: the new one on the message, stamped; the old unlinked. */
+    uint64_t now = held_now();
+    r = snip_edit(w, alice, mid, 910, 911);
+    CHECK(r && r->type == OCD_RES_SNIPPET_EDITED && r->channel_id == OCD_DEFAULT_CHANNEL && r->attachment_id == 910 &&
+          r->n_attach == 1 && r->attach[0].id == 911 && r->attach[0].edited_at == now && r->attach[0].title &&
+          !strcmp(r->attach[0].title, "Deploy notes v2") && r->n_members >= 2);
+    ocd_dbres_free(r);
+    CHECK(snip_num(path, "SELECT message_id IS NULL FROM attachments WHERE id=?1", 910) == 1);
+    CHECK(search_finds(w, alice, "narwhal", mid) && !search_finds(w, alice, "zebrafish", mid));
+    /* The new one is sent now: it cannot be used again. */
+    r = snip_edit(w, alice, mid, 911, 911);
+    CHECK(r && r->type == OCD_RES_LIST_ERR && r->err_code == OCW_ERR_MEDIA_INVALID);
+    ocd_dbres_free(r);
+    /* Outside the edit window. */
+    snip_row(path, 913, alice, OCD_DEFAULT_CHANNEL, "text/plain", 40, 1);
+    CHECK(snip_mark(w, alice, 913, "v3", "text", "third") == 0);
+    setenv("OPENCHIME_EDIT_WINDOW", "60", 1);
+    char cfgerr[128];
+    CHECK(ocd_config_load(cfgerr, sizeof cfgerr) == 0);
+    clock_ahead(120000);
+    r = snip_edit(w, alice, mid, 911, 913);
+    CHECK(r && r->type == OCD_RES_LIST_ERR && r->err_code == OCW_ERR_FORBIDDEN);
+    ocd_dbres_free(r);
+    clock_ahead(0);
+    unsetenv("OPENCHIME_EDIT_WINDOW");
+    CHECK(ocd_config_load(cfgerr, sizeof cfgerr) == 0);
+    /* A deleted message's snippet is not edited: deleting unlinks it, so it
+     * is no longer there to replace. */
+    ocd_job *dj = ocd_job_new(OCD_JOB_DELETE, 70);
+    dj->user_id = alice; dj->channel_id = OCD_DEFAULT_CHANNEL; dj->message_id = mid;
+    ocd_dbwriter_submit(w, dj);
+    ocd_dbres_free(wait_result(w));
+    r = snip_edit(w, alice, mid, 911, 913);
+    CHECK(r && r->type == OCD_RES_LIST_ERR && r->err_code == OCW_ERR_UNKNOWN_ATTACHMENT);
+    ocd_dbres_free(r);
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
+}
+
+
 static void test_snippets(void) {
     const char *path = tdb("snippets.db");
     cleanup_db(path);
@@ -12345,7 +15720,7 @@ static uint64_t add_visitor(const char *path, const char *subject, const char *n
     sqlite3 *raw = NULL;
     uint64_t id = 0;
     if (raw_open(path, &raw) != SQLITE_OK) return 0;
-    sqlite3_busy_timeout(raw, 5000);
+    oc_test_db_waits(raw);
     sqlite3_stmt *st = NULL;
     if (sqlite3_prepare_v2(raw, "INSERT INTO users(subject,display_name,created_at_ms,kind) "
                                 "VALUES(?1,?2,1,'visitor');", -1, &st, NULL) == SQLITE_OK) {
@@ -12588,7 +15963,7 @@ static void test_usage(void) {
     const uint64_t today = held_now() / 86400000u;
     sqlite3 *db = NULL;
     CHECK(raw_open(path, &db) == SQLITE_OK);
-    sqlite3_busy_timeout(db, 5000);
+    oc_test_db_waits(db);
     char sql[512];
     snprintf(sql, sizeof sql, "SELECT COUNT(*) FROM user_active_days WHERE user_id=%llu AND day=%llu;",
              (unsigned long long)owner, (unsigned long long)today);
@@ -12732,6 +16107,44 @@ static void test_muted_people(void) {
     ocd_dbres *r = mute_q(w, ada, bob, 1);
     CHECK(r && r->type == OCD_RES_MUTED_USERS && r->user_id == ada && r->mu_n == 1 && r->mu_ids[0] == bob);
     ocd_dbres_free(r);
+    {   /* At most 256, what MUTED_USERS and BLOCKS carry: one more of either is refused, not
+         * kept out of what the devices are told. cy mutes and blocks 256 made for it. */
+        sqlite3 *raw = NULL;
+        CHECK(raw_open(path, &raw) == SQLITE_OK);
+        CHECK(sqlite3_exec(raw,
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<257) "
+            "INSERT INTO users(subject, display_name, role, created_at_ms) SELECT 'local:cap'||i, 'cap'||i, 'member', 0 FROM n;",
+            NULL, NULL, NULL) == SQLITE_OK);
+        sqlite3_close(raw);
+        uint64_t first = 0, last = 0;
+        CHECK(raw_open(path, &raw) == SQLITE_OK);
+        sqlite3_stmt *q = NULL;
+        sqlite3_prepare_v2(raw, "SELECT MIN(id), MAX(id) FROM users WHERE subject LIKE 'local:cap%';", -1, &q, NULL);
+        if (sqlite3_step(q) == SQLITE_ROW) { first = (uint64_t)sqlite3_column_int64(q, 0); last = (uint64_t)sqlite3_column_int64(q, 1); }
+        sqlite3_finalize(q); sqlite3_close(raw);
+        CHECK(last == first + 256);
+        for (uint64_t u = first; u < last; u++) { ocd_dbres_free(mute_q(w, cy, u, 1)); ocd_dbres_free(set_block(w, cy, u, 1)); }
+        r = mute_q(w, cy, last, 1);
+        CHECK(r && r->mu_n == 256);
+        int has = 0;
+        for (size_t i = 0; r && i < r->mu_n; i++) has |= r->mu_ids[i] == last;
+        CHECK(!has);
+        ocd_dbres_free(r);
+        r = set_block(w, cy, last, 1);
+        CHECK(r && r->bl_n == 256);
+        has = 0;
+        for (size_t i = 0; r && i < r->bl_n; i++) has |= r->bl_ids[i] == last;
+        CHECK(!has);
+        ocd_dbres_free(r);
+        /* One taken away makes room again. */
+        ocd_dbres_free(mute_q(w, cy, first, 0));
+        r = mute_q(w, cy, last, 1);
+        has = 0;
+        for (size_t i = 0; r && i < r->mu_n; i++) has |= r->mu_ids[i] == last;
+        CHECK(r && r->mu_n == 256 && has);
+        ocd_dbres_free(r);
+        for (uint64_t u = first; u <= last; u++) { ocd_dbres_free(mute_q(w, cy, u, 0)); ocd_dbres_free(set_block(w, cy, u, 0)); }
+    }
     /* Twice is once. */
     r = mute_q(w, ada, bob, 1);
     CHECK(r && r->mu_n == 1);
@@ -12986,6 +16399,53 @@ static void test_mcp_audit(void) {
     cleanup_db(path);
 }
 
+/* Data-loss prevention's decisions in their own audit family (REQ-277,
+ * DLP.md): an owner reads them by that family alone; each names the event,
+ * the request and, for a failure, its cause -- never what was written. */
+static void test_dlp_audit(void) {
+    const char *path = tdb("dlp_audit.db");
+    cleanup_db(path);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    if (!w) return;
+    uint64_t owner = reg(w, "dlp-owner", "pw", OCW_ROLE_OWNER);
+    uint64_t bob = reg(w, "dlp-bob", "pw", OCW_ROLE_MEMBER);
+    static const struct { const char *action; int stored; const char *detail; } rows[] = {
+        { "dlp.replace", 1, "event=send request=0123456789abcdef0123456789abcdef" },
+        { "dlp.block", 0, "event=upload request=fedcba9876543210fedcba9876543210" },
+        { "dlp.failure", 0, "event=edit request=00112233445566778899aabbccddeeff cause=timeout" },
+        { "dlp.unscanned_e2e", 1, "event=send" },
+    };
+    for (size_t i = 0; i < sizeof rows / sizeof rows[0]; i++) {
+        ocd_job *j = ocd_job_new(OCD_JOB_MCP_AUDIT, 0);
+        j->user_id = bob;
+        j->mcp_family = OCD_AUDIT_DLP;
+        j->mcp_outcome = (uint8_t)rows[i].stored;
+        j->mcp_action = strdup(rows[i].action);
+        j->mcp_target = strdup("channel 1");
+        j->mcp_detail = strdup(rows[i].detail);
+        ocd_dbwriter_submit(w, j);
+        ocd_dbres_free(wait_result(w));
+    }
+    ocd_dbres *r = audit_q(w, owner, 0, 50, OCD_AUDIT_DLP, 0, NULL);
+    CHECK(r && r->type == OCD_RES_AUDIT_PAGE && r->n_audit == 4);
+    for (size_t i = 0; r && i < r->n_audit; i++) {
+        const ocd_audit_row *a = &r->audit[i];
+        CHECK(a->family == OCD_AUDIT_DLP && a->actor_id == bob && a->actor_name && !strcmp(a->actor_name, "dlp-bob"));
+        CHECK(a->target && !strcmp(a->target, "channel 1") && a->detail && !strncmp(a->detail, "event=", 6));
+        int k = -1;
+        for (size_t x = 0; x < sizeof rows / sizeof rows[0]; x++) if (a->action && !strcmp(a->action, rows[x].action)) k = (int)x;
+        CHECK(k >= 0 && a->outcome == rows[k].stored);
+    }
+    ocd_dbres_free(r);
+    /* Its own: no other family's filter shows it. */
+    r = audit_q(w, owner, 0, 50, OCD_AUDIT_SECURITY, 0, NULL);
+    CHECK(r && r->n_audit == 0);
+    ocd_dbres_free(r);
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
+}
+
 static void test_retention_off(void) {
     const char *path = tdb("ret_off.db");
     cleanup_db(path);
@@ -13013,6 +16473,53 @@ static void test_retention_boundary(void) {
     ocd_dbres_free(ret_pass(w, 30, 8));
     CHECK(ret_count(path, "SELECT COUNT(*) FROM messages WHERE id = ?1;", past) == 0);
     CHECK(ret_count(path, "SELECT COUNT(*) FROM messages WHERE id = ?1;", short_) == 1);
+    ocd_dbwriter_stop(w);
+    hold_clock(0);
+    cleanup_db(path);
+}
+
+/* A chat that is a thread, idle for its days: it says so, notifying nobody,
+ * the visitor's session and address go and what it said stays; one with
+ * anything said since, by anyone, is left, and so is every one while the pass
+ * keeps them for ever. A visitor who never wrote goes whole. */
+static void test_widget_idle(void) {
+    const char *path = tdb("widget_idle.db");
+    cleanup_db(path);
+    hold_clock(HELD_MS);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    uint64_t a = reg(w, "ada", "pw-ada", OCW_ROLE_MEMBER);
+    ret_sql(path, "INSERT INTO users(id, subject, display_name, created_at_ms, kind) VALUES"
+                  " (901,'visitor:1','Visitor',1,'visitor'), (902,'visitor:2','Visitor',1,'visitor'), (903,'visitor:3','Visitor',1,'visitor');");
+    uint64_t r1 = ret_msg(path, 901, 60 * RET_DAY, 0, "Chat with a visitor"), r2 = ret_msg(path, 902, 60 * RET_DAY, 0, "Chat with a visitor");
+    uint64_t m1 = ret_msg(path, 901, 30 * RET_DAY + 1, r1, "Hello?");
+    ret_msg(path, 902, 60 * RET_DAY, r2, "Hello?");
+    ret_msg(path, a, 30 * RET_DAY, r2, "Hello");
+    char sql[600];
+    snprintf(sql, sizeof sql, "INSERT INTO widget_sessions(user_id, token_hash, origin, thread_root, created_at_ms, seen_at_ms, email) VALUES"
+                              " (901, x'01', 'https://a.test', %llu, 1, 1, 'dana@example.com'), (902, x'02', 'https://a.test', %llu, 1, 1, NULL),"
+                              " (903, x'03', 'https://a.test', 0, 1, 1, NULL);", (unsigned long long)r1, (unsigned long long)r2);
+    ret_sql(path, sql);
+    for (uint32_t days = 0; days <= 30; days += 30) {
+        ocd_job *j = ocd_job_new(OCD_JOB_STORAGE_MAINT, 0);
+        j->maint_grace_ms = 3600000;
+        j->maint_batch = 8;
+        j->maint_widget_days = days;
+        ocd_dbwriter_submit(w, j);
+        ocd_dbres *r = wait_result(w);
+        CHECK(r && r->type == OCD_RES_STORAGE_MAINT && r->n_wg_gone == (days ? 2u : 0u));
+        CHECK(!days || (r && r->n_wg_gone == 2 && r->wg_gone[0] == 901 && r->wg_gone[1] == 903));
+        ocd_dbres_free(r);
+        CHECK(ret_count(path, "SELECT COUNT(*) FROM widget_sessions WHERE ?1;", 1) == (days ? 1 : 3));
+    }
+    CHECK(ret_count(path, "SELECT COUNT(*) FROM widget_sessions WHERE user_id=?1;", 902) == 1);
+    CHECK(ret_count(path, "SELECT COUNT(*) FROM messages WHERE id=?1 AND CAST(body AS TEXT)='Hello?';", m1) == 1);
+    CHECK(ret_count(path, "SELECT COUNT(*) FROM messages m JOIN users u ON u.id=m.author_id AND u.is_system=1 WHERE m.parent_id=?1 AND "
+                          "CAST(m.body AS TEXT)='This chat ended: nothing was said in it for 30 days.';", r1) == 1);
+    CHECK(ret_count(path, "SELECT COUNT(*) FROM messages m JOIN users u ON u.id=m.author_id AND u.is_system=1 WHERE m.parent_id=?1;", r2) == 0);
+    CHECK(ret_count(path, "SELECT disabled FROM users WHERE id=?1;", 901) == 1);
+    CHECK(ret_count(path, "SELECT COUNT(*) FROM users WHERE id=?1;", 903) == 0);
+    CHECK(ret_count(path, "SELECT COUNT(*) FROM audit_log WHERE action='widget.archive' AND target_id=?1 AND detail='idle for 30 days';", 901) == 1);
     ocd_dbwriter_stop(w);
     hold_clock(0);
     cleanup_db(path);
@@ -13086,6 +16593,92 @@ static void test_retention_attachments(void) {
     CHECK(ret_count(path, "SELECT COUNT(*) FROM attachments WHERE id IN (902,903) AND reclaimed_at_ms = 0;", 0) == 2);
     ocd_dbwriter_stop(w);
     cleanup_db(path);
+}
+
+/* Recently deleted files (REQ-052): a person's delete keeps a file's row
+ * stamped, listed for its uploader, whoever deleted it and owners and admins,
+ * and not another member; restored, it is posted again as a new message;
+ * the storage pass leaves it while kept and reclaims it once the recovery
+ * days have passed. */
+static ocd_dbres *df_job(ocd_dbwriter *w, int type, uint64_t uid, uint64_t aid) {
+    ocd_job *j = ocd_job_new(type, 95);
+    j->user_id = uid; j->attachment_id = aid;
+    ocd_dbwriter_submit(w, j);
+    return wait_result(w);
+}
+static int df_lists(ocd_dbwriter *w, uint64_t uid, uint64_t aid) {
+    ocd_dbres *r = df_job(w, OCD_JOB_LIST_DELETED_FILES, uid, 0);
+    int found = 0;
+    for (size_t i = 0; r && r->type == OCD_RES_DELETED_FILES && i < r->n_df_rows; i++)
+        if (r->df_rows[i].id == aid) found = 1;
+    ocd_dbres_free(r);
+    return found;
+}
+static void df_maint(ocd_dbwriter *w) {
+    ocd_job *j = ocd_job_new(OCD_JOB_STORAGE_MAINT, 0);
+    j->maint_grace_ms = 3600000;
+    j->maint_batch = 8;
+    ocd_dbwriter_submit(w, j);
+    ocd_dbwriter_seam_run(w);
+    for (ocd_dbres *r; (r = ocd_dbwriter_next_result(w)) != NULL;) ocd_dbres_free(r);
+}
+static void test_file_recovery(void) {
+    const char *path = tdb("recover.db");
+    cleanup_db(path);
+    hold_clock(HELD_MS);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    if (!w) { hold_clock(0); return; }
+    uint64_t owner = reg(w, "fr-owner", "pw", OCW_ROLE_OWNER);
+    uint64_t ada   = reg(w, "fr-ada",   "pw", OCW_ROLE_MEMBER);
+    uint64_t cy    = reg(w, "fr-cy",    "pw", OCW_ROLE_MEMBER);
+    const uint64_t ch = OCD_DEFAULT_CHANNEL;
+    uint64_t mid = send_id(w, ada, ch, "the plan");
+    CHECK(mid != 0);
+    {
+        char sql[400];
+        snprintf(sql, sizeof sql, "INSERT INTO attachments(id,channel_id,uploader_id,message_id,storage_key,filename,mime,size,"
+                 "sha256,created_at_ms) VALUES(921,%llu,%llu,%llu,'fr_key','plan.pdf','application/pdf',2048,x'00',%llu);",
+                 (unsigned long long)ch, (unsigned long long)ada, (unsigned long long)mid, (unsigned long long)HELD_MS);
+        sqlite3 *raw = NULL;
+        CHECK(raw_open(path, &raw) == SQLITE_OK && sqlite3_exec(raw, sql, NULL, NULL, NULL) == SQLITE_OK);
+        sqlite3_close(raw);
+    }
+    /* Deleted by its author: stamped, and listed for her and the owner, not for cy. */
+    move_clock(1000);
+    ocd_dbres_free(do_delete(w, ada, ch, mid));
+    CHECK(e2e_scalar(path, "SELECT detached_at_ms=?1 FROM attachments WHERE id=921;", HELD_MS + 1000) == 1);
+    CHECK(e2e_scalar(path, "SELECT detached_by FROM attachments WHERE id=921;", 0) == (int64_t)ada);
+    CHECK(df_lists(w, ada, 921) && df_lists(w, owner, 921) && !df_lists(w, cy, 921));
+    /* Not cy's to restore; an unknown one is unknown. */
+    ocd_dbres *r = df_job(w, OCD_JOB_RESTORE_FILE, cy, 921);
+    CHECK(r && r->type == OCD_RES_RESTORE_FILE_ERR && r->err_code == OCW_ERR_UNKNOWN_ATTACHMENT);
+    ocd_dbres_free(r);
+    /* Kept past the hour the sweep gives an upload. */
+    move_clock(2 * 3600000);
+    df_maint(w);
+    CHECK(e2e_scalar(path, "SELECT reclaimed_at_ms FROM attachments WHERE id=921;", 0) == 0);
+    /* Restored by the owner: a new message of hers, with the file. */
+    r = df_job(w, OCD_JOB_RESTORE_FILE, owner, 921);
+    CHECK(r && r->type == OCD_RES_SEND_OK && r->message_id && r->message_id != mid);
+    uint64_t again = r ? r->message_id : 0;
+    ocd_dbres_free(r);
+    CHECK(e2e_scalar(path, "SELECT author_id FROM messages WHERE id=?1;", again) == (int64_t)owner);
+    CHECK(e2e_scalar(path, "SELECT message_id FROM attachments WHERE id=921;", 0) == (int64_t)again);
+    CHECK(e2e_scalar(path, "SELECT detached_at_ms FROM attachments WHERE id=921;", 0) == 0);
+    CHECK(!df_lists(w, ada, 921));
+    /* Deleted again, and left: kept for 30 days, then reclaimed. */
+    ocd_dbres_free(do_delete(w, owner, ch, again));
+    move_clock(29 * 86400000ull);
+    df_maint(w);
+    CHECK(e2e_scalar(path, "SELECT reclaimed_at_ms FROM attachments WHERE id=921;", 0) == 0);
+    move_clock(31 * 86400000ull);
+    df_maint(w);
+    CHECK(e2e_scalar(path, "SELECT reclaimed_at_ms > 0 FROM attachments WHERE id=921;", 0) == 1);
+    CHECK(!df_lists(w, owner, 921));
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
+    hold_clock(0);
 }
 
 static void test_retention_search(void) {
@@ -13336,6 +16929,114 @@ static void test_retention_calls(void) {
     cleanup_db(path);
 }
 
+/* A legal hold (REQ-252): while it is on, retention removes nothing, no file
+ * is reclaimed, and a delete or an edit keeps its message's original in
+ * held_originals while answering as it always does; lifted, retention takes
+ * the aged message and the copy kept of it. */
+static void test_legal_hold(void) {
+    const char *path = tdb("legal_hold.db");
+    cleanup_db(path);
+    setenv("OPENCHIME_LEGAL_HOLD", "on", 1);
+    CHECK(ocd_config_load(NULL, 0) == 0);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    if (!w) { unsetenv("OPENCHIME_LEGAL_HOLD"); ocd_config_load(NULL, 0); return; }
+    uint64_t own = reg(w, "hold-owner", "pw-owner", OCW_ROLE_OWNER);
+    uint64_t ada = reg(w, "hold-ada", "pw-ada", OCW_ROLE_MEMBER);
+    uint64_t aged = ret_msg(path, ada, 40 * RET_DAY, 0, "an old word");
+    uint64_t aged2 = ret_msg(path, ada, 41 * RET_DAY, 0, "older still");
+    char sql[1024];
+    unsigned long long old = (unsigned long long)(ret_now() - 40 * RET_DAY);
+    snprintf(sql, sizeof sql,
+             "INSERT INTO attachments(id,channel_id,uploader_id,message_id,storage_key,filename,mime,size,created_at_ms)"
+             " VALUES(951,%1$d,%2$llu,%3$llu,'hold_file','a.txt','text/plain',4,%4$llu);",
+             OCD_DEFAULT_CHANNEL, (unsigned long long)ada, (unsigned long long)aged, old);
+    ret_sql(path, sql);
+    /* Retention and reclaiming do nothing. */
+    for (int k = 0; k < 2; k++) {
+        ocd_dbres *r = ret_pass(w, 30, 8);
+        CHECK(r && r->n_reclaim == 0);
+        ocd_dbres_free(r);
+    }
+    CHECK(ret_count(path, "SELECT COUNT(*) FROM messages WHERE id = ?1;", aged) == 1);
+    CHECK(ret_count(path, "SELECT COUNT(*) FROM attachments WHERE id = 951 AND reclaimed_at_ms = 0 AND message_id = ?1;", aged) == 1);
+    /* A delete answers as ever, the message leaves history, and its original is
+     * kept with its file's id. */
+    ocd_dbres *r = do_delete(w, own, OCD_DEFAULT_CHANNEL, aged);
+    CHECK(r && r->type == OCD_RES_DELETE_OK);
+    ocd_dbres_free(r);
+    CHECK(ret_count(path, "SELECT COUNT(*) FROM messages WHERE id = ?1 AND body IS NULL;", aged) == 1);
+    CHECK(ret_count(path, "SELECT COUNT(*) FROM held_originals WHERE original_id = ?1 AND action = 'delete'"
+                          " AND CAST(body AS TEXT) = 'an old word' AND attachments = '951';", aged) == 1);
+    /* Its file, detached, is still not reclaimed. */
+    { ocd_dbres *p2 = ret_pass(w, 30, 8); CHECK(p2 && p2->n_reclaim == 0); ocd_dbres_free(p2); }
+    CHECK(ret_count(path, "SELECT COUNT(*) FROM attachments WHERE id = 951 AND reclaimed_at_ms = 0;", 0) == 1);
+    /* An edit shows its new body, and the old one is kept. */
+    uint64_t fresh = send_id(w, ada, OCD_DEFAULT_CHANNEL, "first thought");
+    CHECK(fresh != 0);
+    r = do_edit(w, ada, OCD_DEFAULT_CHANNEL, fresh, "second thought");
+    CHECK(r && r->type == OCD_RES_EDIT_OK && r->body_len == 14 && !memcmp(r->body, "second thought", 14));
+    ocd_dbres_free(r);
+    CHECK(ret_count(path, "SELECT COUNT(*) FROM messages WHERE id = ?1 AND CAST(body AS TEXT) = 'second thought';", fresh) == 1);
+    CHECK(ret_count(path, "SELECT COUNT(*) FROM held_originals WHERE original_id = ?1 AND action = 'edit'"
+                          " AND CAST(body AS TEXT) = 'first thought' AND edited_at_ms IS NULL;", fresh) == 1);
+    ocd_dbwriter_stop(w);
+
+    /* With the hold off, nothing is kept: the same edit keeps no copy. Files
+     * are not kept to be restored either, so reclaiming is the hold's alone. */
+    unsetenv("OPENCHIME_LEGAL_HOLD");
+    setenv("OPENCHIME_FILE_RECOVERY_DAYS", "0", 1);
+    CHECK(ocd_config_load(NULL, 0) == 0);
+    w = start_db(path);
+    CHECK(w != NULL);
+    if (!w) return;
+    r = do_edit(w, ada, OCD_DEFAULT_CHANNEL, fresh, "third thought");
+    CHECK(r && r->type == OCD_RES_EDIT_OK);
+    ocd_dbres_free(r);
+    CHECK(ret_count(path, "SELECT COUNT(*) FROM held_originals WHERE original_id = ?1;", fresh) == 1);
+    /* Lifted: retention takes the aged messages, and the copy kept of the one
+     * deleted, by its message's age; the recent copy stays. */
+    ocd_dbres_free(ret_pass(w, 30, 8));
+    CHECK(ret_count(path, "SELECT COUNT(*) FROM messages WHERE id = ?1;", aged2) == 0);
+    CHECK(ret_count(path, "SELECT COUNT(*) FROM held_originals WHERE original_id = ?1;", aged) == 0);
+    CHECK(ret_count(path, "SELECT COUNT(*) FROM held_originals WHERE original_id = ?1;", fresh) == 1);
+    /* ...and reclaiming resumes. */
+    int reclaimed = 0;
+    while (!reclaimed) {
+        ocd_dbres *p3 = ret_pass(w, 30, 8);
+        reclaimed = ret_count(path, "SELECT COUNT(*) FROM attachments WHERE id = 951 AND reclaimed_at_ms > 0;", 0) == 1;
+        ocd_dbres_free(p3);
+    }
+    CHECK(reclaimed);
+    ocd_dbwriter_stop(w);
+    unsetenv("OPENCHIME_FILE_RECOVERY_DAYS");
+    CHECK(ocd_config_load(NULL, 0) == 0);
+    cleanup_db(path);
+}
+
+/* Placing and lifting the hold is audited at start, once a change. */
+static void test_legal_hold_audit(void) {
+    const char *path = tdb("legal_hold_audit.db");
+    cleanup_db(path);
+    const char *q = "SELECT COUNT(*) FROM audit_log WHERE action = 'legal_hold.change';";
+    ocd_dbwriter *w = start_db(path);
+    ocd_dbwriter_stop(w);
+    CHECK(ret_count(path, q, 0) == 0);                          /* off, never set */
+    setenv("OPENCHIME_LEGAL_HOLD", "on", 1);
+    CHECK(ocd_config_load(NULL, 0) == 0);
+    w = start_db(path); ocd_dbwriter_stop(w);
+    w = start_db(path); ocd_dbwriter_stop(w);                   /* again, unchanged */
+    CHECK(ret_count(path, q, 0) == 1);
+    CHECK(ret_count(path, "SELECT COUNT(*) FROM audit_log WHERE action = 'legal_hold.change' AND family = 1"
+                          " AND actor_id IS NULL AND detail = 'old=off new=on';", 0) == 1);
+    unsetenv("OPENCHIME_LEGAL_HOLD");
+    CHECK(ocd_config_load(NULL, 0) == 0);
+    w = start_db(path); ocd_dbwriter_stop(w);
+    CHECK(ret_count(path, q, 0) == 2);
+    CHECK(ret_count(path, "SELECT COUNT(*) FROM audit_log WHERE detail = 'old=on new=off';", 0) == 1);
+    cleanup_db(path);
+}
+
 static void test_retention_audit(void) {
     const char *path = tdb("ret_audit.db");
     cleanup_db(path);
@@ -13473,6 +17174,39 @@ static int owh_sealed(const char *path, uint64_t hook, uint8_t *out, size_t cap)
     return n;
 }
 
+/* As many as the list shows and no more: the 33rd is refused, before its
+ * endpoint is asked and after, and nothing is stored; deleting one makes room. */
+static void test_outgoing_webhooks_cap(void) {
+    const char *path = tdb("outwhcap.db");
+    cleanup_db(path);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    if (!w) return;
+    uint8_t key[OCD_FACTOR_KEY_LEN], secret[OCD_OUTWH_SECRET_LEN];
+    memset(key, 0x42, sizeof key);
+    memset(secret, 0x17, sizeof secret);
+    ocd_dbwriter_set_factor_key(w, key);
+    uint64_t own = reg(w, "whcap", "pw-own", OCW_ROLE_OWNER);
+    CHECK(own != 0);
+    const char *url = "https://hooks.example/in", *n = "SELECT COUNT(*) FROM outgoing_webhooks WHERE ?1=?1;";
+    for (unsigned k = 0; k < OCW_OUTWH_LIST_MAX; k++) {
+        ocd_dbres *r = owh_create(w, own, url, "user_change", NULL, 0, secret);
+        CHECK(r && r->type == OCD_RES_OUTWH_SECRET);
+        ocd_dbres_free(r);
+    }
+    CHECK(ret_count(path, n, 1) == 32);
+    CHECK(owh_err(owh_create(w, own, url, "user_change", NULL, 0, NULL)) == OCW_ERR_WEBHOOK_LIMIT);
+    CHECK(owh_err(owh_create(w, own, url, "user_change", NULL, 0, secret)) == OCW_ERR_WEBHOOK_LIMIT);
+    CHECK(ret_count(path, n, 1) == 32);
+    uint64_t last = (uint64_t)ret_count(path, "SELECT MAX(id) FROM outgoing_webhooks WHERE ?1=?1;", 1);
+    CHECK(owh_err(owh_job(w, OCD_JOB_OUTWH_DELETE, own, last, 0)) == 0);
+    CHECK(owh_err(owh_create(w, own, url, "user_change", NULL, 0, secret)) == 0);
+    CHECK(ret_count(path, n, 1) == 32);
+    CHECK(owh_err(owh_create(w, own, url, "user_change", NULL, 0, secret)) == OCW_ERR_WEBHOOK_LIMIT);
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
+}
+
 static void test_outgoing_webhooks(void) {
     const char *path = tdb("outwh.db");
     cleanup_db(path);
@@ -13553,7 +17287,7 @@ static void test_outgoing_webhooks(void) {
     CHECK(owh_err(owh_job(w, OCD_JOB_OUTWH_LIST, bob, 0, 0)) == OCW_ERR_FORBIDDEN);
 
     /* Each event, queued in its envelope. */
-    char body[128], want[96];
+    char body[128], want[160];
     snprintf(body, sizeof body, "hi <@U%llu> @here", (unsigned long long)bob);
     uint64_t mid = send_id(w, own, pub, body);
     CHECK(mid != 0);
@@ -13566,8 +17300,11 @@ static void test_outgoing_webhooks(void) {
     snprintf(want, sizeof want, "\"channel\":\"C%llu\",\"channel_type\":\"channel\",\"user\":\"U%llu\"",
              (unsigned long long)pub, (unsigned long long)own);
     CHECK(owh_count(path, hook, want) == 1);
-    snprintf(want, sizeof want, "\"text\":\"hi <@U%llu> <!here>\",\"ts\":\"%llu\"", (unsigned long long)bob,
-             (unsigned long long)mid);
+    /* A message's ts is the second it was posted and its id (ARCH-131). */
+    char mts[OCD_WEBAPI_TS_MAX];
+    ocd_webapi_ts(mts, (uint64_t)ret_count(path, "SELECT created_at_ms FROM messages WHERE id=?1;", mid), mid);
+    CHECK(strchr(mts, '.') != NULL && strlen(strchr(mts, '.') + 1) >= 6);
+    snprintf(want, sizeof want, "\"text\":\"hi <@U%llu> <!here>\",\"ts\":\"%s\"", (unsigned long long)bob, mts);
     CHECK(owh_count(path, hook, want) == 1);
     CHECK(owh_count(path, bare, "\"type\":\"message\"") == 0);          /* names no channel */
     /* A mention by name becomes the id form too. */
@@ -13613,7 +17350,7 @@ static void test_outgoing_webhooks(void) {
     r = wait_result(w);
     CHECK(r && r->type == OCD_RES_REPLY_OK);
     ocd_dbres_free(r);
-    snprintf(want, sizeof want, "\"thread_ts\":\"%llu\"", (unsigned long long)mid);
+    snprintf(want, sizeof want, "\"thread_ts\":\"%s\"", mts);
     CHECK(owh_count(path, hook, want) == 1);
     r = do_edit(w, own, pub, mid, "hi again");
     CHECK(r && r->type == OCD_RES_EDIT_OK);
@@ -13626,6 +17363,9 @@ static void test_outgoing_webhooks(void) {
     snprintf(want, sizeof want, "\"type\":\"reaction_added\",\"user\":\"U%llu\",\"reaction\":\"thumbsup\"",
              (unsigned long long)bob);
     CHECK(owh_count(path, hook, want) == 1);
+    snprintf(want, sizeof want, "\"item\":{\"type\":\"message\",\"channel\":\"C%llu\",\"ts\":\"%s\"}",
+             (unsigned long long)pub, mts);
+    CHECK(owh_count(path, hook, want) == 1);
     ocd_dbres_free(react(w, bob, pub, mid, "thumbsup", OCW_REACT_REMOVE));
     CHECK(owh_count(path, hook, "\"type\":\"reaction_removed\"") == 1);
     ocd_job *dj = ocd_job_new(OCD_JOB_DELETE, 805);
@@ -13637,14 +17377,14 @@ static void test_outgoing_webhooks(void) {
     snprintf(want, sizeof want, "\"subtype\":\"message_deleted\",\"hidden\":true,\"channel\":\"C%llu\"",
              (unsigned long long)pub);
     CHECK(owh_count(path, hook, want) == 1);
-    snprintf(want, sizeof want, "\"deleted_ts\":\"%llu\"", (unsigned long long)mid);
+    snprintf(want, sizeof want, "\"deleted_ts\":\"%s\"", mts);
     CHECK(owh_count(path, hook, want) == 1);
     /* Leaving, and the channel's own changes. */
     ocd_dbres_free(chan_ref(w, OCD_JOB_LEAVE_CHANNEL, bob, pub));
     CHECK(owh_count(path, hook, "\"type\":\"member_left_channel\"") == 1);
     ocd_dbres_free(chan_update(w, own, pub, OCW_CHUP_RENAME, "hooks-renamed"));
     CHECK(owh_count(path, hook, "\"type\":\"channel_rename\",\"channel\":{") == 1);
-    CHECK(owh_count(path, hook, "\"name\":\"hooks-renamed\"") == 1);
+    CHECK(owh_count(path, hook, "\"name\":\"hooks-renamed\",\"created\":") == 1);   /* channel_rename's, not channel_name's */
     ocd_dbres_free(chan_update(w, own, pub, OCW_CHUP_ARCHIVE, NULL));
     CHECK(owh_count(path, hook, "\"type\":\"channel_archive\"") == 1);
     ocd_dbres_free(chan_update(w, own, pub, OCW_CHUP_UNARCHIVE, NULL));
@@ -13661,6 +17401,71 @@ static void test_outgoing_webhooks(void) {
     CHECK(owh_count(path, bare, want) == 1);
     CHECK(owh_count(path, bare, "\"real_name\":\"Bob \\\"Builder\\\"\"") == 1);   /* escaped as JSON */
     CHECK(ret_count(path, "SELECT COUNT(*) FROM webhook_deliveries WHERE webhook_id=?1;", bare) == 1);
+    /* Slack's other events (WEBHOOKS.md §2): a public channel made, someone
+     * joining, a pin and an unpin from its channels, custom emoji; and a reply
+     * sent to the channel too is a thread_broadcast. */
+    {
+        r = owh_create(w, own, "https://more.example/in", "emoji_changed pin_removed team_join pin_added channel_created", two, 2, secret);
+        CHECK(r && r->type == OCD_RES_OUTWH_SECRET);
+        uint64_t more = r ? r->message_id : 0;
+        ocd_dbres_free(r);
+        CHECK(ret_count(path, "SELECT events='channel_created team_join pin_added pin_removed emoji_changed'"
+                              " FROM outgoing_webhooks WHERE id=?1;", more) == 1);   /* the catalog's order */
+        r = create_channel(w, own, "hooks-made", 1);
+        uint64_t made = r ? r->channel_id : 0;
+        ocd_dbres_free(r);
+        CHECK(made);
+        snprintf(want, sizeof want, "\"type\":\"channel_created\",\"channel\":{\"id\":\"C%llu\",\"is_channel\":true,"
+                 "\"name\":\"hooks-made\"", (unsigned long long)made);
+        CHECK(owh_count(path, more, want) == 1);
+        snprintf(want, sizeof want, "\"creator\":\"U%llu\"", (unsigned long long)own);
+        CHECK(owh_count(path, more, want) == 1);
+        ocd_dbres_free(create_channel(w, own, "hooks-hidden", 0));          /* a private one: none */
+        CHECK(owh_count(path, more, "\"type\":\"channel_created\"") == 1);
+        CHECK(owh_count(path, hook, "\"type\":\"channel_created\"") == 0);   /* not taken */
+        uint64_t dana = reg(w, "hooks-dana", "pw", OCW_ROLE_MEMBER);
+        CHECK(dana);
+        snprintf(want, sizeof want, "\"type\":\"team_join\",\"user\":{\"id\":\"U%llu\"", (unsigned long long)dana);
+        CHECK(owh_count(path, more, want) == 1);
+        uint64_t pm = send_id(w, own, pub, "pin me");
+        CHECK(pm);
+        ocd_dbres_free(pin(w, own, pub, pm, OCW_PIN_ADD));
+        ocd_dbres_free(pin(w, own, pub, pm, OCW_PIN_ADD));                  /* already: nothing more */
+        snprintf(want, sizeof want, "\"type\":\"pin_added\",\"user\":\"U%llu\",\"channel_id\":\"C%llu\",\"item\":{\"type\":\"message\"",
+                 (unsigned long long)own, (unsigned long long)pub);
+        CHECK(owh_count(path, more, want) == 1);
+        CHECK(owh_count(path, more, "\"text\":\"pin me\"") == 1);
+        ocd_dbres_free(pin(w, own, pub, pm, OCW_PIN_REMOVE));
+        CHECK(owh_count(path, more, "\"type\":\"pin_removed\"") == 1);
+        CHECK(owh_count(path, more, "\"has_pins\":false") == 1);
+        uint64_t elsewhere = send_id(w, own, made, "not theirs");             /* a channel it does not name */
+        ocd_dbres_free(pin(w, own, made, elsewhere, OCW_PIN_ADD));
+        CHECK(owh_count(path, more, "\"type\":\"pin_added\"") == 1);
+        {
+            sqlite3 *raw = NULL;
+            CHECK(raw_open(path, &raw) == SQLITE_OK);
+            char sql[400];
+            snprintf(sql, sizeof sql, "INSERT INTO attachments(id,channel_id,message_id,uploader_id,storage_key,"
+                     "  filename,mime,size,sha256,created_at_ms) VALUES (91,1,NULL,%llu,'k91','h.png','image/png',10,x'00',1);",
+                     (unsigned long long)own);
+            CHECK(sqlite3_exec(raw, sql, NULL, NULL, NULL) == SQLITE_OK);
+            sqlite3_close(raw);
+        }
+        ocd_dbres_free(emoji_job(w, OCD_JOB_ADD_EMOJI, own, "hookmoji", NULL, 91));
+        CHECK(owh_count(path, more, "\"type\":\"emoji_changed\",\"subtype\":\"add\",\"name\":\"hookmoji\",\"value\":\"/api/file/F91\"") == 1);
+        ocd_dbres_free(emoji_job(w, OCD_JOB_RENAME_EMOJI, own, "hookmoji", "hookmoji2", 0));
+        CHECK(owh_count(path, more, "\"subtype\":\"rename\",\"old_name\":\"hookmoji\",\"new_name\":\"hookmoji2\"") == 1);
+        ocd_dbres_free(emoji_job(w, OCD_JOB_DELETE_EMOJI, own, "hookmoji2", NULL, 0));
+        CHECK(owh_count(path, more, "\"subtype\":\"remove\",\"names\":[\"hookmoji2\",\"hookmoji\"]") == 1);
+        r = send_reply_also(w, own, pub, pm, "to everyone");
+        CHECK(r && r->type == OCD_RES_REPLY_OK);
+        ocd_dbres_free(r);
+        CHECK(owh_count(path, hook, "\"subtype\":\"thread_broadcast\"") == 1);
+        r = send_reply(w, own, pub, pm, "to the thread");
+        ocd_dbres_free(r);
+        CHECK(owh_count(path, hook, "\"subtype\":\"thread_broadcast\"") == 1);
+        ocd_dbres_free(owh_job(w, OCD_JOB_OUTWH_DELETE, own, more, 0));
+    }
     /* Every delivery its own event id. */
     CHECK(ret_count(path, "SELECT COUNT(*) - COUNT(DISTINCT event_id) FROM webhook_deliveries WHERE ?1=?1;", 0) == 0);
     CHECK(ret_count(path, "SELECT COUNT(*) FROM webhook_deliveries WHERE event_id NOT LIKE 'Ev%' AND ?1=?1;", 0) == 0);
@@ -13705,24 +17510,59 @@ static void test_outgoing_webhooks(void) {
         sqlite3_finalize(st);
         sqlite3_close(db);
     }
-    /* A failure: tried again after 1 s, then 2 s, ..., the same event id. */
+    /* A failure: tried again on Slack's schedule -- after 1 s, a minute, five
+     * minutes, then hourly -- the same event id each time, until 24 hours
+     * after the first attempt. */
+    CHECK(ocd_dbw_owh_retry_at(0, 1, 0) == 1000 && ocd_dbw_owh_retry_at(0, 2, 1000) == 61000 &&
+          ocd_dbw_owh_retry_at(0, 3, 61000) == 361000 && ocd_dbw_owh_retry_at(0, 4, 361000) == 3961000 &&
+          ocd_dbw_owh_retry_at(0, 20, 3961000) == 7561000);
+    CHECK(ocd_dbw_owh_retry_at(0, 9, OCD_OUTWH_RETRY_FOR_MS - 3600000u) == OCD_OUTWH_RETRY_FOR_MS &&
+          ocd_dbw_owh_retry_at(0, 9, OCD_OUTWH_RETRY_FOR_MS - 3599999u) == 0);
     ocd_dbres_free(owh_done(w, dv, 0, "http_error"));
     CHECK(ret_count(path, "SELECT attempts FROM webhook_deliveries WHERE id=?1;", dv) == 1);
     CHECK(ret_count(path, "SELECT d.next_at_ms - w.failing_since_ms FROM webhook_deliveries d"
                           " JOIN outgoing_webhooks w ON w.id=d.webhook_id WHERE d.id=?1;", dv) == 1000);
+    CHECK(ret_count(path, "SELECT d.first_at_ms = w.failing_since_ms FROM webhook_deliveries d"
+                          " JOIN outgoing_webhooks w ON w.id=d.webhook_id WHERE d.id=?1;", dv) == 1);
     CHECK(ret_count(path, "SELECT last_reason='http_error' FROM webhook_deliveries WHERE id=?1;", dv) == 1);
-    for (uint32_t a = 1; a < OCD_OUTWH_ATTEMPTS; a++) {
-        clock_ahead((uint64_t)a * 120000u);
-        r = owh_take(w);
-        CHECK(r && r->n_owh_due == 1 && r->owh_due[0].id == dv && r->owh_due[0].attempts == a &&
-              evid && strcmp(r->owh_due[0].event_id, evid) == 0);
-        ocd_dbres_free(r);
-        ocd_dbres_free(owh_done(w, dv, 0, a == 1 ? "http_timeout" : "connection_failed"));
+    {
+        static const uint32_t wait[] = { 1000u, 60000u, 300000u };
+        uint64_t since = 1000;                  /* the next try, after the first */
+        uint32_t a = 1;
+        for (;; a++) {
+            uint64_t step = a <= 3 ? wait[a - 1] : 3600000u;
+            clock_ahead(step - 1);
+            r = owh_take(w);
+            CHECK(r && r->n_owh_due == 0);       /* not yet */
+            ocd_dbres_free(r);
+            clock_ahead(1);
+            r = owh_take(w);
+            int due = r && r->n_owh_due == 1 && r->owh_due[0].id == dv && r->owh_due[0].attempts == a &&
+                      evid && strcmp(r->owh_due[0].event_id, evid) == 0;
+            CHECK(due);
+            ocd_dbres_free(r);
+            if (!due) break;
+            ocd_dbres_free(owh_done(w, dv, 0, a == 1 ? "http_timeout" : "connection_failed"));
+            if (!ret_count(path, "SELECT COUNT(*) FROM webhook_deliveries WHERE id=?1;", dv)) break;
+            since += a < 3 ? wait[a] : 3600000u;
+            CHECK(ret_count(path, "SELECT next_at_ms - first_at_ms FROM webhook_deliveries WHERE id=?1;", dv) == (int64_t)since);
+            if (a > 40) break;
+        }
+        /* Dropped at the try that would fall past 24 hours: 26 retries. */
+        CHECK(a == 26);
     }
     free(evid);
-    /* The eighth failure ends it. */
     CHECK(ret_count(path, "SELECT COUNT(*) FROM webhook_deliveries WHERE id=?1;", dv) == 0);
     CHECK(ret_count(path, "SELECT enabled FROM outgoing_webhooks WHERE id=?1;", hook) == 1);
+
+    /* Answered X-Slack-No-Retry: dropped at once, not retried. */
+    CHECK(send_id(w, own, pub, "not again") != 0);
+    r = owh_take(w);
+    CHECK(r && r->n_owh_due == 1);
+    dv = r && r->n_owh_due ? r->owh_due[0].id : 0;
+    ocd_dbres_free(r);
+    ocd_dbres_free(owh_done(w, dv, 0, OCD_OUTWH_NO_RETRY));
+    CHECK(ret_count(path, "SELECT COUNT(*) FROM webhook_deliveries WHERE id=?1;", dv) == 0);
 
     /* Failing for a day: turned off, owners and admins told, audited. */
     CHECK(send_id(w, own, pub, "still failing") != 0);
@@ -13770,6 +17610,666 @@ static void test_outgoing_webhooks(void) {
     cleanup_db(path);
 }
 
+/* ---- The HTTP API's writes (docs/details/API.md) ---------------------------- */
+
+static ocd_dbres *webapi_write(ocd_dbwriter *w, uint64_t agent, uint64_t token, int method, const char *form, const char *key) {
+    ocd_job *j = ocd_job_new(OCD_JOB_WEBAPI_WRITE, 902);
+    ocd_webapi_args *a = calloc(1, sizeof *a);
+    if (!j || !a || ocd_webapi_args_read(NULL, 0, form, strlen(form), 0, 1, a) != 0) { free(a); ocd_job_free(j); return NULL; }
+    j->wa_args = a;
+    j->wa_method = (uint16_t)method;
+    j->user_id = agent;
+    j->token_id = token;
+    j->wa_scopes = strdup("chat:write");
+    j->wa_base = strdup("https://chat.example");
+    if (key) j->wa_idem = strdup(key);
+    ocd_dbwriter_submit(w, j);
+    return wait_result(w);
+}
+
+
+/* ---- Apps (docs/details/APPS.md §9) --------------------------------------- */
+
+/* A signed package of a manifest `mf` (and main.js for an in-workspace one),
+ * in memory: its bytes (heap) and length. */
+static uint8_t *app_package(const char *mf, const char *key, size_t *len) {
+    int fd = memfd_create("pkg", MFD_CLOEXEC), out = memfd_create("signed", MFD_CLOEXEC);
+    ocd_tgz *t = ocd_tgz_create(fd, 0);
+    ocd_tgz_file(t, "manifest.json", strlen(mf));
+    ocd_tgz_data(t, mf, strlen(mf));
+    if (strstr(mf, "in-workspace")) { ocd_tgz_file(t, "main.js", 2); ocd_tgz_data(t, "1;", 2); }
+    if (strstr(mf, "\"icon\":\"icon.png\"")) {   /* a PNG's head, 16 by 16: all the package reads of it */
+        static const uint8_t PNG[24] = { 0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n', 0, 0, 0, 13, 'I', 'H', 'D', 'R', 0, 0, 0, 16, 0, 0, 0, 16 };
+        ocd_tgz_file(t, "icon.png", sizeof PNG);
+        ocd_tgz_data(t, PNG, sizeof PNG);
+    }
+    ocd_tgz_finish(t);
+    ocd_tgz_free(t);
+    lseek(fd, 0, SEEK_SET);
+    ocd_apppkg p;
+    uint8_t *b = NULL;
+    if (ocd_apppkg_read(fd, &p, NULL, 0) == 0 && ocd_apppkg_write_signed(out, &p, key, NULL, 0) == 0) {
+        off_t n = lseek(out, 0, SEEK_END);
+        b = malloc((size_t)n);
+        lseek(out, 0, SEEK_SET);
+        *len = (size_t)read(out, b, (size_t)n);
+        ocd_apppkg_free(&p);
+    }
+    close(fd); close(out);
+    return b;
+}
+
+static char *app_manifest(const char *version, const char *delivery, const char *scopes) {
+    static char buf[1024];
+    snprintf(buf, sizeof buf, "{\"schema\":1,\"id\":\"standup\",\"name\":\"Standup\",\"description\":\"Daily updates.\","
+             "\"version\":\"%s\",\"developer\":{\"name\":\"Me\",\"url\":\"https://me.example\"},\"type\":\"external\","
+             "\"delivery\":\"%s\",\"scopes\":[%s]%s}", version, delivery, scopes,
+             strcmp(delivery, "http") == 0 ? "" : "");
+    return buf;
+}
+
+static ocd_dbres *app_job(ocd_dbwriter *w, int type, uint64_t actor, const uint8_t *pkg, size_t len, uint64_t id, const char *text) {
+    ocd_job *j = ocd_job_new(type, 802);
+    j->user_id = actor;
+    if (pkg) { j->app_pkg = malloc(len); memcpy(j->app_pkg, pkg, len); j->app_pkg_len = len; }
+    j->app_pending_id = j->app_install_id = id;
+    j->app_text = text ? strdup(text) : NULL;
+    ocd_dbwriter_submit(w, j);
+    return wait_result(w);
+}
+
+static ocd_dbres *upload(ocd_dbwriter *w, uint64_t actor, const char *mf) {
+    size_t n = 0;
+    uint8_t *b = app_package(mf, testpki_leaf_key(0), &n);
+    ocd_dbres *r = app_job(w, OCD_JOB_APP_UPLOAD, actor, b, n, 0, NULL);
+    free(b);
+    return r;
+}
+
+/* Owners and admins alone install an app, from a package signed by a key the
+ * workspace trusts at this start; it waits for their approval, which makes
+ * its bot (no seat, no sign-in) and its secrets, shown once. An update waits
+ * the same way and must be later; uninstalling ends its tokens and
+ * memberships and keeps its messages. Each step is audited. */
+static void test_app_installs(void) {
+    char dir[512], db[600], ident[600];
+    CHECK(oc_test_mkdtemp("apps", dir, sizeof dir) == 0);
+    snprintf(db, sizeof db, "%s/a.db", dir);
+    snprintf(ident, sizeof ident, "%s/a-identity.db", dir);
+    ocd_dbwriter_boot b = { .identity_path = ident, .inline_mode = 1 };
+    from_template(db);
+    ocd_dbwriter *w = ocd_dbwriter_start_boot(db, &b);
+    CHECK(w != NULL);
+    if (!w) return;
+    ocd_dbwriter_seam_set_pw_mem(w, TEST_PW_MEM);
+    uint64_t alice = ocd_dbwriter_register_local(w, "alice", "pw-alice", OCW_ROLE_OWNER, TEST_PW_MEM);
+    uint64_t bob = ocd_dbwriter_register_local(w, "bob", "pw-bob", OCW_ROLE_MEMBER, TEST_PW_MEM);
+    int64_t people = ret_count(db, "SELECT COUNT(*) FROM users WHERE kind='human' AND is_system=0 AND ?1=?1;", 0);
+    const char *v1 = app_manifest("1.0.0", "http", "\"chat:write\"");
+    ocd_dbres *r = upload(w, bob, v1);
+    CHECK(r && r->type == OCD_RES_APP_ERR && r->err_code == OCW_ERR_FORBIDDEN);
+    ocd_dbres_free(r);
+    /* Signed by a key not trusted: refused, saying so. */
+    r = upload(w, alice, v1);
+    CHECK(r && r->type == OCD_RES_APP_ERR && r->err_code == OCW_ERR_APP_REFUSED && strstr(r->app_err, "a key this workspace does not trust"));
+    ocd_dbres_free(r);
+    char pub[OCD_EXPORTKEY_PEM];
+    CHECK(ocd_exportkey_public(testpki_leaf_key(0), pub) == 0);
+    r = app_job(w, OCD_JOB_APP_DELEGATE_ADD, alice, NULL, 0, 0, pub);
+    CHECK(r && r->type == OCD_RES_APP_DELEGATES && r->n_app_delegates == 1 && !r->app_delegates[0].trusted);
+    ocd_dbres_free(r);
+    r = upload(w, alice, v1);   /* trusted only from the next start */
+    CHECK(r && r->type == OCD_RES_APP_ERR && strstr(r->app_err, "does not trust"));
+    ocd_dbres_free(r);
+    ocd_dbwriter_stop(w);
+    w = ocd_dbwriter_start_boot(db, &b);
+    CHECK(w != NULL);
+    if (!w) return;
+    r = app_job(w, OCD_JOB_APP_DELEGATE_LIST, alice, NULL, 0, 0, NULL);
+    CHECK(r && r->n_app_delegates == 1 && r->app_delegates[0].trusted);
+    ocd_dbres_free(r);
+
+    /* Uploaded: waiting, nothing installed yet. */
+    r = upload(w, alice, v1);
+    CHECK(r && r->type == OCD_RES_APPS && r->n_apps == 1 && r->apps[0].pending && !r->apps[0].update &&
+          strcmp(r->apps[0].app_key, "standup") == 0 && strcmp(r->apps[0].name, "Standup") == 0 && strstr(r->apps[0].manifest, "\"chat:write\""));
+    uint64_t pending = r && r->n_apps ? r->apps[0].id : 0;
+    ocd_dbres_free(r);
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM app_installs WHERE ?1=?1;", 0) == 0);
+    r = app_job(w, OCD_JOB_APP_APPROVE, bob, NULL, 0, pending, NULL);
+    CHECK(r && r->type == OCD_RES_APP_ERR && r->err_code == OCW_ERR_FORBIDDEN);
+    ocd_dbres_free(r);
+    /* Approved: the bot, its token and the signing secret, shown once. */
+    r = app_job(w, OCD_JOB_APP_APPROVE, alice, NULL, 0, pending, NULL);
+    CHECK(r && r->type == OCD_RES_APPS && r->app_install_id && r->app_bot_token && !r->app_level_token &&
+          strncmp(r->app_bot_token, "ocpt_", 5) == 0 && r->app_signing_secret && strlen(r->app_signing_secret) == 64);
+    CHECK(r && r->n_apps == 1 && !r->apps[0].pending && strcmp(r->apps[0].version, "1.0.0") == 0);
+    uint64_t install = r ? r->app_install_id : 0, bot = r && r->n_apps ? r->apps[0].bot_user_id : 0;
+    char token[96] = "";
+    if (r && r->app_bot_token) snprintf(token, sizeof token, "%s", r->app_bot_token);
+    ocd_dbres_free(r);
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM users WHERE id=?1 AND kind='bot' AND display_name='Standup' AND disabled=0;", bot) == 1);
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM users WHERE kind='human' AND is_system=0 AND ?1=?1;", 0) == people);   /* no seat */
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM local_credentials WHERE user_id=?1;", bot) == 0);                  /* no sign-in */
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM app_pending WHERE ?1=?1;", 0) == 0);
+    r = token_lookup(w, token);
+    CHECK(r && r->type == OCD_RES_TOKEN_PRINCIPAL && r->user_id == bot && strcmp(r->tok_purpose, "bot") == 0 &&
+          strcmp(r->tok_scopes, "chat:write") == 0);
+    ocd_dbres_free(r);
+
+    /* An update: later, or refused; waiting until approved; then applied. */
+    r = upload(w, alice, v1);
+    CHECK(r && r->type == OCD_RES_APP_ERR && strstr(r->app_err, "an update must be a later version than that, not 1.0.0"));
+    ocd_dbres_free(r);
+    r = upload(w, alice, app_manifest("1.1.0", "socket", "\"chat:write\",\"reactions:write\""));
+    CHECK(r && r->n_apps == 2 && r->apps[0].pending && r->apps[0].update && strcmp(r->apps[0].installed_version, "1.0.0") == 0);
+    pending = r && r->n_apps ? r->apps[0].id : 0;
+    ocd_dbres_free(r);
+    r = token_lookup(w, token);
+    CHECK(r && strcmp(r->tok_scopes, "chat:write") == 0);   /* not yet */
+    ocd_dbres_free(r);
+    r = app_job(w, OCD_JOB_APP_APPROVE, alice, NULL, 0, pending, NULL);
+    CHECK(r && r->type == OCD_RES_APPS && r->app_level_token && !r->app_bot_token && r->app_install_id == install);
+    char app_level[96] = "";
+    if (r && r->app_level_token) snprintf(app_level, sizeof app_level, "%s", r->app_level_token);
+    ocd_dbres_free(r);
+    r = token_lookup(w, token);
+    CHECK(r && strcmp(r->tok_scopes, "chat:write reactions:write") == 0);
+    ocd_dbres_free(r);
+    r = token_lookup(w, app_level);
+    CHECK(r && r->type == OCD_RES_TOKEN_PRINCIPAL && strcmp(r->tok_purpose, "app") == 0 && r->tok_scopes[0] == '\0');
+    ocd_dbres_free(r);
+    /* How its events reach it follows the manifest too (APPS.md §5). */
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM app_installs WHERE id=?1 AND delivery='socket' AND events_url='';", install) == 1);
+    /* Declined: gone, nothing changed. */
+    r = upload(w, alice, app_manifest("1.2.0", "socket", "\"chat:write\""));
+    pending = r && r->n_apps ? r->apps[0].id : 0;
+    ocd_dbres_free(r);
+    r = app_job(w, OCD_JOB_APP_DECLINE, alice, NULL, 0, pending, NULL);
+    CHECK(r && r->type == OCD_RES_APPS && r->n_apps == 1 && !r->apps[0].pending && strcmp(r->apps[0].version, "1.1.0") == 0);
+    ocd_dbres_free(r);
+
+    /* Uninstalled: tokens, memberships and files gone; its message stays. */
+    ret_sql(db, "INSERT INTO channel_members(channel_id, user_id, joined_at_ms) VALUES(1, (SELECT bot_user_id FROM app_installs), 1);");
+    ret_sql(db, "INSERT INTO messages(channel_id, author_id, body, created_at_ms) VALUES(1, (SELECT bot_user_id FROM app_installs), CAST('hi' AS BLOB), 2);");
+    ret_sql(db, "INSERT INTO app_deliveries(install_id, event_id, payload, next_at_ms) VALUES((SELECT id FROM app_installs), 'Ev1', '{}', 1);");
+    r = app_job(w, OCD_JOB_APP_UNINSTALL, alice, NULL, 0, install, NULL);
+    CHECK(r && r->type == OCD_RES_APPS && r->n_apps == 0);
+    ocd_dbres_free(r);
+    r = token_lookup(w, token);
+    CHECK(r && r->type == OCD_RES_AGENT_ERR);
+    ocd_dbres_free(r);
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM principal_tokens WHERE user_id=?1;", bot) == 0);
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM channel_members WHERE user_id=?1;", bot) == 0);
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM messages WHERE author_id=?1;", bot) == 1);
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM app_files WHERE install_id=?1;", install) == 0);
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM app_deliveries WHERE install_id=?1;", install) == 0);   /* its events, with it */
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM users WHERE id=?1 AND disabled=1;", bot) == 1);
+    r = app_job(w, OCD_JOB_APP_UNINSTALL, alice, NULL, 0, install, NULL);
+    CHECK(r && r->type == OCD_RES_APP_ERR);
+    ocd_dbres_free(r);
+    /* Each step audited. */
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM audit_log WHERE action IN ('app.install','app.update','app.decline','app.uninstall')"
+                        " AND actor_id=?1 AND outcome=1;", alice) == 4);
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM audit_log WHERE action='app.upload' AND outcome=0 AND actor_id=?1;", alice) == 2);
+    /* Installed again after: a new install, a new bot. */
+    r = upload(w, alice, v1);
+    pending = r && r->n_apps ? r->apps[0].id : 0;
+    ocd_dbres_free(r);
+    r = app_job(w, OCD_JOB_APP_APPROVE, alice, NULL, 0, pending, NULL);
+    CHECK(r && r->type == OCD_RES_APPS && r->app_install_id != install && r->n_apps == 1 && r->apps[0].bot_user_id != bot);
+    ocd_dbres_free(r);
+    ocd_dbwriter_stop(w);
+    oc_test_rmtree(dir);
+}
+
+/* An external app's OAuth client secret (APPS.md §9.2): minted at its first
+ * upload and shown once; kept by a later upload and by an update; carried to
+ * the install; made anew by an owner or admin alone, the old one then
+ * refused, audited. */
+static int client_secret_is(const char *db, const char *key, const char *secret) {
+    sqlite3 *h = NULL;
+    int ok = raw_open(db, &h) == SQLITE_OK ? ocd_dbw_app_client_secret_ok(h, key, secret) : -1;
+    sqlite3_close(h);
+    return ok;
+}
+
+static void test_app_client_secret(void) {
+    char dir[512], db[600], ident[600];
+    CHECK(oc_test_mkdtemp("appcs", dir, sizeof dir) == 0);
+    snprintf(db, sizeof db, "%s/a.db", dir);
+    snprintf(ident, sizeof ident, "%s/a-identity.db", dir);
+    ocd_dbwriter_boot b = { .identity_path = ident, .inline_mode = 1 };
+    from_template(db);
+    ocd_dbwriter *w = ocd_dbwriter_start_boot(db, &b);
+    CHECK(w != NULL);
+    if (!w) return;
+    ocd_dbwriter_seam_set_pw_mem(w, TEST_PW_MEM);
+    uint64_t alice = ocd_dbwriter_register_local(w, "alice", "pw-alice", OCW_ROLE_OWNER, TEST_PW_MEM);
+    uint64_t bob = ocd_dbwriter_register_local(w, "bob", "pw-bob", OCW_ROLE_MEMBER, TEST_PW_MEM);
+    char pub[OCD_EXPORTKEY_PEM];
+    CHECK(ocd_exportkey_public(testpki_leaf_key(0), pub) == 0);
+    ocd_dbres *r = app_job(w, OCD_JOB_APP_DELEGATE_ADD, alice, NULL, 0, 0, pub);
+    ocd_dbres_free(r);
+    ocd_dbwriter_stop(w);
+    w = ocd_dbwriter_start_boot(db, &b);
+    CHECK(w != NULL);
+    if (!w) return;
+
+    /* The first upload: a secret, shown once, for the upload. */
+    r = upload(w, alice, app_manifest("1.0.0", "http", "\"chat:write\""));
+    CHECK(r && r->type == OCD_RES_APPS && r->app_client_secret && strlen(r->app_client_secret) == 64 && r->n_apps == 1 &&
+          r->app_install_id == r->apps[0].id);
+    char first[80] = "";
+    if (r && r->app_client_secret) snprintf(first, sizeof first, "%s", r->app_client_secret);
+    uint64_t pending = r && r->n_apps ? r->apps[0].id : 0;
+    ocd_dbres_free(r);
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM app_pending WHERE id=?1 AND length(client_secret_hash)=32;", pending) == 1);
+    CHECK(client_secret_is(db, "standup", first) == 1 && client_secret_is(db, "standup", "wrong") == 0);
+    /* Uploaded again while it waits: the same secret, not shown again. */
+    r = upload(w, alice, app_manifest("1.0.1", "http", "\"chat:write\""));
+    CHECK(r && r->type == OCD_RES_APPS && !r->app_client_secret);
+    pending = r && r->n_apps ? r->apps[0].id : 0;
+    ocd_dbres_free(r);
+    CHECK(client_secret_is(db, "standup", first) == 1);
+    /* Installed: the install holds it. */
+    r = app_job(w, OCD_JOB_APP_APPROVE, alice, NULL, 0, pending, NULL);
+    CHECK(r && r->type == OCD_RES_APPS && r->app_install_id && !r->app_client_secret);
+    uint64_t install = r ? r->app_install_id : 0;
+    ocd_dbres_free(r);
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM app_installs WHERE id=?1 AND length(client_secret_hash)=32;", install) == 1);
+    CHECK(client_secret_is(db, "standup", first) == 1);
+    /* An update keeps it. */
+    r = upload(w, alice, app_manifest("1.1.0", "http", "\"chat:write\""));
+    CHECK(r && r->type == OCD_RES_APPS && !r->app_client_secret);
+    pending = r && r->n_apps ? r->apps[0].id : 0;
+    ocd_dbres_free(r);
+    r = app_job(w, OCD_JOB_APP_APPROVE, alice, NULL, 0, pending, NULL);
+    ocd_dbres_free(r);
+    CHECK(client_secret_is(db, "standup", first) == 1);
+    /* Made anew: an owner's or admin's; the old one stops at once. */
+    r = app_job(w, OCD_JOB_APP_CLIENT_SECRET_ROTATE, bob, NULL, 0, install, NULL);
+    CHECK(r && r->type == OCD_RES_APP_ERR && r->err_code == OCW_ERR_FORBIDDEN);
+    ocd_dbres_free(r);
+    r = app_job(w, OCD_JOB_APP_CLIENT_SECRET_ROTATE, alice, NULL, 0, install, NULL);
+    CHECK(r && r->type == OCD_RES_APPS && r->app_client_secret && strlen(r->app_client_secret) == 64 && r->app_install_id == install &&
+          strcmp(r->app_client_secret, first) != 0);
+    char second[80] = "";
+    if (r && r->app_client_secret) snprintf(second, sizeof second, "%s", r->app_client_secret);
+    ocd_dbres_free(r);
+    CHECK(client_secret_is(db, "standup", first) == 0 && client_secret_is(db, "standup", second) == 1);
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM audit_log WHERE action='app.client_secret.rotate' AND actor_id=?1 AND outcome=1;", alice) == 1);
+    r = app_job(w, OCD_JOB_APP_CLIENT_SECRET_ROTATE, alice, NULL, 0, install + 99, NULL);
+    CHECK(r && r->type == OCD_RES_APP_ERR && r->err_code == OCW_ERR_APP_REFUSED);
+    ocd_dbres_free(r);
+    ocd_dbwriter_stop(w);
+    oc_test_rmtree(dir);
+}
+
+/* An in-workspace app's platform services (APPS.md §10, §11), as the writer
+ * keeps them. */
+static ocd_dbres *svc(ocd_dbwriter *w, int op, uint64_t install, uint64_t user, const char *text, const char *val) {
+    ocd_job *j = ocd_job_new(OCD_JOB_APP_SVC, 0);
+    j->app_on = (uint8_t)op;
+    j->app_install_id = install;
+    j->target_user_id = user;
+    j->app_text = text ? strdup(text) : NULL;
+    if (val) { j->app_pkg = (uint8_t *)strdup(val); j->app_pkg_len = strlen(val); }
+    j->wa_base = strdup("https://chat.example");
+    ocd_dbwriter_submit(w, j);
+    return wait_result(w);
+}
+
+static int svc_is(ocd_dbwriter *w, int op, uint64_t install, uint64_t user, const char *text, const char *val, const char *want) {
+    ocd_dbres *r = svc(w, op, install, user, text, val);
+    int ok = r && r->type == OCD_RES_APP_SVC && r->app_json && strstr(r->app_json, want);
+    if (!ok) printf("    svc %d %s: %s\n", op, text ? text : "", r && r->app_json ? r->app_json : "(none)");
+    ocd_dbres_free(r);
+    return ok;
+}
+
+/* Its store, files and secrets, each within its limits and its own; the
+ * webhook address shown once and found by its token; a person's connection
+ * from the state to the sealed tokens, listed and ended; its list for the
+ * runtime, its schedules, its quarantine; all of it gone with the install. */
+static void test_app_services(void) {
+    char dir[512], db[600], ident[600];
+    CHECK(oc_test_mkdtemp("appsvc", dir, sizeof dir) == 0);
+    snprintf(db, sizeof db, "%s/a.db", dir);
+    snprintf(ident, sizeof ident, "%s/a-identity.db", dir);
+    ocd_dbwriter_boot b = { .identity_path = ident, .inline_mode = 1 };
+    from_template(db);
+    ocd_dbwriter *w = ocd_dbwriter_start_boot(db, &b);
+    if (!w) { CHECK(0); return; }
+    ocd_dbwriter_seam_set_pw_mem(w, TEST_PW_MEM);
+    uint64_t alice = ocd_dbwriter_register_local(w, "alice", "pw-alice", OCW_ROLE_OWNER, TEST_PW_MEM);
+    uint64_t bob = ocd_dbwriter_register_local(w, "bob", "pw-bob", OCW_ROLE_MEMBER, TEST_PW_MEM);
+    char pub[OCD_EXPORTKEY_PEM];
+    CHECK(ocd_exportkey_public(testpki_leaf_key(0), pub) == 0);
+    ocd_dbres_free(app_job(w, OCD_JOB_APP_DELEGATE_ADD, alice, NULL, 0, 0, pub));
+    ocd_dbwriter_stop(w);
+    w = ocd_dbwriter_start_boot(db, &b);
+    if (!w) { CHECK(0); return; }
+    uint8_t key[OCD_FACTOR_KEY_LEN];
+    memset(key, 0x42, sizeof key);
+    ocd_dbwriter_set_factor_key(w, key);
+    const char *mf =
+        "{\"schema\":1,\"id\":\"pager\",\"name\":\"Pager\",\"description\":\"Pages.\",\"version\":\"1.0.0\","
+        "\"developer\":{\"name\":\"Ops\",\"email\":\"ops@example.org\"},\"type\":\"in-workspace\","
+        "\"scopes\":[\"chat:write\"],\"entry\":\"main.js\",\"outbound_hosts\":[\"api.pager.example\"],"
+        "\"secrets\":[{\"name\":\"PAGER_KEY\",\"description\":\"k\"}],"
+        "\"schedules\":[{\"name\":\"tick\",\"every\":300},{\"name\":\"quarter\",\"cron\":\"*/15 * * * *\"}],"
+        "\"inbound_webhook\":true,"
+        "\"auth_providers\":[{\"id\":\"pager\",\"name\":\"Pager\",\"authorize_url\":\"https://pager.example/auth\","
+        "\"token_url\":\"https://pager.example/token\",\"scopes\":[\"read\"]}]}";
+    ocd_dbres *r = upload(w, alice, mf);
+    uint64_t pending = r && r->n_apps ? r->apps[0].id : 0;
+    ocd_dbres_free(r);
+    r = app_job(w, OCD_JOB_APP_APPROVE, alice, NULL, 0, pending, NULL);
+    uint64_t app = r ? r->app_install_id : 0, bot = r && r->n_apps ? r->apps[0].bot_user_id : 0;
+    CHECK(app && bot && r && !r->app_bot_token);   /* an in-workspace app's token is never shown */
+    ocd_dbres_free(r);
+
+    /* The store: set, read, listed by prefix, deleted; a key or value too big refused. */
+    CHECK(svc_is(w, OCD_APPSVC_KV_SET, app, 0, "team:a", "{\"n\":1}", "{\"ok\":true"));
+    CHECK(svc_is(w, OCD_APPSVC_KV_SET, app, 0, "team:b", "2", "{\"ok\":true"));
+    CHECK(svc_is(w, OCD_APPSVC_KV_SET, app, 0, "other", "3", "{\"ok\":true"));
+    CHECK(svc_is(w, OCD_APPSVC_KV_GET, app, 0, "team:a", NULL, "\"value\":\"{\\\"n\\\":1}\""));
+    CHECK(svc_is(w, OCD_APPSVC_KV_GET, app, 0, "nothing", NULL, "\"value\":null"));
+    CHECK(svc_is(w, OCD_APPSVC_KV_LIST, app, 0, "team:", NULL, "\"keys\":[\"team:a\",\"team:b\"]"));
+    CHECK(svc_is(w, OCD_APPSVC_KV_DELETE, app, 0, "team:b", NULL, "{\"ok\":true"));
+    CHECK(svc_is(w, OCD_APPSVC_KV_LIST, app, 0, "team:", NULL, "\"keys\":[\"team:a\"]"));
+    char longkey[OCD_APP_KV_KEY_MAX + 2];
+    memset(longkey, 'k', sizeof longkey - 1);
+    longkey[sizeof longkey - 1] = '\0';
+    CHECK(svc_is(w, OCD_APPSVC_KV_SET, app, 0, longkey, "1", "invalid_key"));
+    char *big = malloc(OCD_APP_KV_VALUE_MAX + 2);
+    memset(big, 'v', OCD_APP_KV_VALUE_MAX + 1);
+    big[OCD_APP_KV_VALUE_MAX + 1] = '\0';
+    CHECK(svc_is(w, OCD_APPSVC_KV_SET, app, 0, "big", big, "invalid_value"));
+    free(big);
+    CHECK(svc_is(w, OCD_APPSVC_KV_GET, app + 1000, 0, "team:a", NULL, "\"value\":null"));   /* another install's: nothing */
+
+    /* Files: stored in the database, read back as base64, listed, deleted. */
+    CHECK(svc_is(w, OCD_APPSVC_FILE_PUT, app, 0, "notes.txt", "hello", "{\"ok\":true"));
+    CHECK(svc_is(w, OCD_APPSVC_FILE_GET, app, 0, "notes.txt", NULL, "\"size\":5,\"data\":\"aGVsbG8=\""));
+    CHECK(svc_is(w, OCD_APPSVC_FILE_LIST, app, 0, "", NULL, "notes.txt"));
+    CHECK(svc_is(w, OCD_APPSVC_FILE_DELETE, app, 0, "notes.txt", NULL, "{\"ok\":true"));
+    CHECK(svc_is(w, OCD_APPSVC_FILE_GET, app, 0, "notes.txt", NULL, "file_not_found"));
+
+    /* Secrets: an owner's or admin's to set, only those the app declares
+     * (and its providers' client id and secret), sealed, audited by name. */
+    r = app_job(w, OCD_JOB_APP_SECRET_SET, bob, (const uint8_t *)"s3cret-value", 12, app, "PAGER_KEY");
+    CHECK(r && r->type == OCD_RES_APP_ERR && r->err_code == OCW_ERR_FORBIDDEN);
+    ocd_dbres_free(r);
+    r = app_job(w, OCD_JOB_APP_SECRET_SET, alice, (const uint8_t *)"x", 1, app, "OTHER_KEY");
+    CHECK(r && r->type == OCD_RES_APP_ERR && strstr(r->app_err, "does not ask for that secret"));
+    ocd_dbres_free(r);
+    r = app_job(w, OCD_JOB_APP_SECRET_SET, alice, (const uint8_t *)"s3cret-value", 12, app, "PAGER_KEY");
+    CHECK(r && r->type == OCD_RES_APPS && r->n_apps == 1 && r->apps[0].secrets_set && !strcmp(r->apps[0].secrets_set, "PAGER_KEY"));
+    ocd_dbres_free(r);
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM app_secrets WHERE install_id=?1 AND instr(sealed, CAST('s3cret' AS BLOB))=0;", app) == 1);
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM audit_log WHERE action='app.secret.set' AND actor_id=?1 AND target='PAGER_KEY' AND COALESCE(detail,'') NOT LIKE '%s3cret%';",
+                    alice) == 1);
+    CHECK(svc_is(w, OCD_APPSVC_SECRET_GET, app, 0, "PAGER_KEY", NULL, "\"value\":\"s3cret-value\""));
+    CHECK(svc_is(w, OCD_APPSVC_SECRET_GET, app, 0, "OTHER_KEY", NULL, "unknown_secret"));
+    ocd_dbres_free(app_job(w, OCD_JOB_APP_SECRET_SET, alice, (const uint8_t *)"cid", 3, app, "PAGER_CLIENT_ID"));
+    ocd_dbres_free(app_job(w, OCD_JOB_APP_SECRET_SET, alice, (const uint8_t *)"csec", 4, app, "PAGER_CLIENT_SECRET"));
+    CHECK(svc_is(w, OCD_APPSVC_SECRET_GET, app, 0, "PAGER_CLIENT_SECRET", NULL, "unknown_secret"));   /* the app never reads it */
+    r = app_job(w, OCD_JOB_APP_SECRET_SET, alice, NULL, 0, app, "PAGER_KEY");   /* an empty value removes it */
+    CHECK(r && r->type == OCD_RES_APPS && r->n_apps == 1 && !strstr(r->apps[0].secrets_set, "PAGER_KEY"));
+    ocd_dbres_free(r);
+    CHECK(svc_is(w, OCD_APPSVC_SECRET_GET, app, 0, "PAGER_KEY", NULL, "secret_not_set"));
+
+    /* The inbound webhook: its address once, only its hash kept; found by
+     * its token, and not after it is made anew. */
+    ocd_job *hj = ocd_job_new(OCD_JOB_APP_HOOK_ROTATE, 802);
+    hj->user_id = alice; hj->app_install_id = app; hj->wa_base = strdup("https://chat.example");
+    ocd_dbwriter_submit(w, hj);
+    r = wait_result(w);
+    char tok1[64] = "";
+    CHECK(r && r->type == OCD_RES_APP_HOOK && r->app_redirect && !strncmp(r->app_redirect, "https://chat.example/hooks/", 27) &&
+          strlen(r->app_redirect) == 27 + 48);
+    if (r && r->app_redirect && strlen(r->app_redirect) > 27) snprintf(tok1, sizeof tok1, "%s", r->app_redirect + 27);
+    ocd_dbres_free(r);
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM app_installs WHERE id=?1 AND length(hook_hash)=32;", app) == 1);
+    r = svc(w, OCD_APPSVC_HOOK_FIND, 0, 0, tok1, NULL);
+    CHECK(r && r->app_install_id == app);
+    ocd_dbres_free(r);
+    hj = ocd_job_new(OCD_JOB_APP_HOOK_ROTATE, 802);
+    hj->user_id = alice; hj->app_install_id = app; hj->wa_base = strdup("https://chat.example");
+    ocd_dbwriter_submit(w, hj);
+    ocd_dbres_free(wait_result(w));
+    r = svc(w, OCD_APPSVC_HOOK_FIND, 0, 0, tok1, NULL);
+    CHECK(r && r->app_install_id == 0);
+    ocd_dbres_free(r);
+
+    /* A person's connection: the link for a person only, its state used
+     * once; the tokens sealed; listed, theirs or everyone's; ended. */
+    CHECK(svc_is(w, OCD_APPSVC_LINK_URL, app, bot, "pager", NULL, "user_not_found"));
+    CHECK(svc_is(w, OCD_APPSVC_LINK_URL, app, bob, "nope", NULL, "unknown_provider"));
+    r = svc(w, OCD_APPSVC_LINK_URL, app, bob, "pager", NULL);
+    const char *u = r && r->app_json ? strstr(r->app_json, "https://chat.example/apps/connect/") : NULL;
+    char state[64] = "";
+    if (u) snprintf(state, sizeof state, "%.48s", u + 34);
+    CHECK(strlen(state) == 48);
+    ocd_dbres_free(r);
+    CHECK(svc_is(w, OCD_APPSVC_STATE_PEEK, 0, 0, state, NULL, "\"authorize_url\":\"https://pager.example/auth\""));
+    CHECK(svc_is(w, OCD_APPSVC_STATE_PEEK, 0, 0, state, NULL, "\"client_id\":\"cid\""));
+    r = svc(w, OCD_APPSVC_STATE_TAKE, 0, 0, state, NULL);
+    CHECK(r && r->app_install_id == app && r->user_id == bob && strstr(r->app_json, "\"client_secret\":\"csec\""));
+    ocd_dbres_free(r);
+    CHECK(svc_is(w, OCD_APPSVC_STATE_TAKE, 0, 0, state, NULL, "expired"));
+    CHECK(svc_is(w, OCD_APPSVC_LINK_GET, app, bob, "pager", NULL, "not_connected"));
+    CHECK(svc_is(w, OCD_APPSVC_LINK_STORE, app, bob, "pager", "{\"access_token\":\"at-1\",\"refresh_token\":\"rt-1\",\"expires_at_ms\":0}",
+                 "{\"ok\":true"));
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM app_links WHERE install_id=?1 AND instr(sealed, CAST('at-1' AS BLOB))=0;", app) == 1);
+    CHECK(svc_is(w, OCD_APPSVC_LINK_GET, app, bob, "pager", NULL, "\"access_token\":\"at-1\""));
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM audit_log WHERE action='app.link.connect' AND actor_id=?1;", bob) == 1);
+    ocd_job *lj = ocd_job_new(OCD_JOB_APP_LINKS, 802);
+    lj->user_id = bob; lj->app_on = 1;   /* asks for everyone's; a member gets their own */
+    ocd_dbwriter_submit(w, lj);
+    r = wait_result(w);
+    CHECK(r && r->type == OCD_RES_APP_LINKS && r->n_app_links == 1 && r->app_links[0].user_id == bob && !r->app_on &&
+          !strcmp(r->app_links[0].provider, "pager") && !strcmp(r->app_links[0].app_name, "Pager"));
+    ocd_dbres_free(r);
+    lj = ocd_job_new(OCD_JOB_APP_LINK_REVOKE, 802);
+    lj->user_id = bob; lj->target_user_id = alice; lj->app_install_id = app; lj->app_text = strdup("pager");
+    ocd_dbwriter_submit(w, lj);
+    r = wait_result(w);
+    CHECK(r && r->type == OCD_RES_APP_ERR && r->err_code == OCW_ERR_FORBIDDEN);   /* someone else's: an admin's to end */
+    ocd_dbres_free(r);
+    lj = ocd_job_new(OCD_JOB_APP_LINK_REVOKE, 802);
+    lj->user_id = alice; lj->target_user_id = bob; lj->app_install_id = app; lj->app_text = strdup("pager"); lj->app_on = 1;
+    ocd_dbwriter_submit(w, lj);
+    r = wait_result(w);
+    CHECK(r && r->type == OCD_RES_APP_LINKS && r->n_app_links == 0 && r->app_on == 1);
+    ocd_dbres_free(r);
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM audit_log WHERE action='app.link.revoke' AND actor_id=?1;", alice) == 1);
+
+    /* The runtime's list: the app, its bot, its entry's source. */
+    r = svc(w, OCD_APPSVC_RT_LIST, 0, 0, NULL, NULL);
+    CHECK(r && r->n_rt_rows == 1 && r->rt_rows[0].install == app && r->rt_rows[0].bot_user_id == bot && r->rt_rows[0].token_id &&
+          r->rt_rows[0].runtime_on && !r->rt_rows[0].quarantined && r->rt_rows[0].source_len == 2 &&
+          !memcmp(r->rt_rows[0].source, "1;", 2) && strlen(r->rt_rows[0].digest) == 64);
+    ocd_dbres_free(r);
+
+    /* Schedules: none due on first sight; once an interval has passed, due once. */
+    CHECK(svc_is(w, OCD_APPSVC_SCHED_DUE, 0, 0, NULL, NULL, "[]"));
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM app_schedules WHERE install_id=?1;", app) == 2);
+    ret_sql(db, "UPDATE app_schedules SET last_run_ms = last_run_ms - 301000 WHERE name='tick';");
+    CHECK(svc_is(w, OCD_APPSVC_SCHED_DUE, 0, 0, NULL, NULL, "[{\"install\":"));
+    CHECK(svc_is(w, OCD_APPSVC_SCHED_DUE, 0, 0, NULL, NULL, "[]"));
+    /* A calendar expression, minute by minute (local time: every quarter
+     * hour falls on one in every zone's offset). */
+    CHECK(!ocd_app_cron_due("*/15 * * * *", 0, 14 * 60000));
+    CHECK(ocd_app_cron_due("*/15 * * * *", 0, 15 * 60000));
+    CHECK(ocd_app_cron_due("*/15 * * * *", 0, 40 * 60000));   /* missed ones: due once */
+    CHECK(!ocd_app_cron_due("*/15 * * * *", 15 * 60000, 29 * 60000));
+
+    /* Quarantine: stopped, audited, its admins named for the bot to tell. */
+    ocd_job *qj = ocd_job_new(OCD_JOB_APP_SVC, 0);
+    qj->app_on = OCD_APPSVC_QUARANTINE; qj->app_install_id = app; qj->app_text = strdup("deadline");
+    ocd_dbwriter_submit(w, qj);
+    r = wait_result(w);
+    char want[64];
+    snprintf(want, sizeof want, "\"bot\":%llu", (unsigned long long)bot);
+    CHECK(r && r->app_json && strstr(r->app_json, want) && strstr(r->app_json, "\"name\":\"Pager\""));
+    snprintf(want, sizeof want, "\"admins\":[%llu]", (unsigned long long)alice);
+    CHECK(r && r->app_json && strstr(r->app_json, want));
+    ocd_dbres_free(r);
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM app_installs WHERE id=?1 AND quarantined_at_ms>0 AND runtime_enabled=0;", app) == 1);
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM audit_log WHERE action='app.quarantined' AND ?1=?1;", 0) == 1);
+
+    /* Uninstalled: every one of its services' rows goes with it. */
+    ocd_dbres_free(svc(w, OCD_APPSVC_FILE_PUT, app, 0, "keep.txt", "x"));
+    ocd_dbres_free(app_job(w, OCD_JOB_APP_UNINSTALL, alice, NULL, 0, app, NULL));
+    CHECK(ret_count(db, "SELECT (SELECT COUNT(*) FROM app_kv WHERE install_id=?1) + (SELECT COUNT(*) FROM app_data WHERE install_id=?1)"
+                        " + (SELECT COUNT(*) FROM app_secrets WHERE install_id=?1) + (SELECT COUNT(*) FROM app_schedules WHERE install_id=?1)"
+                        " + (SELECT COUNT(*) FROM app_links WHERE install_id=?1);", app) == 0);
+    ocd_dbwriter_stop(w);
+    oc_test_rmtree(dir);
+}
+
+/* A delegate key for app packages (APPS.md §8): recorded once by whoever adds
+ * it, audited in the security family with its fingerprint and when it counts,
+ * listed as not trusted until the next start; removed, audited again. */
+static void test_app_delegate_keys(void) {
+    const char *path = tdb("app_delegates.db");
+    unlink(path);
+    from_template(path);
+    sqlite3 *db = NULL;
+    char *e = NULL, err[200], pub[OCD_EXPORTKEY_PEM], fp[OCD_EXPORTKEY_FP];
+    CHECK(raw_open(path, &db) == SQLITE_OK && ocd_migrate_attach_identity(db, NULL, &e) == SQLITE_OK);
+    sqlite3_free(e);
+    CHECK(ocd_apppkg_trust_load(db) == 0);
+    CHECK(ocd_exportkey_public(testpki_leaf_key(2), pub) == 0 && ocd_exportkey_fingerprint(pub, fp) == 0);
+    CHECK(ocd_dbw_app_delegate_add(db, 7, "not a key", 100, err, sizeof err) == -1 && strstr(err, "not a P-256 public key"));
+    CHECK(ocd_dbw_app_delegate_add(db, 7, pub, 100, err, sizeof err) == 0);
+    CHECK(ocd_dbw_app_delegate_add(db, 8, pub, 200, err, sizeof err) == 1);   /* there already: not again */
+    ocd_apppkg_delegate d[4];
+    CHECK(ocd_dbw_app_delegate_list(db, d, 4) == 1 && strcmp(d[0].fingerprint, fp) == 0 && d[0].added_ms == 100 && !d[0].trusted);
+    CHECK(ocd_apppkg_trust_load(db) == 0);   /* the next start */
+    CHECK(ocd_dbw_app_delegate_list(db, d, 4) == 1 && d[0].trusted);
+    char want[300];
+    snprintf(want, sizeof want, "SELECT COUNT(*) FROM audit_log WHERE family=%d AND action='app.delegate_key.add' AND actor_id=7"
+             " AND outcome=1 AND detail='fingerprint=%s trusted_from=next_start';", OCD_AUDIT_SECURITY, fp);
+    sqlite3_stmt *st = NULL;
+    CHECK(sqlite3_prepare_v2(db, want, -1, &st, NULL) == SQLITE_OK && sqlite3_step(st) == SQLITE_ROW && sqlite3_column_int(st, 0) == 1);
+    sqlite3_finalize(st);
+    CHECK(ocd_dbw_app_delegate_remove(db, 9, "0000-0000") == -1);
+    CHECK(ocd_dbw_app_delegate_remove(db, 9, fp) == 0 && ocd_dbw_app_delegate_list(db, d, 4) == 0);
+    CHECK(sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM audit_log WHERE action='app.delegate_key.remove' AND actor_id=9;", -1, &st, NULL) == SQLITE_OK &&
+          sqlite3_step(st) == SQLITE_ROW && sqlite3_column_int(st, 0) == 1);
+    sqlite3_finalize(st);
+    CHECK(ocd_apppkg_trusted_fp(fp));   /* trusted until the next start reads the set again */
+    CHECK(ocd_apppkg_trust_load(db) == 0 && !ocd_apppkg_trusted_fp(fp));
+    sqlite3_close(db);
+    unlink(path);
+}
+
+/* A post through the writer: the answer first, for the HTTP connection, and
+ * the wire's own result after it, for the fan-out; under an Idempotency-Key
+ * once, the same key with other text refused with nothing after it; and what
+ * the answer gives the audit row names the message, never its text. */
+static void test_webapi_writes(void) {
+    const char *path = tdb("webapi_writes.db");
+    cleanup_db(path);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    if (!w) return;
+    uint64_t own = reg(w, "waown", "pw-own", OCW_ROLE_OWNER);
+    ocd_dbres *r = agent_job(w, OCD_JOB_AGENT_CREATE, own, 0, "Poster", "chat:write", 0);
+    uint64_t agent = r ? r->user_id : 0, token = r ? r->message_id : 0;
+    ocd_dbres_free(r);
+    CHECK(agent && token);
+    ocd_job *j = ocd_job_new(OCD_JOB_INVITE_CHANNEL, 801);
+    j->user_id = own; j->channel_id = OCD_DEFAULT_CHANNEL; j->target_user_id = agent;
+    ocd_dbwriter_submit(w, j);
+    ocd_dbres_free(wait_result(w));
+
+    r = webapi_write(w, agent, token, OCD_WA_CHAT_POST, "channel=C1&text=ship%20it", "k-1");
+    CHECK(r && r->type == OCD_RES_WEBAPI && r->wa_ok && r->conn_id == 902 && r->wa_status == 200);
+    CHECK(r && r->wa_body && strstr(r->wa_body, "\"ok\":true,\"channel\":\"C1\",\"ts\":\"") && strstr(r->wa_body, "\"text\":\"ship it\""));
+    CHECK(r && r->wa_detail && strncmp(r->wa_detail, "message=", 8) == 0 && !strstr(r->wa_detail, "ship"));
+    ocd_dbres *s = wait_result(w);                  /* the wire's own, after the answer */
+    CHECK(s && s->type == OCD_RES_SEND_OK && s->conn_id == 902 && !s->duplicate && s->message_id);
+    uint64_t mid = s ? s->message_id : 0;
+    ocd_dbres_free(r);
+    ocd_dbres_free(s);
+    CHECK(ret_count(path, "SELECT COUNT(*) FROM messages WHERE author_id=?1 AND CAST(body AS TEXT)='ship it';", agent) == 1);
+    CHECK(ret_count(path, "SELECT COUNT(*) FROM sent_messages WHERE message_id=?1 AND length(request_digest)=32;", mid) == 1);
+
+    /* Sent again: the same message, answered as a replay, nothing new to fan out. */
+    r = webapi_write(w, agent, token, OCD_WA_CHAT_POST, "channel=C1&text=ship%20it", "k-1");
+    s = wait_result(w);
+    CHECK(r && r->wa_ok && r->wa_detail && strstr(r->wa_detail, " replay"));
+    CHECK(s && s->type == OCD_RES_SEND_OK && s->duplicate && s->message_id == mid);
+    ocd_dbres_free(r);
+    ocd_dbres_free(s);
+    CHECK(ret_count(path, "SELECT COUNT(*) FROM messages WHERE author_id=?1;", agent) == 1);
+
+    /* The key with other text: refused, and nothing follows the answer (the
+     * next result is the next request's). */
+    r = webapi_write(w, agent, token, OCD_WA_CHAT_POST, "channel=C1&text=ship%20it%20now", "k-1");
+    CHECK(r && r->type == OCD_RES_WEBAPI && !r->wa_ok);
+    CHECK(r && r->wa_body && strcmp(r->wa_body, "{\"ok\":false,\"error\":\"idempotency_conflict\"}") == 0);
+    ocd_dbres_free(r);
+    /* Another token's same key is another post. */
+    r = webapi_write(w, agent, token + 1000, OCD_WA_CHAT_POST, "channel=C1&text=ship%20it%20now", "k-1");
+    CHECK(r && r->type == OCD_RES_WEBAPI && r->wa_ok);
+    ocd_dbres_free(r);
+    s = wait_result(w);
+    CHECK(s && s->type == OCD_RES_SEND_OK && !s->duplicate);
+    ocd_dbres_free(s);
+    CHECK(ret_count(path, "SELECT COUNT(*) FROM messages WHERE author_id=?1;", agent) == 2);
+
+    /* Without a key, each is its own post. */
+    for (int i = 0; i < 2; i++) {
+        r = webapi_write(w, agent, token, OCD_WA_CHAT_POST, "channel=C1&text=twice", NULL);
+        CHECK(r && r->type == OCD_RES_WEBAPI && r->wa_ok);
+        ocd_dbres_free(r);
+        s = wait_result(w);
+        CHECK(s && s->type == OCD_RES_SEND_OK);
+        ocd_dbres_free(s);
+    }
+    CHECK(ret_count(path, "SELECT COUNT(*) FROM messages WHERE author_id=?1 AND CAST(body AS TEXT)='twice';", agent) == 2);
+
+    /* A channel it is not in: as one that does not exist. */
+    r = webapi_write(w, agent, token, OCD_WA_CHAT_POST, "channel=C999&text=x", NULL);
+    CHECK(r && r->type == OCD_RES_WEBAPI && !r->wa_ok && r->wa_body && strstr(r->wa_body, "\"error\":\"channel_not_found\""));
+    ocd_dbres_free(r);
+
+    /* An upload's address: good once, by the token that asked, until it expires. */
+    char ticket[OCD_WEBAPI_TICKET_LEN + 1];
+    for (int k = 0; k < 3; k++) {
+        r = webapi_write(w, agent, token, OCD_WA_FILES_UPLOAD_URL, "filename=a.png&length=10&alt_txt=a%20dot", NULL);
+        const char *u = r && r->wa_body ? strstr(r->wa_body, OCD_WEBAPI_UPLOAD_PATH) : NULL;
+        CHECK(r && r->wa_ok && u && r->wa_detail && strstr(r->wa_detail, "size=10"));
+        snprintf(ticket, sizeof ticket, "%s", u ? u + sizeof OCD_WEBAPI_UPLOAD_PATH - 1 : "");
+        ocd_dbres_free(r);
+        if (k == 1) clock_ahead(OCD_WEBAPI_UPLOAD_TTL_MS + 1);        /* expired */
+        if (k == 2) ocd_dbres_free(agent_job(w, OCD_JOB_TOKEN_REVOKE, own, agent, NULL, NULL, token));   /* its token gone */
+        for (int t = 0; t < 2; t++) {
+            ocd_job *uj = ocd_job_new(OCD_JOB_WEBAPI_UPLOAD, 903);
+            uj->token = strdup(ticket);
+            uj->token_len = strlen(ticket);
+            ocd_dbwriter_submit(w, uj);
+            r = wait_result(w);
+            int good = k == 0 && t == 0;
+            CHECK(r && r->type == OCD_RES_WEBAPI_UPLOAD && (r->err_code == 0) == good);
+            if (good) CHECK(r && r->att_size == 10 && r->user_id == agent && r->message_id == token && r->mime &&
+                            strcmp(r->mime, "image/png") == 0 && r->storage_key && strlen(r->storage_key) == 32);
+            ocd_dbres_free(r);
+        }
+    }
+    CHECK(ret_count(path, "SELECT COUNT(*) FROM api_uploads WHERE ?1=?1;", 0) == 0);   /* each taken */
+    CHECK(ret_count(path, "SELECT COUNT(*) FROM attachments WHERE uploader_id=?1 AND alt_text='a dot' AND channel_id=1"
+                          " AND message_id IS NULL;", agent) == 3);
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
+}
+
 static void test_agents(void) {
     const char *path = tdb("agents.db");
     cleanup_db(path);
@@ -13814,7 +18314,26 @@ static void test_agents(void) {
     /* Minting: owners and admins only, scopes from the catalog, ten at most. */
     CHECK(agent_err(agent_job(w, OCD_JOB_TOKEN_MINT, bob, agent, "laptop", "chat:write", 0)) == OCW_ERR_FORBIDDEN);
     CHECK(agent_err(agent_job(w, OCD_JOB_TOKEN_MINT, own, agent, "laptop", "chat:delete", 0)) == OCW_ERR_UNKNOWN_SCOPE);
-    for (unsigned i = 1; i < OCD_AGENT_MAX_TOKENS; i++)
+    /* Every scope in the catalog at once, stored as the catalog writes it. */
+    char every[1024] = "";
+    size_t ev = 0;
+    for (size_t i = 0; i < ocw_scope_count(); i++)
+        ev += (size_t)snprintf(every + ev, sizeof every - ev, "%s%s", ev ? " " : "", ocw_scope_at(i)->name);
+    CHECK(ev < sizeof every && agent_err(agent_job(w, OCD_JOB_TOKEN_MINT, own, agent, "every", every, 0)) == 0);
+    {
+        sqlite3 *db = NULL; sqlite3_stmt *st = NULL;
+        int same = 0;
+        if (raw_open(path, &db) == SQLITE_OK &&
+            sqlite3_prepare_v2(db, "SELECT scopes FROM principal_tokens WHERE user_id=?1 AND name='every';", -1, &st, NULL) == SQLITE_OK) {
+            sqlite3_bind_int64(st, 1, (sqlite3_int64)agent);
+            same = sqlite3_step(st) == SQLITE_ROW && sqlite3_column_text(st, 0) &&
+                   strcmp((const char *)sqlite3_column_text(st, 0), every) == 0;
+        }
+        sqlite3_finalize(st);
+        sqlite3_close(db);
+        CHECK(same);
+    }
+    for (unsigned i = 2; i < OCD_AGENT_MAX_TOKENS; i++)
         CHECK(agent_err(agent_job(w, OCD_JOB_TOKEN_MINT, own, agent, "more", "im:history", 0)) == 0);
     CHECK(agent_err(agent_job(w, OCD_JOB_TOKEN_MINT, own, agent, "eleventh", "im:history", 0)) == OCW_ERR_TOO_MANY_TOKENS);
     CHECK(agent_err(agent_job(w, OCD_JOB_TOKEN_MINT, own, bob, "person", "im:history", 0)) == OCW_ERR_FORBIDDEN);
@@ -14000,6 +18519,890 @@ static int oa_refused(ocd_dbres *r, const char *oauth, uint16_t code) {
     int ok = r && r->type == OCD_RES_OAUTH_ERR && (oauth ? r->oa_error && strcmp(r->oa_error, oauth) == 0 : r->err_code == code);
     ocd_dbres_free(r);
     return ok;
+}
+
+/* ---- Apps installed by OAuth (docs/details/APPS.md §9.2) -------------------- */
+
+#define APP_REDIRECT "https://svc.example/cb"
+
+static ocd_dbres *app_begin(ocd_dbwriter *w, const char *client, const char *redirect, const char *scope) {
+    ocd_job *j = ocd_job_new(OCD_JOB_OAUTH_BEGIN, 806);
+    j->oa_app = 1;
+    j->oa_client_id = strdup(client); j->oa_redirect = strdup(redirect); j->oa_challenge = strdup(OA_CH);
+    j->oa_state = strdup("st-app"); j->oa_resource = strdup(scope); j->token_from = strdup("192.0.2.11");
+    ocd_dbwriter_submit(w, j);
+    return wait_result(w);
+}
+
+static ocd_dbres *app_code(ocd_dbwriter *w, int type, uint64_t uid, const char *code, int approve) {
+    ocd_job *j = ocd_job_new(type, 806);
+    j->user_id = uid; j->app_text = strdup(code); j->app_on = (uint8_t)approve;
+    ocd_dbwriter_submit(w, j);
+    return wait_result(w);
+}
+
+static ocd_dbres *app_access(ocd_dbwriter *w, const char *client, const char *code, const char *verifier, const char *redirect,
+                             const char *refresh) {
+    ocd_job *j = ocd_job_new(OCD_JOB_APP_OAUTH_ACCESS, 806);
+    j->oa_client_id = strdup(client);
+    if (refresh) j->oa_refresh = strdup(refresh);
+    else { j->oa_code = strdup(code); j->oa_verifier = strdup(verifier); j->oa_redirect = strdup(redirect); }
+    ocd_dbwriter_submit(w, j);
+    return wait_result(w);
+}
+
+/* oauth.v2.access's refusal: its error, or 0. */
+static int access_refused(ocd_dbres *r, const char *error) {
+    int ok = r && r->type == OCD_RES_APP_OAUTH && !r->app_json && r->app_err && strcmp(r->app_err, error) == 0;
+    ocd_dbres_free(r);
+    return ok;
+}
+
+/* A string field of a JSON answer, into out. */
+static void json_str(const char *js, const char *key, char *out, size_t cap) {
+    char pat[64];
+    snprintf(pat, sizeof pat, "\"%s\":\"", key);
+    const char *p = js ? strstr(js, pat) : NULL;
+    out[0] = '\0';
+    if (!p) return;
+    p += strlen(pat);
+    size_t n = strcspn(p, "\"");
+    snprintf(out, cap, "%.*s", (int)(n < cap ? n : cap - 1), p);
+}
+
+/* One request begun, the code entered by `admin` and decided: the
+ * authorization code the page then returns with ("" when declined). */
+static void app_round(ocd_dbwriter *w, uint64_t admin, int approve, char *code, size_t cap) {
+    code[0] = '\0';
+    ocd_dbres *r = app_begin(w, "standup", APP_REDIRECT, "chat:write");
+    CHECK(r && r->type == OCD_RES_OAUTH_PAGE && r->oa_page == OCD_OAUTH_PAGE_APP_PENDING && r->oa_code && r->oa_request);
+    char typed[16] = "", request[96] = "";
+    if (r && r->oa_code) snprintf(typed, sizeof typed, "%s", r->oa_code);
+    if (r && r->oa_request) snprintf(request, sizeof request, "%s", r->oa_request);
+    ocd_dbres_free(r);
+    r = app_code(w, OCD_JOB_APP_CODE_DECIDE, admin, typed, approve);
+    CHECK(r && r->type == OCD_RES_APPS);
+    ocd_dbres_free(r);
+    r = oa_poll(w, request);
+    CHECK(r && r->type == OCD_RES_OAUTH_REDIRECT && r->oa_state && strcmp(r->oa_state, "st-app") == 0 &&
+          r->oa_redirect && strcmp(r->oa_redirect, APP_REDIRECT) == 0);
+    if (r && r->oa_code) snprintf(code, cap, "%s", r->oa_code);
+    CHECK(approve ? code[0] != '\0' : (r && r->oa_error && strcmp(r->oa_error, "access_denied") == 0));
+    ocd_dbres_free(r);
+}
+
+/* An external app installed by OAuth: the service sends an owner or admin to
+ * the authorize page, which names an app uploaded and waiting, a redirect its
+ * manifest lists and scopes it declares; the owner or admin enters the page's
+ * code and approves; the page returns with a code exchanged once, within a
+ * minute, with the PKCE verifier, at the redirect it began with, for the
+ * bot's token; with token rotation the token expires and a refresh token
+ * renews it, once. A member cannot approve, and a person's AI-client code is
+ * not an app's. */
+/* An app's bot's call (docs/details/APPS.md §4): its token holds `scopes`. */
+static ocd_dbres *bot_call(ocd_dbwriter *w, uint64_t bot, const char *scopes, int method, const char *form) {
+    ocd_job *j = ocd_job_new(OCD_JOB_WEBAPI_WRITE, 904);
+    ocd_webapi_args *a = calloc(1, sizeof *a);
+    if (!j || !a || ocd_webapi_args_read(NULL, 0, form, strlen(form), 0, 1, a) != 0) { free(a); ocd_job_free(j); return NULL; }
+    j->wa_args = a;
+    j->wa_method = (uint16_t)method;
+    j->user_id = bot;
+    j->token_id = 77;
+    j->wa_bot = 1;
+    j->wa_scopes = strdup(scopes);
+    j->wa_base = strdup("https://chat.example");
+    ocd_dbwriter_submit(w, j);
+    return wait_result(w);
+}
+
+/* A read method a bot calls, on a reader's connection of the test's. */
+static ocd_dbres *bot_read(sqlite3 *db, uint64_t bot, const char *scopes, int method, const char *form) {
+    ocd_job *j = ocd_job_new(OCD_JOB_WEBAPI, 904);
+    ocd_webapi_args *a = calloc(1, sizeof *a);
+    if (!j || !a || ocd_webapi_args_read(NULL, 0, form, strlen(form), 0, 1, a) != 0) { free(a); ocd_job_free(j); return NULL; }
+    j->wa_args = a;
+    j->wa_method = (uint16_t)method;
+    j->user_id = bot;
+    j->wa_bot = 1;
+    j->wa_scopes = strdup(scopes);
+    j->wa_base = strdup("https://chat.example");
+    ocd_dbres *r = ocd_dbw_process_webapi_read(db, j);
+    ocd_job_free(j);
+    return r;
+}
+
+/* `r` answered ok (1) or with `error`, and freed; `body` gets its answer. */
+static int bot_ok(ocd_dbres *r, const char *error, char *body, size_t cap) {
+    int ok = r && r->type == OCD_RES_WEBAPI && r->wa_body &&
+             (error ? !r->wa_ok && strstr(r->wa_body, error) != NULL : r->wa_ok);
+    if (body && cap) snprintf(body, cap, "%s", r && r->wa_body ? r->wa_body : "");
+    ocd_dbres_free(r);
+    return ok;
+}
+
+/* The id after `"<field>":"D` in `body`, 0 for none. */
+static uint64_t dm_id(const char *body) {
+    const char *p = strstr(body, "\"id\":\"D");
+    if (!p) p = strstr(body, "\"channel\":\"D");
+    if (!p) return 0;
+    p = strchr(p, 'D') + 1;
+    return strtoull(p, NULL, 10);
+}
+
+/* An app's bot on the API: an app mark on its roster row, its icon its
+ * picture; DMs opened (the same one again), posted to by a person's id and
+ * closed; public channels joined, made, and posted in without joining under
+ * chat:write.public; and a message only one person sees, never stored. Each
+ * needs its scope. */
+static void test_app_bot_api(void) {
+    char dir[512], db[600], ident[600];
+    CHECK(oc_test_mkdtemp("appbot", dir, sizeof dir) == 0);
+    snprintf(db, sizeof db, "%s/a.db", dir);
+    snprintf(ident, sizeof ident, "%s/a-identity.db", dir);
+    ocd_dbwriter_boot b = { .identity_path = ident, .inline_mode = 1 };
+    from_template(db);
+    ocd_dbwriter *w = ocd_dbwriter_start_boot(db, &b);
+    CHECK(w != NULL);
+    if (!w) return;
+    ocd_dbwriter_seam_set_pw_mem(w, TEST_PW_MEM);
+    uint64_t alice = ocd_dbwriter_register_local(w, "alice", "pw-alice", OCW_ROLE_OWNER, TEST_PW_MEM);
+    uint64_t bob = ocd_dbwriter_register_local(w, "bob", "pw-bob", OCW_ROLE_MEMBER, TEST_PW_MEM);
+    uint64_t carol = ocd_dbwriter_register_local(w, "carol", "pw-carol", OCW_ROLE_MEMBER, TEST_PW_MEM);
+    char pub[OCD_EXPORTKEY_PEM];
+    CHECK(ocd_exportkey_public(testpki_leaf_key(0), pub) == 0);
+    ocd_dbres_free(app_job(w, OCD_JOB_APP_DELEGATE_ADD, alice, NULL, 0, 0, pub));
+    ocd_dbwriter_stop(w);
+    w = ocd_dbwriter_start_boot(db, &b);
+    CHECK(w != NULL);
+    if (!w) return;
+    static const char MF[] = "{\"schema\":1,\"id\":\"standup\",\"name\":\"Standup\",\"description\":\"Daily updates.\","
+        "\"version\":\"1.0.0\",\"developer\":{\"name\":\"Me\",\"url\":\"https://me.example\"},\"type\":\"external\","
+        "\"delivery\":\"http\",\"icon\":\"icon.png\",\"scopes\":[\"chat:write\",\"im:write\"]}";
+    ocd_dbres *r = upload(w, alice, MF);
+    uint64_t pending = r && r->n_apps ? r->apps[0].id : 0;
+    ocd_dbres_free(r);
+    /* Approved: its icon goes with the answer, for the loop to store; its
+     * roster row is marked an app's. */
+    r = app_job(w, OCD_JOB_APP_APPROVE, alice, NULL, 0, pending, NULL);
+    uint64_t bot = r && r->n_apps ? r->apps[0].bot_user_id : 0;
+    CHECK(bot && r->app_icon && r->app_icon_len == 24 && r->app_bot_id == bot && memcmp(r->app_icon, "\x89PNG", 4) == 0);
+    CHECK(r && r->n_ulist == 1 && r->ulist[0].user_id == bot && (r->ulist[0].flags & OCW_USER_BOT) &&
+          !(r->ulist[0].flags & OCW_USER_AGENT) && r->ulist[0].avatar_id == 0);
+    ocd_dbres_free(r);
+    /* Stored: the bot's picture, an image anyone may read, kept from the sweep. */
+    ocd_job *j = ocd_job_new(OCD_JOB_APP_ICON, 0);
+    j->target_user_id = bot;
+    j->app_text = strdup("0123456789abcdef0123456789abcdef");
+    j->app_pkg_len = 24;
+    memset(j->app_sha, 7, sizeof j->app_sha);
+    ocd_dbwriter_submit(w, j);
+    r = wait_result(w);
+    CHECK(r && r->type == OCD_RES_APPS && r->conn_id == 0 && r->n_apps == 0 && r->n_ulist == 1 && r->ulist[0].user_id == bot &&
+          r->ulist[0].avatar_id != 0 && (r->ulist[0].flags & OCW_USER_BOT));
+    uint64_t icon = r && r->n_ulist ? r->ulist[0].avatar_id : 0;
+    ocd_dbres_free(r);
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM attachments a JOIN users u ON u.avatar_attachment_id=a.id WHERE a.id=?1"
+                        " AND a.uploader_id=u.id AND a.mime='image/png' AND a.size=24 AND length(a.sha256)=32;", icon) == 1);
+    /* Not a bot's: nothing. */
+    j = ocd_job_new(OCD_JOB_APP_ICON, 0);
+    j->target_user_id = bob;
+    j->app_text = strdup("fedcba9876543210fedcba9876543210");
+    ocd_dbwriter_submit(w, j);
+    r = wait_result(w);
+    CHECK(r && r->type == OCD_RES_OK && r->n_ulist == 0);
+    ocd_dbres_free(r);
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM users WHERE id=?1 AND avatar_attachment_id IS NOT NULL;", bob) == 0);
+
+    char body[4096], form[200];
+    /* A DM: needs im:write; then opened, and the same one again. */
+    snprintf(form, sizeof form, "users=U%llu", (unsigned long long)bob);
+    CHECK(bot_ok(bot_call(w, bot, "chat:write", OCD_WA_CONV_OPEN, form), "missing_scope", NULL, 0));
+    CHECK(bot_ok(bot_call(w, bot, "chat:write im:write", OCD_WA_CONV_OPEN, form), NULL, body, sizeof body));
+    ocd_dbres_free(wait_result(w));                     /* the wire's CHANNEL_INFO, after the answer */
+    uint64_t dm = dm_id(body);
+    CHECK(dm && strstr(body, "\"is_im\":true") && !strstr(body, "already_open"));
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM channel_members WHERE channel_id=?1;", dm) == 2);
+    CHECK(bot_ok(bot_call(w, bot, "chat:write im:write", OCD_WA_CONV_OPEN, form), NULL, body, sizeof body));
+    ocd_dbres_free(wait_result(w));
+    CHECK(dm_id(body) == dm && strstr(body, "\"already_open\":true"));
+    /* Of three: mpim:write. */
+    snprintf(form, sizeof form, "users=U%llu,U%llu", (unsigned long long)bob, (unsigned long long)carol);
+    CHECK(bot_ok(bot_call(w, bot, "im:write", OCD_WA_CONV_OPEN, form), "missing_scope", NULL, 0));
+    CHECK(bot_ok(bot_call(w, bot, "mpim:write", OCD_WA_CONV_OPEN, form), NULL, body, sizeof body));
+    ocd_dbres_free(wait_result(w));
+    uint64_t group = dm_id(body);
+    CHECK(group && group != dm && strstr(body, "\"is_mpim\":true"));
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM channel_members WHERE channel_id=?1;", group) == 3);
+
+    /* Posted to by the DM's id, and by a person's, which opens theirs. */
+    snprintf(form, sizeof form, "channel=D%llu&text=morning", (unsigned long long)dm);
+    CHECK(bot_ok(bot_call(w, bot, "chat:write", OCD_WA_CHAT_POST, form), NULL, body, sizeof body));
+    r = wait_result(w);
+    CHECK(r && r->type == OCD_RES_SEND_OK && r->channel_id == dm);
+    ocd_dbres_free(r);
+    snprintf(form, sizeof form, "\"channel\":\"D%llu\"", (unsigned long long)dm);
+    CHECK(strstr(body, form) != NULL);
+    snprintf(form, sizeof form, "channel=U%llu&text=hello", (unsigned long long)carol);
+    CHECK(bot_ok(bot_call(w, bot, "chat:write", OCD_WA_CHAT_POST, form), "missing_scope", NULL, 0));
+    CHECK(bot_ok(bot_call(w, bot, "chat:write im:write", OCD_WA_CHAT_POST, form), NULL, body, sizeof body));
+    ocd_dbres_free(wait_result(w));                     /* the DM, opened */
+    ocd_dbres_free(wait_result(w));                     /* the post */
+    uint64_t cdm = dm_id(body);
+    CHECK(cdm && cdm != dm && ret_count(db, "SELECT COUNT(*) FROM messages WHERE channel_id=?1 AND CAST(body AS TEXT)='hello';", cdm) == 1);
+    /* Closed: for the bot alone. */
+    snprintf(form, sizeof form, "channel=D%llu", (unsigned long long)cdm);
+    CHECK(bot_ok(bot_call(w, bot, "chat:write", OCD_WA_CONV_CLOSE, form), "missing_scope", NULL, 0));
+    CHECK(bot_ok(bot_call(w, bot, "im:write", OCD_WA_CONV_CLOSE, form), NULL, NULL, 0));
+    r = wait_result(w);
+    CHECK(r && r->type == OCD_RES_CONV_CLOSED && r->user_id == bot && r->channel_id == cdm);
+    ocd_dbres_free(r);
+    CHECK(ret_count(db, "SELECT SUM(closed) FROM channel_members WHERE channel_id=?1;", cdm) == 1);
+
+    /* A public channel it is not in: not there, unless it may post where it is not. */
+    j = ocd_job_new(OCD_JOB_CREATE_CHANNEL, 90);
+    j->user_id = alice; j->ch_name = strdup("news"); j->ch_is_public = 1;
+    ocd_dbwriter_submit(w, j);
+    r = wait_result(w);
+    uint64_t news = r ? r->channel_id : 0;
+    ocd_dbres_free(r);
+    j = ocd_job_new(OCD_JOB_CREATE_CHANNEL, 90);
+    j->user_id = alice; j->ch_name = strdup("secret"); j->ch_is_public = 0;
+    ocd_dbwriter_submit(w, j);
+    r = wait_result(w);
+    uint64_t secret = r ? r->channel_id : 0;
+    ocd_dbres_free(r);
+    snprintf(form, sizeof form, "channel=C%llu&text=headline", (unsigned long long)news);
+    CHECK(bot_ok(bot_call(w, bot, "chat:write", OCD_WA_CHAT_POST, form), "channel_not_found", NULL, 0));
+    CHECK(bot_ok(bot_call(w, bot, "chat:write chat:write.public", OCD_WA_CHAT_POST, form), NULL, NULL, 0));
+    ocd_dbres_free(wait_result(w));
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM messages WHERE channel_id=?1 AND CAST(body AS TEXT)='headline';", news) == 1);
+    snprintf(form, sizeof form, "channel=C%llu&text=psst", (unsigned long long)secret);
+    CHECK(bot_ok(bot_call(w, bot, "chat:write chat:write.public groups:write", OCD_WA_CHAT_POST, form), "channel_not_found", NULL, 0));
+
+    /* Joined: a public one, once; a private one it is not in is not there. */
+    j = ocd_job_new(OCD_JOB_CREATE_CHANNEL, 90);
+    j->user_id = alice; j->ch_name = strdup("ops"); j->ch_is_public = 1;
+    ocd_dbwriter_submit(w, j);
+    r = wait_result(w);
+    uint64_t ops = r ? r->channel_id : 0;
+    ocd_dbres_free(r);
+    snprintf(form, sizeof form, "channel=C%llu", (unsigned long long)secret);
+    CHECK(bot_ok(bot_call(w, bot, "channels:join", OCD_WA_CONV_JOIN, form), "channel_not_found", NULL, 0));
+    snprintf(form, sizeof form, "channel=C%llu", (unsigned long long)ops);
+    CHECK(bot_ok(bot_call(w, bot, "chat:write", OCD_WA_CONV_JOIN, form), "missing_scope", NULL, 0));
+    CHECK(bot_ok(bot_call(w, bot, "channels:join", OCD_WA_CONV_JOIN, form), NULL, body, sizeof body));
+    r = wait_result(w);
+    CHECK(r && r->type == OCD_RES_CHANNEL_INFO && r->channel_id == ops);
+    ocd_dbres_free(r);
+    CHECK(!strstr(body, "already_in_channel") && strstr(body, "\"name\":\"ops\""));
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM channel_members WHERE channel_id=?1 AND user_id=(SELECT bot_user_id FROM app_installs);", ops) == 1);
+    CHECK(bot_ok(bot_call(w, bot, "channels:join", OCD_WA_CONV_JOIN, form), NULL, body, sizeof body));
+    CHECK(strstr(body, "\"warning\":\"already_in_channel\"") != NULL);
+    /* Closing is for a DM. */
+    CHECK(bot_ok(bot_call(w, bot, "im:write", OCD_WA_CONV_CLOSE, form), "method_not_supported_for_channel_type", NULL, 0));
+
+    /* Made: public under channels:manage, private under groups:write; its maker manages it. */
+    CHECK(bot_ok(bot_call(w, bot, "channels:manage", OCD_WA_CONV_CREATE, "name=Bad%20Name"), "invalid_name_specials", NULL, 0));
+    CHECK(bot_ok(bot_call(w, bot, "channels:manage", OCD_WA_CONV_CREATE, "name=bot-room&is_private=true"), "missing_scope", NULL, 0));
+    CHECK(bot_ok(bot_call(w, bot, "channels:manage", OCD_WA_CONV_CREATE, "name=bot-room"), NULL, body, sizeof body));
+    ocd_dbres_free(wait_result(w));
+    CHECK(strstr(body, "\"name\":\"bot-room\"") && strstr(body, "\"is_private\":false"));
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM channels c JOIN channel_managers m ON m.channel_id=c.id AND m.user_id=c.created_by"
+                        " WHERE c.name='bot-room' AND c.is_public=1 AND c.created_by=?1;", bot) == 1);
+    CHECK(bot_ok(bot_call(w, bot, "channels:manage", OCD_WA_CONV_CREATE, "name=bot-room"), "name_taken", NULL, 0));
+
+    /* Only one person sees it: for their connections, and nothing stored. */
+    int64_t before = ret_count(db, "SELECT COUNT(*) FROM messages WHERE ?1=?1;", 0);
+    snprintf(form, sizeof form, "channel=C%llu&user=U%llu&text=only%%20you", (unsigned long long)news, (unsigned long long)bob);
+    CHECK(bot_ok(bot_call(w, bot, "chat:write", OCD_WA_CHAT_EPHEMERAL, form), "user_not_in_channel", NULL, 0));
+    snprintf(form, sizeof form, "channel=C%llu&user=U%llu&text=only%%20you", (unsigned long long)news, (unsigned long long)alice);
+    CHECK(bot_ok(bot_call(w, bot, "chat:write", OCD_WA_CHAT_EPHEMERAL, form), NULL, body, sizeof body));
+    r = wait_result(w);
+    CHECK(r && r->type == OCD_RES_EPHEMERAL && r->user_id == alice && r->channel_id == news && r->author_id == bot &&
+          r->body_len == 8 && memcmp(r->body, "only you", 8) == 0 && r->message_id && r->parent_id == 0);
+    CHECK(strstr(body, "\"message_ts\":\"") != NULL);
+    ocd_dbres_free(r);
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM messages WHERE ?1=?1;", 0) == before);
+    /* In the bot's DM, to the person in it. */
+    snprintf(form, sizeof form, "channel=D%llu&user=U%llu&text=hi", (unsigned long long)dm, (unsigned long long)bob);
+    CHECK(bot_ok(bot_call(w, bot, "chat:write", OCD_WA_CHAT_EPHEMERAL, form), NULL, NULL, 0));
+    r = wait_result(w);
+    CHECK(r && r->type == OCD_RES_EPHEMERAL && r->user_id == bob && r->channel_id == dm);
+    ocd_dbres_free(r);
+
+    /* Its own name and icon (chat:write.customize): without the scope, all
+     * three ignored; with it, the name and the emoji, which wins over an
+     * address; an address that is not https, or an emoji that is not one,
+     * dropped and the post made. Read back as Slack writes it. */
+    {
+        static const char FACE[] = "&username=%20Ops%20Bot%20&icon_emoji=:Fire:&icon_url=https://img.example/i.png";
+        char f2[300];
+        snprintf(f2, sizeof f2, "channel=D%llu&text=plain" "%s", (unsigned long long)dm, FACE);
+        CHECK(bot_ok(bot_call(w, bot, "chat:write", OCD_WA_CHAT_POST, f2), NULL, body, sizeof body));
+        r = wait_result(w);
+        CHECK(r && r->type == OCD_RES_SEND_OK && !r->author_icon && r->author_name && strcmp(r->author_name, "Ops Bot") != 0);
+        ocd_dbres_free(r);
+        CHECK(ret_count(db, "SELECT COUNT(*) FROM messages WHERE channel_id=?1 AND CAST(body AS TEXT)='plain'"
+                            " AND author_name IS NULL AND author_icon IS NULL;", dm) == 1);
+        CHECK(!strstr(body, "\"username\"") && !strstr(body, "\"emoji\""));
+
+        snprintf(f2, sizeof f2, "channel=D%llu&text=dressed" "%s", (unsigned long long)dm, FACE);
+        CHECK(bot_ok(bot_call(w, bot, "chat:write chat:write.customize", OCD_WA_CHAT_POST, f2), NULL, body, sizeof body));
+        r = wait_result(w);
+        CHECK(r && r->type == OCD_RES_SEND_OK && r->author_name && !strcmp(r->author_name, "Ops Bot") &&
+              r->author_icon && !strcmp(r->author_icon, ":fire:"));
+        uint64_t dressed = r ? r->message_id : 0;
+        ocd_dbres_free(r);
+        CHECK(ret_count(db, "SELECT COUNT(*) FROM messages WHERE id=?1 AND author_name='Ops Bot' AND author_icon=':fire:';", dressed) == 1);
+        CHECK(strstr(body, "\"subtype\":\"bot_message\",\"username\":\"Ops Bot\"") &&
+              strstr(body, "\"icons\":{\"emoji\":\":fire:\"}") && strstr(body, "\"bot_id\":\"B"));
+
+        /* An address alone: as each size. One that is not https: dropped. */
+        snprintf(f2, sizeof f2, "channel=D%llu&text=pictured&icon_url=https://img.example/i.png", (unsigned long long)dm);
+        CHECK(bot_ok(bot_call(w, bot, "chat:write chat:write.customize", OCD_WA_CHAT_POST, f2), NULL, body, sizeof body));
+        r = wait_result(w);
+        CHECK(r && r->author_icon && !strcmp(r->author_icon, "https://img.example/i.png"));
+        ocd_dbres_free(r);
+        CHECK(strstr(body, "\"icons\":{\"image_36\":\"https://img.example/i.png\",\"image_48\":\"https://img.example/i.png\","
+                           "\"image_72\":\"https://img.example/i.png\"}") != NULL);
+        snprintf(f2, sizeof f2, "channel=D%llu&text=insecure&icon_url=http://img.example/i.png&icon_emoji=:no%%20way:", (unsigned long long)dm);
+        CHECK(bot_ok(bot_call(w, bot, "chat:write chat:write.customize", OCD_WA_CHAT_POST, f2), NULL, body, sizeof body));
+        r = wait_result(w);
+        CHECK(r && r->type == OCD_RES_SEND_OK && !r->author_icon);
+        ocd_dbres_free(r);
+        CHECK(ret_count(db, "SELECT COUNT(*) FROM messages WHERE channel_id=?1 AND CAST(body AS TEXT)='insecure' AND author_icon IS NULL;", dm) == 1);
+
+        /* A reply carries both; so does a message only one person sees. */
+        char ts[OCD_WEBAPI_TS_MAX];
+        ocd_webapi_ts(ts, (uint64_t)ret_count(db, "SELECT created_at_ms FROM messages WHERE id=?1;", dressed), dressed);
+        snprintf(f2, sizeof f2, "channel=D%llu&text=answer&thread_ts=%s" "%s", (unsigned long long)dm, ts, FACE);
+        CHECK(bot_ok(bot_call(w, bot, "chat:write chat:write.customize", OCD_WA_CHAT_POST, f2), NULL, NULL, 0));
+        r = wait_result(w);
+        CHECK(r && r->type == OCD_RES_REPLY_OK && r->author_name && !strcmp(r->author_name, "Ops Bot") &&
+              r->author_icon && !strcmp(r->author_icon, ":fire:"));
+        ocd_dbres_free(r);
+        snprintf(f2, sizeof f2, "channel=D%llu&user=U%llu&text=aside" "%s", (unsigned long long)dm, (unsigned long long)bob, FACE);
+        CHECK(bot_ok(bot_call(w, bot, "chat:write chat:write.customize", OCD_WA_CHAT_EPHEMERAL, f2), NULL, NULL, 0));
+        r = wait_result(w);
+        CHECK(r && r->type == OCD_RES_EPHEMERAL && r->author_name && !strcmp(r->author_name, "Ops Bot") &&
+              r->author_icon && !strcmp(r->author_icon, ":fire:"));
+        ocd_dbres_free(r);
+        snprintf(f2, sizeof f2, "channel=D%llu&user=U%llu&text=aside" "%s", (unsigned long long)dm, (unsigned long long)bob, FACE);
+        CHECK(bot_ok(bot_call(w, bot, "chat:write", OCD_WA_CHAT_EPHEMERAL, f2), NULL, NULL, 0));
+        r = wait_result(w);
+        CHECK(r && r->type == OCD_RES_EPHEMERAL && !r->author_name && !r->author_icon);
+        ocd_dbres_free(r);
+
+        /* Read back in the conversation's history as it was posted. */
+        sqlite3 *rd = NULL;
+        CHECK(raw_open(db, &rd) == SQLITE_OK);
+        snprintf(f2, sizeof f2, "channel=D%llu&limit=10", (unsigned long long)dm);
+        CHECK(bot_ok(bot_read(rd, bot, "im:history", OCD_WA_CONV_HISTORY, f2), NULL, body, sizeof body));
+        CHECK(strstr(body, "\"username\":\"Ops Bot\"") && strstr(body, "\"icons\":{\"emoji\":\":fire:\"}") &&
+              strstr(body, "\"text\":\"dressed\""));
+        sqlite3_close(rd);
+    }
+
+    /* An agent names no DM: as one that does not exist. */
+    snprintf(form, sizeof form, "channel=D%llu&text=x", (unsigned long long)dm);
+    r = webapi_write(w, bot, 77, OCD_WA_CHAT_POST, form, NULL);
+    CHECK(bot_ok(r, "channel_not_found", NULL, 0));
+
+    /* A /me message: stored as a person's is, read back as me_message. */
+    snprintf(form, sizeof form, "channel=C%llu&text=waves", (unsigned long long)news);
+    CHECK(bot_ok(bot_call(w, bot, "im:write", OCD_WA_CHAT_ME, form), "missing_scope", NULL, 0));
+    CHECK(bot_ok(bot_call(w, bot, "chat:write", OCD_WA_CHAT_ME, form), NULL, body, sizeof body));
+    ocd_dbres_free(wait_result(w));                     /* the wire's message, after the answer */
+    snprintf(form, sizeof form, "\"channel\":\"C%llu\",\"ts\":\"", (unsigned long long)news);
+    CHECK(strstr(body, "\"ok\":true") && strstr(body, form) && !strstr(body, "\"message\":"));
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM messages m JOIN actions a ON a.message_id=m.id WHERE m.author_id=?1 AND CAST(m.body AS TEXT)='/me waves';", bot) == 1);
+    snprintf(form, sizeof form, "channel=C%llu&text=", (unsigned long long)news);
+    CHECK(bot_ok(bot_call(w, bot, "chat:write", OCD_WA_CHAT_ME, form), "no_text", NULL, 0));
+    {
+        sqlite3 *rd = NULL;
+        CHECK(raw_open(db, &rd) == SQLITE_OK);
+        snprintf(form, sizeof form, "channel=C%llu&limit=1", (unsigned long long)news);
+        CHECK(bot_ok(bot_read(rd, bot, "channels:history", OCD_WA_CONV_HISTORY, form), NULL, body, sizeof body));
+        CHECK(strstr(body, "\"subtype\":\"me_message\"") && strstr(body, "\"text\":\"waves\""));
+
+        /* bots.info: the bot as the convention describes one, its icons its
+         * picture; its own when it names none; a bot that is not one, or not
+         * there, bot_not_found. (Its scope is the method table's.) */
+        char want[160];
+        snprintf(form, sizeof form, "bot=B%llu", (unsigned long long)bot);
+        CHECK(bot_ok(bot_read(rd, bot, "users:read", OCD_WA_BOTS_INFO, form), NULL, body, sizeof body));
+        uint64_t inst = (uint64_t)ret_count(db, "SELECT id FROM app_installs WHERE bot_user_id=?1;", bot);
+        snprintf(want, sizeof want, "\"bot\":{\"id\":\"B%llu\",\"deleted\":false,\"name\":\"Standup\",\"updated\":",
+                 (unsigned long long)bot);
+        CHECK(strstr(body, want) != NULL);
+        snprintf(want, sizeof want, "\"app_id\":\"A%llu\",\"user_id\":\"U%llu\",\"icons\":{\"image_36\":"
+                 "\"https://chat.example/api/file/F%llu\"", (unsigned long long)inst, (unsigned long long)bot, (unsigned long long)icon);
+        CHECK(strstr(body, want) && strstr(body, "\"image_72\":"));
+        CHECK(bot_ok(bot_read(rd, bot, "users:read", OCD_WA_BOTS_INFO, ""), NULL, body, sizeof body) && strstr(body, want));
+        /* Its picture may be read by any token, as an avatar is seen by all. */
+        CHECK(ocd_dbw_webapi_file_seen(rd, icon, carol) == 1);
+        snprintf(form, sizeof form, "bot=B%llu", (unsigned long long)bob);
+        CHECK(bot_ok(bot_read(rd, bot, "users:read", OCD_WA_BOTS_INFO, form), "bot_not_found", NULL, 0));
+        CHECK(bot_ok(bot_read(rd, bot, "users:read", OCD_WA_BOTS_INFO, "bot=Bx"), "bot_not_found", NULL, 0));
+        sqlite3_close(rd);
+    }
+
+    /* Its DMs and group DMs, listed with types=im,mpim under im:read and
+     * mpim:read, each kind under its own; read under im:history and
+     * mpim:history; by default, and to an agent, none. */
+    {
+        sqlite3 *rd = NULL;
+        CHECK(raw_open(db, &rd) == SQLITE_OK);
+        char dmid[40], grid[40], bobu[40];
+        snprintf(dmid, sizeof dmid, "\"id\":\"D%llu\"", (unsigned long long)dm);
+        snprintf(grid, sizeof grid, "\"id\":\"D%llu\"", (unsigned long long)group);
+        snprintf(bobu, sizeof bobu, "\"user\":\"U%llu\"", (unsigned long long)bob);
+        CHECK(bot_ok(bot_read(rd, bot, "channels:read im:read mpim:read", OCD_WA_CONV_LIST, "types=im,mpim"), NULL, body, sizeof body));
+        CHECK(strstr(body, dmid) && strstr(body, grid) && strstr(body, "\"is_im\":true") && strstr(body, "\"is_mpim\":true") &&
+              strstr(body, bobu) && !strstr(body, "\"id\":\"C"));
+        CHECK(bot_ok(bot_read(rd, bot, "im:read", OCD_WA_CONV_LIST, "types=im,mpim"), NULL, body, sizeof body));
+        CHECK(strstr(body, dmid) && !strstr(body, grid));
+        CHECK(bot_ok(bot_read(rd, bot, "mpim:read", OCD_WA_USERS_CONVERSATIONS, "types=mpim"), NULL, body, sizeof body));
+        CHECK(!strstr(body, dmid) && strstr(body, grid) && strstr(body, "\"num_members\":3"));
+        CHECK(bot_ok(bot_read(rd, bot, "channels:read im:read mpim:read", OCD_WA_CONV_LIST, ""), NULL, body, sizeof body));
+        CHECK(!strstr(body, dmid) && !strstr(body, grid));
+        {
+            ocd_job *aj = ocd_job_new(OCD_JOB_WEBAPI, 905);
+            ocd_webapi_args *a = calloc(1, sizeof *a);
+            CHECK(aj && a && ocd_webapi_args_read(NULL, 0, "types=im,mpim", 13, 0, 1, a) == 0);
+            aj->wa_args = a; aj->wa_method = OCD_WA_CONV_LIST; aj->user_id = bot; aj->wa_bot = 0;
+            aj->wa_scopes = strdup("im:read mpim:read"); aj->wa_base = strdup("https://chat.example");
+            CHECK(bot_ok(ocd_dbw_process_webapi_read(rd, aj), NULL, body, sizeof body));
+            ocd_job_free(aj);
+            CHECK(!strstr(body, dmid) && !strstr(body, grid));
+        }
+        /* Read: the DM of two by im:history, the group by mpim:history. */
+        snprintf(form, sizeof form, "channel=D%llu", (unsigned long long)dm);
+        CHECK(bot_ok(bot_read(rd, bot, "mpim:history", OCD_WA_CONV_HISTORY, form), "missing_scope", NULL, 0));
+        CHECK(bot_ok(bot_read(rd, bot, "im:history", OCD_WA_CONV_HISTORY, form), NULL, body, sizeof body));
+        CHECK(strstr(body, "\"text\":\"morning\""));
+        CHECK(bot_ok(bot_read(rd, bot, "im:read", OCD_WA_CONV_INFO, form), NULL, body, sizeof body));
+        CHECK(strstr(body, dmid) && strstr(body, "\"is_im\":true") && strstr(body, bobu));
+        snprintf(form, sizeof form, "channel=D%llu", (unsigned long long)group);
+        CHECK(bot_ok(bot_read(rd, bot, "im:history", OCD_WA_CONV_HISTORY, form), "missing_scope", NULL, 0));
+        CHECK(bot_ok(bot_read(rd, bot, "mpim:history", OCD_WA_CONV_HISTORY, form), NULL, NULL, 0));
+        sqlite3_close(rd);
+    }
+
+    /* A message read back as Bolt reads one: its blocks; a bot's, the bot
+     * and its app; every one, the team. postMessage's own answer, history,
+     * a thread's replies and reactions.get all write it the same way. */
+    {
+        char team[80], want[200], ts[32] = "";
+        sqlite3 *rd = NULL;
+        CHECK(raw_open(db, &rd) == SQLITE_OK);
+        ocd_dbw_team_id(rd, team, sizeof team);
+        uint64_t inst = (uint64_t)ret_count(db, "SELECT id FROM app_installs WHERE bot_user_id=?1;", bot);
+        static const char BLOCKS[] = "[{\"type\":\"section\",\"text\":{\"type\":\"mrkdwn\",\"text\":\"*hi*\"}}]";
+        char post[400];
+        snprintf(post, sizeof post, "channel=C%llu&text=hi&blocks=%s", (unsigned long long)news,
+                 "%5B%7B%22type%22%3A%22section%22%2C%22text%22%3A%7B%22type%22%3A%22mrkdwn%22%2C%22text%22%3A%22*hi*%22%7D%7D%5D");
+        CHECK(bot_ok(bot_call(w, bot, "chat:write", OCD_WA_CHAT_POST, post), NULL, body, sizeof body));
+        ocd_dbres_free(wait_result(w));
+        const char *t = strstr(body, "\"ts\":\"");
+        if (t) snprintf(ts, sizeof ts, "%.*s", (int)strcspn(t + 6, "\""), t + 6);
+        snprintf(want, sizeof want, "\"bot_id\":\"B%llu\",\"app_id\":\"A%llu\",\"bot_profile\":{\"id\":\"B%llu\",\"app_id\":\"A%llu\","
+                 "\"name\":\"Standup\"", (unsigned long long)bot, (unsigned long long)inst, (unsigned long long)bot, (unsigned long long)inst);
+        char tm[120];
+        snprintf(tm, sizeof tm, "\"team\":\"%s\"", team);
+        char icons[160];
+        snprintf(icons, sizeof icons, "\"icons\":{\"image_36\":\"https://chat.example/api/file/F%llu\"", (unsigned long long)icon);
+        CHECK(team[0] && ts[0] && strstr(body, "\"message\":{") && strstr(body, BLOCKS) && strstr(body, want) && strstr(body, tm) &&
+              strstr(body, icons));
+        snprintf(form, sizeof form, "channel=C%llu&limit=1", (unsigned long long)news);
+        CHECK(bot_ok(bot_read(rd, bot, "channels:history", OCD_WA_CONV_HISTORY, form), NULL, body, sizeof body));
+        CHECK(strstr(body, BLOCKS) && strstr(body, want) && strstr(body, tm));
+        /* A reply in its thread, read back from the thread. */
+        snprintf(post, sizeof post, "channel=C%llu&text=more&thread_ts=%s", (unsigned long long)news, ts);
+        CHECK(bot_ok(bot_call(w, bot, "chat:write", OCD_WA_CHAT_POST, post), NULL, NULL, 0));
+        ocd_dbres_free(wait_result(w));
+        snprintf(form, sizeof form, "channel=C%llu&ts=%s", (unsigned long long)news, ts);
+        CHECK(bot_ok(bot_read(rd, bot, "channels:history", OCD_WA_CONV_REPLIES, form), NULL, body, sizeof body));
+        CHECK(strstr(body, BLOCKS) && strstr(body, "\"text\":\"more\"") && strstr(body, want) && strstr(body, tm));
+        /* reactions.get. */
+        ret_sql(db, "INSERT INTO reactions(message_id, user_id, emoji, created_at_ms)"
+                    " SELECT MAX(id), (SELECT MIN(id) FROM users WHERE kind='human'), 'tada', 1 FROM messages WHERE parent_id IS NULL;");
+        snprintf(form, sizeof form, "channel=C%llu&timestamp=%s", (unsigned long long)news, ts);
+        CHECK(bot_ok(bot_read(rd, bot, "reactions:read", OCD_WA_REACT_GET, form), NULL, body, sizeof body));
+        CHECK(strstr(body, BLOCKS) && strstr(body, want) && strstr(body, tm) && strstr(body, "\"name\":\"tada\""));
+        /* A person's: the team, and no bot. */
+        r = webapi_write(w, alice, 78, OCD_WA_CHAT_POST, post, NULL);
+        CHECK(r && r->wa_ok && r->wa_body && strstr(r->wa_body, tm) && !strstr(r->wa_body, "\"bot_id\"") &&
+              !strstr(r->wa_body, "\"bot_profile\""));
+        ocd_dbres_free(r);
+        ocd_dbres_free(wait_result(w));
+        sqlite3_close(rd);
+    }
+    ocd_dbwriter_stop(w);
+    oc_test_rmtree(dir);
+}
+
+static void test_app_oauth(void) {
+    char dir[512], db[600], ident[600];
+    CHECK(oc_test_mkdtemp("appoauth", dir, sizeof dir) == 0);
+    snprintf(db, sizeof db, "%s/a.db", dir);
+    snprintf(ident, sizeof ident, "%s/a-identity.db", dir);
+    ocd_dbwriter_boot b = { .identity_path = ident, .inline_mode = 1 };
+    from_template(db);
+    ocd_dbwriter *w = ocd_dbwriter_start_boot(db, &b);
+    CHECK(w != NULL);
+    if (!w) return;
+    ocd_dbwriter_seam_set_pw_mem(w, TEST_PW_MEM);
+    uint64_t alice = ocd_dbwriter_register_local(w, "alice", "pw-alice", OCW_ROLE_OWNER, TEST_PW_MEM);
+    uint64_t bob = ocd_dbwriter_register_local(w, "bob", "pw-bob", OCW_ROLE_MEMBER, TEST_PW_MEM);
+    char pub[OCD_EXPORTKEY_PEM];
+    CHECK(ocd_exportkey_public(testpki_leaf_key(0), pub) == 0);
+    ocd_dbres_free(app_job(w, OCD_JOB_APP_DELEGATE_ADD, alice, NULL, 0, 0, pub));
+    ocd_dbwriter_stop(w);
+    w = ocd_dbwriter_start_boot(db, &b);
+    CHECK(w != NULL);
+    if (!w) return;
+
+    /* Nothing uploaded: no install to begin. */
+    ocd_dbres *r = app_begin(w, "standup", APP_REDIRECT, "");
+    CHECK(r && r->type == OCD_RES_OAUTH_ERR && r->oa_error && strstr(r->oa_error, "no app by that id"));
+    ocd_dbres_free(r);
+    const char *mf = "{\"schema\":1,\"id\":\"standup\",\"name\":\"Standup\",\"description\":\"Daily updates.\",\"version\":\"1.0.0\","
+                     "\"developer\":{\"name\":\"Me\",\"url\":\"https://me.example\"},\"type\":\"external\",\"delivery\":\"socket\","
+                     "\"scopes\":[\"chat:write\",\"channels:read\"],\"urls\":{\"redirect\":[\"" APP_REDIRECT "\"]},"
+                     "\"token_rotation\":true}";
+    r = upload(w, alice, mf);
+    CHECK(r && r->type == OCD_RES_APPS && r->n_apps == 1 && r->apps[0].pending);
+    ocd_dbres_free(r);
+    /* Only a redirect its manifest names, only scopes it declares. */
+    r = app_begin(w, "standup", "https://other.example/cb", "");
+    CHECK(r && r->type == OCD_RES_OAUTH_ERR && strstr(r->oa_error, "does not name"));
+    ocd_dbres_free(r);
+    r = app_begin(w, "standup", APP_REDIRECT, "chat:write admin");
+    CHECK(r && r->type == OCD_RES_OAUTH_ERR && strstr(r->oa_error, "scopes its manifest does not name"));
+    ocd_dbres_free(r);
+
+    /* Begun: a page with a code; a member may not look it up, an AI client's
+     * approval does not find it, an admin sees the app's words. */
+    r = app_begin(w, "standup", APP_REDIRECT, "chat:write");
+    CHECK(r && r->type == OCD_RES_OAUTH_PAGE && r->oa_page == OCD_OAUTH_PAGE_APP_PENDING && r->oa_name &&
+          strcmp(r->oa_name, "Standup") == 0 && r->oa_code && strlen(r->oa_code) == OCD_OAUTH_CODE_LEN);
+    char typed[16] = "", request[96] = "";
+    if (r && r->oa_code) snprintf(typed, sizeof typed, "%s", r->oa_code);
+    if (r && r->oa_request) snprintf(request, sizeof request, "%s", r->oa_request);
+    ocd_dbres_free(r);
+    r = app_code(w, OCD_JOB_APP_CODE_FIND, bob, typed, 0);
+    CHECK(r && r->type == OCD_RES_APP_ERR && r->err_code == OCW_ERR_FORBIDDEN);
+    ocd_dbres_free(r);
+    CHECK(oa_refused(oa_code_job(w, OCD_JOB_OAUTH_CODE_FIND, alice, typed, 0, 0), NULL, OCW_ERR_UNKNOWN_CODE));
+    r = app_code(w, OCD_JOB_APP_CODE_FIND, alice, "ZZZZ-ZZZZ", 0);
+    CHECK(r && r->type == OCD_RES_APP_ERR && r->err_code == OCW_ERR_APP_REFUSED);
+    ocd_dbres_free(r);
+    r = app_code(w, OCD_JOB_APP_CODE_FIND, alice, typed, 0);
+    CHECK(r && r->type == OCD_RES_APP_CODE && r->n_apps == 1 && r->apps[0].pending && strcmp(r->apps[0].app_key, "standup") == 0 &&
+          strstr(r->apps[0].manifest, "token_rotation") && r->app_redirect && strcmp(r->app_redirect, APP_REDIRECT) == 0);
+    ocd_dbres_free(r);
+    r = oa_poll(w, request);
+    CHECK(r && r->type == OCD_RES_OAUTH_PAGE && r->oa_page == OCD_OAUTH_PAGE_PENDING);
+    ocd_dbres_free(r);
+
+    /* Approved: the upload installed, by OAuth; its signing secret and
+     * app-level token shown to the approver, its bot token to nobody yet. */
+    r = app_code(w, OCD_JOB_APP_CODE_DECIDE, alice, typed, 1);
+    CHECK(r && r->type == OCD_RES_APPS && r->app_install_id && !r->app_bot_token && r->app_level_token && r->app_signing_secret);
+    uint64_t install = r ? r->app_install_id : 0;
+    ocd_dbres_free(r);
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM app_installs WHERE id=?1 AND installed_via='oauth';", install) == 1);
+    uint64_t bot = (uint64_t)ret_count(db, "SELECT bot_user_id FROM app_installs WHERE id=?1;", install);
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM principal_tokens WHERE user_id=?1 AND purpose='bot';", bot) == 0);
+    r = app_code(w, OCD_JOB_APP_CODE_DECIDE, alice, typed, 1);   /* once */
+    CHECK(r && r->type == OCD_RES_APP_ERR);
+    ocd_dbres_free(r);
+    r = oa_poll(w, request);
+    CHECK(r && r->type == OCD_RES_OAUTH_REDIRECT && r->oa_code && strncmp(r->oa_code, "ocac_", 5) == 0);
+    char code[96] = "";
+    if (r && r->oa_code) snprintf(code, sizeof code, "%s", r->oa_code);
+    ocd_dbres_free(r);
+
+    /* The PKCE verifier must match; the code is spent by any try. */
+    CHECK(access_refused(app_access(w, "standup", code, "x" OA_VER, APP_REDIRECT, NULL), "invalid_code_verifier"));
+    CHECK(access_refused(app_access(w, "standup", code, OA_VER, APP_REDIRECT, NULL), "invalid_code"));
+    /* The redirect it began with, the app it names, within a minute. */
+    app_round(w, alice, 1, code, sizeof code);
+    CHECK(access_refused(app_access(w, "standup", code, OA_VER, "https://svc.example/other", NULL), "bad_redirect_uri"));
+    app_round(w, alice, 1, code, sizeof code);
+    CHECK(access_refused(app_access(w, "other", code, OA_VER, APP_REDIRECT, NULL), "invalid_client_id"));
+    app_round(w, alice, 1, code, sizeof code);
+    ret_sql(db, "UPDATE oauth_approvals SET auth_code_until=1 WHERE auth_code_hash IS NOT NULL;");
+    CHECK(access_refused(app_access(w, "standup", code, OA_VER, APP_REDIRECT, NULL), "code_expired"));
+    /* Declined: the page returns access_denied. */
+    app_round(w, alice, 0, code, sizeof code);
+
+    /* Exchanged: the bot's token, as Slack answers it, expiring, with a refresh token. */
+    app_round(w, alice, 1, code, sizeof code);
+    r = app_access(w, "standup", code, OA_VER, APP_REDIRECT, NULL);
+    CHECK(r && r->type == OCD_RES_APP_OAUTH && r->app_json && strstr(r->app_json, "\"ok\":true") &&
+          strstr(r->app_json, "\"token_type\":\"bot\"") && strstr(r->app_json, "\"scope\":\"chat:write\"") &&
+          strstr(r->app_json, "\"expires_in\":43200") &&
+          strstr(r->app_json, "\"is_enterprise_install\":false"));
+    char access[128], refresh[128], want[64];
+    json_str(r ? r->app_json : NULL, "access_token", access, sizeof access);
+    json_str(r ? r->app_json : NULL, "refresh_token", refresh, sizeof refresh);
+    snprintf(want, sizeof want, "\"bot_user_id\":\"U%llu\",\"app_id\":\"A%llu\"", (unsigned long long)bot, (unsigned long long)install);
+    CHECK(r && r->app_json && strstr(r->app_json, want));
+    snprintf(want, sizeof want, "\"authed_user\":{\"id\":\"U%llu\"}", (unsigned long long)alice);
+    CHECK(r && r->app_json && strstr(r->app_json, want));
+    ocd_dbres_free(r);
+    CHECK(strncmp(access, "ocpt_", 5) == 0 && strncmp(refresh, "ocar_", 5) == 0);
+    CHECK(access_refused(app_access(w, "standup", code, OA_VER, APP_REDIRECT, NULL), "invalid_code"));   /* once */
+    r = token_lookup(w, access);
+    CHECK(r && r->type == OCD_RES_TOKEN_PRINCIPAL && r->user_id == bot && strcmp(r->tok_purpose, "bot") == 0 &&
+          strcmp(r->tok_scopes, "chat:write") == 0);
+    ocd_dbres_free(r);
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM principal_tokens WHERE user_id=?1 AND purpose='bot'"
+                        " AND expires_at_ms > 1700000000000;", bot) == 1);
+
+    /* Rotated: a new pair; the old token and refresh token end. */
+    CHECK(access_refused(app_access(w, "other", NULL, NULL, NULL, refresh), "invalid_refresh_token"));
+    r = app_access(w, "standup", NULL, NULL, NULL, refresh);
+    char access2[128], refresh2[128];
+    json_str(r ? r->app_json : NULL, "access_token", access2, sizeof access2);
+    json_str(r ? r->app_json : NULL, "refresh_token", refresh2, sizeof refresh2);
+    CHECK(r && r->type == OCD_RES_APP_OAUTH && strstr(r->app_json, "\"expires_in\":43200"));
+    ocd_dbres_free(r);
+    CHECK(access2[0] && strcmp(access2, access) != 0 && refresh2[0] && strcmp(refresh2, refresh) != 0);
+    CHECK(access_refused(app_access(w, "standup", NULL, NULL, NULL, refresh), "invalid_refresh_token"));
+    r = token_lookup(w, access);
+    CHECK(r && r->type == OCD_RES_AGENT_ERR);
+    ocd_dbres_free(r);
+    r = token_lookup(w, access2);
+    CHECK(r && r->type == OCD_RES_TOKEN_PRINCIPAL && r->user_id == bot);
+    ocd_dbres_free(r);
+    /* Past its life, refused. */
+    ret_sql(db, "UPDATE principal_tokens SET expires_at_ms=1 WHERE purpose='bot';");
+    r = token_lookup(w, access2);
+    CHECK(r && r->type == OCD_RES_AGENT_ERR);
+    ocd_dbres_free(r);
+
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM audit_log WHERE action='app.oauth_approve' AND actor_id=?1;", alice) == 5);
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM audit_log WHERE action='app.oauth_decline' AND actor_id=?1;", alice) == 1);
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM audit_log WHERE action='app.oauth_token' AND target_id=?1;", bot) == 2);
+    ocd_dbwriter_stop(w);
+    oc_test_rmtree(dir);
+}
+
+/* The exchange as Bolt's installer makes it (APPS.md §9.2): authorize with
+ * the app's id, scopes, redirect and state, no PKCE; exchange with the client
+ * secret, by form or HTTP Basic, no verifier and no redirect. A wrong secret
+ * is bad_client_secret; a challenge made is still met; an app with no secret
+ * must use PKCE. */
+static ocd_dbres *app_begin_plain(ocd_dbwriter *w, const char *redirect) {
+    ocd_job *j = ocd_job_new(OCD_JOB_OAUTH_BEGIN, 806);
+    j->oa_app = 1;
+    j->oa_client_id = strdup("standup"); j->oa_redirect = strdup(redirect); j->oa_challenge = strdup("");
+    j->oa_state = strdup("st-bolt"); j->oa_resource = strdup("chat:write"); j->token_from = strdup("192.0.2.11");
+    ocd_dbwriter_submit(w, j);
+    return wait_result(w);
+}
+
+static ocd_dbres *app_access_secret(ocd_dbwriter *w, const char *code, const char *secret, const char *verifier) {
+    ocd_job *j = ocd_job_new(OCD_JOB_APP_OAUTH_ACCESS, 806);
+    j->oa_client_id = strdup("standup");
+    j->oa_code = strdup(code);
+    if (secret) j->oa_client_secret = strdup(secret);
+    if (verifier) j->oa_verifier = strdup(verifier);
+    ocd_dbwriter_submit(w, j);
+    return wait_result(w);
+}
+
+/* Begun without PKCE, approved, collected: the code. */
+static void app_round_plain(ocd_dbwriter *w, uint64_t admin, char *code, size_t cap) {
+    code[0] = '\0';
+    ocd_dbres *r = app_begin_plain(w, "");
+    CHECK(r && r->type == OCD_RES_OAUTH_PAGE && r->oa_page == OCD_OAUTH_PAGE_APP_PENDING && r->oa_code && r->oa_request);
+    char typed[16] = "", request[96] = "";
+    if (r && r->oa_code) snprintf(typed, sizeof typed, "%s", r->oa_code);
+    if (r && r->oa_request) snprintf(request, sizeof request, "%s", r->oa_request);
+    ocd_dbres_free(r);
+    ocd_dbres_free(app_code(w, OCD_JOB_APP_CODE_DECIDE, admin, typed, 1));
+    r = oa_poll(w, request);
+    /* No redirect asked for: the manifest's first. */
+    CHECK(r && r->type == OCD_RES_OAUTH_REDIRECT && r->oa_redirect && strcmp(r->oa_redirect, APP_REDIRECT) == 0 &&
+          r->oa_state && strcmp(r->oa_state, "st-bolt") == 0);
+    if (r && r->oa_code) snprintf(code, cap, "%s", r->oa_code);
+    ocd_dbres_free(r);
+}
+
+static void test_app_oauth_client_secret(void) {
+    char dir[512], db[600], ident[600];
+    CHECK(oc_test_mkdtemp("appoacs", dir, sizeof dir) == 0);
+    snprintf(db, sizeof db, "%s/a.db", dir);
+    snprintf(ident, sizeof ident, "%s/a-identity.db", dir);
+    ocd_dbwriter_boot b = { .identity_path = ident, .inline_mode = 1 };
+    from_template(db);
+    ocd_dbwriter *w = ocd_dbwriter_start_boot(db, &b);
+    CHECK(w != NULL);
+    if (!w) return;
+    ocd_dbwriter_seam_set_pw_mem(w, TEST_PW_MEM);
+    uint64_t alice = ocd_dbwriter_register_local(w, "alice", "pw-alice", OCW_ROLE_OWNER, TEST_PW_MEM);
+    char pub[OCD_EXPORTKEY_PEM];
+    CHECK(ocd_exportkey_public(testpki_leaf_key(0), pub) == 0);
+    ocd_dbres_free(app_job(w, OCD_JOB_APP_DELEGATE_ADD, alice, NULL, 0, 0, pub));
+    ocd_dbwriter_stop(w);
+    w = ocd_dbwriter_start_boot(db, &b);
+    CHECK(w != NULL);
+    if (!w) return;
+    const char *mf = "{\"schema\":1,\"id\":\"standup\",\"name\":\"Standup\",\"description\":\"Daily updates.\",\"version\":\"1.0.0\","
+                     "\"developer\":{\"name\":\"Me\",\"url\":\"https://me.example\"},\"type\":\"external\",\"delivery\":\"socket\","
+                     "\"scopes\":[\"chat:write\"],\"urls\":{\"redirect\":[\"" APP_REDIRECT "\"]}}";
+    ocd_dbres *r = upload(w, alice, mf);
+    char secret[80] = "";
+    if (r && r->app_client_secret) snprintf(secret, sizeof secret, "%s", r->app_client_secret);
+    ocd_dbres_free(r);
+    CHECK(strlen(secret) == 64);
+
+    /* Bolt's way: no PKCE, no redirect; the secret alone. A wrong one first,
+     * which spends nothing. */
+    char code[96];
+    app_round_plain(w, alice, code, sizeof code);
+    CHECK(access_refused(app_access_secret(w, code, "0000", NULL), "bad_client_secret"));
+    CHECK(access_refused(app_access_secret(w, code, NULL, NULL), "invalid_arguments"));
+    r = app_access_secret(w, code, secret, NULL);
+    CHECK(r && r->type == OCD_RES_APP_OAUTH && r->app_json && strstr(r->app_json, "\"ok\":true") &&
+          strstr(r->app_json, "\"token_type\":\"bot\"") && strstr(r->app_json, "\"access_token\":\"ocpt_"));
+    ocd_dbres_free(r);
+    /* A verifier alone, where no challenge was made, is not enough. */
+    app_round_plain(w, alice, code, sizeof code);
+    CHECK(access_refused(app_access_secret(w, code, NULL, OA_VER), "invalid_arguments"));
+    /* A challenge made is still met, secret or not. */
+    app_round(w, alice, 1, code, sizeof code);
+    CHECK(access_refused(app_access_secret(w, code, secret, NULL), "invalid_code_verifier"));
+    app_round(w, alice, 1, code, sizeof code);
+    r = app_access_secret(w, code, secret, OA_VER);
+    CHECK(r && r->type == OCD_RES_APP_OAUTH && r->app_json && strstr(r->app_json, "\"ok\":true"));
+    ocd_dbres_free(r);
+    /* Expired: said so. */
+    app_round_plain(w, alice, code, sizeof code);
+    ret_sql(db, "UPDATE oauth_approvals SET auth_code_until=1 WHERE auth_code_hash IS NOT NULL;");
+    CHECK(access_refused(app_access_secret(w, code, secret, NULL), "code_expired"));
+    /* With no secret, PKCE is required. */
+    ret_sql(db, "UPDATE app_installs SET client_secret_hash=NULL;");
+    r = app_begin_plain(w, APP_REDIRECT);
+    CHECK(r && r->type == OCD_RES_OAUTH_ERR && r->oa_error && strstr(r->oa_error, "PKCE"));
+    ocd_dbres_free(r);
+    ocd_dbwriter_stop(w);
+    oc_test_rmtree(dir);
+}
+
+/* An app whose manifest was taken once and is not brought in now: an email
+ * ending at its dot, an address with no host name, a comma after a list's last
+ * entry. Uploaded now, it is refused. One that an earlier version took goes on
+ * as it was: waiting, it is listed and approved, or installed by OAuth and
+ * given its token; installed, it is listed, run, and its schedules come due. */
+#define TAKEN_BEFORE_DEV "\"developer\":{\"name\":\"Ops\",\"url\":\"https://:443/\",\"email\":\"ops@example.\"}"
+
+/* The row an upload of `mf` left, as an earlier version wrote it. */
+static void uploaded_before(const char *db, const char *app_key, const char *mf) {
+    size_t n = 0;
+    uint8_t *b = app_package(mf, testpki_leaf_key(0), &n);
+    ocd_apppkg p;
+    CHECK(b && ocd_apppkg_read_mem(b, n, &p, NULL, 0) == 0);
+    if (!b) return;
+    sqlite3 *h = NULL;
+    sqlite3_stmt *st = NULL;
+    CHECK(raw_open(db, &h) == SQLITE_OK);
+    CHECK(sqlite3_prepare_v2(h, "INSERT INTO app_pending(app_key, version, package, digest, signer, uploaded_by, uploaded_at_ms)"
+                                " VALUES(?1,'1.0.0',?2,?3,?4,1,1);", -1, &st, NULL) == SQLITE_OK);
+    sqlite3_bind_text(st, 1, app_key, -1, SQLITE_STATIC);
+    sqlite3_bind_blob(st, 2, b, (int)n, SQLITE_STATIC);
+    sqlite3_bind_blob(st, 3, p.digest, sizeof p.digest, SQLITE_STATIC);
+    sqlite3_bind_text(st, 4, p.fingerprint, -1, SQLITE_STATIC);
+    CHECK(sqlite3_step(st) == SQLITE_DONE);
+    sqlite3_finalize(st);
+    sqlite3_close(h);
+    ocd_apppkg_free(&p);
+    free(b);
+}
+
+static void test_app_taken_before(void) {
+    char dir[512], db[600], ident[600], mf[1024];
+    CHECK(oc_test_mkdtemp("appbefore", dir, sizeof dir) == 0);
+    snprintf(db, sizeof db, "%s/a.db", dir);
+    snprintf(ident, sizeof ident, "%s/a-identity.db", dir);
+    ocd_dbwriter_boot b = { .identity_path = ident, .inline_mode = 1 };
+    from_template(db);
+    ocd_dbwriter *w = ocd_dbwriter_start_boot(db, &b);
+    if (!w) { CHECK(0); return; }
+    ocd_dbwriter_seam_set_pw_mem(w, TEST_PW_MEM);
+    uint64_t alice = ocd_dbwriter_register_local(w, "alice", "pw-alice", OCW_ROLE_OWNER, TEST_PW_MEM);
+    char pub[OCD_EXPORTKEY_PEM];
+    CHECK(ocd_exportkey_public(testpki_leaf_key(0), pub) == 0);
+    ocd_dbres_free(app_job(w, OCD_JOB_APP_DELEGATE_ADD, alice, NULL, 0, 0, pub));
+    ocd_dbwriter_stop(w);
+    w = ocd_dbwriter_start_boot(db, &b);
+    if (!w) { CHECK(0); return; }
+
+    /* Uploaded now: each refused, saying why, and nothing waits. */
+    static const struct { const char *dev, *scopes, *why; } NOW[] = {
+        { "\"email\":\"ops@example.\"", "[\"chat:write\"]", "`developer.email` must be an email address" },
+        { "\"url\":\"https://:443/\"", "[\"chat:write\"]", "`developer.url` must be an https address" },
+        { "\"email\":\"ops@example.org\"", "[\"chat:write\",]", "the manifest is not JSON" },
+    };
+    ocd_dbres *r;
+    for (size_t i = 0; i < sizeof NOW / sizeof *NOW; i++) {
+        snprintf(mf, sizeof mf, "{\"schema\":1,\"id\":\"standup\",\"name\":\"Standup\",\"description\":\"d\",\"version\":\"1.0.0\","
+                                "\"developer\":{\"name\":\"Me\",%s},\"type\":\"external\",\"delivery\":\"socket\",\"scopes\":%s}",
+                 NOW[i].dev, NOW[i].scopes);
+        r = upload(w, alice, mf);
+        CHECK(r && r->type == OCD_RES_APP_ERR && r->err_code == OCW_ERR_APP_REFUSED && r->app_err && strstr(r->app_err, NOW[i].why));
+        ocd_dbres_free(r);
+    }
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM app_pending WHERE ?1=?1;", 0) == 0);
+
+    /* Waiting since before: listed by its name with its manifest, and approved. */
+    uploaded_before(db, "pager", "{\"schema\":1,\"id\":\"pager\",\"name\":\"Pager\",\"description\":\"Pages.\",\"version\":\"1.0.0\","
+                                 TAKEN_BEFORE_DEV ",\"type\":\"in-workspace\",\"scopes\":[\"chat:write\",],\"entry\":\"main.js\","
+                                 "\"schedules\":[{\"name\":\"tick\",\"every\":300}]}");
+    r = app_job(w, OCD_JOB_APP_LIST, alice, NULL, 0, 0, NULL);
+    CHECK(r && r->type == OCD_RES_APPS && r->n_apps == 1 && r->apps[0].pending && strcmp(r->apps[0].name, "Pager") == 0 &&
+          strstr(r->apps[0].manifest, "ops@example."));
+    uint64_t pending = r && r->n_apps ? r->apps[0].id : 0;
+    ocd_dbres_free(r);
+    r = app_job(w, OCD_JOB_APP_APPROVE, alice, NULL, 0, pending, NULL);
+    CHECK(r && r->type == OCD_RES_APPS && r->app_install_id && r->n_apps == 1 && !r->apps[0].pending &&
+          strcmp(r->apps[0].name, "Pager") == 0 && strstr(r->apps[0].manifest, "ops@example."));
+    uint64_t app = r ? r->app_install_id : 0;
+    ocd_dbres_free(r);
+
+    /* Installed: its code is the runtime's to run, with its bot's token, and
+     * its schedule is first seen, then due. */
+    r = svc(w, OCD_APPSVC_RT_LIST, 0, 0, NULL, NULL);
+    CHECK(r && r->n_rt_rows == 1 && r->rt_rows[0].install == app && r->rt_rows[0].token_id && r->rt_rows[0].entry &&
+          strcmp(r->rt_rows[0].entry, "main.js") == 0 && r->rt_rows[0].source_len == 2);
+    ocd_dbres_free(r);
+    CHECK(svc_is(w, OCD_APPSVC_SCHED_DUE, 0, 0, NULL, NULL, "[]"));
+    ret_sql(db, "UPDATE app_schedules SET last_run_ms = last_run_ms - 301000 WHERE name='tick';");
+    CHECK(svc_is(w, OCD_APPSVC_SCHED_DUE, 0, 0, NULL, NULL, "\"name\":\"tick\""));
+
+    /* An external one, waiting since before: installed by OAuth, and given
+     * its bot's token then and, installed, again. */
+    uploaded_before(db, "standup", "{\"schema\":1,\"id\":\"standup\",\"name\":\"Standup\",\"description\":\"d\",\"version\":\"1.0.0\","
+                                   TAKEN_BEFORE_DEV ",\"type\":\"external\",\"delivery\":\"socket\",\"scopes\":[\"chat:write\",],"
+                                   "\"urls\":{\"redirect\":[\"" APP_REDIRECT "\"]}}");
+    for (int again = 0; again < 2; again++) {
+        char code[96], access[128];
+        app_round(w, alice, 1, code, sizeof code);
+        CHECK(ret_count(db, "SELECT COUNT(*) FROM app_installs WHERE app_key='standup' AND uninstalled_at_ms=0 AND ?1=?1;", 0) == 1);
+        r = app_access(w, "standup", code, OA_VER, APP_REDIRECT, NULL);
+        json_str(r ? r->app_json : NULL, "access_token", access, sizeof access);
+        CHECK(r && r->type == OCD_RES_APP_OAUTH && strncmp(access, "ocpt_", 5) == 0);
+        ocd_dbres_free(r);
+        r = token_lookup(w, access);
+        CHECK(r && r->type == OCD_RES_TOKEN_PRINCIPAL && strcmp(r->tok_scopes, "chat:write") == 0);
+        ocd_dbres_free(r);
+    }
+    ocd_dbwriter_stop(w);
+    oc_test_rmtree(dir);
 }
 
 /* One flow up to the code the person types: its page handle and code. */
@@ -14512,37 +19915,90 @@ static void test_timed_mute(void) {
     cleanup_db(path);
 }
 
+/* A message's blocks (APPS.md §7.1): kept as they were sent, a layout's
+ * fallback with them; and given back with "fallback":[] for a layout sent
+ * without one, a layout inside a container too. */
+static void test_layout_fallback_kept(void) {
+    const char *path = tdb("layoutfb.db");
+    cleanup_db(path);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    uint64_t ann = reg(w, "fb-ann", "pw", OCW_ROLE_MEMBER);
+    ocd_dbres *c = create_channel(w, ann, "fb-room", 1);
+    uint64_t ch = c ? c->channel_id : 0;
+    ocd_dbres_free(c);
+    sqlite3 *db = NULL;
+    CHECK(raw_open(path, &db) == SQLITE_OK);
+    char sql[256];
+    snprintf(sql, sizeof sql, "INSERT INTO messages(channel_id,author_id,body,created_at_ms) VALUES(%llu,%llu,'b',1),(%llu,%llu,'b',2);",
+             (unsigned long long)ch, (unsigned long long)ann, (unsigned long long)ch, (unsigned long long)ann);
+    CHECK(sqlite3_exec(db, sql, NULL, NULL, NULL) == SQLITE_OK);
+    uint64_t m2 = (uint64_t)sqlite3_last_insert_rowid(db), m1 = m2 - 1;
+    static const char WITH[] = "[{\"type\":\"layout\",\"label\":\"Board\",\"rows\":[{\"items\":[{\"block\":{\"type\":\"divider\"}}]}],\"fallback\":[{\"type\":\"section\",\"text\":{\"type\":\"mrkdwn\",\"text\":\"Board\"}}]}]";
+    static const char NONE[] = "[{\"type\":\"container\",\"title\":{\"type\":\"plain_text\",\"text\":\"C\"},\"child_blocks\":[{\"type\":\"layout\",\"label\":\"Board\",\"rows\":[{\"items\":[{\"block\":{\"type\":\"divider\"}}]}]}]}]";
+    ocd_dbw_set_message_blocks(db, m1, WITH);
+    ocd_dbw_set_message_blocks(db, m2, NONE);
+    char *b1 = ocd_dbw_message_blocks(db, m1), *b2 = ocd_dbw_message_blocks(db, m2);
+    CHECK(b1 && !strcmp(b1, WITH) && b2 && !strcmp(b2, NONE));   /* stored as sent */
+    char *r1 = b1 ? oct_blocks_read_back(b1, strlen(b1)) : NULL, *r2 = b2 ? oct_blocks_read_back(b2, strlen(b2)) : NULL;
+    CHECK(r1 && !strcmp(r1, WITH));
+    CHECK(r2 && !strcmp(r2, "[{\"type\":\"container\",\"title\":{\"type\":\"plain_text\",\"text\":\"C\"},\"child_blocks\":[{\"type\":\"layout\",\"label\":\"Board\",\"rows\":[{\"items\":[{\"block\":{\"type\":\"divider\"}}]}],\"fallback\":[]}]}]"));
+    free(b1); free(b2); free(r1); free(r2);
+    sqlite3_close(db);
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
+}
+
 int run_dbwriter_tests(void) {
     CHECK(oc_test_mkdtemp("dbwriter", g_dir, sizeof g_dir) == 0);
     ocs_clock_hold(OC_TEST_MONO_MS, OC_TEST_WALL_MS);   /* the writer's clock, the test's for the whole suite */
     printf("test_dbwriter: migrate-on-boot, register + local/session/oidc auth, rate-limit, roles, SEND persist/idempotency/members, backfill, mentions, pins, channel details, channel mutability, tombstone cleanup, saved items + activity, catch-up, channel description, invites by address, a managed workspace welcome in general\n");
     test_auth_pool();
+    test_layout_fallback_kept();
     test_sync_outstanding();
     test_timed_mute();
     test_search_conversation_scope();
     test_call_recordings();
     test_mcp_audit();
+    test_dlp_audit();
     test_retention_off();
     test_retention_boundary();
+    test_widget_idle();
     test_retention_linked_rows();
     test_retention_attachments();
+    test_file_recovery();
     test_retention_search();
     test_retention_summaries();
     test_retention_threads();
     test_retention_forward_kept();
     test_retention_rendered_audio();
     test_agents();
+    test_webapi_writes();
+    test_app_delegate_keys();
+    test_app_installs();
+    test_app_client_secret();
+    test_app_services();
+    test_app_oauth();
+    test_app_oauth_client_secret();
+    test_app_taken_before();
+    test_app_bot_api();
     test_connections();
+    test_outgoing_webhooks_cap();
     test_outgoing_webhooks();
     test_retention_batch();
     test_retention_calls();
     test_retention_audit();
+    test_legal_hold();
+    test_legal_hold_audit();
     test_usage();
     test_muted_people();
     test_change_password();
     test_groups_manage();
+    test_member_groups();
+    test_pinned_channels();
     test_groups_membership();
     test_groups_mentions();
+    test_channel_visits();
     test_invite_by_address();
     test_welcome_general();
     test_auth_and_send();
@@ -14559,8 +20015,10 @@ int run_dbwriter_tests(void) {
     test_oidc_link();
     test_alerts();
     test_restore();
+    test_message_versions();
     test_actions();
     test_polls();
+    test_polls_carried();
     test_todos();
     test_oidc_limits_and_audit();
     test_auth_rate_limit();
@@ -14574,18 +20032,39 @@ int run_dbwriter_tests(void) {
     test_visitor_mention_typing();
     test_edit_delete();
     test_channels();
+    test_dm_conversion();
+    test_close_conversation();
+    test_post_policy();
+    test_last_seen_admin_only();
+    test_create_channel_details();
+    test_bookmarks();
+    test_link_tabs();
+    test_channel_feeds();
+    test_channel_feed_polling();
     test_dm();
     test_attachments();
+    test_resend_with_new_files();
+    test_alt_text();
     test_webhooks();
     test_invites_and_webhook_lifecycle();
     test_invite_created_at();
     test_shared_invite();
     test_status_and_profile();
+    test_name_pronunciation();
+    test_voice_kept();
     test_collapsed();
     test_find_at_time();
     test_move_message();
     test_reminders();
+    test_saved_done();
+    test_todo_items();
     test_snippets();
+    test_file_folders();
+    test_starred_recent();
+    test_file_access();
+    test_sidebar_suggestions();
+    test_audio_clip_media();
+    test_snippet_edit();
     test_custom_emoji();
     test_emoji_rename();
     test_group_dm();
@@ -14604,14 +20083,19 @@ int run_dbwriter_tests(void) {
     test_badge_matches_evaluator();
     test_search();
     test_search_filters_and_paging();
+    test_search_excluded();
+    test_search_more_operators();
     test_edit_windows();
     test_broadcast_rules();
     test_broadcast_stored();
     test_notices();
+    test_reminders_for_others();
     test_welcome_message();
     test_default_quiet_hours();
     test_read_receipts();
     test_default_channels();
+    test_recap_set();
+    test_sidebar_folders();
     test_spoiler_excerpts();
     test_spoiler_hidden();
     test_search_orders();
@@ -14619,9 +20103,15 @@ int run_dbwriter_tests(void) {
     test_remove_user_integrations();
     test_remove_keeps_history();
     test_blocks();
+    test_blocks_hold_changes();
+    test_add_to_dm();
+    test_leave_group_dm();
     test_profile_fields();
+    test_linkifiers();
+    test_profile_field_kinds();
     test_out_of_office();
     test_channel_managers();
+    test_call_policy();
     test_reset_credential();
     test_enable_user();
     test_session_policy();
@@ -14637,6 +20127,8 @@ int run_dbwriter_tests(void) {
     test_mentions_by_id();
     test_pins();
     test_channel_details();
+    test_list_files_from();
+    test_list_files_name();
     test_drafts();
     test_index_mentions();
     test_scheduled();

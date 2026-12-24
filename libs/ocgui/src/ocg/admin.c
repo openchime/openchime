@@ -3,6 +3,7 @@
  * blocks. */
 
 #include "ocg/admin.h"
+#include "ocg/apps.h"
 #include "ocg/activity.h"
 #include "ocg/composer.h"
 #include "ocg/draw.h"
@@ -61,7 +62,7 @@ static ocg_rectf g_adm_tabs[OCG_ADM_COUNT];
 
 static char     g_agt_tok[96];             /* the token just minted, shown until Done */
 
-static char     g_agt_tok_scopes[512];
+static char     g_agt_tok_scopes[1024];
 
 static uint64_t g_agt_tok_agent;
 
@@ -107,7 +108,7 @@ static int g_n_emojirows;
 
 static ocg_rectf g_emoji_list;
 
-static char g_confirm_emoji[48];       /* OCG_CONF_EMOJI_DELETE: the emoji, by name */
+static char g_confirm_emoji[OCW_EMOJI_NAME_MAX + 1];   /* OCG_CONF_EMOJI_DELETE: the emoji, by name */
 
 static ocg_rectf    g_grp_new_btn;
 
@@ -167,6 +168,15 @@ static const wh_events g_wh_events[] = {
     { "channel_archive",       "A channel archived" },
     { "channel_unarchive",     "A channel unarchived" },
     { "user_change",           "A person's profile changed, in any channel" },
+    { "channel_created",       "A public channel made, in any channel" },
+    { "team_join",             "Someone joined the workspace, in any channel" },
+    { "pin_added",             "A message pinned" },
+    { "pin_removed",           "A message unpinned" },
+    { "emoji_changed",         "A custom emoji added, renamed or removed, in any channel" },
+    { "file_shared",           "A file shared" },
+    { "subteam_created",       "A user group made, in any channel" },
+    { "subteam_updated",       "A user group changed, turned off or on again, in any channel" },
+    { "subteam_members_changed", "People added to or taken from a user group, in any channel" },
 };
 
 int ocg_admin_emoji_admin_key(ocg_window *hwnd, int vk) {
@@ -234,7 +244,7 @@ void ocg_admin_agents_take_token(void) {
  * answered, with `scopes` the chosen names separated by single spaces. */
 static int agents_ask(ocg_window *hwnd, int with_agent, char *agent_name, size_t an_cap,
                       char *token_name, size_t tn_cap, char *scopes, size_t sc_cap) {
-    ocg_text_field f[2 + 16];
+    ocg_text_field f[2 + OCW_SCOPES_MAX];
     int n = 0;
     memset(f, 0, sizeof f);
     if (with_agent) {
@@ -294,7 +304,7 @@ static void draw_connections(ocg_gfx *rt, const oca_model *m, ocg_rectf body) {
 void ocg_admin_agents_press(ocg_window *hwnd, int kind, uint64_t id) {
     const oca_model *m = ocg_ui_model();
     if (!m || !ocg_ui_client()) return;
-    char an[128] = "", tn[64] = "", sc[512] = "", body[256];
+    char an[128] = "", tn[64] = "", sc[1024] = "", body[256];
     switch (kind) {
     case OCG_AGB_NEW:
         if (agents_ask(hwnd, 1, an, sizeof an, tn, sizeof tn, sc, sizeof sc) && an[0])
@@ -487,7 +497,7 @@ static void webhooks_new(ocg_window *hwnd) {
         if (nc < OCW_OUTWH_MAX_CHANNELS) chans[nc++] = id;
         p += len;
     }
-    char events[256] = "";
+    char events[512] = "";
     size_t at = 0;
     for (int i = 2; i < n; i++)
         if (!strcmp(f[i].value, "1")) {
@@ -548,8 +558,17 @@ static void draw_webhooks_admin(ocg_gfx *rt, const oca_model *m, ocg_rectf body)
                       "No webhooks yet. A webhook sends this workspace's events to an address you choose.");
         return;
     }
-    for (uint8_t i = 0; i < m->n_outwhs && y < body.bottom - 60; i++) {
+    /* Every one can be scrolled to: a webhook out of reach could not be turned
+     * off or deleted. */
+    ocg_rectf list = ocg_draw_rf(body.left, y - 6, body.right, body.bottom);
+    float all = 0;
+    for (uint8_t i = 0; i < m->n_outwhs; i++) all += m->outwhs[i].enabled ? 50 : 70;
+    ocg_draw_ovl_use(OCG_OVL_OUTWH);
+    y = ocg_draw_ovl_begin(rt, list, all + 12);
+    for (uint8_t i = 0; i < m->n_outwhs && y < list.bottom; i++) {
         const oca_outwh_view *o = &m->outwhs[i];
+        float rowh = o->enabled ? 50 : 70;
+        if (y + rowh < list.top) { y += rowh; continue; }
         char when[24] = "", chans[512] = "";
         ocg_ui_rel_time(o->created_at, when, sizeof when);
         size_t at = 0;
@@ -568,6 +587,7 @@ static void draw_webhooks_admin(ocg_gfx *rt, const oca_model *m, ocg_rectf body)
             snprintf(line, sizeof line, "Off%s%s", o->reason[0] ? ": " : "", o->reason);
             ocg_draw_text(rt, line, ocg_draw_meta(), ocg_draw_rf(x, y + 40, right - 200, y + 60), OCG_COL_DANGER);
         }
+        if (y + 6 < list.top || y + 32 > list.bottom) { y += rowh; continue; }   /* its buttons are not all there to press */
         snprintf(aid, sizeof aid, "admin.webhook.%llu.%s", (unsigned long long)o->id, o->enabled ? "off" : "on");
         snprintf(nm, sizeof nm, "%s the webhook to %.60s", o->enabled ? "Turn off" : "Turn on", o->url);
         whbtn(rt, ocg_draw_rf(right - 190, y + 6, right - 100, y + 32), o->enabled ? "Turn off" : "Turn on", 0,
@@ -575,14 +595,15 @@ static void draw_webhooks_admin(ocg_gfx *rt, const oca_model *m, ocg_rectf body)
         snprintf(aid, sizeof aid, "admin.webhook.%llu.delete", (unsigned long long)o->id);
         snprintf(nm, sizeof nm, "Delete the webhook to %.60s", o->url);
         whbtn(rt, ocg_draw_rf(right - 90, y + 6, right, y + 32), "Delete", 1, WHB_DELETE, o->id, aid, nm);
-        y += o->enabled ? 50 : 70;
+        y += rowh;
     }
+    ocg_draw_ovl_end(rt, list);
 }
 
 void ocg_admin_select(int t) {
     ocg_emoji_adm_tab_set(t);
     ocg_composer_grp_pick_close();
-    if (t == OCG_ADM_EMOJI && ocg_field_efind()) ocg_field_set(ocg_field_efind(), "");
+    if ((t == OCG_ADM_EMOJI || t == OCG_ADM_MEMBERS) && ocg_field_efind()) ocg_field_set(ocg_field_efind(), "");
     if (!ocg_ui_client()) return;
     /* Ask on entry: these are point-in-time reports, and a stale one is worse
      * than a moment's wait. */
@@ -596,6 +617,34 @@ void ocg_admin_select(int t) {
     else if (t == OCG_ADM_AGENTS)   agents_back();
     else if (t == OCG_ADM_CONNECTIONS) ocg_prefs_conns_refresh();
     else if (t == OCG_ADM_WEBHOOKS) { g_wh_note[0] = '\0'; oca_client_list_outgoing_webhooks(ocg_ui_client()); }
+    else if (t == OCG_ADM_MEMBERS)  oca_client_list_users(ocg_ui_client());   /* last seen, as it is now */
+    else if (t == OCG_ADM_APPS)     ocg_apps_enter();
+}
+
+/* A custom emoji asked for and not yet answered: said once the workspace's list
+ * holds it, or once the daemon refuses it, never before. */
+static struct { char name[OCW_EMOJI_NAME_MAX + 1]; uint32_t error_seq; int on; } g_emoji_wait;
+
+void ocg_admin_emoji_add_wait(const char *name) {
+    const oca_model *m = ocg_ui_model();
+    snprintf(g_emoji_wait.name, sizeof g_emoji_wait.name, "%s", name ? name : "");
+    g_emoji_wait.error_seq = m ? m->error_seq : 0;
+    g_emoji_wait.on = name && name[0];
+}
+
+void ocg_admin_emoji_add_tick(const oca_model *m) {
+    if (!m || !g_emoji_wait.on) return;
+    if (oca_model_custom_emoji(m, g_emoji_wait.name)) {
+        char t[96];
+        snprintf(t, sizeof t, "Added :%s:.", g_emoji_wait.name);
+        ocg_feedback_confirm(t);
+        g_emoji_wait.on = 0;
+    } else if (m->error_seq != g_emoji_wait.error_seq) {
+        ocg_feedback_failed(m->last_error[0] ? m->last_error : "The emoji could not be added.");
+        g_emoji_wait.on = 0;
+    } else if (!m->connected) {
+        g_emoji_wait.on = 0;
+    }
 }
 
 void ocg_admin_emoji_manage_open(ocg_window *hwnd) {
@@ -671,6 +720,11 @@ static void draw_invites(ocg_gfx *rt, const oca_model *m, ocg_rectf body) {
             g_invrows[g_n_invrows].id = iv->invite_id;
             g_n_invrows++;
         }
+        {   /* published, as the other tabs' buttons are: pressed by id */
+            char aid[48];
+            snprintf(aid, sizeof aid, "admin.invite.%llu.revoke", (unsigned long long)iv->invite_id);
+            ocg_draw_control(aid, "Revoke", b);
+        }
         ocg_draw_fill(rt, ocg_draw_rf(body.left + 20, y + rowh - 1, body.right - 20, y + rowh), OCG_COL_BORDER);
         y += rowh;
     }
@@ -707,6 +761,7 @@ static void draw_alerts_admin(ocg_gfx *rt, const oca_model *m, ocg_rectf body) {
         ocg_draw_meta()->align = ST_ALIGN_LEFT;
         g_alertrows[g_n_alertrows].r = all; g_alertrows[g_n_alertrows].id = 0;
         snprintf(g_alertrows[g_n_alertrows].key, sizeof g_alertrows[0].key, "all");
+        ocg_draw_control("admin.alerts.ack_all", "Acknowledge all", all);
         g_n_alertrows++;
     }
     body.top += 36;
@@ -742,6 +797,12 @@ static void draw_alerts_admin(ocg_gfx *rt, const oca_model *m, ocg_rectf body) {
             ocg_draw_meta()->align = ST_ALIGN_LEFT;
             g_alertrows[g_n_alertrows].r = b; g_alertrows[g_n_alertrows].id = a->id;
             snprintf(g_alertrows[g_n_alertrows].key, sizeof g_alertrows[0].key, "%s", a->key);
+            {
+                char aid[48], nm[160];
+                snprintf(aid, sizeof aid, "admin.alert.%llu.ack", (unsigned long long)a->id);
+                snprintf(nm, sizeof nm, "Acknowledge %.120s", a->key);
+                ocg_draw_control(aid, nm, b);
+            }
             g_n_alertrows++;
         }
         ocg_draw_fill(rt, ocg_draw_rf(body.left + 20, y + rowh - 1, body.right - 20, y + rowh), OCG_COL_BORDER);
@@ -758,6 +819,15 @@ static void grp_button(ocg_gfx *rt, ocg_rectf b, const char *label, int danger, 
     ocg_draw_meta()->align = ST_ALIGN_CENTER;
     ocg_draw_text(rt, label, ocg_draw_meta(), b, danger ? OCG_COL_DANGER : OCG_COL_TEXT);
     ocg_draw_meta()->align = ST_ALIGN_LEFT;
+    {   /* As a control (REQ-290): the tab's buttons were drawn and clickable, and absent from the tree. */
+        static const char *const ACT[5] = { "", "people", "edit", "delete", "remove" };
+        char aid[64], nm[96];
+        if (act == GRP_ACT_REMOVE) snprintf(aid, sizeof aid, "admin.group.member.%llu.remove", (unsigned long long)id);
+        else if (act)              snprintf(aid, sizeof aid, "admin.group.%llu.%s", (unsigned long long)id, ACT[act]);
+        else                       snprintf(aid, sizeof aid, "admin.groups.%s", !strcmp(label, "New group") ? "new" : "back");
+        snprintf(nm, sizeof nm, "%s", label);
+        ocg_draw_control(aid, nm, b);
+    }
     if (act && g_n_grpacts < (int)(sizeof g_grpacts / sizeof g_grpacts[0])) {
         g_grpacts[g_n_grpacts].r = b;
         g_grpacts[g_n_grpacts].id = id;
@@ -780,8 +850,10 @@ static void draw_groups(ocg_gfx *rt, const oca_model *m, ocg_rectf body) {
         ocg_draw_text(rt, "A group is a set of people one @handle reaches. Give one to a channel "
                       "and everyone in it is in the channel.",
                   ocg_draw_meta(), ocg_draw_rf(bar.left, bar.top, bar.right - 140, bar.bottom), OCG_COL_FAINT);
-        g_grp_new_btn = ocg_draw_rf(bar.right - 120, bar.top, bar.right, bar.bottom);
-        grp_button(rt, g_grp_new_btn, "New group", 0, 0, 0);
+        if (ocg_ui_groups_may_create(m)) {
+            g_grp_new_btn = ocg_draw_rf(bar.right - 120, bar.top, bar.right, bar.bottom);
+            grp_button(rt, g_grp_new_btn, "New group", 0, 0, 0);
+        }
     } else {
         g_grp_back_btn = ocg_draw_rf(bar.left, bar.top, bar.left + 110, bar.bottom);
         grp_button(rt, g_grp_back_btn, "← All groups", 0, 0, 0);
@@ -793,7 +865,9 @@ static void draw_groups(ocg_gfx *rt, const oca_model *m, ocg_rectf body) {
     /* Add people: the picker, and Add to its right, dimmed until someone is
      * chosen. The list it drops floats over the members, so it is drawn last. */
     float pick_bottom = 0;
-    if (sel) {
+    /* Whose controls these are: a member's own group, or any to an admin. */
+    int manage = sel && ocg_ui_group_may_manage(m, sel->created_by);
+    if (sel && manage) {
         float ph = ocg_composer_tgt_draw(rt, ocg_draw_rf(bar.left, body.top, bar.right - 108, body.top + OCG_UIS(38)), ocg_composer_grp_pick_focus());
         ocg_composer_grp_add_btn_set(ocg_draw_rf(bar.right - 96, body.top, bar.right, body.top + OCG_UIS(38)));
         int can = ocg_composer_grp_pick_chosen() > 0, hot = can && ocg_draw_in_rect(ocg_composer_grp_add_btn(), ocg_draw_mouse_x(), ocg_draw_mouse_y());
@@ -821,8 +895,10 @@ static void draw_groups(ocg_gfx *rt, const oca_model *m, ocg_rectf body) {
                      g->n_members == 1 ? "person" : "people");
             ocg_draw_text(rt, sub, ocg_draw_meta(), ocg_draw_rf(body.left + 20, y + 20, body.right - 330, y + 40), OCG_COL_FAINT);
             grp_button(rt, ocg_draw_rf(body.right - 316, y + 8, body.right - 216, y + 34), "People", 0, g->id, GRP_ACT_MEMBERS);
-            grp_button(rt, ocg_draw_rf(body.right - 208, y + 8, body.right - 124, y + 34), "Edit", 0, g->id, GRP_ACT_RENAME);
-            grp_button(rt, ocg_draw_rf(body.right - 116, y + 8, body.right - 20, y + 34), "Delete", 1, g->id, GRP_ACT_DELETE);
+            if (ocg_ui_group_may_manage(m, g->created_by)) {
+                grp_button(rt, ocg_draw_rf(body.right - 208, y + 8, body.right - 124, y + 34), "Edit", 0, g->id, GRP_ACT_RENAME);
+                grp_button(rt, ocg_draw_rf(body.right - 116, y + 8, body.right - 20, y + 34), "Delete", 1, g->id, GRP_ACT_DELETE);
+            }
             ocg_draw_fill(rt, ocg_draw_rf(body.left + 20, y + rowh - 1, body.right - 20, y + rowh), OCG_COL_BORDER);
             y += rowh;
         }
@@ -830,8 +906,8 @@ static void draw_groups(ocg_gfx *rt, const oca_model *m, ocg_rectf body) {
         return;
     }
     if (sel->n_members == 0) {
-        ocg_draw_overlay_empty(rt, body, "Nobody in this group yet. Add people.");
-        ocg_composer_tgt_list_draw(rt, m, pick_bottom, body.bottom, ocg_composer_grp_pick_focus());
+        ocg_draw_overlay_empty(rt, body, manage ? "Nobody in this group yet. Add people." : "Nobody in this group yet.");
+        if (manage) ocg_composer_tgt_list_draw(rt, m, pick_bottom, body.bottom, ocg_composer_grp_pick_focus());
         return;
     }
     float y = ocg_draw_ovl_begin(rt, body, (float)sel->n_members * rowh + 8);
@@ -841,13 +917,14 @@ static void draw_groups(ocg_gfx *rt, const oca_model *m, ocg_rectf body) {
         const char *nm = oca_model_user_name((oca_model *)m, sel->members[i]);
         ocg_draw_text(rt, nm && nm[0] ? nm : "(unknown)", ocg_draw_ui(),
                   ocg_draw_rf(body.left + 20, y + 10, body.right - 130, y + 34), OCG_COL_TEXT);
-        grp_button(rt, ocg_draw_rf(body.right - 116, y + 8, body.right - 20, y + 34), "Remove", 1,
-                   sel->members[i], GRP_ACT_REMOVE);
+        if (manage)
+            grp_button(rt, ocg_draw_rf(body.right - 116, y + 8, body.right - 20, y + 34), "Remove", 1,
+                       sel->members[i], GRP_ACT_REMOVE);
         ocg_draw_fill(rt, ocg_draw_rf(body.left + 20, y + rowh - 1, body.right - 20, y + rowh), OCG_COL_BORDER);
         y += rowh;
     }
     ocg_draw_ovl_end(rt, body);
-    ocg_composer_tgt_list_draw(rt, m, pick_bottom, body.bottom, ocg_composer_grp_pick_focus());
+    if (manage) ocg_composer_tgt_list_draw(rt, m, pick_bottom, body.bottom, ocg_composer_grp_pick_focus());
 }
 
 /* The three texts of a group, asked for in one form. 1 if confirmed. */
@@ -876,7 +953,10 @@ int ocg_admin_groups_click(ocg_window *hwnd, const oca_model *m, int x, int y) {
     }
     if (ocg_draw_in_rect(g_grp_back_btn, x, y)) { ocg_composer_grp_pick_close(); ocg_composer_grp_sel_set(0); return 1; }
     /* Add people: its list floats over the member rows, so it is asked first. */
-    if (ocg_composer_grp_pick_click(x, y)) return 1;
+    {   /* Only on a group this person manages: elsewhere the picker is not drawn. */
+        const oca_group_view *open = ocg_composer_grp_sel() ? oca_model_group(m, ocg_composer_grp_sel()) : NULL;
+        if (open && ocg_ui_group_may_manage(m, open->created_by) && ocg_composer_grp_pick_click(x, y)) return 1;
+    }
     for (int i = 0; i < g_n_grpacts; i++) {
         if (!ocg_draw_in_rect(g_grpacts[i].r, x, y)) continue;
         const oca_group_view *g = oca_model_group(m, g_grpacts[i].act == GRP_ACT_REMOVE ? ocg_composer_grp_sel() : g_grpacts[i].id);
@@ -936,7 +1016,10 @@ static void draw_emoji_admin(ocg_gfx *rt, const oca_model *m, ocg_rectf body) {
     float y = body.top + 8;
     ocg_emoji_search_box_set(ocg_draw_rf(body.left + 20, y, body.right - 20, y + OCG_SEARCH_BOX_H));
     ocg_field_search_box_draw(rt, ocg_emoji_search_box(), OCG_COL_INPUT);
-    if (ocg_field_efind()) ocg_field_draw(rt, ocg_field_efind(), ocg_field_search_text_box(ocg_emoji_search_box()), OCG_COL_TEXT);
+    if (ocg_field_efind()) {
+        ocg_field_efind()->placeholder = "Search custom emoji";   /* the box Members shares */
+        ocg_field_draw(rt, ocg_field_efind(), ocg_field_search_text_box(ocg_emoji_search_box()), OCG_COL_TEXT);
+    }
     body.top = ocg_emoji_search_box().bottom + 8;
 
     const oca_custom_emoji *rows[128];
@@ -1025,6 +1108,12 @@ static void pf_btn(ocg_gfx *rt, ocg_rectf b, const char *label, int danger, uint
     ocg_draw_text(rt, label, ocg_draw_meta(), b, danger ? OCG_COL_DANGER : OCG_COL_TEXT);
     ocg_draw_meta()->align = ST_ALIGN_LEFT;
     if (g_n_pfacts < (int)(sizeof g_pfacts / sizeof g_pfacts[0])) {
+        {   /* as a control (REQ-290) */
+            char aid[64];
+            snprintf(aid, sizeof aid, "admin.field.%llu.%s", (unsigned long long)id,
+                     act == PFA_RENAME ? "rename" : act == PFA_UP ? "up" : act == PFA_DOWN ? "down" : "delete");
+            ocg_draw_control(aid, label, b);
+        }
         g_pfacts[g_n_pfacts].r = b; g_pfacts[g_n_pfacts].id = id; g_pfacts[g_n_pfacts].act = act;
         g_n_pfacts++;
     }
@@ -1042,6 +1131,7 @@ static void draw_pfields_admin(ocg_gfx *rt, const oca_model *m, ocg_rectf body) 
         ocg_draw_fill_round(rt, g_pf_new_btn, OCG_R_CONTROL, OCG_COL_ACCENT);
         ocg_draw_ui()->align = ST_ALIGN_CENTER;
         ocg_draw_text(rt, "New field", ocg_draw_ui(), g_pf_new_btn, OCG_COL_ON_ACCENT);
+        ocg_draw_control("admin.fields.new", "New field", g_pf_new_btn);   /* as a control (REQ-290) */
         ocg_draw_ui()->align = ST_ALIGN_LEFT;
     }
     y += 48;
@@ -1053,8 +1143,13 @@ static void draw_pfields_admin(ocg_gfx *rt, const oca_model *m, ocg_rectf body) 
     for (uint8_t k = 0; k < m->n_pfields && y + rowh <= body.bottom; k++) {
         const oca_pfield *f = &m->pfields[k];
         ocg_draw_text(rt, f->label, ocg_draw_ui(), ocg_draw_rf(body.left + 20, y + 2, body.right - 380, y + 22), OCG_COL_TEXT);
-        ocg_draw_text(rt, f->kind == OCW_PROFILE_FIELD_LINK ? "Link" : "Text", ocg_draw_meta(),
-                  ocg_draw_rf(body.left + 20, y + 20, body.right - 380, y + 40), OCG_COL_FAINT);
+        {   /* Its kind, and the section it is shown under. */
+            static const char *const KIND[] = { "Text", "Link", "Date", "Person" };
+            char kl[96];
+            snprintf(kl, sizeof kl, "%s%s%s", KIND[f->kind <= OCW_PROFILE_FIELD_PERSON ? f->kind : 0],
+                     f->section[0] ? " \u00B7 " : "", f->section);
+            ocg_draw_text(rt, kl, ocg_draw_meta(), ocg_draw_rf(body.left + 20, y + 20, body.right - 380, y + 40), OCG_COL_FAINT);
+        }
         float bx = body.right - 20;
         ocg_rectf del = ocg_draw_rf(bx - 80, y + 8, bx, y + 34);           bx = del.left - 8;
         ocg_rectf dn  = ocg_draw_rf(bx - 60, y + 8, bx, y + 34);           bx = dn.left - 8;
@@ -1082,8 +1177,8 @@ static void pf_move(const oca_model *m, uint64_t id, int dir) {
          * order the list shows is the order that is stored. */
         if (pa == pb) pb = (uint16_t)(dir < 0 ? pa - 1 : pa + 1);
         if (pb == 0) { pb = 1; pa = 2; }
-        oca_client_set_profile_field(ocg_ui_client(), a->id, OCW_PROFILE_FIELD_SET, a->kind, pb, a->label);
-        oca_client_set_profile_field(ocg_ui_client(), b->id, OCW_PROFILE_FIELD_SET, b->kind, pa, b->label);
+        oca_client_set_profile_field(ocg_ui_client(), a->id, OCW_PROFILE_FIELD_SET, a->kind, pb, a->label, a->section);
+        oca_client_set_profile_field(ocg_ui_client(), b->id, OCW_PROFILE_FIELD_SET, b->kind, pa, b->label, b->section);
         return;
     }
 }
@@ -1091,14 +1186,16 @@ static void pf_move(const oca_model *m, uint64_t id, int dir) {
 int ocg_admin_pfields_click(ocg_window *hwnd, const oca_model *m, int x, int y) {
     if (!ocg_ui_client()) return 0;
     if (ocg_draw_in_rect(g_pf_new_btn, x, y)) {
-        ocg_text_field f[2] = {
-            { OCG_FF_TEXT,   "Label", "What the ocg_field is called, such as Department or Location.", "" },
-            { OCG_FF_CHOICE, "Kind",  "Text|Link", "0" },
+        ocg_text_field f[3] = {
+            { OCG_FF_TEXT,   "Label", "What the field is called, such as Department or Location.", "" },
+            { OCG_FF_CHOICE, "Kind",  "Text|Link|Date|Person", "0" },
+            { OCG_FF_TEXT,   "Section", "Optional: a heading the card shows it under, such as Work.", "" },
         };
-        if (ocg_modal_form_dialog(hwnd, "New profile field", f, 2) && f[0].value[0])
-            oca_client_set_profile_field(ocg_ui_client(), 0, OCW_PROFILE_FIELD_SET,
-                                        atoi(f[1].value) == 1 ? OCW_PROFILE_FIELD_LINK : OCW_PROFILE_FIELD_TEXT,
-                                        0, f[0].value);
+        if (ocg_modal_form_dialog(hwnd, "New profile field", f, 3) && f[0].value[0]) {
+            int k = atoi(f[1].value);
+            if (k < 0 || k > (int)OCW_PROFILE_FIELD_PERSON) k = 0;
+            oca_client_set_profile_field(ocg_ui_client(), 0, OCW_PROFILE_FIELD_SET, k, 0, f[0].value, f[2].value);
+        }
         return 1;
     }
     for (int i = 0; i < g_n_pfacts; i++) {
@@ -1109,11 +1206,13 @@ int ocg_admin_pfields_click(ocg_window *hwnd, const oca_model *m, int x, int y) 
         if (!pf) return 1;
         switch (g_pfacts[i].act) {
         case PFA_RENAME: {
-            ocg_text_field f[1] = { { OCG_FF_TEXT, "Label", "", "" } };
+            ocg_text_field f[2] = { { OCG_FF_TEXT, "Label", "", "" },
+                                    { OCG_FF_TEXT, "Section", "A heading the card shows it under; empty for none.", "" } };
             snprintf(f[0].value, sizeof f[0].value, "%s", pf->label);
+            snprintf(f[1].value, sizeof f[1].value, "%s", pf->section);
             uint8_t kind = pf->kind;
-            if (ocg_modal_form_dialog(hwnd, "Rename profile field", f, 1) && f[0].value[0])
-                oca_client_set_profile_field(ocg_ui_client(), id, OCW_PROFILE_FIELD_SET, kind, 0, f[0].value);
+            if (ocg_modal_form_dialog(hwnd, "Rename profile field", f, 2) && f[0].value[0])
+                oca_client_set_profile_field(ocg_ui_client(), id, OCW_PROFILE_FIELD_SET, kind, 0, f[0].value, f[1].value);
             break;
         }
         case PFA_UP:   pf_move(m, id, -1); break;
@@ -1136,7 +1235,7 @@ void ocg_admin_emoji_rename_ask(ocg_window *hwnd, const char *name) {
     snprintf(hint, sizeof hint, "Letters, digits, _ - and +. Messages that used :%s: keep showing it.", name);
     ocg_text_field f[1] = { { OCG_FF_TEXT, "New name", hint, "" } };
     snprintf(f[0].value, sizeof f[0].value, "%s", name);
-    char old[48];
+    char old[OCW_EMOJI_NAME_MAX + 1];
     snprintf(old, sizeof old, "%s", name);   /* the row's buffer is repainted under the form */
     if (ocg_modal_form_dialog(hwnd, "Rename custom emoji", f, 1) && f[0].value[0] && strcmp(f[0].value, old))
         oca_client_rename_emoji(ocg_ui_client(), old, f[0].value[0] == ':' ? f[0].value + 1 : f[0].value);
@@ -1150,13 +1249,271 @@ void ocg_admin_emoji_delete_ask(ocg_window *hwnd, const char *name) {
     ocg_modal_confirm_open(hwnd, OCG_CONF_EMOJI_DELETE, 0, title, body, "Delete");
 }
 
+/* ---- Members: every person in a table, sorted, filtered, acted on in bulk ---- */
+
+enum { MCOL_NAME = 0, MCOL_EMAIL, MCOL_ROLE, MCOL_STATUS, MCOL_SEEN, MCOL_COUNT };
+enum { MB_MEMBER = 0, MB_ADMIN, MB_OWNER, MB_DEACT, MB_REACT, MB_COUNT };
+#define MSEL_MAX 512
+static int       g_msort, g_mdesc;
+static uint64_t  g_msel[MSEL_MAX];
+static int       g_n_msel, g_manchor = -1;
+static ocg_rectf g_mhead[MCOL_COUNT], g_mall, g_mbtn[MB_COUNT];
+static struct { ocg_rectf r; uint64_t uid; int ix; } g_mrow[MSEL_MAX];
+static int       g_n_mrow;
+static const oca_model *g_mm;          /* the model the last sort read */
+
+static const char *role_name(uint8_t r) { return r == OCW_ROLE_OWNER ? "Owner" : r == OCW_ROLE_ADMIN ? "Admin" : "Member"; }
+
+static int msel_has(uint64_t uid) { for (int i = 0; i < g_n_msel; i++) if (g_msel[i] == uid) return 1; return 0; }
+static void msel_toggle(uint64_t uid) {
+    for (int i = 0; i < g_n_msel; i++)
+        if (g_msel[i] == uid) { g_msel[i] = g_msel[--g_n_msel]; return; }
+    if (g_n_msel < MSEL_MAX) g_msel[g_n_msel++] = uid;
+}
+
+static int ci_has_s(const char *hay, const char *q) {
+    size_t n = strlen(q);
+    if (!n) return 1;
+    for (const char *p = hay; *p; p++) if (!SDL_strncasecmp(p, q, n)) return 1;
+    return 0;
+}
+
+static int mcmp(const void *a, const void *b) {
+    const oca_member *x = &g_mm->users[*(const size_t *)a], *y = &g_mm->users[*(const size_t *)b];
+    int c = 0;
+    switch (g_msort) {
+    case MCOL_EMAIL:  c = SDL_strcasecmp(x->email, y->email); break;
+    case MCOL_ROLE:   c = (int)y->role - (int)x->role; break;
+    case MCOL_STATUS: c = (int)x->disabled - (int)y->disabled; break;
+    case MCOL_SEEN:   c = x->last_seen > y->last_seen ? -1 : x->last_seen < y->last_seen ? 1 : 0; break;
+    default: break;
+    }
+    if (!c) c = SDL_strcasecmp(x->label[0] ? x->label : x->name, y->label[0] ? y->label : y->name);
+    return g_mdesc ? -c : c;
+}
+
+/* The people, in the table's order: not agents, not the workspace's own sender,
+ * matching the find box by name or email. */
+static size_t members_rows(const oca_model *m, size_t *out, size_t cap) {
+    size_t n = 0;
+    const char *q = ocg_emoji_q();
+    for (size_t i = 0; m && i < m->n_users && n < cap; i++) {
+        const oca_member *u = &m->users[i];
+        if (u->agent || u->user_id == m->ws_sender) continue;
+        if (!ci_has_s(u->name, q) && !ci_has_s(u->label, q) && !ci_has_s(u->email, q)) continue;
+        out[n++] = i;
+    }
+    g_mm = m;
+    qsort(out, n, sizeof *out, mcmp);
+    return n;
+}
+
+static void draw_members_admin(ocg_gfx *rt, const oca_model *m, ocg_rectf body) {
+    g_n_mrow = 0;
+    float y = body.top + 8;
+    ocg_emoji_search_box_set(ocg_draw_rf(body.left + 20, y, body.right - 20, y + OCG_SEARCH_BOX_H));
+    ocg_field_search_box_draw(rt, ocg_emoji_search_box(), OCG_COL_INPUT);
+    if (ocg_field_efind()) {
+        ocg_field_efind()->placeholder = "Find members by name or email";   /* the box Custom emoji shares */
+        ocg_field_draw(rt, ocg_field_efind(), ocg_field_search_text_box(ocg_emoji_search_box()), OCG_COL_TEXT);
+    }
+    y = ocg_emoji_search_box().bottom + 10;
+    static size_t rows[MSEL_MAX];
+    size_t n = members_rows(m, rows, MSEL_MAX);
+    /* Select all, what is chosen, and what can be done to it. */
+    int all = n > 0;
+    for (size_t i = 0; i < n; i++) if (!msel_has(m->users[rows[i]].user_id)) { all = 0; break; }
+    float bh = OCG_UIS(26);
+    g_mall = ocg_draw_rf(body.left + 20, y + 4, body.left + 20 + OCG_UIS(16), y + 4 + OCG_UIS(16));
+    if (all) {
+        ocg_draw_fill_round(rt, g_mall, OCG_R_CONTROL, OCG_COL_ACCENT);
+        ocg_draw_meta()->align = ST_ALIGN_CENTER;
+        ocg_draw_text(rt, "\u2713", ocg_draw_meta(), g_mall, OCG_COL_ON_ACCENT);
+        ocg_draw_meta()->align = ST_ALIGN_LEFT;
+    } else ocg_draw_stroke_round(rt, g_mall, OCG_R_CONTROL, OCG_COL_BORDER, 1.0f);
+    ocg_draw_control("admin.members.all", all ? "Select all, all selected" : "Select all", g_mall);
+    char chosen[48];
+    snprintf(chosen, sizeof chosen, "%d selected", g_n_msel);
+    ocg_draw_text(rt, chosen, ocg_draw_meta(), ocg_draw_rf(g_mall.right + 8, y, g_mall.right + 90, y + bh), OCG_COL_MUTED);
+    static const char *const BL[MB_COUNT] = { "Make member", "Make admin", "Make owner", "Deactivate", "Reactivate" };
+    static const char *const BA[MB_COUNT] = { "admin.members.make_member", "admin.members.make_admin", "admin.members.make_owner",
+                                              "admin.members.deactivate", "admin.members.reactivate" };
+    float bx = g_mall.right + 96;
+    int busy = m->bulk.running;
+    for (int k = 0; k < MB_COUNT; k++) {
+        float bw = ocg_draw_text_width(BL[k], ocg_draw_meta()) + 18;
+        g_mbtn[k] = ocg_draw_rf(bx, y, bx + bw, y + bh);
+        int off = !g_n_msel || busy;
+        ocg_draw_fill_round(rt, g_mbtn[k], OCG_R_CONTROL, off ? OCG_COL_BASE : (k == MB_DEACT ? OCG_COL_DANGER : OCG_COL_INPUT));
+        ocg_draw_stroke_round(rt, g_mbtn[k], OCG_R_CONTROL, OCG_COL_BORDER, 1.0f);
+        ocg_draw_meta()->align = ST_ALIGN_CENTER;
+        ocg_draw_text(rt, BL[k], ocg_draw_meta(), ocg_draw_rf(g_mbtn[k].left, g_mbtn[k].top + 4, g_mbtn[k].right, g_mbtn[k].bottom),
+                      off ? OCG_COL_FAINT : (k == MB_DEACT ? 0xFFFFFF : OCG_COL_TEXT));
+        ocg_draw_meta()->align = ST_ALIGN_LEFT;
+        char nm[64];
+        snprintf(nm, sizeof nm, "%s%s", BL[k], off ? ", unavailable" : "");
+        ocg_draw_control(BA[k], nm, g_mbtn[k]);
+        bx = g_mbtn[k].right + 6;
+    }
+    y += bh + 8;
+    /* What the last bulk action did. */
+    if (m->bulk.op && (m->bulk.ok || m->bulk.failed || busy)) {
+        char res[260];
+        if (busy) snprintf(res, sizeof res, "Changing\u2026 %u of %u", (unsigned)(m->bulk.ok + m->bulk.failed), (unsigned)m->bulk.n);
+        else if (!m->bulk.failed) snprintf(res, sizeof res, "%u changed.", (unsigned)m->bulk.ok);
+        else snprintf(res, sizeof res, "%u changed, %u not: %s", (unsigned)m->bulk.ok, (unsigned)m->bulk.failed, m->bulk.first_reason);
+        ocg_draw_text(rt, res, ocg_draw_meta(), ocg_draw_rf(body.left + 20, y, body.right - 20, y + 18),
+                      m->bulk.failed ? OCG_COL_DANGER : OCG_COL_MUTED);
+        ocg_draw_control("admin.members.result", res, ocg_draw_rf(body.left + 20, y, body.right - 20, y + 18));
+        y += 22;
+    }
+    /* The headers: a click sorts by it, again reverses. */
+    static const char *const HL[MCOL_COUNT] = { "Name", "Email", "Role", "Status", "Last seen" };
+    static const char *const HA[MCOL_COUNT] = { "admin.members.sort.name", "admin.members.sort.email", "admin.members.sort.role",
+                                                "admin.members.sort.status", "admin.members.sort.seen" };
+    float x0 = body.left + 48, w = body.right - 20 - x0;
+    const float frac[MCOL_COUNT] = { 0.26f, 0.30f, 0.12f, 0.14f, 0.18f };
+    float cx[MCOL_COUNT + 1];
+    cx[0] = x0;
+    for (int k = 0; k < MCOL_COUNT; k++) cx[k + 1] = cx[k] + w * frac[k];
+    for (int k = 0; k < MCOL_COUNT; k++) {
+        char hl[40];
+        snprintf(hl, sizeof hl, "%s%s", HL[k], g_msort == k ? (g_mdesc ? " \u2191" : " \u2193") : "");
+        g_mhead[k] = ocg_draw_rf(cx[k], y, cx[k + 1] - 6, y + 20);
+        ocg_draw_text(rt, hl, ocg_draw_meta(), g_mhead[k], g_msort == k ? OCG_COL_TEXT : OCG_COL_MUTED);
+        char nm[64];
+        snprintf(nm, sizeof nm, "Sort by %s%s", HL[k], g_msort == k ? (g_mdesc ? ", descending" : ", ascending") : "");
+        ocg_draw_control(HA[k], nm, g_mhead[k]);
+    }
+    y += 22;
+    ocg_draw_fill(rt, ocg_draw_rf(body.left + 20, y, body.right - 20, y + 1), OCG_COL_BORDER);
+    y += 2;
+    /* The rows. */
+    float rowh = OCG_UIS(34);
+    ocg_rectf list = ocg_draw_rf(body.left, y, body.right, body.bottom);
+    ocg_draw_ovl_use(OCG_OVL_MEMBERS);
+    float ry = ocg_draw_ovl_begin(rt, list, (float)n * rowh + 8);
+    for (size_t i = 0; i < n; i++, ry += rowh) {
+        if (ry + rowh < list.top) continue;
+        if (ry > list.bottom) break;
+        const oca_member *u = &m->users[rows[i]];
+        int sel = msel_has(u->user_id);
+        ocg_rectf r = ocg_draw_rf(body.left + 20, ry, body.right - 20, ry + rowh);
+        if (sel) ocg_draw_fill_round(rt, r, OCG_R_CONTROL, OCG_COL_SELECT);
+        else if (ocg_draw_in_rect(r, ocg_draw_mouse_x(), ocg_draw_mouse_y())) ocg_draw_fill_round(rt, r, OCG_R_CONTROL, OCG_COL_HOVER);
+        ocg_rectf box = ocg_draw_rf(body.left + 20 + 4, ry + (rowh - OCG_UIS(16)) / 2, body.left + 20 + 4 + OCG_UIS(16), ry + (rowh + OCG_UIS(16)) / 2);
+        if (sel) {
+            ocg_draw_fill_round(rt, box, OCG_R_CONTROL, OCG_COL_ACCENT);
+            ocg_draw_meta()->align = ST_ALIGN_CENTER;
+            ocg_draw_text(rt, "\u2713", ocg_draw_meta(), box, OCG_COL_ON_ACCENT);
+            ocg_draw_meta()->align = ST_ALIGN_LEFT;
+        } else ocg_draw_stroke_round(rt, box, OCG_R_CONTROL, OCG_COL_BORDER, 1.0f);
+        char seen[48] = "Never";
+        if (u->last_seen) ocg_ui_rel_time(u->last_seen, seen, sizeof seen);
+        const char *cells[MCOL_COUNT] = { u->label[0] ? u->label : u->name, u->email[0] ? u->email : "\u2014",
+                                          role_name(u->role), u->disabled ? "Deactivated" : "Active", seen };
+        for (int k = 0; k < MCOL_COUNT; k++)
+            ocg_draw_text(rt, cells[k], k == 0 ? ocg_draw_ui() : ocg_draw_meta(), ocg_draw_rf(cx[k], ry + 7, cx[k + 1] - 6, ry + rowh),
+                          k == 0 ? OCG_COL_TEXT : (k == 3 && u->disabled ? OCG_COL_DANGER : OCG_COL_MUTED));
+        if (g_n_mrow < MSEL_MAX) {
+            g_mrow[g_n_mrow].r = r; g_mrow[g_n_mrow].uid = u->user_id; g_mrow[g_n_mrow].ix = (int)i; g_n_mrow++;
+            char aid[48], nm[400];
+            snprintf(aid, sizeof aid, "admin.members.row.%llu", (unsigned long long)u->user_id);
+            snprintf(nm, sizeof nm, "%s, %s, %s, %s, last seen %s%s", cells[0], cells[1], cells[2], cells[3], seen, sel ? ", selected" : "");
+            ocg_draw_control(aid, nm, r);
+        }
+    }
+    ocg_draw_ovl_end(rt, list);
+}
+
+int ocg_admin_members_click(float x, float y) {
+    const oca_model *m = ocg_ui_model();
+    if (!m) return 0;
+    for (int k = 0; k < MCOL_COUNT; k++)
+        if (ocg_draw_in_rect(g_mhead[k], x, y)) { if (g_msort == k) g_mdesc = !g_mdesc; else { g_msort = k; g_mdesc = 0; } return 1; }
+    if (ocg_draw_in_rect(g_mall, x, y)) {
+        static size_t rows[MSEL_MAX];
+        size_t n = members_rows(m, rows, MSEL_MAX);
+        int all = n > 0;
+        for (size_t i = 0; i < n; i++) if (!msel_has(m->users[rows[i]].user_id)) { all = 0; break; }
+        g_n_msel = 0;
+        if (!all) for (size_t i = 0; i < n && g_n_msel < MSEL_MAX; i++) g_msel[g_n_msel++] = m->users[rows[i]].user_id;
+        return 1;
+    }
+    for (int k = 0; k < MB_COUNT; k++) {
+        if (!ocg_draw_in_rect(g_mbtn[k], x, y)) continue;
+        if (!g_n_msel || m->bulk.running || !ocg_ui_client()) return 1;
+        /* Only those it would change: a role already held, a removal already
+         * made, a member already active is no change to count. */
+        uint64_t ids[MSEL_MAX]; size_t n = 0;
+        for (int i = 0; i < g_n_msel; i++) {
+            const oca_member *u = NULL;
+            for (size_t j = 0; j < m->n_users; j++) if (m->users[j].user_id == g_msel[i]) u = &m->users[j];
+            if (!u) continue;
+            int want = k == MB_DEACT ? !u->disabled : k == MB_REACT ? u->disabled
+                     : !u->disabled && u->role != (k == MB_OWNER ? OCW_ROLE_OWNER : k == MB_ADMIN ? OCW_ROLE_ADMIN : OCW_ROLE_MEMBER);
+            if (want) ids[n++] = u->user_id;
+        }
+        if (!n) { ocg_feedback_confirm("Nothing to change: they are all that already."); return 1; }
+        uint8_t op = k == MB_DEACT ? OCA_BULK_DEACTIVATE : k == MB_REACT ? OCA_BULK_REACTIVATE : OCA_BULK_ROLE;
+        uint8_t role = k == MB_OWNER ? OCW_ROLE_OWNER : k == MB_ADMIN ? OCW_ROLE_ADMIN : OCW_ROLE_MEMBER;
+        oca_client_admin_bulk(ocg_ui_client(), op, role, ids, n);
+        return 1;
+    }
+    for (int i = 0; i < g_n_mrow; i++) {
+        if (!ocg_draw_in_rect(g_mrow[i].r, x, y)) continue;
+        int ctrl = ocg_ui_mod_down(OCG_KEY_CONTROL), shift = ocg_ui_mod_down(OCG_KEY_SHIFT);
+        if (shift && g_manchor >= 0) {           /* the range from the last one clicked */
+            int a = g_manchor < g_mrow[i].ix ? g_manchor : g_mrow[i].ix, b = g_manchor < g_mrow[i].ix ? g_mrow[i].ix : g_manchor;
+            static size_t rows[MSEL_MAX];
+            size_t n = members_rows(m, rows, MSEL_MAX);
+            if (!ctrl) g_n_msel = 0;
+            for (int k = a; k <= b && k < (int)n; k++) if (!msel_has(m->users[rows[k]].user_id)) msel_toggle(m->users[rows[k]].user_id);
+        } else if (ctrl) {                       /* one more, or one fewer */
+            msel_toggle(g_mrow[i].uid);
+            g_manchor = g_mrow[i].ix;
+        } else {                                 /* that one alone, or none */
+            int only = g_n_msel == 1 && g_msel[0] == g_mrow[i].uid;
+            g_n_msel = 0;
+            if (!only) g_msel[g_n_msel++] = g_mrow[i].uid;
+            g_manchor = g_mrow[i].ix;
+        }
+        return 1;
+    }
+    return 0;
+}
+
+void ocg_admin_members_tick(void) {
+    const oca_model *m = ocg_ui_model();
+    if (m && m->bulk.running && ocg_ui_client()) oca_client_admin_bulk_step(ocg_ui_client());
+}
+
+static void draw_kv(ocg_gfx *rt, ocg_rectf body, float *y,
+                    const char *k, const char *v, uint32_t vcol);
+/* The workspace's email settings (REQ-367), as the server's operator set them:
+ * read-only, as every setting of theirs is here. */
+static void draw_email_admin(ocg_gfx *rt, const oca_model *m, ocg_rectf body) {
+    static const struct { const char *key, *label, *unit; } R[5] = {
+        { "email_mentions", "Mention email", "" }, { "email_mention_delay_default", "Sent after, unless chosen", " minutes unread" },
+        { "email_digest", "Digests", "" }, { "email_digest_days_default", "Digest days, unless chosen", "" },
+        { "email_digest_time_default", "Digest time, unless chosen", "" },
+    };
+    float y = body.top + 12;
+    draw_kv(rt, body, &y, "Email", m->email.levels & OCW_EMAIL_PROVIDER ? "on" : "not set up on this workspace", OCG_COL_TEXT);
+    for (int i = 0; i < 5; i++) {
+        char v[64] = "", line[96];
+        if (!oca_model_workspace_setting(m, R[i].key, v, sizeof v)) continue;
+        snprintf(line, sizeof line, "%s%s", v, R[i].unit);
+        draw_kv(rt, body, &y, R[i].label, line, OCG_COL_TEXT);
+    }
+    ocg_draw_text(rt, "Set by whoever runs this server. Each member chooses their own in Preferences, Notifications.", ocg_draw_meta(),
+                  ocg_draw_rf(body.left + 24, y + 10, body.right - 20, y + 30), OCG_COL_FAINT);
+}
+
 void ocg_admin_draw_admin(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
     ocg_draw_fill(rt, ocg_draw_rf(reg.left, reg.top, reg.right, reg.top + OCG_EMOJI_HEADER_H), OCG_COL_HEADER);
     ocg_draw_text(rt, "Admin", ocg_draw_display(), ocg_draw_rf(reg.left + 20, reg.top, reg.right - 20, reg.top + OCG_EMOJI_HEADER_H),
               OCG_COL_TEXT);
-    ocg_draw_fill(rt, ocg_draw_rf(reg.left, reg.top + OCG_EMOJI_HEADER_H, reg.right, reg.top + OCG_EMOJI_HEADER_H + OCG_TABBAR_H), OCG_COL_HEADER);
-    ocg_draw_fill(rt, ocg_draw_rf(reg.left, reg.top + OCG_EMOJI_HEADER_H + OCG_TABBAR_H - 1, reg.right,
-                reg.top + OCG_EMOJI_HEADER_H + OCG_TABBAR_H), OCG_COL_BORDER);
 
     static const struct { const char *label; int icon; } T[OCG_ADM_COUNT] = {
         { "Storage",   OCP_ICON_FILE },
@@ -1171,16 +1528,47 @@ void ocg_admin_draw_admin(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
         { "Agents",    OCP_ICON_USER },
         { "AI clients", OCP_ICON_USER },
         { "Webhooks",  OCP_ICON_SEND },
+        { "Members",   OCP_ICON_USER },
+        { "Linkifiers", OCP_ICON_AT },
+        { "Email",     OCP_ICON_SEND },
+        { "Apps",      OCP_ICON_SETTINGS },
     };
+    /* Members first: the tab an admin comes for most. */
+    static const int ORDER[OCG_ADM_COUNT] = { OCG_ADM_MEMBERS, OCG_ADM_STORAGE, OCG_ADM_AUDIT, OCG_ADM_INVITES, OCG_ADM_GROUPS,
+                                              OCG_ADM_ALERTS, OCG_ADM_EMOJI, OCG_ADM_USAGE, OCG_ADM_BLOCKS, OCG_ADM_PFIELDS,
+                                              OCG_ADM_AGENTS, OCG_ADM_CONNECTIONS, OCG_ADM_WEBHOOKS, OCG_ADM_APPS, OCG_ADM_LINKIFIERS, OCG_ADM_EMAIL };
     float tx = reg.left + 16, ty = reg.top + OCG_EMOJI_HEADER_H;
     int admin = ocg_ui_self_role(m) >= OCW_ROLE_ADMIN;
-    for (int i = 0; i < OCG_ADM_COUNT; i++) {
+    /* The row wraps: a tab that would pass the edge starts a second row (a
+     * third if need be), every tab keeping its label, and the page starts
+     * below the last. A tab past the edge could not be reached. */
+    float right = reg.right - 16;
+    int rows = 1;
+    {
+        float x = tx;
+        for (int k = 0; k < OCG_ADM_COUNT; k++) {
+            int i = ORDER[k];
+            if (!admin && i != OCG_ADM_EMOJI) continue;
+            float tw = 26 + ocg_draw_text_width(T[i].label, ocg_draw_ui()) + 16;
+            if (x + tw > right && x > tx) { rows++; x = tx; }
+            x += tw + 4;
+        }
+    }
+    float bar = OCG_TABBAR_H * (float)rows;
+    ocg_draw_fill(rt, ocg_draw_rf(reg.left, ty, reg.right, ty + bar), OCG_COL_HEADER);
+    ocg_draw_fill(rt, ocg_draw_rf(reg.left, ty + bar - 1, reg.right, ty + bar), OCG_COL_BORDER);
+    float rowy = ty;
+    for (int k = 0; k < OCG_ADM_COUNT; k++) {
+        int i = ORDER[k];
         /* A member reaches Admin only through the picker's Manage link, and is
          * shown the one tab it opens. */
-        if (!admin && i != OCG_ADM_EMOJI) { g_adm_tabs[i] = ocg_draw_rf(0, 0, 0, 0); continue; }
-        float tw = 26 + ocg_draw_text_width(T[i].label, ocg_draw_ui()) + 16;
-        ocg_rectf r = ocg_draw_rf(tx, ty + 2, tx + tw, ty + OCG_TABBAR_H - 1);
+        if (!admin && i != OCG_ADM_EMOJI && !(i == OCG_ADM_GROUPS && ocg_ui_groups_may_create(m))) {
+            g_adm_tabs[i] = ocg_draw_rf(0, 0, 0, 0); continue;
+        }
         int on = (ocg_emoji_adm_tab() == i);
+        float tw = 26 + ocg_draw_text_width(T[i].label, ocg_draw_ui()) + 16;
+        if (tx + tw > right && tx > reg.left + 16) { tx = reg.left + 16; rowy += OCG_TABBAR_H; }
+        ocg_rectf r = ocg_draw_rf(tx, rowy + 2, tx + tw, rowy + OCG_TABBAR_H - 1);
         uint32_t col = on ? OCG_COL_TEXT : OCG_COL_MUTED;
         ocg_draw_lucide(rt, T[i].icon, ocg_draw_rf(r.left + 6, r.top + 8, r.left + 22, r.bottom - 8), col);
         ocg_draw_text(rt, T[i].label, ocg_draw_ui(), ocg_draw_rf(r.left + 26, r.top, r.right, r.bottom), col);
@@ -1188,14 +1576,17 @@ void ocg_admin_draw_admin(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
         g_adm_tabs[i] = r;
         tx = r.right + 4;
     }
-
+    ty += bar - OCG_TABBAR_H;   /* the page below the last row */
     ocg_rectf body = ocg_draw_rf(reg.left, ty + OCG_TABBAR_H, reg.right, reg.bottom);
     if (ocg_emoji_adm_tab() == OCG_ADM_EMOJI) { draw_emoji_admin(rt, m, body); return; }
+    /* Groups, to a member where members make their own (REQ-307). */
+    if (!admin && ocg_emoji_adm_tab() == OCG_ADM_GROUPS && ocg_ui_groups_may_create(m)) { draw_groups(rt, m, body); return; }
     if (!admin) {
         ocg_draw_overlay_empty(rt, body, "Admin only.");
         return;
     }
-    if (ocg_emoji_adm_tab() == OCG_ADM_STORAGE)     ocg_admin_draw_storage(rt, m, body, 1);
+    if (ocg_emoji_adm_tab() == OCG_ADM_MEMBERS)     draw_members_admin(rt, m, body);
+    else if (ocg_emoji_adm_tab() == OCG_ADM_STORAGE) ocg_admin_draw_storage(rt, m, body, 1);
     else if (ocg_emoji_adm_tab() == OCG_ADM_INVITES) draw_invites(rt, m, body);
     else if (ocg_emoji_adm_tab() == OCG_ADM_GROUPS)  draw_groups(rt, m, body);
     else if (ocg_emoji_adm_tab() == OCG_ADM_PFIELDS) draw_pfields_admin(rt, m, body);
@@ -1205,6 +1596,9 @@ void ocg_admin_draw_admin(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
     else if (ocg_emoji_adm_tab() == OCG_ADM_AGENTS)  draw_agents_admin(rt, m, body);
     else if (ocg_emoji_adm_tab() == OCG_ADM_CONNECTIONS) draw_connections(rt, m, body);
     else if (ocg_emoji_adm_tab() == OCG_ADM_WEBHOOKS) draw_webhooks_admin(rt, m, body);
+    else if (ocg_emoji_adm_tab() == OCG_ADM_LINKIFIERS) ocg_admin_draw_linkifiers(rt, m, body);
+    else if (ocg_emoji_adm_tab() == OCG_ADM_EMAIL)   draw_email_admin(rt, m, body);
+    else if (ocg_emoji_adm_tab() == OCG_ADM_APPS)    ocg_apps_draw(rt, m, body);
     else                              ocg_admin_draw_audit(rt, m, body, 1);
 }
 
@@ -1251,6 +1645,10 @@ void ocg_admin_draw_sessions(ocg_gfx *rt, const oca_model *m, ocg_rectf body) {
             g_sess_rows[g_n_sess_rows].r = b;
             g_sess_rows[g_n_sess_rows].sid = sr->session_id;
             g_n_sess_rows++;
+            char aid[64], nm[96];
+            snprintf(aid, sizeof aid, "sessions.%llu.signout", (unsigned long long)sr->session_id);
+            snprintf(nm, sizeof nm, "Sign out %s", sr->device[0] ? sr->device : "Unnamed device");
+            ocg_draw_control(aid, nm, b);
         }
         ocg_draw_fill(rt, ocg_draw_rf(body.left + 8, y + rowh - 1, body.right - 8, y + rowh), OCG_COL_BORDER);
         y += rowh;
@@ -1291,9 +1689,12 @@ void ocg_admin_channel_group_pick(ocg_window *hwnd, const oca_model *m, uint64_t
         ids[n++] = m->groups[i]->id;
     }
     if (!n) {
-        ocg_feedback_confirm(add ? (m->n_groups ? "This channel already has every group."
-                                      : "There are no groups yet. An admin makes them in Admin > Groups.")
-                       : "This channel has no groups.");
+        /* Remove a group is offered only while the channel has one: none
+         * here means it was taken off while the menu was open, and there is
+         * nothing to say. */
+        if (add)
+            ocg_feedback_confirm(m->n_groups ? "This channel already has every group."
+                                             : "There are no groups yet. An admin makes them in Admin > Groups.");
         return;
     }
     ocg_text_field f[1] = { { OCG_FF_SELECT, "Group", opts, "0" } };
@@ -1424,6 +1825,24 @@ static void draw_usage(ocg_gfx *rt, const oca_model *m, ocg_rectf body) {
     static uint32_t vals[OCW_USAGE_MAX_DAYS];
     static char labels[OCW_USAGE_MAX_DAYS][12];
     float y = body.top + 42;
+
+    /* The heavy work's memory, as it is now: the budget, what is held, and
+     * what waits for it, by stream. */
+    if (u->heavy_budget_mb) {
+        char held[80], waits[200] = "";
+        snprintf(held, sizeof held, "%u of %u MB in use", (unsigned)u->heavy_held_mb, (unsigned)u->heavy_budget_mb);
+        static const char *const WHAT[OCW_HEAVY_STREAMS] = { "voice input", "read-aloud", "export", "call recording", "summary" };
+        static const char *const WHATS[OCW_HEAVY_STREAMS] = { "voice input", "read-aloud", "exports", "call recordings", "summaries" };
+        for (int i = 0; i < OCW_HEAVY_STREAMS; i++) {
+            if (!u->heavy_waiting[i]) continue;
+            size_t at = strlen(waits);
+            snprintf(waits + at, sizeof waits - at, "%s%u %s", at ? ", " : "", (unsigned)u->heavy_waiting[i],
+                     u->heavy_waiting[i] == 1 ? WHAT[i] : WHATS[i]);
+        }
+        draw_kv(rt, body, &y, "Heavy work's memory", held, OCG_COL_TEXT);
+        draw_kv(rt, body, &y, "Waiting for memory", waits[0] ? waits : "nothing", waits[0] ? OCG_COL_NOTICE : OCG_COL_MUTED);
+        y += 10;
+    }
     int every = u->n_days > 45 ? 14 : u->n_days > 10 ? 7 : 1;
 
     for (int i = 0; i < u->n_days; i++) {
@@ -1498,7 +1917,8 @@ static void draw_blocks_admin(ocg_gfx *rt, const oca_model *m, ocg_rectf body) {
 }
 
 static const char *admin_audit_family(uint8_t f) {
-    return f == 1 ? "admin" : f == 2 ? "account" : f == 3 ? "security" : f == 4 ? "moderation" : "";
+    return f == 1 ? "admin" : f == 2 ? "account" : f == 3 ? "security" : f == 4 ? "moderation" :
+           f == 5 ? "MCP" : f == 6 ? "content check" : "";
 }
 
 void ocg_admin_draw_audit(ocg_gfx *rt, const oca_model *m, ocg_rectf reg, int embedded) {
@@ -1648,6 +2068,13 @@ void ocg_admin_draw_weblist(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
             ocg_draw_meta()->align = ST_ALIGN_CENTER;
             ocg_draw_text(rt, B[k].lbl, ocg_draw_meta(), b, B[k].act == 3 ? OCG_COL_DANGER : OCG_COL_MUTED);
             ocg_draw_meta()->align = ST_ALIGN_LEFT;
+            {   /* the button, a control a screen reader presses */
+                static const char *const ACT[] = { "", "switch", "rotate", "delete" };
+                char aid[64], nm[120];
+                snprintf(aid, sizeof aid, "webhook.%llu.%s", (unsigned long long)wv->webhook_id, ACT[B[k].act]);
+                snprintf(nm, sizeof nm, "%s the webhook %.60s", B[k].lbl, wv->label);
+                ocg_draw_control(aid, nm, b);
+            }
             if (g_n_webacts < (int)(sizeof g_webacts / sizeof g_webacts[0])) {
                 g_webacts[g_n_webacts].r = b;
                 g_webacts[g_n_webacts].wid = wv->webhook_id;

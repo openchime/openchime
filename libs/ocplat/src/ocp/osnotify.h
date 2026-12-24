@@ -26,6 +26,7 @@
 #ifndef OCP_OSNOTIFY_H
 #define OCP_OSNOTIFY_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 /* The sound a notification asks for, by meaning. The platform names its own
@@ -85,5 +86,28 @@ int  ocp_osn_withdraw_group(const char *group);
 void ocp_osn_test_unavailable(int on);
 
 void ocp_osn_done(void);
+
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+/* The harness's notification server (osnotify.harness.c, TESTING.md §2.2c).
+ * On, every entry point above answers from here instead of the platform: each
+ * notification raised or withdrawn is recorded, in order, as a JSON object for
+ * the driver to read, and the driver uses a button or the reply box as a person
+ * would (ocp_osn_harness_act), which reaches the action callback as the
+ * platform's would. It can do what `caps` says (default: buttons, replacing,
+ * withdrawing and sounds, as a desktop's notification server does). */
+void     ocp_osn_harness_on(int on);
+int      ocp_osn_harness_active(void);
+void     ocp_osn_harness_caps(unsigned caps);
+int      ocp_osn_harness_init(ocp_osn_action_cb cb);
+unsigned ocp_osn_harness_caps_now(void);
+int      ocp_osn_harness_show(const ocp_osn *n);
+int      ocp_osn_harness_withdraw(const char *key, const char *group);
+/* The record as a JSON array, into `out`: its length, or -1 when it does not fit. */
+int      ocp_osn_harness_events(char *out, size_t cap);
+void     ocp_osn_harness_clear(void);
+/* A button (its argument) or the reply box (`reply`, NULL for none) used. 0,
+ * or -1 when no callback is bound. */
+int      ocp_osn_harness_act(const char *arg, const char *reply);
+#endif
 
 #endif /* OCP_OSNOTIFY_H */

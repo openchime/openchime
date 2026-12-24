@@ -37,6 +37,8 @@ static inline int  ocs_thread_create(ocs_thread *t, ocs_thread_fn fn, void *arg)
     return pthread_create(t, NULL, fn, arg);
 }
 static inline void ocs_thread_join(ocs_thread t)   { pthread_join(t, NULL); }
+/* Nobody will join it: it ends on its own. */
+static inline void ocs_thread_detach(ocs_thread t) { pthread_detach(t); }
 
 /* Something done once, whichever thread comes to it first. */
 typedef pthread_once_t ocs_once;
@@ -91,6 +93,7 @@ static inline void ocs_thread_join(ocs_thread t) {
     WaitForSingleObject(t, INFINITE);
     CloseHandle(t);
 }
+static inline void ocs_thread_detach(ocs_thread t) { CloseHandle(t); }
 
 /* Something done once, whichever thread comes to it first. */
 typedef INIT_ONCE ocs_once;

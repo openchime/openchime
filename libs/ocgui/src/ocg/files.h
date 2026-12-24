@@ -10,7 +10,9 @@
 #include "ocg/history.h"
 #include "ocg/menu.h"
 
-typedef struct { ocg_rectf row, dl; int ix; } ocg_filerows;
+/* add: "Add to folder", or in a folder "Remove" (REQ-143); raw: View raw;
+ * info: "Details", who can see the file; each zero where not drawn. */
+typedef struct { ocg_rectf row, dl, raw; int ix; ocg_rectf add, info; } ocg_filerows;
 
 /* Scope is a separate axis from type — Slack splits them the same way, because
  * "spreadsheets" and "things I shared" are different questions. */
@@ -71,6 +73,10 @@ void ocg_files_view_sync(void);
 /* Clicks on the file list — shared by the channel's Files tab and the
  * workspace-wide Files view, which draw the same rows from the same model. */
 int ocg_files_click(ocg_window *hwnd, int x, int y);
+/* View files: the person the next opening of the Files view lists, and taking
+ * it (once) as the view opens. */
+void     ocg_files_from_next_set(uint64_t uid);
+uint64_t ocg_files_from_next_take(void);
 void ocg_files_draw_filelist(ocg_gfx *rt, const oca_model *m, ocg_rectf reg);
 /* The Files view's left column: "All files", then the channels that have any,
  * each with its count. */
@@ -87,7 +93,16 @@ void ocg_files_draw_chan_column(ocg_gfx *rt, const oca_model *m, float h,
                              const char *title, const char *all_label, int all_icon,
                              const ocg_gui_chan_count *census, int n_census,
                              uint64_t sel, ocg_rectf *rows, int *n_rows,
-                             const char *empty_hint, const char *foot);
+                             const char *empty_hint, const char *foot, int folders);
+/* My file folders (REQ-143): a command from the "Add to folder" menu
+ * (OCG_FOLDER_CMD_*), and a folder's deletion confirmed. */
+#define OCG_FOLDER_CMD_ADD 3700   /* + the folder's index, below OCW_MAX_FOLDER_ROWS */
+#define OCG_FOLDER_CMD_NEW 3799
+#define OCG_FOLDER_CMD_STAR 3798  /* the file into Starred, or out of it */
+void ocg_files_folder_cmd(ocg_window *hwnd, int cmd);
+/* A file starred, or not: whichever it is not now, said. */
+void ocg_files_star_toggle(uint64_t attachment_id);
+void ocg_files_folder_delete(uint64_t folder_id);
 void ocg_files_draw_files_sidebar(ocg_gfx *rt, const oca_model *m, float h);
 /* The workspace-wide Files view (rail). The same list with `channel_id 0`, which
  * the daemon already answers as "every channel I can read" — so this view cost a

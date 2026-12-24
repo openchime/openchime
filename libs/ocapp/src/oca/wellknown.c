@@ -21,11 +21,6 @@
  * rather than partially understood.
  */
 
-/* The whole exchange, connect to last byte. A sign-in is waiting on this, and a
- * domain that answers slowly must not be the reason a client looks hung; the
- * document is optional, so giving up on it is a legitimate outcome. */
-#define WK_DEADLINE_MS 4000
-
 /* --- parsing ------------------------------------------------------------- */
 
 static const char *wk_ws(const char *p, const char *end) {
@@ -185,13 +180,13 @@ int oca_wellknown_fingerprint_bytes(const char *hex, unsigned char out[32]) {
 
 /* --- fetching ------------------------------------------------------------ */
 
-int oca_wellknown_fetch(const char *domain, oca_wellknown *out) {
+int oca_wellknown_fetch(const char *domain, oca_wellknown *out, oca_cancel *cancel) {
     if (!domain || !domain[0] || !out) return OCA_WK_NONE;
     memset(out, 0, sizeof *out);
     /* Verified against the built-in roots or not fetched at all: no verifier,
      * no metadata (wellknown.h). The body's cap, plus headers. */
     char buf[OCA_WK_MAX + 1024];
-    long len = oca_https_get(domain, OCA_WK_PATH, "application/json", WK_DEADLINE_MS, buf, sizeof buf);
+    long len = oca_https_get(domain, OCA_WK_PATH, "application/json", cancel, buf, sizeof buf);
     if (len <= 0) return OCA_WK_NONE;
     return oca_wellknown_read_response(buf, (size_t)len, out);
 }

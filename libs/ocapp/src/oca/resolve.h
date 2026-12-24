@@ -19,6 +19,8 @@
 #ifndef OCA_RESOLVE_H
 #define OCA_RESOLVE_H
 
+#include "oca/cancel.h"
+
 #include <stddef.h>
 
 typedef enum {
@@ -97,6 +99,21 @@ typedef struct {
 } oca_resolver;
 void oca_resolve_set_resolver(const oca_resolver *r);
 
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+/* The harness's resolver (TESTING.md §2.2c): from `map`, `name=host:port,…`,
+ * each name's SRV record answering with that host and port and the name
+ * resolving; every other name not found, and nothing asked of DNS ("" names
+ * none). An entry `name=driver:IP:port` answers with the name itself as the
+ * host, dialled at IP (oca_resolve_harness_dial): the certificate is judged as
+ * a named server's, not waved through as loopback's. An entry
+ * `name=host:IP:port` is a name with an address and no SRV record: it
+ * resolves, and its port 443 (its `.well-known`, or the default port) is
+ * reached at IP:port. NULL puts the system's back. The map is copied. Driven, the client
+ * takes it from OPENCHIME_DEV_HARNESS_CLIENT_RESOLVE, and with none set resolves no
+ * name at all. */
+void oca_resolve_harness(const char *map);
+#endif
+
 /* Resolve a workspace to a daemon endpoint. An address -- IPv4, or IPv6 bare or
  * in brackets, with or without `:port` -- is used as given, before anything
  * else: no SRV query, no DNS, no `.well-known` request; its port, or 443. The
@@ -105,6 +122,10 @@ void oca_resolve_set_resolver(const oca_resolver *r);
  * suffixing). See the header comment for the SRV -> A fallback order for names,
  * and the distinct failure statuses. */
 oca_resolve_status oca_resolve(const char *workspace, const char *suffix, oca_endpoint *out);
+/* As oca_resolve, given up once `cancel` is set: the endpoint is then not to be
+ * used. Blocking, for as long as DNS and the `.well-known` server take: an app
+ * asks through a lookup (lookup.h), not on the thread that draws. */
+oca_resolve_status oca_resolve_ex(const char *workspace, const char *suffix, oca_endpoint *out, oca_cancel *cancel);
 
 /* The key a workspace's credential entry is filed under: the workspace AS NAMED —
  * its domain (oca_resolve_domain), lowercased, with the port only if one was

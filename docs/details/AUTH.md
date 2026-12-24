@@ -354,9 +354,10 @@ self-hosted box that leaves the relay off.
 OIDC is not the only OpenChime service, though — a connected self-hosted box
 may also turn on push (ARCH-16), invitation mail (ARCH-85), and a name and
 certificate under the service suffix (ARCH-14, §8.9), and may take packages
-(ARCH-20), the app directory (REQ-175) and SCIM (REQ-253). What unites them, and what REQ-041 actually guarantees, is
-that each brokers identity, notification, discovery, or provisioning metadata
-and **none carries message content**. So federating costs availability
+(ARCH-20) and the app directory (REQ-175); SCIM provisioning (REQ-253) is not
+one of them but the daemon's own (§8.14). What unites them, and what REQ-041
+actually guarantees, is that each brokers identity, notification or discovery
+metadata and **none carries message content**. So federating costs availability
 independence and moves no message content; content leaves a daemon only toward
 an endpoint the tenant itself configured (REQ-276, REQ-277).
 
@@ -420,6 +421,42 @@ hours (`libs/openchimed/src/ocd/address_report.c`). Each round is tried again wh
 cannot be reached, asks it to wait (`429`), could not check the address (`422`)
 or fails (`5xx`), for up to fifteen minutes; any other answer ends reporting,
 and the next start reports again.
+
+**The activity report.** A managed box tells central whether it is in use, so
+central can stop its machine while nobody uses it and start it again when it
+is needed. Once the binding is active and the daemon is serving, it sends a
+signed machine request (§8.7's scheme), `POST /v1/workspace/machine/activity`,
+at start, every 60 seconds, and at once when it goes idle or busy:
+
+```
+{"version":1,"idle":true,"idleSince":"2026-06-01T12:00:00Z",
+ "busy":{"sessions":0,"requests":0,"calls":0,"callWork":0,"outgoing":0,
+         "imports":0,"exports":0,"appJobs":0},
+ "nextWakeAt":"2026-06-01T13:00:00Z"}
+```
+
+The daemon is busy while any count under `busy` is above zero, and idle only
+when all are zero: `sessions`, the signed-in clients and connected apps;
+`requests`, the HTTP requests the TLS port answered in the last minute (the
+health port's probes are not counted); `calls`, the calls in progress;
+`callWork`, recordings, transcripts and calls' notes being made; `outgoing`,
+push and webhooks queued and mail being sent; `exports`, video exports;
+`appJobs`, the apps' commands and jobs; `imports`, an import (which runs with
+the daemon stopped, so a report never shows one). `idleSince` is when it last
+went idle, `null` while busy. Work that runs on a timer is not busy until it
+runs: `nextWakeAt` is when the earliest of it is next due, `null` for none,
+from scheduled messages, reminders, feed polls, mail still to fetch,
+certificate renewal, and storage maintenance (a day after its last pass).
+Both times are UTC. The answers are the address report's: a `2xx` is recorded;
+no answer, `422`, `429` or a `5xx` is tried again after five seconds, the wait
+doubling to a minute; any other answer ends reporting until the next start
+(`libs/openchimed/src/ocd/activity_report.c`, `libs/openchimed/src/ocd/activity.c`). A self-hosted
+box keeps none of this and sends nothing: its machine is its operator's. Central may stop the machine
+with `SIGTERM`, and the daemon is out within 110 seconds
+(`libs/openchimed/src/ocd/stopwatch.c`): each service stops as it does, and a stop
+still under way after 105 seconds is logged with what it was stopping, the
+database writer is asked to commit what it is doing, and the process ends five
+seconds later.
 
 **The daemon's push emitter (ARCH-85).** An enrolled box with
 `OPENCHIME_PUSH=on` (central's push gateway at the connection's origin, or
@@ -672,8 +709,13 @@ Only a provider sign-in spends such an invite, through the relay or a direct
 connection (§8.5) alike, and the daemon makes one only where one of them is on:
 with neither, it refuses with `INVITE_UNREDEEMABLE`. What the inviter sends the invited person is the invitation
 text their client shows — the workspace, the provider and the address, the
-expiry — or, for an enrolled workspace with `OPENCHIME_INVITE_MAIL=on`, a message
-central mails (ARCH-85).
+expiry — or, with `OPENCHIME_INVITE_MAIL=on`, a message central or the operator's
+own mail server mails ([EMAIL.md](./EMAIL.md) §4).
+
+A client says in `HELLO` what its device is ("Desktop app on Windows (LAPTOP)",
+with the machine's name; "Web app" in a browser). It names the session in the
+person's list of devices, and one their account has not used in 90 days is
+emailed to them (REQ-408).
 A known identity signs in without consulting the rules, unless disabled; the seat
 cap is unchanged.
 
@@ -1232,3 +1274,89 @@ own, the administrative for another's. In the GUI a person's own are in
 Preferences > AI clients, and everyone's on Admin's AI clients tab, which only
 owners and admins are shown. Revoking deletes the connection's tokens, so its
 next request is `401`. Removing a person revokes theirs.
+
+### 8.13a Installing an app by OAuth
+
+The daemon is also the authorization server for installing an app
+([APPS.md](./APPS.md) §9.2), on the same pattern as §8.13: a service that hosts
+the app sends an owner or admin to `/oauth/v2/authorize`, which shows the app's
+name and an eight-letter code and signs nobody in; they approve it in their
+signed-in client (`APP_CODE`), and the service exchanges the single-use code,
+with its PKCE verifier and a redirect address the manifest lists, at
+`oauth.v2.access` for the app's bot token. The tokens are an app's, not a
+person's: they act as the app's bot, never as the person who approved it, and
+uninstalling the app revokes them all.
+
+**A user token** is the exception, and a person's own: an app installed
+already asks with `user_scope` alone, and the person approving, any member,
+grants it the scopes its manifest asks of a person, for themself
+([APPS.md](./APPS.md) §4). The code is entered in Preferences > AI clients,
+not Admin > Apps, and the page says so. The app is given an `ocpu_` token
+for that person, one per person per install: it acts as them, with their
+permissions narrowed to those scopes, on the few methods that act for a
+person ([API.md](./API.md) §8.8, §11). It is kept only as its SHA-256, looked
+up on every call, and refused once revoked (by the person in Preferences, by
+the app's `auth.revoke`), once the app is uninstalled or once the person is
+deactivated. Each mint and each revocation is a security audit row.
+
+A person connecting their own account at another service to an in-workspace
+app (`app.oauth.connectUrl`, [APPS.md](./APPS.md) §10.4) is OAuth the other way round:
+the daemon is the client, the provider's tokens are sealed in `app_links`, and
+the person ends the link in Preferences, or an owner or admin in Admin > Apps.
+
+### 8.14 SCIM provisioning
+
+An identity provider (Okta, Microsoft Entra ID and the like) can make, change
+and deactivate this workspace's accounts itself, over **SCIM 2.0** (RFC 7643,
+RFC 7644) at `https://<workspace>/scim/v2/`. It is on when
+`OPENCHIME_SCIM_TOKEN` is set ([CONFIG.md](./CONFIG.md)); off, every `/scim/`
+path answers `404`.
+
+**Pointing a provider at it.** In the provider's SCIM app, the base URL is
+`https://<workspace>/scim/v2` and the authentication a **bearer token**, the
+value of `OPENCHIME_SCIM_TOKEN` (at least 32 characters; generate it, for
+example with `openssl rand -hex 32`). Map the provider's user's address to
+`userName`. Users only: turn off group push. A request without the token, or
+with another, answers `401` with a SCIM error and `WWW-Authenticate: Bearer`;
+the token is compared in constant time and never written down. Requests are
+paced per source as a webhook's are (60 a minute; over it `429` with
+`Retry-After`).
+
+**What is served.** `GET /ServiceProviderConfig`, `/Schemas` and
+`/ResourceTypes`; `GET /Users`, filtered by `userName eq "<address>"` or
+`externalId eq "<id>"` and paged by `startIndex` and `count` (at most 100);
+`GET /Users/<id>`; `POST /Users`; `PUT` and `PATCH /Users/<id>`; `DELETE
+/Users/<id>`. The attributes kept are `userName`, `displayName` (or
+`name.formatted`, or `name.givenName` and `familyName`), the primary of
+`emails`, `active` and `externalId`; others a provider sends are accepted and
+ignored. A `PATCH` takes `add` and `replace` with or without a `path`, and
+`remove` of `externalId`. Anything else under `/scim/v2/` answers `501`;
+another filter `400 invalidFilter`.
+
+**An account.** `POST` makes a member's account **bound to the address**: the
+`userName` when it is an address, else the primary email. Its subject is
+`scim:<address>`, it has no password and nothing is mailed, and it takes a
+seat. The first sign-in whose provider **verified** that address binds the
+identity to it and joins it as a new member (default channels, the welcome,
+the join notice), as an invitation bound to the address admits one; an
+unverified address binds nothing. A second account for the same address
+answers `409 uniqueness`. The SCIM `id` is the user's id; `externalId` is kept
+on the account (`users.scim_external_id`).
+
+**Changes.** `active: false` (by `PATCH` or `PUT`) and `DELETE` deactivate the
+account through the same path as removing a member: its connections are
+dropped, its sessions, password and memberships go, and everything it said
+stays; nothing is erased. `active: true` brings it back, if a seat is free.
+An owner's or an admin's account is **never** changed by SCIM (`403`), so the
+last owner cannot be locked out by it. Agents and the workspace's own account
+are not listed and cannot be reached. Every change is audited in the
+administrative family, the account its target and no actor: `scim.create`,
+`scim.update`, `scim.deactivate`, `scim.activate`; a provisioned account's
+first sign-in, `auth.scim_bound` in the security family.
+
+**An imported account** ([EXPORT.md](./EXPORT.md) §6) is one a workspace import made for a
+person who had none: deactivated, with the address it had, its subject `imported:…`. It admits
+nobody. When somebody not seen before is admitted by an invitation or a join rule and their
+provider **verified** that address, they get that account, activated, in place of a new one,
+with the role the invitation gives. It is audited as `auth.import_bound` in the security
+family.

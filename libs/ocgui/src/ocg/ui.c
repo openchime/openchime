@@ -4,6 +4,7 @@
  * reach through ocg_ui_command and the trampolines (CLIENT.md, "Components"). */
 
 #include "ocg/ui.h"
+#include "oca/permalink.h"
 
 #define OCG_APP_H
 
@@ -46,8 +47,6 @@ typedef char sndv_matches_osn[((int)OCG_SNDV_DEFAULT == (int)OCP_OSN_SOUND_DEFAU
  * long draft would be compared against a truncated copy and rewritten forever. */
 typedef char draft_mirror_fits_the_field[(OCG_DRAFT_TEXT_MAX == OCG_ED_MAX + 1) ? 1 : -1];
 
-static int g_dm_compose;              /* the "start a conversation" picker is up */
-
 static int g_dirty;
 
 static float g_scene_dy;
@@ -83,6 +82,7 @@ static int g_pref_time24    = 1;   /* 24-hour timestamps */
 static int   g_menu;                     /* which menu is open (OCG_MENU_NONE = none) */
 
 static int    g_wsu_open;
+static int    g_chprops_open;      /* Channel properties (chprops.h) */
 
 static int   g_pref_motion = OCG_MOTION_SYSTEM;
 
@@ -134,7 +134,6 @@ static int        g_sv_open;
 
 static int   g_src_open;
 
-static int       g_browse_open;
 
 static int      g_sessions_open;   /* REQ-182 */
 
@@ -184,18 +183,13 @@ int ocg_ui_transcript_shell(void) {
 int ocg_ui_dm_index_view(void) {
     const oca_model *m = ocg_ui_model();
     const oca_channel *c = (m && g_sel) ? oca_model_channel((oca_model *)m, g_sel) : NULL;
-    return g_view == OCG_VIEW_DMS && (g_dm_compose || !(c && c->kind == OCW_CHANNEL_KIND_DM));
+    return g_view == OCG_VIEW_DMS && !(c && c->kind == OCW_CHANNEL_KIND_DM);
 }
 
 uint64_t ocg_ui_now_ms(void) { return ocs_clock_mono_ms(); }
 
 time_t   ocg_ui_app_time(void) { return ocs_clock_wall_s(); }
 
-void ocg_ui_clock_hold(uint64_t ocg_ui_wall_ms) {
-    ocs_clock_hold(ocs_clock_held() ? ocs_clock_mono_ms() : 1000000u, ocg_ui_wall_ms);
-}
-
-void ocg_ui_clock_advance(uint64_t ms) { ocs_clock_advance(ms); }
 
 void ocg_ui_invalidate(void) { g_dirty = 1; }
 
@@ -361,6 +355,19 @@ uint8_t ocg_ui_self_role(const oca_model *m) {
     return OCW_ROLE_MEMBER;
 }
 
+int ocg_ui_groups_may_create(const oca_model *m) {
+    if (!m) return 0;
+    if (ocg_ui_self_role(m) >= OCW_ROLE_ADMIN) return 1;
+    char v[8] = "";
+    return oca_model_workspace_setting(m, "members_create_groups", v, sizeof v) && !strcmp(v, "on");
+}
+
+int ocg_ui_group_may_manage(const oca_model *m, uint64_t created_by) {
+    if (!m) return 0;
+    if (ocg_ui_self_role(m) >= OCW_ROLE_ADMIN) return 1;
+    return created_by && created_by == m->user_id && ocg_ui_groups_may_create(m);
+}
+
 const char *ocg_ui_role_label(uint8_t role) {
     return role == OCW_ROLE_OWNER ? "owner" : role == OCW_ROLE_ADMIN ? "admin" : "";
 }
@@ -394,6 +401,8 @@ void ocg_ui_channel_label(const oca_model *m, const oca_channel *c, char *out, s
     } else if (c->kind == OCW_CHANNEL_KIND_DM) {
         const char *pn = oca_model_user_name(m, c->peer_id);
         snprintf(out, cap, "@ %s", (pn && pn[0]) ? pn : "dm");
+    } else if (c->kind == OCW_CHANNEL_KIND_SEARCH) {
+        snprintf(out, cap, "\xF0\x9F\x94\x8D %s", c->name ? c->name : "search");   /* a magnifier: what a search finds */
     } else {
         snprintf(out, cap, "%s %s", c->is_public ? "#" : "\xF0\x9F\x94\x92", /* # or lock */
                  c->name ? c->name : "channel");
@@ -552,7 +561,10 @@ uint64_t ocg_ui_parse_day(const char *s) {
     if (!ocs_localtime_r(&now, &tv)) return 0;
     if (sscanf(s, "%d-%d-%d", &y, &mo, &d) == 3) {
         /* ISO */
-    } else if (sscanf(s, "%d %15s %d", &d, w, &y) >= 2 || sscanf(s, "%15s %d %d", w, &d, &y) >= 2) {
+    } else if ((y = mo = d = 0, sscanf(s, "%d %15s %d", &d, w, &y) >= 2) ||
+               (y = mo = d = 0, sscanf(s, "%15s %d %d", w, &d, &y) >= 2)) {
+        /* Each try from nothing: a failed ISO read had already taken "3 May"'s
+         * 3 as the year, so a day and a month never read. */
         mo = 0;
         for (int i = 0; i < 12; i++)
             if (!SDL_strncasecmp(w, MON[i], 3)) { mo = i + 1; break; }
@@ -573,13 +585,63 @@ float ocg_ui_members_w(float client_w_dip) {
      * in the DMs index with nothing picked, the pane listed the members of the
      * channel you had left, which reads as a fact about the empty pane.
      * The same predicate the composer uses — one question, one answer. */
-    if (!ocg_ui_main_is_conversation()) return 0;
+    /* People is the other place a card opens from: a person chosen there is
+     * shown beside the list, or choosing one did nothing to be seen. */
+    int people_card = g_view == OCG_VIEW_DIRECTORY && g_rp_mode == OCG_RP_PROFILE && g_profile_uid;
+    if (!ocg_ui_main_is_conversation() && !people_card) return 0;
     return (client_w_dip - OCG_RAIL_W - OCG_SIDEBAR_W - OCG_MEMBERS_W < MAIN_MIN_W) ? 0 : OCG_MEMBERS_W;
 }
 
 int ocg_ui_window_is_covered(void) {
     return ocg_ui_modal_open() || g_pal_open || g_lightbox || OCG_VM_UP() || g_menu || g_more_open ||
            g_view == OCG_VIEW_SIGNIN;
+}
+
+static uint64_t g_tab_link;   /* OCG_TAB_LINK's bookmark */
+uint64_t ocg_ui_tab_link(void) { return g_tab_link; }
+
+const oca_bookmark *ocg_ui_tab_bookmark(const oca_channel *c, uint64_t id) {
+    for (uint16_t i = 0; c && id && i < c->n_bookmarks; i++)
+        if (c->bookmarks[i].id == id) return c->bookmarks[i].as_tab ? &c->bookmarks[i] : NULL;
+    return NULL;
+}
+
+/* Where the message `address` links to is: OCG_LINK_HERE, in this workspace and
+ * a conversation this person can see, with its conversation and it (a thread's
+ * root for a reply's link); OCG_LINK_UNSEEN, in one they cannot; else
+ * OCG_LINK_ELSEWHERE, another workspace's, or no message's link at all. */
+static int link_message(const oca_model *m, const char *address, uint64_t *channel, uint64_t *message) {
+    oca_permalink pl;
+    if (!m || !address || !oca_permalink_parse(address, &pl) || !pl.message) return OCG_LINK_ELSEWHERE;
+    if (pl.kind == OCA_PERMALINK_AUDIENCE) {
+        const char *here = oca_model_workspace_audience(m);
+        if (!here || strcmp(here, pl.where) != 0) return OCG_LINK_ELSEWHERE;
+    } else if (pl.where[0]) {
+        /* The address it was copied from, with its port or without. */
+        size_t n = strlen(ocg_ui_host());
+        if (SDL_strncasecmp(pl.where, ocg_ui_host(), n) != 0 || (pl.where[n] && pl.where[n] != ':')) return OCG_LINK_ELSEWHERE;
+    }
+    if (!oca_model_channel((oca_model *)m, pl.channel)) return OCG_LINK_UNSEEN;
+    *channel = pl.channel;
+    *message = pl.thread ? pl.thread : pl.message;
+    return OCG_LINK_HERE;
+}
+
+int ocg_ui_link_where(const char *address) {
+    uint64_t chan, mid;
+    return link_message(ocg_ui_model(), address, &chan, &mid);
+}
+
+void ocg_ui_select_link_tab(uint64_t id) {
+    const oca_model *m = ocg_ui_model();
+    const oca_channel *c = m && g_sel ? oca_model_channel((oca_model *)m, g_sel) : NULL;
+    const oca_bookmark *b = ocg_ui_tab_bookmark(c, id);
+    if (!b) return;
+    ocg_ui_select_tab(OCG_TAB_MESSAGES);          /* puts away whatever else the pane showed */
+    g_tab = OCG_TAB_LINK;
+    g_tab_link = id;
+    uint64_t chan, mid;
+    if (link_message(m, b->address, &chan, &mid) == OCG_LINK_HERE) oca_client_open_thread(g_client, chan, mid);
 }
 
 void ocg_ui_select_tab(int t) {
@@ -775,6 +837,18 @@ int ocg_ui_rail_opts_save(const oca_model *m) {
 void ocg_ui_ws_display_name(const oca_model *m, char *out, size_t cap) {
     const char *nm = m ? oca_model_workspace_name(m) : "";
     if (nm && nm[0]) { snprintf(out, cap, "%s", nm); return; }
+    /* An address is its own name, whole: cut at its first dot, 127.0.0.1 read "127". */
+    int addr = g_host[0] == '[' || strchr(g_host, ':') != strrchr(g_host, ':');
+    if (!addr && g_host[0]) {
+        addr = 1;
+        for (const char *p = g_host; *p && *p != ':'; p++) if (!((*p >= '0' && *p <= '9') || *p == '.')) addr = 0;
+    }
+    if (addr) {
+        int v6 = g_host[0] == '[' || strchr(g_host, ':') != strrchr(g_host, ':');
+        size_t n = g_host[0] == '[' ? strcspn(g_host, "]") + 1 : v6 ? strlen(g_host) : strcspn(g_host, ":");
+        snprintf(out, cap, "%.*s", (int)n, g_host);
+        return;
+    }
     size_t i = 0;
     while (g_host[i] && g_host[i] != '.' && g_host[i] != ':' && i < cap - 1) { out[i] = g_host[i]; i++; }
     out[i] = 0;
@@ -790,6 +864,12 @@ void ocg_ui_ws_mode_line(const oca_model *m, char *out, size_t cap) {
     else        snprintf(out, cap, "%s", cap_dn);
 }
 
+int ocg_ui_have_mic(void) {
+    static int have = -1;
+    if (have < 0) { ocv_audio_device d[1]; have = ocv_audio_list(1, d, 1) > 0; }
+    return have;
+}
+
 int ocg_ui_have_camera(void) {
     if (g_have_camera < 0) { ocv_capture_device d[1]; g_have_camera = ocv_capture_list(d, 1) > 0; }
     return g_have_camera;
@@ -797,6 +877,9 @@ int ocg_ui_have_camera(void) {
 
 int ocg_ui_tab_applies(const oca_channel *c, int tab) {
     if (!c) return 0;
+    if (tab == OCG_TAB_LINK) return ocg_ui_tab_bookmark(c, g_tab_link) != NULL;
+    if (tab == OCG_TAB_FILES && (c->hidden_tabs & OCW_TAB_FILES)) return 0;
+    if (tab == OCG_TAB_PINS && (c->hidden_tabs & OCW_TAB_PINS)) return 0;
     if (tab == OCG_TAB_ABOUT && c->kind == OCW_CHANNEL_KIND_DM) return 0;
     /* An encrypted DM has no files, and its pins would be the server's excerpts
      * of ciphertext (PRIVATE-DM.md). */
@@ -835,9 +918,9 @@ void ocg_ui_human_bytes(uint64_t b, char *out, size_t cap) {
 
 int ocg_ui_modal_open(void) {
     return g_prefs_open || g_keys_open || g_about_open || g_wsmgr_open || g_notify_open ||
-           g_browse_open || g_confirm_open || g_sessions_open || g_form_open ||
+           g_confirm_open || g_sessions_open || g_form_open ||
            g_status_open || g_sch_open || g_sr_open || g_jc_open || g_pc_open || g_te_open || g_sv_open ||
-           g_src_open || g_wsu_open || g_cpick_open || g_pj_open;
+           g_src_open || g_wsu_open || g_cpick_open || g_pj_open || g_chprops_open;
 }
 
 const char *ocg_ui_store_path(void) {
@@ -868,8 +951,6 @@ const char *ocg_ui_store_path(void) {
 }
 
 /* This component's state, as the other components reach it. */
-int ocg_ui_dm_compose(void) { return g_dm_compose; }
-void ocg_ui_dm_compose_set(int v) { g_dm_compose = v; }
 int ocg_ui_dirty(void) { return g_dirty; }
 void ocg_ui_dirty_set(int v) { g_dirty = v; }
 float ocg_ui_scene_dy(void) { return g_scene_dy; }
@@ -881,6 +962,51 @@ void ocg_ui_dpi_set(unsigned v) { g_dpi = v; }
 float ocg_ui_text_scale(void) { return g_text_scale; }
 void ocg_ui_text_scale_set(float v) { g_text_scale = v; }
 float ocg_ui_shell_scale(void) { return g_shell_scale; }
+
+static float g_side_pts = OCG_SIDEBAR_PTS_DEFAULT;   /* the chosen width, points */
+static float g_side_win, g_side_winh;                 /* the window's size as last painted (scaled) */
+
+float ocg_ui_sidebar_pts(void) {
+    float p = g_side_pts;
+    if (p < OCG_SIDEBAR_PTS_MIN) p = OCG_SIDEBAR_PTS_MIN;
+    if (p > OCG_SIDEBAR_PTS_MAX) p = OCG_SIDEBAR_PTS_MAX;
+    /* The conversation keeps 360 points of the window, beside the rail and the
+     * members pane when it shows. */
+    float sc = g_shell_scale > 0 ? g_shell_scale : 1.0f;
+    if (g_side_win > 0) {
+        float room = g_side_win / sc - 70.0f - (g_show_members ? 300.0f : 0.0f) - 360.0f;
+        if (p > room) p = room;
+    }
+    if (p < 120.0f) p = 120.0f;
+    return p;
+}
+void  ocg_ui_sidebar_pts_set(float pts) {
+    if (pts < OCG_SIDEBAR_PTS_MIN) pts = OCG_SIDEBAR_PTS_MIN;
+    if (pts > OCG_SIDEBAR_PTS_MAX) pts = OCG_SIDEBAR_PTS_MAX;
+    g_side_pts = pts;
+}
+void  ocg_ui_sidebar_window_set(float w, float h) { g_side_win = w; g_side_winh = h; }
+int ocg_ui_sidebar_strip(float *l, float *t, float *r, float *b) {
+    *l = *t = *r = *b = 0;
+    if (!ocg_ui_client() || !ocg_ui_model() || ocg_ui_window_is_covered() || g_side_winh <= 0) return 0;
+    float x = OCG_RAIL_W + OCG_SIDEBAR_W, half = OCG_UISW(3.0f);
+    *l = x - half; *r = x + half; *b = g_side_winh;
+    return 1;
+}
+void  ocg_ui_sidebar_save(void) {
+    char v[16];
+    snprintf(v, sizeof v, "%d", (int)(g_side_pts + 0.5f));
+    if (ocg_ui_client()) oca_client_set_setting(ocg_ui_client(), OCG_SIDEBAR_SETTING_KEY, v);
+}
+
+static oca_focus g_focus;
+oca_focus *ocg_ui_focus(void) { return &g_focus; }
+
+static int g_away_manual, g_away_auto;
+int  ocg_ui_away_manual(void) { return g_away_manual; }
+void ocg_ui_away_manual_set(int on) { g_away_manual = on ? 1 : 0; }
+int  ocg_ui_away_auto(void) { return g_away_auto; }
+void ocg_ui_away_auto_set(int on) { g_away_auto = on ? 1 : 0; }
 int ocg_ui_form_open(void) { return g_form_open; }
 void ocg_ui_form_open_set(int v) { g_form_open = v; }
 int *ocg_ui_form_open_ref(void) { return &g_form_open; }
@@ -906,10 +1032,16 @@ void ocg_ui_menu_set(int v) { g_menu = v; }
 int ocg_ui_wsu_open(void) { return g_wsu_open; }
 void ocg_ui_wsu_open_set(int v) { g_wsu_open = v; }
 int *ocg_ui_wsu_open_ref(void) { return &g_wsu_open; }
+int ocg_ui_chprops_open(void) { return g_chprops_open; }
+void ocg_ui_chprops_open_set(int v) { g_chprops_open = v; }
+int *ocg_ui_chprops_open_ref(void) { return &g_chprops_open; }
 int ocg_ui_pref_motion(void) { return g_pref_motion; }
 void ocg_ui_pref_motion_set(int v) { g_pref_motion = v; }
 int ocg_ui_pref_contrast(void) { return g_pref_contrast; }
 void ocg_ui_pref_contrast_set(int v) { g_pref_contrast = v; }
+static int g_pref_alt_remind = 1;
+int ocg_ui_pref_alt_remind(void) { return g_pref_alt_remind; }
+void ocg_ui_pref_alt_remind_set(int v) { g_pref_alt_remind = v ? 1 : 0; }
 void ocg_ui_sys_contrast_set(int v) { g_sys_contrast = v; }
 ocg_hooks *ocg_ui_main_hooks(void) { return &g_main_hooks; }
 oca_client *ocg_ui_call_client(void) { return g_call_client; }
@@ -948,9 +1080,6 @@ int *ocg_ui_sv_open_ref(void) { return &g_sv_open; }
 int ocg_ui_src_open(void) { return g_src_open; }
 void ocg_ui_src_open_set(int v) { g_src_open = v; }
 int *ocg_ui_src_open_ref(void) { return &g_src_open; }
-int ocg_ui_browse_open(void) { return g_browse_open; }
-void ocg_ui_browse_open_set(int v) { g_browse_open = v; }
-int *ocg_ui_browse_open_ref(void) { return &g_browse_open; }
 int ocg_ui_sessions_open(void) { return g_sessions_open; }
 void ocg_ui_sessions_open_set(int v) { g_sessions_open = v; }
 int *ocg_ui_sessions_open_ref(void) { return &g_sessions_open; }

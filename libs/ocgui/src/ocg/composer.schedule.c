@@ -70,18 +70,112 @@ static ocg_sch_times g_sch_times[48];
 
 static int   g_n_sch_times;
 
+/* ---- named drafts (REQ-223) --------------------------------------------------
+ *
+ * Up to ten a conversation, beside the composer's own draft: text set aside
+ * under a name, from the send button's menu, and loaded back into the box from
+ * the same menu. Loading one takes it out of the list, since its text is now
+ * the composer's; what was in the box is not lost but set aside as "Earlier".
+ * The menu lists them as they stood when it opened, by id, so a draft that
+ * changed meanwhile on another device is loaded as it is now, or not at all. */
+#define ND_CMD_SAVE 310
+#define ND_CMD_LOAD 320           /* ..ND_CMD_LOAD + OCW_MAX_NAMED_DRAFTS - 1 */
+static uint64_t g_nd_ids[OCW_MAX_NAMED_DRAFTS];
+static int      g_nd_n;
+
+int ocg_composer_named_here(void) {
+    const oca_model *m = ocg_ui_model();
+    if (!m || !ocg_ui_sel() || ocg_ui_view() != OCG_VIEW_HOME || m->thread_open || ocg_ui_conv_is_e2e()) return 0;
+    if (ocg_composer_edit_msg()) return 0;
+    return (int)oca_model_named_drafts(m, ocg_ui_sel(), NULL, 0);
+}
+
+/* The conversation's own composer, where named drafts live: not a thread, not
+ * New message, not an encrypted DM (the server would hold the text). */
+static int named_ok(void) {
+    const oca_model *m = ocg_ui_model();
+    return m && ocg_ui_sel() && ocg_ui_view() == OCG_VIEW_HOME && !m->thread_open &&
+           !ocg_ui_conv_is_e2e() && !ocg_composer_edit_msg();
+}
+
+static void named_save(ocg_window *hwnd) {
+    if (!named_ok() || ocg_composer_ed_len() <= 0) return;
+    uint64_t cid = ocg_ui_sel();
+    if (ocg_composer_named_here() >= (int)OCW_MAX_NAMED_DRAFTS) {
+        ocg_composer_hint("This conversation already keeps ten named drafts. Load or delete one first.", 1);
+        return;
+    }
+    ocg_text_field f[1] = { { OCG_FF_TEXT, "Name", "So you can find it again in this conversation's send menu.", "" } };
+    if (!ocg_modal_form_dialog(hwnd, "Save as a named draft", f, 1)) return;
+    if (cid != ocg_ui_sel() || ocg_composer_ed_len() <= 0) return;   /* the box moved on while asked */
+    char *b = ocg_composer_ed_md_all();
+    if (!b) return;
+    char name[OCW_DRAFT_NAME_MAX + 1];
+    snprintf(name, sizeof name, "%s", f[0].value[0] ? f[0].value : "Draft");
+    oca_client_set_named_draft(ocg_ui_client(), cid, 0, name, b);
+    free(b);
+    ocg_composer_ed_clear();
+    ocg_composer_draft_dirty_set(1);
+    ocg_composer_draft_flush(cid);                 /* the box is empty: its own draft goes */
+    ocg_feedback_confirm("Saved as a named draft. Load it again from the send button\u2019s menu.");
+    ocg_composer_ed_changed(hwnd);
+}
+
+static void named_load(ocg_window *hwnd, int k) {
+    if (!named_ok() || k < 0 || k >= g_nd_n) return;
+    const oca_model *m = ocg_ui_model();
+    uint64_t cid = ocg_ui_sel();
+    const oca_draft_view *list[OCW_MAX_NAMED_DRAFTS];
+    size_t n = oca_model_named_drafts(m, cid, list, OCW_MAX_NAMED_DRAFTS);
+    const oca_draft_view *d = NULL;
+    for (size_t i = 0; i < n && i < OCW_MAX_NAMED_DRAFTS; i++) if (list[i]->id == g_nd_ids[k]) d = list[i];
+    if (!d) { ocg_composer_hint("That named draft is gone: it was loaded or deleted elsewhere.", 1); return; }
+    char *body = strdup(d->body ? d->body : ""), *name = strdup(d->name ? d->name : "");
+    uint64_t id = d->id;
+    if (!body || !name) { free(body); free(name); return; }
+    /* What is in the box is set aside, not lost; loading this one frees its slot. */
+    if (ocg_composer_ed_len() > 0) {
+        char *had = ocg_composer_ed_md_all();
+        if (had) { oca_client_set_named_draft(ocg_ui_client(), cid, 0, "Earlier", had); free(had); }
+    }
+    oca_client_set_named_draft(ocg_ui_client(), cid, id, name, "");   /* now the composer's */
+    ocg_composer_ed_set_md(body);
+    ocg_composer_draft_dirty_set(1);
+    ocg_composer_draft_flush(cid);                 /* and saved as the composer's draft */
+    free(body); free(name);
+    ocg_composer_ed_changed(hwnd);
+}
+
 void ocg_composer_sched_menu_open(float x, float y) {
     /* Presets are DURATIONS from now, plus a fixed morning — the two ways people
      * actually name a send time. "Tomorrow morning" is 09:00 local because a
      * scheduled message is about the recipient's day. */
     ocg_menu_n_mi_set(0);
-    OCG_MI_SECTION("SEND LATER");
-    OCG_MI_ITEM(300, "In 30 minutes");
-    OCG_MI_ITEM(301, "In 1 hour");
-    OCG_MI_ITEM(302, "Tomorrow, 9:00");
-    OCG_MI_ITEM(303, "Custom date and time");
-    ocg_ui_menu_set(OCG_MENU_SCHED); ocg_menu_headerblock_set(0); ocg_menu_hover_set(-1); ocg_menu_w_set(200);
-    ocg_menu_x_set(x - 40);
+    if (ocg_composer_ed_len() > 0) {
+        OCG_MI_SECTION("SEND LATER");
+        OCG_MI_ITEM(300, "In 30 minutes");
+        OCG_MI_ITEM(301, "In 1 hour");
+        OCG_MI_ITEM(302, "Tomorrow, 9:00");
+        OCG_MI_ITEM(303, "Custom date and time");
+    }
+    g_nd_n = 0;
+    if (named_ok()) {
+        const oca_draft_view *list[OCW_MAX_NAMED_DRAFTS];
+        size_t n = oca_model_named_drafts(ocg_ui_model(), ocg_ui_sel(), list, OCW_MAX_NAMED_DRAFTS);
+        if (n > OCW_MAX_NAMED_DRAFTS) n = OCW_MAX_NAMED_DRAFTS;
+        if (n || ocg_composer_ed_len() > 0) OCG_MI_SECTION("DRAFTS HERE");
+        if (ocg_composer_ed_len() > 0 && n < OCW_MAX_NAMED_DRAFTS) OCG_MI_ITEM(ND_CMD_SAVE, "Save as a named draft\u2026");
+        for (size_t i = 0; i < n; i++) {
+            g_nd_ids[g_nd_n] = list[i]->id;
+            OCG_MI_ITEM(ND_CMD_LOAD + g_nd_n, list[i]->name);
+            g_nd_n++;
+        }
+    }
+    /* Wider with its drafts (REQ-223), for "Save as a named draft…" and the
+     * names, grown leftward: the button is at the window's right edge. */
+    float mw = named_ok() ? 260.0f : 200.0f;
+    ocg_ui_menu_set(OCG_MENU_SCHED); ocg_menu_headerblock_set(0); ocg_menu_hover_set(-1); ocg_menu_w_set(mw);
+    ocg_menu_x_set(x - 40 - (mw - 200.0f));
     /* MEASURED, and grown upward from a fixed bottom edge. This was a literal
      * `y - 120`, which fit three presets; the fourth row pushed the panel past the
      * window's bottom edge and cut "Custom date and time" in half. */
@@ -92,7 +186,10 @@ void ocg_composer_sched_menu_open(float x, float y) {
 }
 
 void ocg_composer_sched_menu_run(ocg_window *hwnd, int cmd) {
-    if (!ocg_ui_client() || !ocg_ui_sel() || ocg_composer_ed_len() <= 0) return;
+    if (!ocg_ui_client() || !ocg_ui_sel()) return;
+    if (cmd == ND_CMD_SAVE) { named_save(hwnd); return; }
+    if (cmd >= ND_CMD_LOAD && cmd < ND_CMD_LOAD + (int)OCW_MAX_NAMED_DRAFTS) { named_load(hwnd, cmd - ND_CMD_LOAD); return; }
+    if (ocg_composer_ed_len() <= 0) return;
     if (cmd == 303) { sched_custom_open(hwnd); return; }
     uint64_t now = (uint64_t)ocg_ui_app_time() * 1000ULL, at = now;
     if (cmd == 300) at = now + 30ULL * 60 * 1000;

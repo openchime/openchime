@@ -28,11 +28,17 @@
 
 static uint64_t rd_u64(const uint8_t *p) { uint64_t v = 0; for (int i = 0; i < 8; i++) v = (v << 8) | p[i]; return v; }
 
-/* Let the relay handle what has arrived: wait (briefly) for the socket to be
- * readable, then relay it all. */
+/* What the clients have sent this relay, in datagrams. */
+static uint64_t g_sent;
+
+/* The relay takes in every datagram sent to it, each relayed as it comes. */
 static void pump(ocd_relay *r, int fd) {
-    struct pollfd pfd = { fd, POLLIN, 0 };
-    if (poll(&pfd, 1, 200) > 0) while (ocd_relay_on_readable(r, 64)) {}
+    ocd_relay_traffic t;
+    for (ocd_relay_traffic_of(r, &t); t.in_datagrams < g_sent; ocd_relay_traffic_of(r, &t)) {
+        struct pollfd pfd = { fd, POLLIN, 0 };
+        (void)poll(&pfd, 1, -1);
+        while (ocd_relay_on_readable(r, 64)) {}
+    }
 }
 
 /* The relay here is pumped on the test's own thread, so anything it forwards is
@@ -52,7 +58,7 @@ static void udp_send_s(int fd, const struct sockaddr *to, socklen_t tolen, const
     pkt[tlen] = (uint8_t)(seq >> 8); pkt[tlen + 1] = (uint8_t)seq;
     pkt[tlen + 2] = stream;
     if (pl) memcpy(pkt + tlen + 3, payload, pl);
-    sendto(fd, pkt, tlen + 3 + pl, 0, to, to ? tolen : 0);
+    if (sendto(fd, pkt, tlen + 3 + pl, 0, to, to ? tolen : 0) >= 0) g_sent++;
 }
 static void udp_send_n(int fd, const struct sockaddr *to, socklen_t tolen, const uint8_t *tok,
                        size_t tlen, uint16_t seq, const char *payload) {
@@ -126,6 +132,7 @@ static void test_relay(void) {
     socklen_t sl = sizeof relay_addr; getsockname(udp, (struct sockaddr *)&relay_addr, &sl);
     ocd_relay_hooks hooks = { on_gone, on_tcp, NULL };
     ocd_relay *r = ocd_relay_open(udp, &hooks, NULL);
+    g_sent = 0;
     CHECK(r != NULL);
     if (!r) return;
     ocd_relay_set_clock(r, relay_now);
@@ -316,6 +323,7 @@ static void test_recording(void) {
     socklen_t sl = sizeof ra; getsockname(udp, (struct sockaddr *)&ra, &sl);
     ocd_relay_hooks hooks = { on_gone, on_tcp, on_record };
     ocd_relay *r = ocd_relay_open(udp, &hooks, NULL);
+    g_sent = 0;
     CHECK(r != NULL);
     if (!r) { close(udp); return; }
     /* A (1) and B (2) on UDP and D (4) on the connection, in call 600; C (3) in 700. */
@@ -400,6 +408,7 @@ static void test_streams(void) {
     socklen_t sl = sizeof ra; getsockname(udp, (struct sockaddr *)&ra, &sl);
     ocd_relay_hooks hooks = { on_gone, on_tcp, NULL };
     ocd_relay *r = ocd_relay_open(udp, &hooks, NULL);
+    g_sent = 0;
     CHECK(r != NULL);
     if (!r) { close(udp); return; }
 
@@ -478,7 +487,7 @@ static void test_streams(void) {
     pump(r, udp);
     CHECK(udp_recv(cB, &sender, &seq, body, sizeof body) == -1);
     { uint8_t shorty[18]; memcpy(shorty, tA, 16); shorty[16] = 0; shorty[17] = 9;
-      sendto(cA, shorty, sizeof shorty, 0, (const struct sockaddr *)&ra, sizeof ra); }
+      if (sendto(cA, shorty, sizeof shorty, 0, (const struct sockaddr *)&ra, sizeof ra) >= 0) g_sent++; }
     pump(r, udp);
     CHECK(udp_recv(cA, &sender, &seq, body, sizeof body) == -1);   /* not even an echo */
     CHECK(ocd_relay_from_tcp(r, 104, 9, OCW_CALL_STREAMS, (const uint8_t *)"x", 1) == 0);
@@ -530,6 +539,7 @@ static void test_addressing(void) {
     uint16_t port = ntohs(dual ? ((struct sockaddr_in6 *)&self)->sin6_port
                                : ((struct sockaddr_in *)&self)->sin_port);
     ocd_relay *r = ocd_relay_open(udp, NULL, NULL);
+    g_sent = 0;
     CHECK(r != NULL);
     if (!r) { close(udp); return; }
 

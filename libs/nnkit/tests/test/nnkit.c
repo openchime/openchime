@@ -991,6 +991,176 @@ static void test_attend_q8(void) {
     CHECK(attend_q8_case(37, 256));
 }
 
+/* ---- the 2-D kernels: small cases worked by hand, then naive versions --------
+ * The hand cases are exact (every value a small integer or a sum of quarters);
+ * the operation counts are the formulas nnkit.h states. */
+
+static int near(const float *got, const float *want, int n, float tol) {
+    for (int i = 0; i < n; i++)
+        if (fabsf(got[i] - want[i]) > tol) {
+            printf("    [%d] %g, want %g\n", i, (double)got[i], (double)want[i]);
+            return 0;
+        }
+    return 1;
+}
+
+/* A 3x3 image of 1..9; a 3x3 window of ones sums each neighbourhood. */
+static int conv2d_hand_checks(void) {
+    float x[9], w[9 * 8] = { 0 }, y[9], col[81];
+    for (int i = 0; i < 9; i++) x[i] = (float)(i + 1);
+    for (int t = 0; t < 9; t++) w[t * 8] = 1.0f;
+    uint64_t macs = 0;
+    nn_conv2d(x, 3, 3, 1, 3, 3, 1, 1, 1, w, NULL, 1, y, 3, 3, col, &macs);
+    const float same[9] = { 12, 21, 16, 27, 45, 33, 24, 39, 28 };
+    int ok = near(y, same, 9, 0) && macs == 81;
+    /* Stride 2, SAME (one row and column of padding before): the corners, plus
+     * a bias of 0.5. */
+    const float b[1] = { 0.5f };
+    macs = 0;
+    nn_conv2d(x, 3, 3, 1, 3, 3, 2, 1, 1, w, b, 1, y, 2, 2, col, &macs);
+    const float s2[4] = { 12.5f, 16.5f, 24.5f, 28.5f };
+    ok = ok && near(y, s2, 4, 0) && macs == 36;
+    /* Two channels in and out: out 0 reads channel 0, out 1 a tenth of channel 1
+     * (ten times channel 0), so both are the sums; 1x1, stride 1 reads x as it is. */
+    float x2[18], w2[2 * 8] = { 0 }, y2[18];
+    for (int i = 0; i < 9; i++) { x2[2 * i] = (float)(i + 1); x2[2 * i + 1] = 10.0f * (float)(i + 1); }
+    w2[0] = 1.0f;                /* ci 0 -> co 0 */
+    w2[8 + 1] = 0.5f;            /* ci 1 -> co 1 */
+    macs = 0;
+    nn_conv2d(x2, 3, 3, 2, 1, 1, 1, 0, 0, w2, NULL, 2, y2, 3, 3, NULL, &macs);
+    for (int i = 0; i < 9; i++) ok = ok && y2[2 * i] == (float)(i + 1) && y2[2 * i + 1] == 5.0f * (float)(i + 1);
+    return ok && macs == 36 && nn_conv2d_scratch(3, 3, 1, 1, 2, 1) == 0 && nn_conv2d_scratch(2, 2, 3, 3, 1, 2) == 36;
+}
+
+static int dwconv2d_hand_checks(void) {
+    float x[18], w[18], y[18];
+    for (int i = 0; i < 9; i++) { x[2 * i] = (float)(i + 1); x[2 * i + 1] = -(float)(i + 1); }
+    for (int t = 0; t < 9; t++) { w[2 * t] = 1.0f; w[2 * t + 1] = 2.0f; }
+    const float b[2] = { 1.0f, 0.0f };
+    uint64_t macs = 0;
+    nn_dwconv2d(x, 3, 3, 2, 3, 1, 1, 1, w, b, y, 3, 3, &macs);
+    const float sums[9] = { 12, 21, 16, 27, 45, 33, 24, 39, 28 };
+    int ok = macs == 162;
+    for (int i = 0; i < 9; i++) ok = ok && y[2 * i] == sums[i] + 1.0f && y[2 * i + 1] == -2.0f * sums[i];
+    macs = 0;
+    nn_dwconv2d(x, 3, 3, 2, 3, 2, 1, 1, w, NULL, y, 2, 2, &macs);
+    const float corners[4] = { 12, 16, 24, 28 };
+    for (int i = 0; i < 4; i++) ok = ok && y[2 * i] == corners[i] && y[2 * i + 1] == -2.0f * corners[i];
+    return ok && macs == 72;
+}
+
+static int image_elementwise_checks(void) {
+    float v[7] = { -4, -3, -1, 0, 1, 3, 4 };
+    const float hs[7] = { 0, 0, -1.0f / 3.0f, 0, 2.0f / 3.0f, 3, 4 };
+    uint64_t macs = 0;
+    nn_hard_swish(v, 7, &macs);
+    int ok = near(v, hs, 7, 1e-7f) && macs == 7;
+    /* 2x2 of two channels: means 2.5 and -5. */
+    const float px[8] = { 1, -2, 2, -4, 3, -6, 4, -8 };
+    float m[2];
+    macs = 0;
+    nn_avgpool2d(px, 2, 2, 2, m, &macs);
+    ok = ok && m[0] == 2.5f && m[1] == -5.0f && macs == 8;
+    /* [[0, 1], [2, 3]] to 4x4: half-pixel centres fall a quarter in from each
+     * source pixel; the outer ones clamp to the edge. */
+    const float sq[4] = { 0, 1, 2, 3 };
+    const float up[16] = { 0, 0.25f, 0.75f, 1, 0.5f, 0.75f, 1.25f, 1.5f, 1.5f, 1.75f, 2.25f, 2.5f, 2, 2.25f, 2.75f, 3 };
+    float r[16];
+    macs = 0;
+    nn_resize_bilinear(sq, 2, 2, 1, r, 4, 4, &macs);
+    ok = ok && near(r, up, 16, 0) && macs == 64;
+    /* Down 4x4 to 2x2: each output on the corner where four sources meet, their mean. */
+    float dn[4];
+    nn_resize_bilinear(up, 4, 4, 1, dn, 2, 2, NULL);
+    const float down[4] = { (0 + 0.25f + 0.5f + 0.75f) / 4, (0.75f + 1 + 1.25f + 1.5f) / 4,
+                            (1.5f + 1.75f + 2 + 2.25f) / 4, (2.25f + 2.5f + 2.75f + 3) / 4 };
+    return ok && near(dn, down, 4, 1e-6f);
+}
+
+/* Random shapes against the operators' definitions summed in double. */
+static int conv2d_case(int h, int w, int cin, int cout, int k, int stride) {
+    int oh = (h + stride - 1) / stride, ow = (w + stride - 1) / stride;
+    int pt = ((oh - 1) * stride + k - h) / 2, pl = ((ow - 1) * stride + k - w) / 2;
+    if (pt < 0) pt = 0;
+    if (pl < 0) pl = 0;
+    int np = NN_ROUND(cout, 8);
+    size_t nx = (size_t)h * w * cin, nw = (size_t)k * k * cin * np, ny = (size_t)oh * ow * cout;
+    float *x = malloc(nx * sizeof *x), *wt = calloc(nw, sizeof *wt), *b = malloc((size_t)cout * sizeof *b);
+    float *y = malloc(ny * sizeof *y), *col = malloc((nn_conv2d_scratch(oh, ow, k, k, cin, stride) + 1) * sizeof *col);
+    for (size_t i = 0; i < nx; i++) x[i] = rnd_f(-1, 1);
+    for (int t = 0; t < k * k * cin; t++)
+        for (int o = 0; o < cout; o++) wt[(size_t)t * np + o] = rnd_f(-1, 1);
+    for (int o = 0; o < cout; o++) b[o] = rnd_f(-1, 1);
+    uint64_t macs = 0;
+    nn_conv2d(x, h, w, cin, k, k, stride, pt, pl, wt, b, cout, y, oh, ow, col, &macs);
+    int ok = macs == (uint64_t)oh * ow * cout * k * k * cin;
+    for (int oy = 0; ok && oy < oh; oy++)
+        for (int ox = 0; ok && ox < ow; ox++)
+            for (int o = 0; ok && o < cout; o++) {
+                double s = b[o];
+                for (int i = 0; i < k; i++)
+                    for (int j = 0; j < k; j++) {
+                        int iy = oy * stride - pt + i, ix = ox * stride - pl + j;
+                        if (iy < 0 || iy >= h || ix < 0 || ix >= w) continue;
+                        for (int c = 0; c < cin; c++)
+                            s += (double)x[((size_t)iy * w + ix) * cin + c] * wt[((size_t)(i * k + j) * cin + c) * np + o];
+                    }
+                ok = close_to(y[((size_t)oy * ow + ox) * cout + o], s, 1e-5);
+            }
+    if (!ok) printf("    conv2d %dx%dx%d -> %d, k %d stride %d\n", h, w, cin, cout, k, stride);
+    free(x); free(wt); free(b); free(y); free(col);
+    return ok;
+}
+
+static int dwconv2d_case(int h, int w, int c, int k, int stride) {
+    int oh = (h + stride - 1) / stride, ow = (w + stride - 1) / stride;
+    int pt = ((oh - 1) * stride + k - h) / 2, pl = ((ow - 1) * stride + k - w) / 2;
+    if (pt < 0) pt = 0;
+    if (pl < 0) pl = 0;
+    size_t nx = (size_t)h * w * c, ny = (size_t)oh * ow * c;
+    float *x = malloc(nx * sizeof *x), *wt = malloc((size_t)k * k * c * sizeof *wt), *b = malloc((size_t)c * sizeof *b);
+    float *y = malloc(ny * sizeof *y);
+    for (size_t i = 0; i < nx; i++) x[i] = rnd_f(-1, 1);
+    for (int i = 0; i < k * k * c; i++) wt[i] = rnd_f(-1, 1);
+    for (int i = 0; i < c; i++) b[i] = rnd_f(-1, 1);
+    uint64_t macs = 0;
+    nn_dwconv2d(x, h, w, c, k, stride, pt, pl, wt, b, y, oh, ow, &macs);
+    int ok = macs == (uint64_t)oh * ow * c * k * k;
+    for (int oy = 0; ok && oy < oh; oy++)
+        for (int ox = 0; ok && ox < ow; ox++)
+            for (int ch = 0; ok && ch < c; ch++) {
+                double s = b[ch];
+                for (int i = 0; i < k; i++)
+                    for (int j = 0; j < k; j++) {
+                        int iy = oy * stride - pt + i, ix = ox * stride - pl + j;
+                        if (iy >= 0 && iy < h && ix >= 0 && ix < w)
+                            s += (double)x[((size_t)iy * w + ix) * c + ch] * wt[(i * k + j) * c + ch];
+                    }
+                ok = close_to(y[((size_t)oy * ow + ox) * c + ch], s, 1e-5);
+            }
+    if (!ok) printf("    dwconv2d %dx%dx%d, k %d stride %d\n", h, w, c, k, stride);
+    free(x); free(wt); free(b); free(y);
+    return ok;
+}
+
+static void test_conv2d(void) {
+    CHECK(conv2d_hand_checks());
+    CHECK(conv2d_case(9, 16, 3, 16, 3, 2));    /* the segmenter's first layer, smaller */
+    CHECK(conv2d_case(5, 7, 24, 13, 1, 1));
+    CHECK(conv2d_case(8, 6, 5, 9, 5, 1));
+    CHECK(conv2d_case(7, 7, 4, 8, 3, 2));
+}
+
+static void test_dwconv2d(void) {
+    CHECK(dwconv2d_hand_checks());
+    CHECK(dwconv2d_case(9, 16, 24, 3, 1));
+    CHECK(dwconv2d_case(18, 32, 16, 3, 2));
+    CHECK(dwconv2d_case(9, 16, 20, 5, 1));
+    CHECK(dwconv2d_case(17, 31, 8, 5, 2));
+}
+
+static void test_image_elementwise(void) { CHECK(image_elementwise_checks()); }
+
 int run_nnkit_tests(void) {
     printf("test_nnkit: the kernels against naive versions\n");
     test_dql();
@@ -1016,5 +1186,8 @@ int run_nnkit_tests(void) {
     test_conv_causal();
     test_delta();
     test_attend_q8();
+    test_conv2d();
+    test_dwconv2d();
+    test_image_elementwise();
     return failures;
 }

@@ -77,6 +77,7 @@ void ocg_wsmgr_act(ocg_window *hwnd, int row, int act) {
         ocg_workspaces_logging_out_set(1);
         break;
     case OCG_WSM_FORGET: wsmgr_ask_forget(hwnd, row); break;
+    case OCG_WSM_PICK:   ocg_workspaces_wsp_pick(ws); break;
     }
 }
 
@@ -241,9 +242,15 @@ void ocg_wsmgr_draw_wsmgr(ocg_gfx *rt, ocg_rectf reg) {
         /* Buttons right-aligned, built right-to-left so widths can vary: the
          * dialog's own buttons (ocg_modal_button), so they read as one control. */
         float bx = hl_r - pad, by = y + (rowh - bh) / 2;
-        struct { const char *lbl; int act; int kind; } B[2];
+        struct { const char *lbl; int act; int kind; } B[3];
         int nb = 0;
+        int chk = ocg_workspaces_wsp_state(ocg_workspaces_sw()[i].ws);
         B[nb].lbl = "Remove"; B[nb].act = OCG_WSM_FORGET; B[nb].kind = OCG_MB_DANGER; nb++;
+        /* Being checked: picked for Remove N, or not -- the person's, whatever the check says. */
+        if (chk >= 0) {
+            int on = ocg_workspaces_wsp_picked(ocg_workspaces_sw()[i].ws);
+            B[nb].lbl = on ? "Picked" : "Pick"; B[nb].act = OCG_WSM_PICK; B[nb].kind = on ? OCG_MB_PRIMARY : OCG_MB_NORMAL; nb++;
+        }
         if (live && !ocg_workspaces_sw()[i].current) { B[nb].lbl = "Switch to"; B[nb].act = OCG_WSM_GO; B[nb].kind = OCG_MB_NORMAL; nb++; }
         else if (live)                { B[nb].lbl = "Sign out";  B[nb].act = OCG_WSM_SIGNOUT; B[nb].kind = OCG_MB_NORMAL; nb++; }
         else                          { B[nb].lbl = "Sign in";   B[nb].act = OCG_WSM_GO; B[nb].kind = OCG_MB_NORMAL; nb++; }
@@ -265,6 +272,9 @@ void ocg_wsmgr_draw_wsmgr(ocg_gfx *rt, ocg_rectf reg) {
         float tx = hl_l + pad, tr = bx - pad, ty = y + (rowh - l1 - l2) / 2;
         const char *state = ocg_workspaces_sw()[i].current ? "current" : live ? "connected" : "signed out";
         uint32_t sc = ocg_workspaces_sw()[i].current ? OCG_COL_ACCENT : live ? OCG_COL_ONLINE : OCG_COL_FAINT;
+        if (chk == OCG_WSP_CHECKING) state = "checking\u2026";
+        else if (chk == OCG_WSP_ANSWERED) { state = "answered"; sc = OCG_COL_ONLINE; }
+        else if (chk == OCG_WSP_GONE) { state = "not reachable"; sc = OCG_COL_DANGER; }
         float sw = ocg_draw_text_width(state, ocg_draw_meta()), gap = OCG_UIS(10);
         float nr = tx + ocg_draw_text_width(ocg_workspaces_sw()[i].label, ocg_draw_ui_b());
         if (nr > tr - gap - sw) nr = tr - gap - sw;

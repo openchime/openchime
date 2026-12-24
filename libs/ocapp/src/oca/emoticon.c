@@ -32,12 +32,12 @@ static int is_space(char c) { return c == ' ' || c == '\t' || c == '\n' || c == 
 /* Whether byte `at` lies in code: inside a span the renderer would draw as
  * code, or past a fence or a backtick not yet closed -- the composer holds text
  * still being typed, where an open code span has no closing delimiter yet. */
-static int in_code(const char *text, size_t len, size_t at) {
+int oca_text_in_code(const char *text, size_t len, size_t at) {
     oct_rt_span sp[OCT_RT_MAX];
     size_t n = oct_rt_scan(text, len, sp, OCT_RT_MAX);
     if (n > OCT_RT_MAX) n = OCT_RT_MAX;
     for (size_t i = 0; i < n; i++)
-        if ((sp[i].style & (OCT_RT_CODE | OCT_RT_CODEBLOCK)) && at >= sp[i].start && at < sp[i].start + sp[i].len)
+        if ((sp[i].style & (OCT_RT_CODE | OCT_RT_CODEBLOCK | OCT_RT_MATH | OCT_RT_MATHBLOCK)) && at >= sp[i].start && at < sp[i].start + sp[i].len)
             return 1;
     int fenced = 0, ticks = 0;
     for (size_t i = 0; i < at && i < len; i++) {
@@ -60,7 +60,7 @@ const char *oca_emoticon_before(const char *text, size_t len, size_t caret, size
         size_t s = caret - n;
         if (memcmp(text + s, TABLE[i].text, n) != 0) continue;
         if (s > 0 && !is_space(text[s - 1])) continue;   /* part of a longer word */
-        if (in_code(text, len, s)) return NULL;
+        if (oca_text_in_code(text, len, s)) return NULL;
         if (start) *start = s;
         return TABLE[i].emoji;
     }

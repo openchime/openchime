@@ -4,7 +4,10 @@
 #endif
 #include <mbedtls/sha256.h>
 #include "ocs/clock.h"
+#include "ocd/activity.h"
 #include "ocd/callrec_worker.h"
+#include "ocd/harness.h"
+#include "ocd/heavy_budget.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -23,7 +26,7 @@
 #define GATE_POLL_MS 50
 #define WORKER_NICE  10
 
-typedef struct job { uint64_t rec_id; char *spool; struct job *next; } job;
+typedef struct job { uint64_t rec_id; char *spool; struct job *next; ocd_heavy_ask ask; } job;   /* ask: its memory (heavy_budget.h) */
 typedef struct result_node { ocd_callrec_result r; struct result_node *next; } result_node;
 
 struct ocd_callrec_worker {
@@ -136,9 +139,7 @@ static void run_one(ocd_callrec_worker *w, job *j, ocd_callrec_result *r) {
 }
 
 static void wait_ms(ocd_callrec_worker *w, unsigned ms) {
-    struct timespec until;
-    ocs_clock_deadline(&until, CLOCK_MONOTONIC, ms);
-    pthread_cond_timedwait(&w->cv, &w->mu, &until);
+    ocs_clock_wait_until(&w->cv, &w->mu, CLOCK_MONOTONIC, ocs_clock_mono_ms() + ms);
 }
 
 /* The oldest recording waiting, taken off the queue and made the running one;
@@ -157,11 +158,13 @@ static job *take(ocd_callrec_worker *w) {
 static void make_one(ocd_callrec_worker *w, job *j) {
     result_node *n = calloc(1, sizeof *n);
     if (n) { n->r.rec_id = j->rec_id; run_one(w, j, &n->r); }
+    ocd_heavy_release(ocd_heavy_global(), &j->ask);   /* every path: done with its memory */
     free(j->spool);
     free(j);
+    ocd_activity_end(OCD_BUSY_CALL_WORK);
     pthread_mutex_lock(&w->mu);
     w->running = 0;
-    if (n && (w->stopping || n->r.status == OCD_CALLREC_CANCELLED)) { free(n); n = NULL; }
+    if (!n || w->stopping || n->r.status == OCD_CALLREC_CANCELLED) { free(n); n = NULL; OCD_HARNESS_WORK_END(); }
     if (n) {
         if (w->out_tail) w->out_tail->next = n; else w->out_head = n;
         w->out_tail = n;
@@ -169,6 +172,9 @@ static void make_one(ocd_callrec_worker *w, job *j) {
     pthread_mutex_unlock(&w->mu);
     if (n) { uint64_t one = 1; ssize_t rc = write(w->evfd, &one, sizeof one); (void)rc; }
 }
+
+static uint64_t estimate(void) { return ocd_heavy_est_callrec(OCD_CALLREC_WIDTH, OCD_CALLREC_HEIGHT); }
+static int quit(void *ctx) { return ((ocd_callrec_worker *)ctx)->stopping; }
 
 static void *run(void *arg) {
     ocd_callrec_worker *w = arg;
@@ -178,13 +184,22 @@ static void *run(void *arg) {
         pthread_mutex_lock(&w->mu);
         for (;;) {
             if (w->stopping) break;
-            if (!w->in_head || w->held) { pthread_cond_wait(&w->cv, &w->mu); continue; }
+            if (!w->in_head || w->held) { ocs_clock_wait_until(&w->cv, &w->mu, CLOCK_MONOTONIC, UINT64_MAX); continue; }
             if (w->gate && w->gate(w->gate_ctx)) { wait_ms(w, GATE_POLL_MS); continue; }
             break;
         }
         if (w->stopping) { pthread_mutex_unlock(&w->mu); break; }
         job *j = take(w);
         pthread_mutex_unlock(&w->mu);
+        ocd_heavy *hb = ocd_heavy_global();     /* its memory first */
+        if (!ocd_heavy_ask_for(hb, &j->ask, OCD_HEAVY_CALLREC, estimate()) && !ocd_heavy_wait(hb, &j->ask, quit, w)) {
+            pthread_mutex_lock(&w->mu);
+            w->running = 0;
+            pthread_mutex_unlock(&w->mu);
+            free(j->spool); free(j); OCD_HARNESS_WORK_END();   /* its spool stays for the next start */
+            ocd_activity_end(OCD_BUSY_CALL_WORK);
+            break;
+        }
         make_one(w, j);
     }
     return NULL;
@@ -197,6 +212,11 @@ size_t ocd_callrec_worker_step(ocd_callrec_worker *w, uint64_t now) {
     for (;;) {
         pthread_mutex_lock(&w->mu);
         int go = w->in_head && !w->held && !w->stopping && !(w->gate && w->gate(w->gate_ctx));
+        if (go) {                               /* its memory: not granted, it stays queued */
+            job *h = w->in_head;
+            ocd_heavy *hb = ocd_heavy_global();
+            go = h->ask.state ? ocd_heavy_granted(hb, &h->ask) : ocd_heavy_ask_for(hb, &h->ask, OCD_HEAVY_CALLREC, estimate());
+        }
         job *j = go ? take(w) : NULL;
         pthread_mutex_unlock(&w->mu);
         if (!j) break;
@@ -262,9 +282,15 @@ void ocd_callrec_worker_stop(ocd_callrec_worker *w) {
     w->stopping = 1;
     pthread_cond_broadcast(&w->cv);
     pthread_mutex_unlock(&w->mu);
+    ocd_heavy_wake(ocd_heavy_global());
     if (w->threaded) pthread_join(w->thread, NULL);
-    for (job *j = w->in_head, *next; j; j = next) { next = j->next; free(j->spool); free(j); }
-    for (result_node *n = w->out_head, *next; n; n = next) { next = n->next; free(n); }
+    for (job *j = w->in_head, *next; j; j = next) {
+        next = j->next;
+        ocd_heavy_release(ocd_heavy_global(), &j->ask);
+        free(j->spool); free(j); OCD_HARNESS_WORK_END();
+        ocd_activity_end(OCD_BUSY_CALL_WORK);
+    }
+    for (result_node *n = w->out_head, *next; n; n = next) { next = n->next; free(n); OCD_HARNESS_WORK_END(); }
     pthread_cond_destroy(&w->cv);
     pthread_mutex_destroy(&w->mu);
     close(w->evfd);
@@ -288,6 +314,8 @@ int ocd_callrec_worker_submit(ocd_callrec_worker *w, uint64_t rec_id, const char
     j->rec_id = rec_id;
     if (w->in_tail) w->in_tail->next = j; else w->in_head = j;
     w->in_tail = j;
+    OCD_HARNESS_WORK_BEGIN();                /* until its result is taken (harness.h) */
+    ocd_activity_begin(OCD_BUSY_CALL_WORK);  /* until it is made, or dropped (activity.h) */
     w->queued++;
     pthread_cond_signal(&w->cv);
     pthread_mutex_unlock(&w->mu);
@@ -302,6 +330,7 @@ int ocd_callrec_worker_next_result(ocd_callrec_worker *w, ocd_callrec_result *ou
     if (!n) return 0;
     *out = n->r;
     free(n);
+    OCD_HARNESS_WORK_END();
     return 1;
 }
 

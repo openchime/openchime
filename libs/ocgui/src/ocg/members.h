@@ -2,6 +2,7 @@
 #ifndef OCG_MEMBERS_H
 #define OCG_MEMBERS_H
 
+#include "oca/templates.h"
 #include "ocg/ui.h"
 #include "ocg/activity.h"
 #include "ocg/composer.h"
@@ -16,7 +17,7 @@
 #include "ocg/feedback.h"
 
 /* The card's links, from the workspace's own fields: where each was drawn. */
-typedef struct { ocg_rectf r; uint64_t field_id; } ocg_prof_link;
+typedef struct { ocg_rectf r; uint64_t field_id; uint64_t uid; } ocg_prof_link;   /* uid: a person field's person (REQ-240), 0 a link */
 
 /* The SELF card's action buttons — the commands the profile popover no longer
  * lists top-level. Each carries a ocg_dispatch_menu_dispatch cmd; the bodies are all
@@ -35,13 +36,22 @@ void ocg_members_chrome_hover_set(int which);
 uint64_t ocg_members_mem_hover(void);
 void     ocg_members_mem_hover_set(uint64_t uid);
 ocg_rectf ocg_members_prof_dm_btn(void);
+ocg_rectf ocg_members_prof_files_btn(void);     /* View files: empty when not offered */
+ocg_rectf ocg_members_prof_say_btn(void);   /* Play how the name is said; empty when not shown */
 ocg_rectf ocg_members_prof_mute_btn(void);
 ocg_rectf ocg_members_prof_block_btn(void);
 const ocg_prof_link *ocg_members_prof_link(void);        /* ocg_members_n_prof_link() of them */
 int ocg_members_n_prof_link(void);
 const ocg_selfcard_btn *ocg_members_selfcard_btn(void);  /* ocg_members_n_selfcard_btn() of them */
 int ocg_members_n_selfcard_btn(void);
+/* Your own card as others see it (Preview as others see it): its button, the
+ * bar's Close, and turning it on or off. */
+ocg_rectf ocg_members_prof_preview_btn(void);
+ocg_rectf ocg_members_prof_preview_close(void);
+void ocg_members_prof_preview_set(int on);
 int  ocg_members_await_invite(void);
+int  ocg_members_await_batch(void);          /* several invited, awaiting their answers */
+void ocg_members_await_batch_set(int on);
 void ocg_members_await_invite_set(int on);
 ocg_rectf ocg_members_rp_back(void);
 ocg_rectf ocg_members_rp_close(void);
@@ -94,6 +104,16 @@ void ocg_members_invite_people(ocg_window *hwnd, uint8_t role);
  * Remove someone all come here, the last without the picker -- a person's
  * Remove is on their row. */
 void ocg_members_open(ocg_window *hwnd, uint64_t cid, int adding);
+/* Once a tick: an adding refused because those people have a conversation
+ * already opens that one, saying so. */
+void ocg_members_dm_exists_tick(const oca_model *m);
+/* A channel asked to be made under `name`: once the daemon says it is made, it opens with Add
+ * people showing, whose Cancel reads Skip (as Slack does), and what template
+ * `tpl` (NULL for none) sets beyond its topic and description is set. */
+void ocg_members_await_created(const char *name, const oca_channel_template *tpl);
+void ocg_members_created_tick(ocg_window *hwnd);
+/* Whether Add people's Cancel reads Skip: opened for a channel just made. */
+int ocg_members_add_skips(void);
 /* The people directory (REQ-289).
  *
  * Slack's shape: a full pane with a search ocg_field and a row per person — avatar,
@@ -106,6 +126,13 @@ void ocg_members_open(ocg_window *hwnd, uint64_t cid, int adding);
  * (REQ-289): before that a client knew nothing about anyone but itself, and a
  * directory would have been a list of names. */
 void ocg_members_draw_directory(ocg_gfx *rt, const oca_model *m, ocg_rectf reg);
+/* The directory's tabs (CLIENT.md, "The directory"). */
+enum { OCG_DIR_PEOPLE = 0, OCG_DIR_CHANNELS = 1, OCG_DIR_GROUPS = 2 };
+void ocg_members_dir_tab_set(int tab);
+int  ocg_members_dir_tab(void);
+/* A press in the directory: a tab, a filter or sort, a channel's Join or
+ * Open. 1 when it was one. */
+int  ocg_members_dir_click(ocg_window *hwnd, float x, float y);
 /* Close the profile, if one is open. "Which profile is showing" is two
  * variables, the pane's mode and the user id, and they change together or not
  * at all: clearing the id alone left the pane in profile mode drawing user 0 --

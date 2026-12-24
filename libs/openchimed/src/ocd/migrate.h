@@ -44,6 +44,12 @@ void ocd_migrate_functions(sqlite3 *db);
  * registers ocd_migrate_functions. */
 int ocd_migrate(sqlite3 *db, const ocd_migration *set, int n, char **errmsg);
 
+/* A migration that rebuilds a table -- makes it anew, copies it, drops the old
+ * one and renames the new -- begins with this and the table's name on its
+ * line: foreign keys are off while it runs, and every reference to that table
+ * is checked before it commits. */
+#define OCD_MIGRATE_REBUILD "-- rebuilds "
+
 /* Returned by ocd_migrate_default for a database whose schema version is above
  * the newest migration this daemon has: written by a newer daemon, so refused
  * rather than run on. Not an SQLite result code. */
@@ -53,6 +59,14 @@ int ocd_migrate(sqlite3 *db, const ocd_migration *set, int n, char **errmsg);
  * NULL or "" attaches one in memory, for a database with no identity file of
  * its own (the tests). */
 int ocd_migrate_attach_identity(sqlite3 *db, const char *path, char **errmsg);
+
+/* The export key's table, in the identity (migration 0128, exportkey.h). */
+#define OCD_EXPORT_KEY_TABLE \
+    "CREATE TABLE IF NOT EXISTS ident.export_key (" \
+    "  id            INTEGER PRIMARY KEY CHECK (id = 1)," \
+    "  key_pem       TEXT NOT NULL," \
+    "  created_at_ms INTEGER NOT NULL" \
+    ");"
 
 /* Apply the daemon's embedded ocd_migrations, after refusing a database newer
  * than them (OCD_MIGRATE_TOO_NEW). */

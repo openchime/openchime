@@ -11,10 +11,14 @@
 #ifndef OCA_NET_H
 #define OCA_NET_H
 
+#include "oca/cancel.h"
 #include "oca/callsig.h"
 #include "oca/event.h"
 #include "oca/queue.h"
+#include "oca/resolve.h"
 #include "ocp/secret.h"
+
+#include <stdatomic.h>
 
 typedef struct oca_net oca_net;
 
@@ -25,8 +29,8 @@ typedef struct { char id[64]; char label[96]; uint8_t kind; } oca_signin_source;
 #define OCA_PROBE_VERSION     (-2)   /* the server speaks another protocol version */
 
 /* Connect, read how the workspace signs people in, and leave — so a frontend can
- * draw the right controls before asking for anything. Blocking (a few seconds at
- * worst); returns the number of sources written to `out`, or OCA_PROBE_*.
+ * draw the right controls before asking for anything. Blocking, until the server
+ * answers or its connection ends (lookup.h asks off the thread that draws); returns the number of sources written to `out`, or OCA_PROBE_*.
  * `workspace` is the workspace's domain or key, named in the handshake as the
  * sign-in connection names it; NULL names `host`. */
 int oca_net_probe(const char *workspace, const char *host, int port, oca_signin_source *out, int max);
@@ -44,8 +48,16 @@ typedef struct {
  * root vouches for it and `trusted_fp` (what the person trusted, or NULL) is not
  * it. It is described in `seen`. */
 #define OCA_PROBE_UNTRUSTED   (-3)
-int oca_net_probe_ex(const char *workspace, const char *host, int port, const unsigned char *trusted_fp,
-                    oca_signin_source *out, int max, oca_cert_seen *seen);
+/* The workspace published a fingerprint (`published`, its hex as the
+ * `.well-known` document gives it, else NULL or "") and the certificate is
+ * not that one: refused, never put to the person to trust. */
+#define OCA_PROBE_UNPUBLISHED (-4)
+#define OCA_UNPUBLISHED_SENTENCE "this workspace publishes the certificate its server should present, and the " \
+                                 "server presented a different one: the connection was refused"
+/* Given up, as unreachable, once `cancel` (NULL: none) is set. */
+int oca_net_probe_ex(const char *workspace, const char *host, int port, const char *published,
+                    const unsigned char *trusted_fp, oca_signin_source *out, int max, oca_cert_seen *seen,
+                    oca_cancel *cancel);
 
 /* What a probe makes of a daemon's answer to its HELLO -- `answer`, the
  * WELCOME (or REJECT) and the AUTH_CHALLENGE as they came -- with no connection:
@@ -114,6 +126,13 @@ oca_net *oca_net_start_reset(const char *workspace_key, const char *host, int po
                            const char *store_path, ocp_secret *secret,
                            int pin_only, const unsigned char *published_pin,
                            oca_queue *to_ui, oca_queue *from_ui);
+/* With the session stored, for a workspace whose server the thread finds first,
+ * by the name `workspace` (oca_client_start_named): OCA_EV_FOUND. `finder` is
+ * called on the thread, and returns at once when `stop` is set. */
+typedef oca_resolve_status (*oca_net_finder)(const char *workspace, oca_endpoint *out, const atomic_int *stop);
+oca_net *oca_net_start_named(const char *workspace_key, const char *workspace, oca_net_finder finder,
+                             const char *store_path, ocp_secret *secret,
+                             int pin_only, oca_queue *to_ui, oca_queue *from_ui);
 /* As oca_net_start_signin, signing in to a local account with a device code
  * (AUTH.md §8.11): OCA_EV_AUTH_DEVICE carries the code and where to enter it,
  * and the thread polls until it is approved, refused or runs out. */
@@ -125,6 +144,15 @@ oca_net *oca_net_start_device(const char *workspace_key, const char *host, int p
 /* Cut short the reconnect backoff so the next attempt happens immediately (no-op
  * if not currently backing off). */
 void oca_net_reconnect(oca_net *n);
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+/* 1 when the thread has nothing under way: it has ended, or it waits for the
+ * person or for a time the held clock has not reached. While a connection
+ * serves, a SYNC is what says when it is done. */
+int  oca_net_idle_harness(oca_net *n);
+int  oca_net_transfers_harness(oca_net *n);   /* its transfers not over yet; one held is at rest */
+/* Every upload stopped once `bytes` of it are sent; UINT64_MAX lets them go. */
+void oca_net_upload_hold_harness(uint64_t bytes);
+#endif
 
 /* Stop waiting for the browser (the person pressed cancel). */
 void oca_net_cancel_signin(oca_net *n);
@@ -185,6 +213,8 @@ int    oca_net_step(oca_net *n);
 void   oca_net_step_feed(oca_net *n, const uint8_t *bytes, size_t len);
 /* The daemon closes the connection: the next turn reads what was fed and ends it. */
 void   oca_net_step_close(oca_net *n);
+/* The daemon is gone and the connection not told of it yet: writes fail, what was fed is still read. */
+void   oca_net_step_gone(oca_net *n);
 /* What the connections wrote since the last take (heap, the caller frees); its length. */
 size_t oca_net_step_take(oca_net *n, uint8_t **out);
 #ifdef OC_TEST_SEAMS
@@ -216,5 +246,9 @@ typedef struct oca_net_frames oca_net_frames;
 oca_net_frames *oca_net_frames_new(oca_queue *to_ui);
 int          oca_net_frames_push(oca_net_frames *f, const uint8_t *bytes, size_t len);
 void         oca_net_frames_free(oca_net_frames *f);
+
+/* Which app this is, as its devices are listed: "Desktop app", "Web app",
+ * "Terminal"; a static string, set before the first connection. */
+void oca_net_app_name(const char *name);
 
 #endif /* OCA_NET_H */

@@ -10,7 +10,6 @@
 #include "ocg/toasts.h"
 #include "ocg/workspaces.h"
 
-enum { OCG_OCSND_MESSAGE = 0, OCG_OCSND_PRIORITY, OCG_OCSND_DM, OCG_OCSND_CALL, OCG_OCSND_COUNT };
 
 /* The test harness (--harness, docs/details/TESTING.md §2.2c): on;
  * frames drawn; and the last frame's pixels and accessibility items, as the
@@ -32,7 +31,6 @@ void     ocg_notify_last_notify_ws_set(uint64_t ws);
  * conversation is to remember. */
 uint64_t ocg_notify_last_notify_cid(void);
 void     ocg_notify_last_notify_cid_set(uint64_t cid);
-int *ocg_notify_snd_choice(void);                      /* OCG_OCSND_COUNT of them */
 int  ocg_notify_badge_shown(void);
 void ocg_notify_badge_shown_set(int n);
 

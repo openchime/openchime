@@ -333,17 +333,17 @@ static void test_worker(void) {
 
     /* While a rendering runs nothing starts: each step asks the gate, and starts
      * nothing. */
-    CHECK(ocd_export_worker_submit(w, 1, 7, 0xa1, "00000000000000a1", len) == 0);
+    CHECK(ocd_export_worker_submit(w, 1, 7, 0xa1, "00000000000000a1", len, 0, 0) == 0);
     for (int i = 0; i < 3; i++) CHECK(ocd_export_worker_step(w, T) == 0);
     CHECK(gate_asks == 3);
     CHECK(ocd_export_worker_started(w) == 0);
 
     /* The same video again joins it; a person's fourth is refused, another's is not. */
-    CHECK(ocd_export_worker_submit(w, 2, 8, 0xa1, "00000000000000a1", len) == 1);
-    CHECK(ocd_export_worker_submit(w, 3, 7, 0xa2, "00000000000000a2", len) == 0);
-    CHECK(ocd_export_worker_submit(w, 4, 7, 0xb3, "00000000000000b3", len) == 0);   /* no such blob */
-    CHECK(ocd_export_worker_submit(w, 5, 7, 0xa2, "00000000000000a2", len) == -2);  /* 7 has three */
-    CHECK(ocd_export_worker_submit(w, 6, 9, 0xa2, "00000000000000a2", len) == 1);
+    CHECK(ocd_export_worker_submit(w, 2, 8, 0xa1, "00000000000000a1", len, 0, 0) == 1);
+    CHECK(ocd_export_worker_submit(w, 3, 7, 0xa2, "00000000000000a2", len, 0, 0) == 0);
+    CHECK(ocd_export_worker_submit(w, 4, 7, 0xb3, "00000000000000b3", len, 0, 0) == 0);   /* no such blob */
+    CHECK(ocd_export_worker_submit(w, 5, 7, 0xa2, "00000000000000a2", len, 0, 0) == -2);  /* 7 has three */
+    CHECK(ocd_export_worker_submit(w, 6, 9, 0xa2, "00000000000000a2", len, 0, 0) == 1);
 
     /* The rendering ends: the exports run, one after another, in order. */
     gate_closed = 0;
@@ -373,7 +373,7 @@ static void test_worker(void) {
     ocd_export_result_free(&r3);
 
     /* With nothing queued, a person may ask again. */
-    CHECK(ocd_export_worker_submit(w, 7, 7, 0xa1, "00000000000000a1", len) == 0);
+    CHECK(ocd_export_worker_submit(w, 7, 7, 0xa1, "00000000000000a1", len, 0, 0) == 0);
     ocd_export_result r4;
     memset(&r4, 0, sizeof r4);
     CHECK(ocd_export_worker_step(w, T) == 1);
@@ -383,7 +383,7 @@ static void test_worker(void) {
 
     /* Stopped with work queued behind a closed gate: nothing left behind. */
     gate_closed = 1;
-    CHECK(ocd_export_worker_submit(w, 8, 7, 0xa2, "00000000000000a2", len) == 0);
+    CHECK(ocd_export_worker_submit(w, 8, 7, 0xa2, "00000000000000a2", len, 0, 0) == 0);
     CHECK(ocd_export_worker_step(w, T) == 0);
     ocd_export_worker_stop(w);
     CHECK(tmp_files(tmp) == 0);
@@ -461,7 +461,7 @@ static void test_cache(void) {
     CHECK(alice && bob);
     sqlite3 *db = NULL;
     CHECK(sqlite3_open(dbp, &db) == SQLITE_OK);
-    sqlite3_busy_timeout(db, 5000);
+    oc_test_db_waits(db);
     char sql[1024];
     /* 300: a sent video message in the general channel. 301: a sent picture
      * there. 302: a video in a private channel bob is not in. 303: an unsent video. */

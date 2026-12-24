@@ -9,6 +9,7 @@
 #include "testenv.h"
 #include "ocm/mp4.h"
 #include "ocd/tts_worker.h"
+#include "ocd/heavy_budget.h"
 
 #include <math.h>
 #include <poll.h>
@@ -24,7 +25,7 @@
 
 static int stub_opens, stub_closes;
 /* The worker under test, and whether it said it was rendering each time the
- * stub was asked to speak: the export waits on that (ARCH-135). */
+ * stub was asked to speak. */
 static ocd_tts_worker *stub_worker;
 static int stub_says, stub_rendering_seen;
 
@@ -75,15 +76,15 @@ static void test_render(void) {
     size_t len = 0;
     uint32_t ms = 0;
     char err[256] = "";
-    /* Two segments, 30 and 21 characters: 510 ms of tone. */
+    /* 48 characters, at 10 ms of tone each. */
     const char *text = "The deploy logs look clean now. Ship it tonight.";
     CHECK(ocd_tts_render(&STUB, eng, text, 0, &mp4, &len, &ms, err, sizeof err) == OCD_TTS_OK);
     ocm_mp4_info info;
     CHECK(mp4 && ocm_mp4_parse(mp4, len, &info) == 0);
     if (mp4 && info.audio.present) {
         CHECK(!info.video.present && info.opus_channels == 1 && info.audio.timescale == 48000);
-        /* Whole 20 ms packets: the tone rounded up, plus one of flush, less the pre-skip. */
-        CHECK(ms >= 480 && ms <= 560);
+        /* Whole 20 ms packets: the tone's 24, plus one of flush, less the pre-skip. */
+        CHECK_IS(ms, 493);
         CHECK(info.duration_ms == ms);
         /* 24 kbit/s is about 3 KB a second; a tone is easy, so allow well under. */
         CHECK(len < 4000);
@@ -102,7 +103,8 @@ static void test_render(void) {
     char mixed[256];
     snprintf(mixed, sizeof mixed, "hush. %s.", "Then this sentence, which runs long enough that it cannot share a segment with the short one before it, not at all here");
     CHECK(strlen(mixed) == 6 + 120);
-    CHECK(ocd_tts_render(&STUB, eng, mixed, 1, &mp4, &len, &ms, err, sizeof err) == OCD_TTS_OK && ms >= 1190 && ms <= 1260);
+    CHECK(ocd_tts_render(&STUB, eng, mixed, 1, &mp4, &len, &ms, err, sizeof err) == OCD_TTS_OK);
+    CHECK_IS(ms, 1213);
     free(mp4);
     stub_close(eng);
 }
@@ -209,9 +211,52 @@ static void test_worker(void) {
     oc_test_rmtree(dir);
 }
 
+/* The heavy budget (heavy_budget.h): a render whose memory is not free stays
+ * queued, its asker told once; it renders when memory frees; a failed render
+ * gives its memory back as a made one does. */
+static void test_budget(void) {
+    char dir[512];
+    CHECK(oc_test_mkdtemp("tts-budget", dir, sizeof dir) == 0);
+    ocd_blobstore *bs = ocd_blobstore_open(dir, NULL);
+    ocd_heavy *hb = ocd_heavy_new(ocd_heavy_est_tts(strlen("Waiting for room.")) + 5);   /* less 10, it does not fit */
+    CHECK(bs && hb);
+    if (!bs || !hb) { ocd_heavy_free(hb); ocd_blobstore_close(bs); oc_test_rmtree(dir); return; }
+    ocd_heavy_set_global(hb);
+    ocd_tts_worker *w = ocd_tts_worker_new(&STUB, bs, 4, 100);
+    ocd_heavy_ask other;
+    CHECK(ocd_heavy_ask_for(hb, &other, OCD_HEAVY_EXPORT, 10) == 1);     /* an export holds some */
+    uint8_t h1[32] = { 1 }, h2[32] = { 2 };
+    CHECK(ocd_tts_worker_submit(w, 1, h1, 0, "Waiting for room.") == 0);
+    CHECK(ocd_tts_worker_step(w, 1000) == 0);                             /* nothing rendered */
+    ocd_tts_worker_step(w, 1001);
+    ocd_tts_result r;
+    int queued = 0, other_results = 0;
+    while (ocd_tts_worker_next_result(w, &r)) { if (r.status == OCD_TTS_QUEUED && r.req_id == 1) queued++; else other_results++; }
+    CHECK(queued == 1 && other_results == 0);                             /* told once */
+    ocd_heavy_status st; ocd_heavy_status_get(hb, &st);
+    CHECK(st.waiting[OCD_HEAVY_TTS] == 1);
+    ocd_heavy_release(hb, &other);                                       /* the export is done */
+    CHECK(ocd_tts_worker_step(w, 1002) >= 1);
+    CHECK(ocd_tts_worker_next_result(w, &r) && r.req_id == 1 && r.status == OCD_TTS_OK);
+    ocd_heavy_status_get(hb, &st);
+    CHECK(st.held == 0 && st.waiting[OCD_HEAVY_TTS] == 0);
+    /* A render that fails gives its memory back too. */
+    CHECK(ocd_tts_worker_submit(w, 2, h2, 0, "This one goes boom.") == 0);
+    CHECK(ocd_tts_worker_step(w, 1003) >= 1);
+    CHECK(ocd_tts_worker_next_result(w, &r) && r.req_id == 2 && r.status == OCD_TTS_FAILED);
+    ocd_heavy_status_get(hb, &st);
+    CHECK(st.held == 0);
+    ocd_tts_worker_stop(w);
+    ocd_heavy_set_global(NULL);
+    ocd_heavy_free(hb);
+    ocd_blobstore_close(bs);
+    oc_test_rmtree(dir);
+}
+
 int run_tts_worker_tests(void) {
-    printf("test_tts_worker: render to audio-only Opus MP4, silent and failing segments, order, keys, eventfd, full queue, lazy open, idle close, stop\n");
+    printf("test_tts_worker: render to audio-only Opus MP4, silent and failing segments, order, keys, eventfd, full queue, lazy open, idle close, stop, the heavy budget\n");
     test_render();
     test_worker();
+    test_budget();
     return failures;
 }

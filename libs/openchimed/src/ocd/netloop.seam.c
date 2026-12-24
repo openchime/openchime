@@ -2,6 +2,10 @@
  * builds (OC_TEST_SEAMS). */
 
 #include "ocd/netloop.priv.h"
+#include "ocd/dlp.h"
+#include "ocd/widget.h"
+#include "ocd/harness.h"
+#include <poll.h>
 
 __thread size_t    ocd_nl_n_tts_out, ocd_nl_cap_tts_out;
 
@@ -131,9 +135,14 @@ static int seam_deliver(ocd_netloop_test *t) {
     if (ocd_nl_syncs_pending)
         for (size_t i = 0; i < t->nsc; i++) {
             conn *c = seam_conn_of(t, t->sc[i]);
-            if (c && c->sync_pending && (ocd_nl_sync_try(c, t->dbw) != 0 || ocd_nl_flush_out(c) < 0))
+            if (c && (c->sync_pending || c->clock_pending) && (ocd_nl_sync_try(c, t->dbw) != 0 || ocd_nl_flush_out(c) < 0))
                 ocd_nl_conn_close(t->ep, t->conns, c->fd);
         }
+    /* Forwarded webhooks (hookfwd.h), each waiting one handled as a direct post. */
+    {
+        ocd_hookfwd *hf = __atomic_load_n(&ocd_nl_hfw, __ATOMIC_ACQUIRE);
+        if (hf && seam_drain_counter(ocd_hookfwd_eventfd(hf))) { any = 1; ocd_nl_hfw_drain(t->ep, t->conns, t->dbw); }
+    }
     seam_drain_counter(ocd_xferpool_eventfd(ocd_nl_xfers));
     ocd_xfer_job *xj;
     while ((xj = ocd_xferpool_next_result(ocd_nl_xfers)) != NULL) {
@@ -158,10 +167,16 @@ static int seam_deliver(ocd_netloop_test *t) {
         any = 1;
         ocd_nl_deliver_callrec_results(t->dbw);
     }
+    if (ocd_nl_dlp && seam_drain_counter(ocd_nl_dlp_fd)) {
+        any = 1;
+        ocd_nl_dlp_deliver(t->ep, t->conns, t->dbw);
+    }
     /* Release notes: the worker set now taken up, as the loop takes it up at the
      * top of a turn, and what it fetched sent to whoever asked. */
     if (ocd_nl_rn_held && seam_drain_counter(ocd_nl_rn_fd)) any = 1;
     ocd_nl_deliver_release_notes(t->ep, t->conns);
+    /* In-workspace apps' calls and ends (netloop.apprt.c). */
+    if (ocd_nl_apprt_fd >= 0) { ocd_nl_apprt_drain(t->ep, t->conns, t->dbw); }
     return seam_written(t) || any;
 }
 
@@ -186,7 +201,7 @@ static int seam_waiting(const ocd_netloop_test *t) {
 static void seam_settle(ocd_netloop_test *t) {
     for (;;) {
         size_t ran = ocd_dbwriter_seam_run(t->dbw);
-        ran += ocd_xferpool_step(ocd_nl_xfers);
+        if (!t->hold_transfers) ran += ocd_xferpool_step(ocd_nl_xfers);
         if (seam_deliver(t) || ran) continue;
         if (!seam_waiting(t)) return;
         struct epoll_event ev[4];
@@ -207,6 +222,7 @@ ocd_netloop_test *ocd_netloop_seam_start(ocd_dbwriter *dbw) {
     if (ocd_nl_seam || !dbw || (!cfg->dev.test_hooks && !ocd_dbwriter_seam_is_inline(dbw))) return NULL;
     ocd_netloop_test *t = calloc(1, sizeof *t);
     if (!t) return NULL;
+    ocd_harness_work_reset();               /* an earlier suite's count is not this loop's */
     t->dbw = dbw;
     t->ep = t->evfd = -1;
     t->conns = calloc(NETLOOP_MAX_FD, sizeof *t->conns);
@@ -224,6 +240,7 @@ ocd_netloop_test *ocd_netloop_seam_start(ocd_dbwriter *dbw) {
     ocd_nl_stt_pend = NULL;
     ocd_nl_export_waits = NULL; ocd_nl_export_fresh = NULL; ocd_nl_export_req_seq = 0;
     ocd_nl_owh_taking = 0; ocd_nl_owh_last_take = 0; ocd_nl_owh_fd = -1;
+    ocd_nl_feeds_taking = 0; ocd_nl_feeds_last_take = 0;
     ocd_nl_rn_held = NULL; ocd_nl_rn_fd = -1;
     ocd_nl_callrec_fd = -1;
     ocd_nl_relay = NULL;
@@ -234,6 +251,7 @@ ocd_netloop_test *ocd_netloop_seam_start(ocd_dbwriter *dbw) {
              ocd_srccount_init(&ocd_nl_by_src, 2 * NETLOOP_MAX_FD) == 0;
     if (ok) {
         ocd_nl_blobs = ocd_blobstore_open(cfg->blob_dir, NULL);
+        ocd_sum_set_blobs(ocd_nl_blobs);   /* a file's text, for its summary (OCW_SUM_FILE) */
         snprintf(ocd_nl_blob_dir, sizeof ocd_nl_blob_dir, "%s", cfg->blob_dir);
         ocd_nl_spol = cfg->storage;
         memset(&ocd_nl_sstat, 0, sizeof ocd_nl_sstat);
@@ -280,12 +298,14 @@ ocd_netloop_test *ocd_netloop_seam_start(ocd_dbwriter *dbw) {
         if (ok && ocd_nl_tts_engine && cfg->tts.enabled)
             ocd_nl_tts = ocd_tts_worker_new(ocd_nl_tts_engine, ocd_nl_blobs, (size_t)OCD_TTS_QUEUE,
                                       (unsigned)OCD_TTS_IDLE_SECS * 1000u);
+        /* Data-loss prevention's workers, stepped (DLP.md). */
+        if (ok) ocd_nl_dlp_start(dbw, 0);
         if (ok && ocd_nl_export_codecs && cfg->export_h264.enabled) {
             char tmp_dir[1100];
             snprintf(tmp_dir, sizeof tmp_dir, "%s/export", cfg->data_dir ? cfg->data_dir : ".");
             if (mkdir(tmp_dir, 0700) != 0 && errno != EEXIST)
                 fprintf(stderr, "export: cannot make %s: %s\n", tmp_dir, strerror(errno));
-            ocd_nl_export = ocd_export_worker_new(ocd_nl_export_codecs, ocd_nl_blobs, tmp_dir, ocd_nl_export_gate, NULL);
+            ocd_nl_export = ocd_export_worker_new(ocd_nl_export_codecs, ocd_nl_blobs, tmp_dir, NULL, NULL);
         }
     }
     ocd_nl_relay_ctx = (relay_ctx){ t->ep, t->conns };
@@ -304,8 +324,22 @@ ocd_netloop_test *ocd_netloop_seam_start(ocd_dbwriter *dbw) {
      * here, and every voice's audition asked for. */
     ocd_nl_callrec_ensure(t->ep, dbw);
     if (ocd_nl_tts) (void)ocd_nl_tts_warm(dbw);
+    ocd_nl_apprt_start(t->ep, dbw);
     seam_settle(t);   /* what they asked of the writer, done and delivered before the caller's first call */
     return t;
+}
+
+void ocd_netloop_seam_apprt_settle(ocd_netloop_test *t) {
+    if (!t || ocd_nl_apprt_fd < 0) return;
+    seam_settle(t);
+    while (ocd_nl_apprt_pending()) {
+        struct pollfd pf = { ocd_nl_apprt_fd, POLLIN, 0 };
+        (void)poll(&pf, 1, -1);               /* a worker's call, or its end */
+        ocd_nl_live_compact();
+        ocd_nl_apprt_drain(t->ep, t->conns, t->dbw);
+        seam_settle(t);
+    }
+    ocd_nl_apprt_quiet();
 }
 
 /* A connection made, as accepted: in the table and the indexes, from `src`. */
@@ -423,7 +457,18 @@ static void seam_http_refuse(ocd_netloop_test *t, seam_conn *s, int status, cons
     seam_http_answer(t, s, head, hl, b, blen);
 }
 
+static ocd_io_event *seam_req_event(seam_conn *s, const ocd_http_req *req);
+
+/* A streamed body's bytes as they come, as the I/O thread posts them. */
+static void seam_stream_bytes(ocd_netloop_test *t, seam_conn *s, const uint8_t *chunk, size_t n) {
+    if (n > s->stream_left) n = (size_t)s->stream_left;
+    if (!n) return;
+    s->stream_left -= n;
+    seam_post(t, s, seam_event(s, OCD_IO_BODY, chunk, n));
+}
+
 static void seam_http_bytes(ocd_netloop_test *t, seam_conn *s, const uint8_t *chunk, size_t n) {
+    if (s->stream_left) { seam_stream_bytes(t, s, chunk, n); return; }
     if (s->http_done) return;
     if (s->route && n > s->need - s->hlen) n = s->need - s->hlen;
     if (s->hlen + n > s->hcap) {
@@ -446,10 +491,58 @@ static void seam_http_bytes(ocd_netloop_test *t, seam_conn *s, const uint8_t *ch
         if (req.content_length > rt->max_body) { seam_http_refuse(t, s, 413, NULL); return; }
         s->route = rt;
         s->need = req.head_len + req.content_length;
+        if (!s->plain) ocd_activity_request();     /* as the I/O threads count it (ioloop.c) */
+        if (rt->kind == OCD_HTTP_STREAM) {
+            req.body = NULL; req.body_len = 0;
+            ocd_io_event *e = seam_req_event(s, &req);
+            if (e) e->stream_len = req.content_length;
+            s->http_done = 1;
+            s->stream_left = req.content_length;
+            size_t had = s->hlen - req.head_len;
+            uint8_t *rest = had ? malloc(had) : NULL;
+            if (rest) memcpy(rest, s->hin + req.head_len, had);
+            free(s->hin); s->hin = NULL; s->hlen = s->hcap = 0;
+            seam_post(t, s, e);
+            if (rest) seam_stream_bytes(t, s, rest, had);
+            free(rest);
+            return;
+        }
     }
     if (s->hlen < s->need) return;
     const ocd_http_route *rt = s->route;
     if (ocd_http_parse(s->hin, s->hlen, rt->max_body, &req) != 1) { seam_http_refuse(t, s, 400, NULL); return; }
+    if (rt->kind == OCD_HTTP_WS_TEXT) {
+        /* The widget's, as the I/O thread upgrades it: only from an allowed
+         * site; then OPENED as the widget's, carrying the site. */
+        if (!req.origin || req.origin_len >= 256 ||
+            !ocd_widget_origin_allowed(ocd_config_get()->widget.origins, req.origin, req.origin_len)) {
+            seam_http_refuse(t, s, 403, NULL); return;
+        }
+        static const char UP[] = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n";
+        (void)seam_out(s, (const uint8_t *)UP, sizeof UP - 1);
+        ocd_io_event *e = seam_event(s, OCD_IO_OPENED, (const uint8_t *)req.origin, req.origin_len);
+        free(s->hin); s->hin = NULL; s->hlen = s->hcap = 0;
+        s->http_done = 1;
+        s->http = 0;
+        s->ws_text = 1;
+        if (e) e->http = 2;
+        seam_post(t, s, e);
+        return;
+    }
+    if (rt->kind == OCD_HTTP_WS_APP) {
+        /* An app's Socket Mode connection, as the I/O thread upgrades it:
+         * OPENED carrying the path, whose ticket the loop redeems. */
+        static const char UP[] = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n";
+        (void)seam_out(s, (const uint8_t *)UP, sizeof UP - 1);
+        ocd_io_event *e = seam_event(s, OCD_IO_OPENED, (const uint8_t *)req.path, req.path_len < 512 ? req.path_len : 0);
+        free(s->hin); s->hin = NULL; s->hlen = s->hcap = 0;
+        s->http_done = 1;
+        s->http = 0;
+        s->ws_text = 1;
+        if (e) e->http = 3;
+        seam_post(t, s, e);
+        return;
+    }
     if (rt->kind == OCD_HTTP_WS) { seam_http_refuse(t, s, 400, NULL); return; }   /* no WebSocket here */
     if (rt->kind == OCD_HTTP_STATIC) {
         ocd_http_static_pick p;
@@ -466,26 +559,36 @@ static void seam_http_bytes(ocd_netloop_test *t, seam_conn *s, const uint8_t *ch
         return;
     }
     s->http_done = 1;
+    ocd_io_event *e = seam_req_event(s, &req);
+    free(s->hin); s->hin = NULL; s->hlen = s->hcap = 0;
+    seam_post(t, s, e);
+}
+
+static ocd_io_event *seam_req_event(seam_conn *s, const ocd_http_req *rq) {
+    const ocd_http_req req = *rq;
     size_t len = req.method_len + req.path_len + req.body_len + req.host_len + req.origin_len +
-                 req.authorization_len + req.mcp_version_len + req.mcp_method_len + req.mcp_name_len;
+                 req.authorization_len + req.mcp_version_len + req.mcp_method_len + req.mcp_name_len + req.idem_key_len;
     ocd_io_event *e = seam_event(s, OCD_IO_HTTP_REQ, NULL, 0);
     if (e && len && !(e->data = malloc(len))) { free(e); e = NULL; }
     if (e) {
         uint8_t *o = e->data;
-        const char *parts[9] = { req.method, req.path, req.body, req.host, req.origin, req.authorization,
-                                 req.mcp_version, req.mcp_method, req.mcp_name };
-        size_t lens[9] = { req.method_len, req.path_len, req.body_len, req.host_len, req.origin_len,
-                           req.authorization_len, req.mcp_version_len, req.mcp_method_len, req.mcp_name_len };
-        for (int i = 0; i < 9; i++) if (lens[i]) { memcpy(o, parts[i], lens[i]); o += lens[i]; }
+        /* The mail webhook's two headers are not carried here: the seam has
+         * none, so Idempotency-Key follows the MCP ones directly. */
+        const char *parts[10] = { req.method, req.path, req.body, req.host, req.origin, req.authorization,
+                                  req.mcp_version, req.mcp_method, req.mcp_name, req.idem_key };
+        size_t lens[10] = { req.method_len, req.path_len, req.body_len, req.host_len, req.origin_len,
+                            req.authorization_len, req.mcp_version_len, req.mcp_method_len, req.mcp_name_len,
+                            req.idem_key_len };
+        for (int i = 0; i < 10; i++) if (lens[i]) { memcpy(o, parts[i], lens[i]); o += lens[i]; }
         e->len = len;
         e->method_len = req.method_len; e->path_len = req.path_len; e->body_len = req.body_len;
         e->host_len = req.host_len; e->origin_len = req.origin_len;
         e->auth_len = req.authorization_len; e->mcpv_len = req.mcp_version_len;
         e->mcpm_len = req.mcp_method_len; e->mcpn_len = req.mcp_name_len;
+        e->idem_len = req.idem_key_len;
         e->is_json = req.is_json; e->is_form = req.is_form;
     }
-    free(s->hin); s->hin = NULL; s->hlen = s->hcap = 0;
-    seam_post(t, s, e);
+    return e;
 }
 
 int ocd_netloop_seam_feed_to(ocd_netloop_test *t, uint64_t id, const uint8_t *data, size_t len) {
@@ -496,6 +599,12 @@ int ocd_netloop_seam_feed_to(ocd_netloop_test *t, uint64_t id, const uint8_t *da
     while (len && !s->closed) {
         size_t n = len < OCW_READ_CHUNK ? len : OCW_READ_CHUNK;
         if (s->http) { seam_http_bytes(t, s, data, n); data += n; len -= n; seam_settle(t); continue; }
+        if (s->ws_text) {                       /* the widget's: one message a feed */
+            seam_post(t, s, seam_event(s, OCD_IO_FRAME, data, len));
+            len = 0;
+            seam_settle(t);
+            continue;
+        }
         if (ocw_framebuf_push(&s->fb, data, n) != 0) { ocd_nl_conn_close(t->ep, t->conns, s->fd); break; }
         data += n; len -= n;
         const uint8_t *frame; size_t flen; int r = 0;
@@ -557,6 +666,12 @@ void ocd_netloop_seam_hold_written(ocd_netloop_test *t, uint64_t id, int on) {
     if (!on) seam_settle(t);
 }
 
+void ocd_netloop_seam_hold_transfers(ocd_netloop_test *t, int on) {
+    if (!t) return;
+    t->hold_transfers = on;
+    if (!on) seam_settle(t);
+}
+
 void ocd_netloop_seam_pump(ocd_netloop_test *t) {
     if (!t) return;
     ocd_nl_live_compact();
@@ -570,6 +685,11 @@ void ocd_netloop_seam_tick(ocd_netloop_test *t) {
     uint64_t last_sweep = 0;   /* the relay's sweep too, whatever the last one was */
     ocd_nl_loop_sweeps(t->ep, t->conns, t->dbw, &last_sweep);
     seam_settle(t);
+}
+
+void ocd_netloop_seam_relay_traffic(ocd_netloop_test *t, ocd_relay_traffic *out) {
+    (void)t;
+    ocd_relay_traffic_of(ocd_nl_relay, out);
 }
 
 size_t ocd_netloop_seam_relay(ocd_netloop_test *t) {
@@ -593,10 +713,16 @@ size_t ocd_netloop_seam_work(ocd_netloop_test *t) {
         if (ocd_nl_stt) n += ocd_stt_worker_step(ocd_nl_stt, now);
         if (ocd_nl_export) n += ocd_export_worker_step(ocd_nl_export, now);
         if (ocd_nl_callrec) n += ocd_callrec_worker_step(ocd_nl_callrec, now);
+        n += ocd_nl_dlp_step();
         seam_settle(t);
         if (!n) return total;
         total += n;
     }
+}
+
+int ocd_netloop_seam_dlp_queued(ocd_netloop_test *t) {
+    (void)t;
+    return ocd_nl_dlp ? ocd_dlp_pending(ocd_nl_dlp) : 0;
 }
 
 void ocd_netloop_seam_stop(ocd_netloop_test *t) {
@@ -605,6 +731,7 @@ void ocd_netloop_seam_stop(ocd_netloop_test *t) {
         conn *c = seam_conn_of(t, t->sc[i]);
         if (c) ocd_nl_conn_close(t->ep, t->conns, c->fd);
     }
+    ocd_nl_dlp_stop(t->ep, t->conns, t->dbw);   /* what waits for a content check, refused */
     if (t->ep >= 0) seam_settle(t);   /* what their jobs still owe, delivered to nobody */
     for (int fd = 0; t->conns && fd < NETLOOP_MAX_FD; fd++)
         if (t->conns[fd]) ocd_nl_conn_close(t->ep, t->conns, fd);
@@ -613,10 +740,12 @@ void ocd_netloop_seam_stop(ocd_netloop_test *t) {
     ocd_nl_stt_pend = NULL;
     if (t->ep >= 0) ocd_nl_rn_leave(t->ep);
     ocd_export_worker_stop(ocd_nl_export); ocd_nl_export = NULL;
+    if (t->ep >= 0) ocd_nl_apprt_stop(t->ep);
     /* Before the store they write to, like the transfer pool. */
     ocd_callrec_worker_stop(ocd_nl_callrec); ocd_nl_callrec = NULL; ocd_nl_callrec_fd = -1;
     ocd_tts_worker_stop(ocd_nl_tts); ocd_nl_tts = NULL;
     ocd_xferpool_stop(ocd_nl_xfers); ocd_nl_xfers = NULL;
+    ocd_sum_set_blobs(NULL);
     ocd_blobstore_close(ocd_nl_blobs); ocd_nl_blobs = NULL;
     ocd_ratelimit_free(ocd_nl_webhook_rl); ocd_nl_webhook_rl = NULL;
     ocd_ratelimit_free(ocd_nl_proof_rl); ocd_nl_proof_rl = NULL;
@@ -628,6 +757,7 @@ void ocd_netloop_seam_stop(ocd_netloop_test *t) {
     ocd_websteps_free(ocd_nl_websteps); ocd_nl_websteps = NULL;
     ocd_nl_oa_fetches_wait();
     free(ocd_nl_mcp_toks); ocd_nl_mcp_toks = NULL; ocd_nl_mcp_ntoks = 0;
+    ocd_nl_webapi_reset();
     for (export_wait *wt = ocd_nl_export_waits, *next; wt; wt = next) { next = wt->next; free(wt); }
     ocd_nl_export_waits = NULL;
     for (export_fresh *f = ocd_nl_export_fresh, *next; f; f = next) { next = f->next; free(f); }

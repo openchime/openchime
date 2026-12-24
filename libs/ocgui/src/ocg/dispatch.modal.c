@@ -1,9 +1,13 @@
 /* Dispatch: the modal frame's dispatch -- which dialog is open, its card, keys,
  * clicks, entering and finishing it, and the confirm dialog's action. */
 
+#include "ocg/apps.h"
+#include "ocg/appviews.h"
+#include "ocg/help.h"
 #include "ocg/dispatch.h"
 #include "ocg/dispatch.priv.h"
 #include "ocg/about.h"
+#include "ocg/chprops.h"
 #include "ocg/activity.h"
 #include "ocg/admin.h"
 #include "ocg/bars.h"
@@ -12,6 +16,8 @@
 #include "ocg/crash.h"
 #include "ocg/dms.h"
 #include "ocg/draw.h"
+#include "ocg/tidy.h"
+#include "ocg/versions.h"
 #include "ocg/emoji.h"
 #include "ocg/field.h"
 #include "ocg/files.h"
@@ -58,6 +64,13 @@ void ocg_dispatch_confirm_run(ocg_window *hwnd) {
     switch (ocg_modal_confirm_act()) {
     case OCG_CONF_WEBHOOK_DELETE: oca_client_delete_webhook(ocg_ui_client(), ocg_modal_confirm_id()); break;
     case OCG_CONF_CALL_START: ocg_calls_call_start_confirmed(hwnd, ocg_modal_confirm_id()); break;
+    case OCG_CONF_FOLDER_DELETE: ocg_files_folder_delete(ocg_modal_confirm_id()); break;
+    case OCG_CONF_CALL_TRANSCRIBE: {
+        const oca_model *cm = ocg_ui_call_client() ? oca_client_model(ocg_ui_call_client()) : NULL;
+        if (cm && cm->in_call && cm->call.call_id == ocg_modal_confirm_id() && cm->call.tr_on)
+            oca_client_call_transcribe(ocg_ui_call_client(), ocg_modal_confirm_id(), OCW_TRANSCRIBE_ALLOW);
+        break;
+    }
     case OCG_CONF_CALL_END: {
         const oca_model *cm = ocg_ui_model();
         if (cm && ocg_ui_call_here(cm) && cm->call.call_id == ocg_modal_confirm_id()) oca_client_call_end(ocg_ui_client(), ocg_modal_confirm_id());
@@ -67,6 +80,14 @@ void ocg_dispatch_confirm_run(ocg_window *hwnd) {
                               ocg_sidebar_await_webhook_set(1); break;
     case OCG_CONF_INVITE_REVOKE:  oca_client_revoke_invite(ocg_ui_client(), ocg_modal_confirm_id()); break;
     case OCG_CONF_DEACTIVATE_SELF: oca_client_deactivate_self(ocg_ui_client()); break;
+    case OCG_CONF_MARK_ALL: {     /* asked, and answered: as Mark all read does at once */
+        int n = (int)ocg_modal_confirm_id();
+        oca_client_mark_all_read(ocg_ui_client());
+        char msg[64];
+        snprintf(msg, sizeof msg, "Marked %d conversation%s read.", n, n == 1 ? "" : "s");
+        ocg_feedback_confirm(msg);
+        break; }
+    case OCG_CONF_LEAVE_MANY:     ocg_sidebar_bulk_leave(); break;
     case OCG_CONF_EMOJI_DELETE:   oca_client_delete_emoji(ocg_ui_client(), ocg_admin_confirm_emoji()); break;
     case OCG_CONF_MESSAGE_MOVE:   ocg_palette_move_send(ocg_modal_confirm_id(), ocg_palette_move_to()); break;
     case OCG_CONF_SNIPPET_PASTE: {         /* REQ-226: the paste, as a snippet */
@@ -74,8 +95,9 @@ void ocg_dispatch_confirm_run(ocg_window *hwnd) {
         ocg_composer_snippet_compose(ocg_bars_main(), t);
         free(t);
         break; }
+    case OCG_CONF_TIDY: ocg_tidy_open(hwnd); break;
     case OCG_CONF_PFIELD_DELETE:
-        oca_client_set_profile_field(ocg_ui_client(), ocg_modal_confirm_id(), OCW_PROFILE_FIELD_DELETE, 0, 0, "");
+        oca_client_set_profile_field(ocg_ui_client(), ocg_modal_confirm_id(), OCW_PROFILE_FIELD_DELETE, 0, 0, "", "");
         break;
     case OCG_CONF_AGENT_REMOVE:
         oca_client_remove_agent(ocg_ui_client(), ocg_modal_confirm_id());
@@ -85,9 +107,15 @@ void ocg_dispatch_confirm_run(ocg_window *hwnd) {
     case OCG_CONF_CONN_REVOKE: oca_client_revoke_connection(ocg_ui_client(), ocg_modal_confirm_id(), 0); break;
     case OCG_CONF_CONN_REVOKE_ALL: oca_client_revoke_connection(ocg_ui_client(), ocg_modal_confirm_id(), 1); break;
     case OCG_CONF_OUTWH_DELETE: oca_client_delete_outgoing_webhook(ocg_ui_client(), ocg_modal_confirm_id()); break;
+    case OCG_CONF_APP_UNINSTALL:  ocg_apps_confirmed(OCG_CONF_APP_UNINSTALL, ocg_modal_confirm_id()); break;
+    case OCG_CONF_APP_KEY_REMOVE: ocg_apps_confirmed(OCG_CONF_APP_KEY_REMOVE, ocg_modal_confirm_id()); break;
+    case OCG_CONF_APP_LINK_END:   ocg_apps_confirmed(OCG_CONF_APP_LINK_END, ocg_modal_confirm_id()); break;
+    case OCG_CONF_APP_GRANT_END:  oca_client_app_grant_revoke(ocg_ui_client(), ocg_modal_confirm_id()); break;
+    case OCG_CONF_LINKIFIER_DELETE: oca_client_set_linkifier(ocg_ui_client(), ocg_modal_confirm_id(), 1, 0, NULL, NULL); break;
     case OCG_CONF_CERT_TRUST: ocg_workspaces_cert_trust_run(ocg_bars_main()); break;
     case OCG_CONF_PDM_TRUST:  oca_client_pdm_trust(ocg_ui_client(), ocg_modal_confirm_id()); break;
     case OCG_CONF_PDM_SAFETY: break;   /* shown, nothing to do */
+    case OCG_CONF_VERSIONS: break;
     case OCG_CONF_LINK_OPEN: {
         char u[OCG_TRANSCRIPT_CONFIRM_URL_CAP];
         memcpy(u, ocg_transcript_confirm_url(), sizeof u);
@@ -106,6 +134,7 @@ void ocg_dispatch_confirm_run(ocg_window *hwnd) {
         oca_client_delete_group(ocg_ui_client(), ocg_modal_confirm_id());
         if (ocg_composer_grp_sel() == ocg_modal_confirm_id()) ocg_composer_grp_sel_set(0);
         break;
+    case OCG_CONF_APP_ACTION: ocg_appviews_confirmed(); break;
     case OCG_CONF_CHANNEL_GROUP_REMOVE:
         oca_client_channel_group(ocg_ui_client(), ocg_admin_confirm_cid(), ocg_modal_confirm_id(), 0);
         break;
@@ -133,6 +162,7 @@ void ocg_dispatch_confirm_run(ocg_window *hwnd) {
 
 static void draw_confirm(ocg_gfx *rt, ocg_rectf body) {
     if (ocg_modal_confirm_act() == OCG_CONF_CERT_TRUST) { ocg_workspaces_cert_q_body(rt, body); return; }
+    if (ocg_modal_confirm_act() == OCG_CONF_VERSIONS) { ocg_versions_draw(rt, body); return; }
     /* Wrapping text, because a confirmation that clips its own explanation is worse
      * than one that does not explain. */
     ocg_draw_text(rt, ocg_modal_confirm_body(), ocg_draw_meta_w(),
@@ -170,7 +200,6 @@ void ocg_dispatch_draw_modal(ocg_gfx *rt, const oca_model *m, float W, float H) 
     else if (ocg_ui_about_open())  ocg_about_draw_about_app(rt, body);
     else if (ocg_ui_wsmgr_open())  ocg_wsmgr_draw_wsmgr(rt, body);
     else if (ocg_ui_notify_open()) ocg_prefs_draw_notify_prefs(rt, m, body);
-    else if (ocg_ui_browse_open()) ocg_activity_draw_browse(rt, m, body);
     else if (ocg_ui_confirm_open()) draw_confirm(rt, body);
     else if (ocg_ui_sessions_open()) ocg_admin_draw_sessions(rt, m, body);
     else if (ocg_ui_status_open()) ocg_status_draw_status_body(rt, body);
@@ -183,6 +212,7 @@ void ocg_dispatch_draw_modal(ocg_gfx *rt, const oca_model *m, float W, float H) 
     else if (ocg_ui_pc_open())     ocg_composer_draw_poll_compose(rt, body);
     else if (ocg_ui_te_open())     ocg_composer_draw_table_editor(rt, body);
     else if (ocg_ui_sv_open())     ocg_transcript_draw_snippet_view(rt, body);
+    else if (ocg_ui_chprops_open()) ocg_chprops_draw(rt, m, body);
     else if (ocg_ui_src_open())    ocg_transcript_draw_source_view(rt, body);
     else if (ocg_ui_form_open() && ocg_modal_form_side()->on) {
         /* Two columns: the fields get everything left of the photo column. The
@@ -340,10 +370,18 @@ static const ocg_modal_spec *modal_current(void) {
         sp.buttons[1] = (ocg_mbtn){ ocg_modal_confirm_ok(), OCG_MB_DANGER_PRIMARY, OCG_MODAL_OK };
         sp.n_buttons = 2;
         if (ocg_modal_confirm_act() == OCG_CONF_WS_FORGET_SET) sp.size = OCG_MODAL_LG;   /* it names every one */
-        if (ocg_modal_confirm_act() == OCG_CONF_PDM_SAFETY) {
+        if (ocg_modal_confirm_act() == OCG_CONF_VERSIONS) sp.size = OCG_MODAL_LG;
+        if (ocg_modal_confirm_act() == OCG_CONF_PDM_SAFETY || ocg_modal_confirm_act() == OCG_CONF_VERSIONS) {
             sp.buttons[0] = (ocg_mbtn){ "Done", OCG_MB_PRIMARY, OCG_MODAL_OK };
             sp.n_buttons = 1;
+        } else if (ocg_modal_confirm_act() == OCG_CONF_TIDY) {
+            sp.buttons[0] = (ocg_mbtn){ "Later", OCG_MB_NORMAL, OCG_MODAL_CANCEL };
+            sp.buttons[1] = (ocg_mbtn){ ocg_modal_confirm_ok(), OCG_MB_PRIMARY, OCG_MODAL_OK };
         } else if (ocg_modal_confirm_act() == OCG_CONF_PDM_TRUST) {
+            sp.buttons[1] = (ocg_mbtn){ ocg_modal_confirm_ok(), OCG_MB_PRIMARY, OCG_MODAL_OK };
+        } else if (ocg_modal_confirm_act() == OCG_CONF_CALL_TRANSCRIBE) {
+            /* Not allowing is no less an answer than allowing. */
+            sp.buttons[0] = (ocg_mbtn){ "Don't", OCG_MB_NORMAL, OCG_MODAL_CANCEL };
             sp.buttons[1] = (ocg_mbtn){ ocg_modal_confirm_ok(), OCG_MB_PRIMARY, OCG_MODAL_OK };
         }
         if (ocg_modal_confirm_act() == OCG_CONF_CERT_TRUST) {
@@ -353,7 +391,8 @@ static const ocg_modal_spec *modal_current(void) {
             int n = 0;
             sp.buttons[n++] = (ocg_mbtn){ "Trust and connect", OCG_MB_DANGER, OCG_MODAL_OK };
             sp.buttons[n++] = (ocg_mbtn){ "Copy fingerprint",  OCG_MB_NORMAL, OCG_CERT_CMD_COPY };
-            if (ocg_workspaces_trust()->der_len)
+            /* Offered where there is a viewer to open: elsewhere the button did nothing. */
+            if (ocg_workspaces_trust()->der_len && OCG_PLAT_CERT_VIEWER)
                 sp.buttons[n++] = (ocg_mbtn){ "View certificate", OCG_MB_NORMAL, OCG_CERT_CMD_VIEW };
             sp.buttons[n++] = (ocg_mbtn){ "Don't connect",     OCG_MB_PRIMARY, OCG_MODAL_CANCEL };
             sp.n_buttons = n;
@@ -390,27 +429,42 @@ static const ocg_modal_spec *modal_current(void) {
         sp.size = OCG_MODAL_LG;
         sp.buttons[0] = (ocg_mbtn){ "Done", OCG_MB_PRIMARY, OCG_MODAL_OK };
         sp.n_buttons = 1;
-    } else if (ocg_ui_browse_open()) {
-        sp.title = "Browse channels";
-        sp.subtitle = "Every public channel in this workspace.";
+    } else if (ocg_ui_about_open() && ocg_about_article() >= 0 && (size_t)ocg_about_article() < ocg_help_n) {
+        /* A help article: its title, its text, the way back to the others. */
+        sp.title = ocg_help_articles[ocg_about_article()].title;
         sp.size = OCG_MODAL_LG;
-        sp.buttons[0] = (ocg_mbtn){ "Done", OCG_MB_PRIMARY, OCG_MODAL_OK };
-        sp.n_buttons = 1;
+        sp.buttons[0] = (ocg_mbtn){ "All articles", OCG_MB_NORMAL, OCG_HELP_CMD_LIST };
+        sp.buttons[1] = (ocg_mbtn){ "Close", OCG_MB_PRIMARY, OCG_MODAL_OK };
+        sp.n_buttons = 2;
     } else if (ocg_ui_about_open() && ocg_about_whatsnew()) {
         sp.title = "What's new";
         sp.size = OCG_MODAL_LG;
         sp.buttons[0] = (ocg_mbtn){ "Open on openchime.io", OCG_MB_NORMAL, OCG_WN_CMD_OPEN };
         sp.buttons[1] = (ocg_mbtn){ "Close", OCG_MB_PRIMARY, OCG_MODAL_OK };
         sp.n_buttons = 2;
+    } else if (ocg_ui_chprops_open() && !ocg_ui_form_open() && !ocg_ui_confirm_open()) {
+        /* Channel properties: its id in the footer to copy, and Close. */
+        sp.title = ocg_chprops_title();
+        sp.subtitle = ocg_chprops_subtitle();
+        sp.size = OCG_MODAL_LG;
+        sp.buttons[0] = (ocg_mbtn){ "Copy channel ID", OCG_MB_NORMAL,  OCG_CHP_CMD_COPY };
+        sp.buttons[1] = (ocg_mbtn){ "Close",           OCG_MB_PRIMARY, OCG_MODAL_OK };
+        sp.n_buttons = 2;
     } else if (ocg_ui_sv_open()) {
         /* A snippet (REQ-226): its title, the whole text, copy and save. */
+        static char sub[64];
+        const oca_msg *on = NULL;
         sp.title = ocg_transcript_sv_title();
-        sp.subtitle = oct_lex_label(ocg_transcript_sv_lang());
+        snprintf(sub, sizeof sub, "%s%s", oct_lex_label(ocg_transcript_sv_lang()), ocg_transcript_sv_edited() ? " (edited)" : "");
+        sp.subtitle = sub;
         sp.size = OCG_MODAL_LG;
         sp.buttons[0] = (ocg_mbtn){ "Copy",     OCG_MB_NORMAL,  OCG_SV_CMD_COPY };
         sp.buttons[1] = (ocg_mbtn){ "Download", OCG_MB_NORMAL,  OCG_SV_CMD_SAVE };
         sp.buttons[2] = (ocg_mbtn){ "Close",    OCG_MB_PRIMARY, OCG_MODAL_OK };
         sp.n_buttons = 3;
+        if (ocg_transcript_sv_mid() && ocg_msgtext_snip_find(ocg_transcript_sv_mid(), ocg_transcript_sv_aid(), &on) &&
+            ocg_ui_msg_may_edit(ocg_ui_model(), on))
+            sp.buttons[sp.n_buttons++] = (ocg_mbtn){ "Edit", OCG_MB_NORMAL, OCG_SV_CMD_EDIT };
     } else if (ocg_ui_src_open()) {
         sp.title = "Message source";
         sp.subtitle = "Exactly as it was written, before formatting.";
@@ -441,10 +495,14 @@ static const ocg_modal_spec *modal_current(void) {
         if (ocg_workspaces_n_sw() > 0) {   /* danger: the frame puts it on the left, away from Done */
             sp.buttons[sp.n_buttons++] = (ocg_mbtn){ "Remove all", OCG_MB_DANGER, OCG_WSM_CMD_REMOVE_ALL };
             sp.buttons[sp.n_buttons++] = (ocg_mbtn){ "Remove unused\xE2\x80\xA6", OCG_MB_NORMAL, OCG_WSM_CMD_UNUSED };
-            /* Grey while it checks: one check at a time. */
-            sp.buttons[sp.n_buttons++] = (ocg_mbtn){ ocg_workspaces_wsp_busy() ? "Checking\xE2\x80\xA6" : "Remove unreachable",
-                                                    OCG_MB_NORMAL, OCG_WSM_CMD_UNREACH };
-            if (ocg_workspaces_wsp_busy()) ocg_modal_off_cmd_set(OCG_WSM_CMD_UNREACH);
+            /* While it checks: Remove N, the ones picked, grey while none is. */
+            static char rm[40];
+            int np = ocg_workspaces_wsp_n_picked();
+            if (ocg_workspaces_wsp_on()) {
+                snprintf(rm, sizeof rm, "Remove %d", np);
+                sp.buttons[sp.n_buttons++] = (ocg_mbtn){ rm, OCG_MB_NORMAL, OCG_WSM_CMD_UNREACH_GO };
+                if (!np) ocg_modal_off_cmd_set(OCG_WSM_CMD_UNREACH_GO);
+            } else sp.buttons[sp.n_buttons++] = (ocg_mbtn){ "Remove unreachable", OCG_MB_NORMAL, OCG_WSM_CMD_UNREACH };
         }
     }
     return &sp;
@@ -464,7 +522,18 @@ void ocg_dispatch_main_modal_enter(ocg_window *hwnd, int *flag) {
     int keep_view = (flag == ocg_ui_confirm_open_ref()) || (flag == ocg_ui_sch_open_ref()) || (flag == ocg_ui_sr_open_ref()) ||
                     (flag == ocg_ui_jc_open_ref()) || (flag == ocg_ui_pc_open_ref()) || (flag == ocg_ui_wsu_open_ref()) ||
                     (flag == ocg_ui_cpick_open_ref()) || (flag == ocg_ui_pj_open_ref()) ||
-                    ocg_ui_view() == OCG_VIEW_SIGNIN;
+                    /* A snippet's or a file's whole text is about what it was
+                     * opened from: View raw in the Files view leaves you there. */
+                    (flag == ocg_ui_sv_open_ref()) ||
+                    ocg_ui_view() == OCG_VIEW_SIGNIN ||
+                    /* A form opened from Admin -- renaming an emoji, a group's
+                     * details -- is about the list it was opened from, and
+                     * leaves you on it, as a confirmation there does. */
+                    ocg_ui_view() == OCG_VIEW_ADMIN ||
+                    /* And a to-do's, from To-do (REQ-231): about that list. */
+                    ocg_ui_view() == OCG_VIEW_LATER ||
+                    /* And a folder's, from Files (REQ-143): about the files there. */
+                    ocg_ui_view() == OCG_VIEW_FILES;
     int prev_view = ocg_ui_view();
     /* A modal covers the window; it is not about the profile beside it. Edit
      * profile is opened FROM your own card, and saving it should leave that card
@@ -474,12 +543,15 @@ void ocg_dispatch_main_modal_enter(ocg_window *hwnd, int *flag) {
      * (ocg_composer_modal_stack()). Read before ocg_ui_close_overlays() clears it. */
     int *opener = ocg_ui_prefs_open() ? ocg_ui_prefs_open_ref() : ocg_ui_keys_open() ? ocg_ui_keys_open_ref() :
                   ocg_ui_wsmgr_open() ? ocg_ui_wsmgr_open_ref() : ocg_ui_notify_open() ? ocg_ui_notify_open_ref() :
-                  ocg_ui_browse_open() ? ocg_ui_browse_open_ref() : ocg_ui_sessions_open() ? ocg_ui_sessions_open_ref() :
-                  ocg_ui_pc_open() ? ocg_ui_pc_open_ref() : NULL;
+                  ocg_ui_sessions_open() ? ocg_ui_sessions_open_ref() :
+                  ocg_ui_pc_open() ? ocg_ui_pc_open_ref() : ocg_ui_chprops_open() ? ocg_ui_chprops_open_ref() : NULL;
     if (opener == flag) opener = NULL;
     /* The poll card asks the broadcast confirmation over itself (ocg_composer_bc_gate) and
      * comes back under it: put away here, since ocg_dispatch_main_close_overlays() leaves it. */
     if (opener == ocg_ui_pc_open_ref()) { ocg_ui_pc_open_set(0); ocg_composer_pc_fields_hide(); }
+    /* Channel properties too: a form or a confirm opened from it is drawn in its
+     * place, and it comes back when that one closes (chprops.h). */
+    if (opener == ocg_ui_chprops_open_ref()) { ocg_ui_chprops_open_set(0); ocg_chprops_closed(); }
     ocg_dispatch_modal_entering = 1;
     /* The jump calendar opened over a thread is about that thread: it stays. */
     ocg_dispatch_modal_keep_thread = (flag == ocg_ui_jc_open_ref()) && ocg_jumpcal_jc_parent();
@@ -537,6 +609,8 @@ void ocg_dispatch_main_modal_finish(int save) {
      * spec->commit so the action can take the window handle. */
     if (ocg_ui_form_open()) { ocg_modal_form_collect(save); ocg_ui_form_open_set(0); }
     if (save && ocg_ui_confirm_open()) { ocg_ui_confirm_open_set(0); ocg_ui_confirmed(ocg_bars_main()); }
+    /* Later, ✕, Esc or the scrim: the prompt sleeps for a month. */
+    if (!save && ocg_ui_confirm_open() && ocg_modal_confirm_act() == OCG_CONF_TIDY) ocg_tidy_later();
     /* A long paste not made a snippet is pasted as it would have been (REQ-226). */
     if (!save && ocg_ui_confirm_open() && ocg_modal_confirm_act() == OCG_CONF_SNIPPET_PASTE && ocg_composer_snip_paste()) {
         char *t = ocg_composer_snip_paste(); ocg_composer_snip_paste_set(NULL);
@@ -545,7 +619,7 @@ void ocg_dispatch_main_modal_finish(int save) {
     }
     if (save) { if (s->commit) s->commit(); }
     else      { if (s->restore) s->restore(); }
-    ocg_ui_prefs_open_set(0); ocg_ui_keys_open_set(0); ocg_ui_about_open_set(0); ocg_ui_wsmgr_open_set(0); ocg_ui_notify_open_set(0); ocg_ui_browse_open_set(0);
+    ocg_ui_prefs_open_set(0); ocg_ui_keys_open_set(0); ocg_ui_about_open_set(0); ocg_ui_wsmgr_open_set(0); ocg_ui_notify_open_set(0);
     ocg_ui_confirm_open_set(0); ocg_ui_sessions_open_set(0); ocg_ui_status_open_set(0); ocg_ui_sch_open_set(0); ocg_ui_sr_open_set(0); ocg_ui_pc_open_set(0);
     ocg_ui_jc_open_set(0);
     if (ocg_ui_cpick_open()) { ocg_ui_cpick_open_set(0); ocg_calls_newcall_closed(); }
@@ -553,6 +627,7 @@ void ocg_dispatch_main_modal_finish(int save) {
     ocg_ui_wsu_open_set(0);
     ocg_ui_te_open_set(0);
     ocg_ui_sv_open_set(0);
+    if (ocg_ui_chprops_open()) { ocg_ui_chprops_open_set(0); ocg_chprops_closed(); }
     if (ocg_ui_src_open()) { ocg_ui_src_open_set(0); free(ocg_transcript_src_text()); ocg_transcript_src_text_set(NULL); }
     if (te_was) ocg_composer_te_closed();
     if (ocg_ui_view() == OCG_VIEW_SIGNIN) ocg_ui_layout_signin(ocg_bars_main());   /* its fields, back */

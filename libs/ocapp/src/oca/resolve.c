@@ -7,6 +7,7 @@
 
 #include "oca/wellknown.h"
 
+#include <stdatomic.h>
 #include <stdlib.h>   /* getenv */
 #include "ocn/sock.h"      /* ocn_sock_startup: getaddrinfo needs WSAStartup on Windows */
 
@@ -20,7 +21,7 @@ const char *oca_default_suffix(void) {
 }
 
 /* Discovery attempts, for the tests' proof that a literal makes none (resolve.h). */
-static unsigned g_srv_attempts, g_dns_attempts, g_wk_attempts;
+static atomic_uint g_srv_attempts, g_dns_attempts, g_wk_attempts;   /* several lookups at once */
 
 /* The lookups a test answers itself (oca_resolve_set_resolver), or NULL. */
 static const oca_resolver *g_resolver;
@@ -47,6 +48,7 @@ static int ws_split(const char *workspace, char *host, size_t hcap, long *port, 
     const char *scheme = strstr(s, "://");
     if (scheme) s = scheme + 3;
     const char *end = s + strcspn(s, "/");
+    while (end > s && end[-1] == ' ') end--;             /* trailing spaces, as leading ones */
     const char *h = s, *he = end, *pp = NULL;
     if (*s == '[') {
         const char *rb = memchr(s, ']', (size_t)(end - s));
@@ -113,6 +115,13 @@ int oca_resolve_domain(const char *workspace, const char *suffix, char *out, siz
         return (n < 0 || (size_t)n >= cap) ? -1 : 0;
     }
     if (bracketed || strchr(host, ':')) return -1;   /* not an address, and a name has no colon */
+    /* A name is letters, digits, '-', '_' and dots (and an international
+     * name's own bytes): "bad name!" is a typing slip to point out, not a
+     * name to send to DNS and report as one that does not exist. */
+    for (const unsigned char *q = (const unsigned char *)host; *q; q++)
+        if (!(*q >= 0x80 || (*q >= 'a' && *q <= 'z') || (*q >= 'A' && *q <= 'Z') || (*q >= '0' && *q <= '9') ||
+              *q == '-' || *q == '_' || *q == '.'))
+            return -1;
 
     /* `localhost` is a host, not an org shorthand: appending the service suffix
      * to it produced "localhost.openchime.io", which resolves nowhere, so the one
@@ -256,6 +265,10 @@ static int host_resolves(const char *domain) {
 }
 
 oca_resolve_status oca_resolve(const char *workspace, const char *suffix, oca_endpoint *out) {
+    return oca_resolve_ex(workspace, suffix, out, NULL);
+}
+
+oca_resolve_status oca_resolve_ex(const char *workspace, const char *suffix, oca_endpoint *out, oca_cancel *cancel) {
     if (!out) return OCA_RESOLVE_BAD_WORKSPACE;
     ocn_sock_startup();   /* idempotent; on Windows getaddrinfo fails until WSAStartup */
     char domain[256];
@@ -291,6 +304,7 @@ oca_resolve_status oca_resolve(const char *workspace, const char *suffix, oca_en
     /* Preferred: an SRV record names the daemon host + port. */
     if (srv_lookup(domain, out->host, sizeof out->host, &out->port) == 0)
         return OCA_RESOLVE_OK;
+    if (oca_cancelled(cancel)) return OCA_RESOLVE_NOT_FOUND;
 
     /* Fallback: the domain itself, at the standard port -- and the optional
      * `.well-known` document, which is the other half of REQ-010 and the only
@@ -302,7 +316,7 @@ oca_resolve_status oca_resolve(const char *workspace, const char *suffix, oca_en
         out->port = 443;                     /* OCW_DEFAULT_PORT, as host_resolves uses */
         oca_wellknown wk;
         g_wk_attempts++;
-        int wkr = oca_wellknown_fetch(domain, &wk);
+        int wkr = oca_wellknown_fetch(domain, &wk, cancel);
         if (wkr == OCA_WK_MALFORMED) return OCA_RESOLVE_BAD_METADATA;
         if (wkr == OCA_WK_OK) {
             if (wk.port) out->port = wk.port;
@@ -312,3 +326,26 @@ oca_resolve_status oca_resolve(const char *workspace, const char *suffix, oca_en
     }
     return OCA_RESOLVE_NOT_FOUND;   /* the org name simply doesn't exist (REQ-011) */
 }
+
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+/* The harness's resolver (resolve.h). */
+#include "oca/dialmap.h"
+
+static int harness_srv(void *ctx, const char *domain, char *host, size_t hostcap, int *port) {
+    (void)ctx;
+    if (oca_dialmap_host_harness(domain, NULL, 0, NULL)) return -1;      /* an address, no SRV record */
+    return oca_dialmap_find_harness(domain, host, hostcap, port) ? 0 : -1;
+}
+
+static int harness_resolves(void *ctx, const char *domain) {
+    (void)ctx;
+    char h[256]; int port;
+    return oca_dialmap_host_harness(domain, NULL, 0, NULL) || oca_dialmap_find_harness(domain, h, sizeof h, &port);
+}
+
+void oca_resolve_harness(const char *map) {
+    static const oca_resolver r = { harness_srv, harness_resolves, NULL };
+    oca_dialmap_set_harness(map);
+    oca_resolve_set_resolver(map ? &r : NULL);
+}
+#endif

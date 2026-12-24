@@ -3,6 +3,7 @@
  */
 
 #include "oca/releasenotes.h"
+#include "oct/json.h"
 #include "oca/https_get.h"   /* oca_http_response_status: a whole response read */
 
 #include <stdint.h>
@@ -119,7 +120,7 @@ static int rn_parse(const char *js, size_t len, oca_releasenotes *out) {
         jsmn_init(&p);
         int n = jsmn_parse(&p, js, len, d.t, (unsigned)cap);
         if (n == JSMN_ERROR_NOMEM && cap < 32768) { cap *= 4; continue; }
-        if (n <= 0) { free(d.t); return OCA_RN_FAILED; }
+        if (n <= 0 || oct_json_well_formed(d.t, n) != 0) { free(d.t); return OCA_RN_FAILED; }
         d.n = n;
         break;
     }

@@ -141,6 +141,7 @@ static call_t *call_new(uint64_t call_id, uint64_t starter, uint64_t started_at,
             c->started_at = started_at;
             c->from_channel = from_channel;
             snprintf(c->subject, sizeof c->subject, "%s", subject);
+            ocd_activity_begin(OCD_BUSY_CALLS);
             return c;
         }
     return NULL;
@@ -197,16 +198,165 @@ static int call_invited(const call_t *c, uint64_t user_id) {
     return -1;
 }
 
-/* Take participant `idx` out of the list; a sharer who goes stops sharing. */
+/* Whether connection `conn_id` is sharing a screen in the call (REQ-161). */
+static int call_sharing(const call_t *c, uint64_t conn_id) {
+    for (int k = 0; conn_id && k < c->n_sharers; k++) if (c->sharers[k] == conn_id) return 1;
+    return 0;
+}
+
+/* It stops sharing, the others keeping their order: 1 when it was. */
+static int call_unshare(call_t *c, uint64_t conn_id) {
+    for (int k = 0; conn_id && k < c->n_sharers; k++)
+        if (c->sharers[k] == conn_id) {
+            memmove(&c->sharers[k], &c->sharers[k + 1], (size_t)(c->n_sharers - k - 1) * sizeof c->sharers[0]);
+            c->n_sharers--;
+            return 1;
+        }
+    return 0;
+}
+
+/* --- its transcript (REQ-306, CALLS.md §8.5) ------------------------------------ */
+
+static int tr_consents(const call_t *c, uint64_t user) {
+    for (int i = 0; i < c->tr_n_consent; i++) if (c->tr_consent[i] == user) return i;
+    return -1;
+}
+
+static void tr_consent_drop(call_t *c, uint64_t user) {
+    int i = tr_consents(c, user);
+    if (i >= 0) c->tr_consent[i] = c->tr_consent[--c->tr_n_consent];
+}
+
+/* CALL_TRANSCRIPTION to every participant: on, by whom, and whose speech is
+ * taken. A run that is stopping is already off to them. */
+static void call_send_transcription(int ep, conn **conns, const call_t *c) {
+    uint8_t on = c->tr_on && !c->tr_stopping;
+    ocw_call_transcription t = { c->call_id, on, on ? c->tr_by : 0, on ? (uint16_t)c->tr_n_consent : 0, c->tr_consent };
+    uint8_t buf[64 + 8 * OCW_MAX_CALL_PARTICIPANTS];
+    ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    if (ocw_encode_call_transcription(&w, OCW_PROTOCOL_VERSION, &t) != OCW_OK) return;
+    for (int k = 0; k < c->n; k++) {
+        conn *pc = c->parts[k].conn_id ? ocd_nl_find_by_id(conns, c->parts[k].conn_id) : NULL;
+        if (pc) ocd_nl_call_send(ep, pc, buf, w.len);
+    }
+}
+
+/* A run is over and nothing said in it is still being heard: every line of
+ * the call stored, and this run's told in the call's chat, its notes made
+ * first when summaries are on. */
+static void tr_tell(call_t *c) {
+    int told = c->tr_n > c->tr_run_first;
+    c->tr_on = c->tr_stopping = 0;
+    c->tr_n_consent = 0;
+    if (!told || !ocd_nl_call_dbw) return;
+    const char *lang = ocd_nl_stt_engine && ocd_nl_stt_engine->lang ? ocd_nl_stt_engine->lang : NULL;
+    /* The lines are what was said: checked before they are stored (DLP.md),
+     * and the post that tells them waits behind them in the call's lane. */
+    ocd_job *tj = ocd_dbwriter_call_transcript_job(c->call_id, lang, c->tr_lines, c->tr_n);
+    if (!tj) return;
+    tj->user_id = c->tr_by;              /* who has it heard, for the check alone */
+    tj->tr_checked = c->tr_checked;      /* the lines checked before: not asked about again */
+    uint64_t lane = ocd_nl_dlp_lane_call(c->call_id);
+    ocd_nl_submit_content(-1, NULL, ocd_nl_call_dbw, tj, "transcript", lane);
+    ocd_nl_submit_after(-1, NULL, ocd_nl_call_dbw,
+                        ocd_dbwriter_transcript_post_job(c->call_id, c->tr_by, c->tr_from_ms, ocd_nl_sum_offered(), NULL),
+                        lane);
+}
+
+int ocd_nl_call_tr_may_send(uint64_t conn_id, uint64_t user_id, uint64_t call_id) {
+    call_t *c = call_of_conn(conn_id, NULL);
+    return c && c->call_id == call_id && c->tr_on && !c->tr_stopping && tr_consents(c, user_id) >= 0;
+}
+
+void ocd_nl_call_tr_heard(int ep, conn **conns, uint64_t call_id, uint64_t speaker, uint64_t heard_ms, size_t samples, const char *text) {
+    call_t *c = call_find(call_id);
+    if (!c || !c->tr_on || !text || !*text) return;
+    if (c->tr_n == c->tr_cap) {
+        size_t cap = c->tr_cap ? c->tr_cap * 2 : 64;
+        ocd_transcript_line *g = realloc(c->tr_lines, cap * sizeof *g);
+        if (!g) return;
+        c->tr_lines = g;
+        c->tr_cap = cap;
+    }
+    char *t = strdup(text);
+    if (!t) return;
+    /* When it was said, from the call's start: it ended as its last chunk
+     * came, and lasted as long as its samples. Never before this run. */
+    uint64_t end = heard_ms > c->started_at ? heard_ms - c->started_at : 0;
+    uint64_t dur = samples * 1000u / OCW_STT_RATE;
+    uint64_t start = end > dur ? end - dur : 0;
+    if (start < c->tr_from_ms) start = c->tr_from_ms;
+    if (end < start) end = start;
+    ocd_transcript_line *l = &c->tr_lines[c->tr_n++];
+    l->speaker = speaker;
+    l->start_ms = (uint32_t)start;
+    l->end_ms = (uint32_t)end;
+    l->text = t;
+    /* Live, to everyone in the call, who are hearing it said: a caption. Not
+     * one heard as the transcript stops, which is already off to them. */
+    if (c->tr_stopping) return;
+    ocw_call_caption cap = { c->call_id, speaker, l->start_ms, ocw_slice_str(t) };
+    ocw_wbuf w;
+    ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
+    if (ocw_encode_call_caption(&w, OCW_PROTOCOL_VERSION, &cap) != OCW_OK) return;
+    for (int k = 0; k < c->n; k++) {
+        conn *pc = c->parts[k].conn_id ? ocd_nl_find_by_id(conns, c->parts[k].conn_id) : NULL;
+        if (pc) ocd_nl_call_send(ep, pc, ocd_nl_enc, w.len);
+    }
+}
+
+void ocd_nl_call_tr_checked(uint64_t call_id, size_t from, size_t n, char *const *texts, int stored) {
+    call_t *c = call_find(call_id);
+    if (!c) return;
+    if (n > c->tr_n) n = c->tr_n;
+    if (from > n) from = n;
+    if (stored) {
+        /* Replaced: what is kept is the endpoint's, so no later run stores the original. */
+        for (size_t i = from; texts && i < n; i++) {
+            char *t = strdup(texts[i - from] ? texts[i - from] : "");
+            if (!t) continue;
+            free(c->tr_lines[i].text);
+            c->tr_lines[i].text = t;
+        }
+        if (n > c->tr_checked) c->tr_checked = n;
+        return;
+    }
+    /* Refused: those lines go, so no later run stores them either. */
+    size_t k = n - from;
+    for (size_t i = from; i < n; i++) free(c->tr_lines[i].text);
+    memmove(c->tr_lines + from, c->tr_lines + n, (c->tr_n - n) * sizeof *c->tr_lines);
+    c->tr_n -= k;
+    if (c->tr_run_first > from) c->tr_run_first = c->tr_run_first - from > k ? c->tr_run_first - k : from;
+    if (c->tr_checked > from) c->tr_checked = from;
+}
+
+void ocd_nl_call_tr_settle(uint64_t call_id) {
+    call_t *c = call_find(call_id);
+    if (c && c->tr_stopping && ocd_nl_stt_for_call(call_id) == 0) tr_tell(c);
+}
+
+static void tr_lines_free(ocd_transcript_line *l, size_t n) {
+    for (size_t i = 0; i < n; i++) free(l[i].text);
+    free(l);
+}
+
+/* Take participant `idx` out of the list; a sharer who goes stops sharing, and
+ * a consent to the transcript goes with its giver (a rejoin is asked again). */
 static void call_remove_part(call_t *c, int idx) {
-    if (c->parts[idx].conn_id == c->sharer_conn) c->sharer_conn = 0;
+    tr_consent_drop(c, c->parts[idx].user_id);
+    call_unshare(c, c->parts[idx].conn_id);
     c->parts[idx] = c->parts[--c->n];
 }
 
-/* Who is sharing, by user; 0 for nobody. */
-static uint64_t call_sharer(const call_t *c) {
-    for (int k = 0; k < c->n; k++) if (c->parts[k].conn_id == c->sharer_conn) return c->parts[k].user_id;
+/* The user on connection `conn_id`; 0 for none. */
+static uint64_t call_user_of_conn(const call_t *c, uint64_t conn_id) {
+    for (int k = 0; conn_id && k < c->n; k++) if (c->parts[k].conn_id == conn_id) return c->parts[k].user_id;
     return 0;
+}
+
+/* Who began sharing last, by user; 0 for nobody. */
+static uint64_t call_sharer(const call_t *c) {
+    return c->n_sharers ? call_user_of_conn(c, c->sharers[c->n_sharers - 1]) : 0;
 }
 
 static void call_uninvite(call_t *c, uint64_t user_id) {
@@ -253,8 +403,12 @@ size_t ocd_nl_call_encode_state(const call_t *c, int ended, uint8_t *buf, size_t
                          c->chat_channel, (uint8_t)(!ended && c->rec ? OCW_CALL_STATE_RECORDING : 0),
                          (uint8_t)(ended ? 1 : 0),
                          (uint16_t)(ended ? 0 : np), parts, (uint16_t)(ended ? 0 : c->n_inv), c->invited,
-                         ended || !c->sharer_conn ? 0 : call_sharer(c),
-                         !ended && c->rec ? c->rec_by : 0 };
+                         ended ? 0 : call_sharer(c),
+                         !ended && c->rec ? c->rec_by : 0, 0, { 0 } };
+    for (int k = 0; !ended && k < c->n_sharers; k++) {
+        uint64_t u = call_user_of_conn(c, c->sharers[k]);
+        if (u) st.sharers[st.n_sharers++] = u;
+    }
     ocw_wbuf w; ocw_wbuf_init(&w, buf, cap);
     return ocw_encode_call_state(&w, OCW_PROTOCOL_VERSION, &st) == OCW_OK ? w.len : 0;
 }
@@ -278,12 +432,16 @@ static void call_send_users(int ep, const uint64_t *uids, size_t n, uint64_t gen
  * nothing it does can change the lists or the call while they are walked. */
 static void call_send_state(int ep, conn **conns, const call_t *c, int ended) {
     (void)conns;
-    if (c->rec && !ended) ocd_callrec_sharer(c->rec, c->sharer_conn ? call_sharer(c) : 0, ocd_nl_wall_ms());
+    /* A recording shows the share that began last (CALLS.md §8). */
+    if (c->rec && !ended) ocd_callrec_sharer(c->rec, call_sharer(c), ocd_nl_wall_ms());
     uint8_t buf[1536];
     size_t len = ocd_nl_call_encode_state(c, ended, buf, sizeof buf);
     if (!len) return;
     uint64_t gen = ++ocd_nl_fan_gen;
     call_send_users(ep, c->invitees, c->n_invitees, gen, buf, len);
+    /* While it is transcribed, its participants -- one who just joined
+     * among them -- hear who consents with every change. */
+    if (!ended && c->tr_on && !c->tr_stopping) call_send_transcription(ep, conns, c);
 }
 
 static void call_fill_parts(const call_t *c, ocw_call_part *out) {
@@ -390,9 +548,17 @@ static void call_rec_stop(int ep, conn **conns, call_t *c, uint64_t by, int tell
 
 static void call_finish(int ep, conn **conns, call_t *c, uint8_t reason) {
     if (c->rec) call_rec_stop(ep, conns, c, c->rec_by, 0);
+    /* A transcript is told with what was heard; what was still being heard
+     * when the call ended is not waited for. */
+    if (c->tr_on) tr_tell(c);
+    tr_lines_free(c->tr_lines, c->tr_n);
+    c->tr_lines = NULL;
+    c->tr_n = c->tr_cap = c->tr_run_first = 0;
+    c->tr_checked = 0;
     c->rec_pending = 0;
     call_t done = *c;
     c->call_id = 0;
+    ocd_activity_end(OCD_BUSY_CALLS);
     c->invitees = NULL;
     c->n_invitees = c->cap_invitees = 0;
     for (int k = 0; k < done.n; k++) audio_revoke(done.parts[k].token);
@@ -417,7 +583,7 @@ static void call_finish(int ep, conn **conns, call_t *c, uint8_t reason) {
 static void call_drop_tell(int ep, conn **conns, call_t *c, int idx, uint64_t tell_conn) {
     audio_revoke(c->parts[idx].token);
     call_log(c, OCD_CALL_LOG_LEAVE, c->parts[idx].user_id);
-    if (c->parts[idx].conn_id && c->parts[idx].conn_id == c->sharer_conn)
+    if (call_sharing(c, c->parts[idx].conn_id))
         call_log_event(c, OCW_CALL_EV_SHARE_OFF, c->parts[idx].user_id);
     if (c->parts[idx].camera) call_log_event(c, OCW_CALL_EV_CAMERA_OFF, c->parts[idx].user_id);
     if (c->rec) ocd_callrec_presence(c->rec, c->parts[idx].user_id, 0, ocd_nl_wall_ms());
@@ -451,8 +617,8 @@ void ocd_nl_call_conn_closed(int ep, conn **conns, uint64_t conn_id) {
     if (!c) return;
     call_part *pt = &c->parts[idx];
     audio_revoke(pt->token);
-    int was_sharer = c->sharer_conn == conn_id;
-    if (was_sharer) { c->sharer_conn = 0; call_log_event(c, OCW_CALL_EV_SHARE_OFF, pt->user_id); }
+    int was_sharer = call_unshare(c, conn_id);
+    if (was_sharer) call_log_event(c, OCW_CALL_EV_SHARE_OFF, pt->user_id);
     if (pt->camera) call_log_event(c, OCW_CALL_EV_CAMERA_OFF, pt->user_id);
     pt->conn_id = 0;
     pt->camera = 0;                  /* a rejoin turns it on again if it wants */
@@ -588,10 +754,9 @@ static void call_rec_begin(int ep, conn **conns, call_t *c, uint64_t rec_id, uin
     call_send_state(ep, conns, c, 0);
 }
 
-/* No recording is made while read-aloud renders, as no export is (the two
- * together would not fit a managed box), nor while a test holds it. */
+/* No recording is made while a test holds it. Memory is the heavy budget's
+ * (heavy_budget.h), as for every heavy job. */
 static int callrec_gate(void *ctx) {
-    if (ocd_nl_export_gate(ctx)) return 1;
     (void)ctx;
     return __atomic_load_n(&ocd_nl_callrec_held, __ATOMIC_ACQUIRE);
 }
@@ -637,13 +802,17 @@ static void call_rec_stop(int ep, conn **conns, call_t *c, uint64_t by, int tell
     ocd_callrec_stop(c->rec);
     c->rec = NULL;
     call_log_event(c, OCW_CALL_EV_RECORD_OFF, by);
+    /* The worker first: starting it asks the writer for the recordings an
+     * earlier start left unmade, and that question must be answered before
+     * this one is marked stopped, or it is found among them and made twice. */
+    int worker = ocd_nl_callrec_ensure(ep, ocd_nl_call_dbw) == 0;
     ocd_job *j = ocd_nl_call_dbw ? ocd_job_new(OCD_JOB_RECORDING_STOP, 0) : NULL;
     if (j) { j->rec_id = c->rec_id; ocd_dbwriter_submit(ocd_nl_call_dbw, j); }
     /* Made into the recording now, behind the net loop. */
     char dir[1200], base[1100];
     recordings_dir(base, sizeof base);
     snprintf(dir, sizeof dir, "%s/%llu", base, (unsigned long long)c->rec_id);
-    if (ocd_nl_callrec_ensure(ep, ocd_nl_call_dbw) == 0 && ocd_callrec_worker_submit(ocd_nl_callrec, c->rec_id, dir) != 0)
+    if (worker && ocd_callrec_worker_submit(ocd_nl_callrec, c->rec_id, dir) != 0)
         fprintf(stderr, "callrec: recording %llu waits for the next start: the queue is full\n",
                 (unsigned long long)c->rec_id);
     c->rec_id = 0;
@@ -674,7 +843,7 @@ static void call_join_conn(int ep, conn **conns, call_t *c, conn *jc, const uint
     int same_stay = 0;
     if (prev == c) {
         audio_revoke(c->parts[idx].token);
-        if (c->parts[idx].conn_id == c->sharer_conn) call_log_event(c, OCW_CALL_EV_SHARE_OFF, uid);
+        if (call_sharing(c, c->parts[idx].conn_id)) call_log_event(c, OCW_CALL_EV_SHARE_OFF, uid);
         if (c->parts[idx].camera) call_log_event(c, OCW_CALL_EV_CAMERA_OFF, uid);
         call_remove_part(c, idx);
         same_stay = 1;
@@ -692,7 +861,7 @@ static void call_join_conn(int ep, conn **conns, call_t *c, conn *jc, const uint
     if (k >= 0) {
         moved_from = c->parts[k].conn_id;   /* 0 for a held seat: nobody to tell */
         audio_revoke(c->parts[k].token);
-        if (c->parts[k].conn_id && c->parts[k].conn_id == c->sharer_conn)
+        if (call_sharing(c, c->parts[k].conn_id))
             call_log_event(c, OCW_CALL_EV_SHARE_OFF, uid);
         if (c->parts[k].camera) call_log_event(c, OCW_CALL_EV_CAMERA_OFF, uid);
         call_remove_part(c, k);
@@ -772,6 +941,7 @@ int ocd_nl_frame_call_start_2(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, 
     if (!j) return -1;
     j->user_id = c->user_id;
     j->channel_id = cs.from_channel;
+    j->parent_id = cs.from_channel ? cs.from_thread : 0;   /* from a thread: its root (REQ-304) */
     j->gen = c->call_gen;
     memcpy(j->call_key, cs.device_key, OCW_CALL_DEVICE_KEY_LEN);
     j->call_codecs = cs.codecs;
@@ -1030,12 +1200,66 @@ int ocd_nl_frame_call_video_sub(int ep, conn **conns, conn *c, ocd_dbwriter *dbw
     return FRAME_NEXT;
 }
 
+int ocd_nl_frame_call_transcribe(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame,
+                   size_t flen, ocw_header hdr, ocw_rbuf p) {
+    (void)dbw; (void)frame; (void)flen; (void)hdr;
+    /* A call's transcript (REQ-306, CALLS.md §8.5): anyone in the call starts
+     * it, consenting for themselves, and anyone stops it; each participant
+     * allows or refuses their own speech. */
+    ocw_call_transcribe t;
+    if (ocw_decode_call_transcribe(&p, &t) != OCW_OK) return -1;
+    call_t *cc = call_of_conn(c->conn_id, NULL);
+    if (!cc || cc->call_id != t.call_id) {
+        send_call_error(ep, c, OCW_ERR_NOT_IN_CALL, "not in this call");
+        return FRAME_NEXT;
+    }
+    switch (t.action) {
+    case OCW_TRANSCRIBE_START:
+        if (!ocd_nl_stt) { send_call_error(ep, c, OCW_ERR_STT_UNAVAILABLE, "voice input is off"); return FRAME_NEXT; }
+        if (cc->from_channel && ocd_nl_pdm_find(cc->from_channel)) {
+            send_call_error(ep, c, OCW_ERR_FORBIDDEN, "an encrypted conversation's call is not transcribed");
+            return FRAME_NEXT;
+        }
+        if (cc->tr_on && !cc->tr_stopping) {                       /* already on: a consent */
+            if (tr_consents(cc, c->user_id) < 0) cc->tr_consent[cc->tr_n_consent++] = c->user_id;
+            break;
+        }
+        if (cc->tr_stopping) tr_tell(cc);                           /* the last run, as heard so far */
+        cc->tr_on = 1;
+        cc->tr_by = c->user_id;
+        cc->tr_run_first = cc->tr_n;
+        uint64_t now = ocd_nl_wall_ms();
+        cc->tr_from_ms = (uint32_t)(now > cc->started_at ? now - cc->started_at : 0);
+        cc->tr_consent[0] = c->user_id;
+        cc->tr_n_consent = 1;
+        break;
+    case OCW_TRANSCRIBE_STOP:
+        if (!cc->tr_on || cc->tr_stopping) return FRAME_NEXT;
+        cc->tr_stopping = 1;
+        call_send_transcription(ep, conns, cc);
+        ocd_nl_call_tr_settle(cc->call_id);
+        return FRAME_NEXT;
+    case OCW_TRANSCRIBE_ALLOW:
+        if (!cc->tr_on || cc->tr_stopping) return FRAME_NEXT;
+        if (tr_consents(cc, c->user_id) < 0) cc->tr_consent[cc->tr_n_consent++] = c->user_id;
+        break;
+    case OCW_TRANSCRIBE_REFUSE:
+        if (tr_consents(cc, c->user_id) < 0) return FRAME_NEXT;
+        tr_consent_drop(cc, c->user_id);
+        break;
+    default:
+        return -1;
+    }
+    call_send_transcription(ep, conns, cc);
+    return FRAME_NEXT;
+}
+
 int ocd_nl_frame_call_share(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame,
                    size_t flen, ocw_header hdr, ocw_rbuf p) {
     (void)dbw; (void)frame; (void)flen; (void)hdr;
-    /* Start or stop sharing a screen (REQ-161). One sharer at a time: a
-     * start takes over from whoever was sharing, who learns it from the
-     * CALL_STATE that follows. A stop from someone not sharing is a no-op. */
+    /* Start or stop sharing a screen (REQ-161). Up to OCW_MAX_CALL_SHARERS at
+     * once, each beside the others; a start past them is refused with
+     * SHARE_LIMIT. Starting again, or stopping when not sharing, is a no-op. */
     ocw_call_share sh;
     if (ocw_decode_call_share(&p, &sh) != OCW_OK) return -1;
     int idx;
@@ -1044,17 +1268,37 @@ int ocd_nl_frame_call_share(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, co
         send_call_error(ep, c, OCW_ERR_NOT_IN_CALL, "not in this call");
         return FRAME_NEXT;
     }
-    uint64_t was = cc->sharer_conn;
-    if (sh.on) cc->sharer_conn = c->conn_id;
-    else if (cc->sharer_conn == c->conn_id) cc->sharer_conn = 0;
-    if (cc->sharer_conn != was) {
-        if (was) {
-            for (int k = 0; k < cc->n; k++)
-                if (cc->parts[k].conn_id == was) call_log_event(cc, OCW_CALL_EV_SHARE_OFF, cc->parts[k].user_id);
+    int changed = 0;
+    if (sh.on && !call_sharing(cc, c->conn_id)) {
+        if (cc->n_sharers >= (int)OCW_MAX_CALL_SHARERS) {
+            send_call_error(ep, c, OCW_ERR_SHARE_LIMIT, "four people are sharing already");
+            return FRAME_NEXT;
         }
-        if (cc->sharer_conn) call_log_event(cc, OCW_CALL_EV_SHARE_ON, c->user_id);
-        call_send_state(ep, conns, cc, 0);
+        cc->sharers[cc->n_sharers++] = c->conn_id;
+        call_log_event(cc, OCW_CALL_EV_SHARE_ON, c->user_id);
+        changed = 1;
+    } else if (!sh.on && call_unshare(cc, c->conn_id)) {
+        call_log_event(cc, OCW_CALL_EV_SHARE_OFF, c->user_id);
+        changed = 1;
     }
+    if (changed) call_send_state(ep, conns, cc, 0);
+    return FRAME_NEXT;
+}
+
+int ocd_nl_frame_call_share_sub(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame,
+                   size_t flen, ocw_header hdr, ocw_rbuf p) {
+    (void)conns; (void)dbw; (void)frame; (void)flen; (void)hdr;
+    /* Whose shared screen the relay sends this participant (REQ-161): the
+     * one its view shows, or every one. */
+    ocw_call_share_sub ss;
+    if (ocw_decode_call_share_sub(&p, &ss) != OCW_OK) return -1;
+    int idx;
+    call_t *cc = call_of_conn(c->conn_id, &idx);
+    if (!cc || cc->call_id != ss.call_id) {
+        send_call_error(ep, c, OCW_ERR_NOT_IN_CALL, "not in this call");
+        return FRAME_NEXT;
+    }
+    if (ocd_nl_relay) ocd_relay_share_subscribe(ocd_nl_relay, c->conn_id, ss.sharer);
     return FRAME_NEXT;
 }
 
@@ -1136,11 +1380,22 @@ void ocd_nl_result_call_started(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbr
      * message does, notifying nobody; then the call is held here and its
      * starter put in it -- unless the starter went, or started or joined
      * something else, meanwhile: then nobody is in it and it ends at once. */
-    if (r->message_id) {
+    if (r->message_id && r->parent_id) {
+        /* From a thread (REQ-304): a reply there, a call's card, and nothing in
+         * the channel's main scroll. */
+        ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
+        ocw_thread_reply tr = { .message_id = r->message_id, .channel_id = r->channel_id, .parent_id = r->parent_id,
+                               .author_id = r->author_id, .server_time = r->server_time, .reply_count = r->reply_count,
+                               .body = { r->body, r->body_len }, .via = ocw_slice_str(""),
+                               .kind = OCW_MSG_KIND_CALL, .call_id = r->call_id };
+        ocw_encode_thread_reply(&w, OCW_PROTOCOL_VERSION, &tr);
+        ocd_nl_fanout_members(ep, conns, r->members, r->n_members, 0, ocd_nl_enc, w.len);
+        ocd_nl_fanout_actions(ep, conns, r);
+    } else if (r->message_id) {
         ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
         ocw_slice body = { r->body, r->body_len };
         ocw_broadcast b = { r->message_id, r->channel_id, r->author_id, r->server_time, OCW_MSG_KIND_CALL,
-                           body, 0, {{0}}, {0}, 0, 0, r->call_id, {0} };
+                           body, 0, {{0}}, {0}, 0, 0, r->call_id, {0}, {0} };
         ocw_encode_broadcast(&w, OCW_PROTOCOL_VERSION, &b);
         size_t blen = w.len;
         ocd_nl_fanout_members(ep, conns, r->members, r->n_members, 0, ocd_nl_enc, blen);
@@ -1221,7 +1476,7 @@ void ocd_nl_result_recording_done(int ep, conn **conns, ocd_dbwriter *dbw, ocd_d
     ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
     ocw_slice body = { r->body, r->body_len };
     ocw_broadcast b = { r->message_id, r->channel_id, r->author_id, r->server_time, OCW_MSG_KIND_MESSAGE,
-                       body, 0, {{0}}, {0}, 0, 0, 0, {0} };
+                       body, 0, {{0}}, {0}, 0, 0, 0, {0}, {0} };
     ocd_nl_broadcast_set_attach(&b, r->attach, r->n_attach);
     ocw_encode_broadcast(&w, OCW_PROTOCOL_VERSION, &b);
     size_t blen = w.len;

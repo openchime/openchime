@@ -22,7 +22,7 @@
 
 struct ocd_blobstore   { const ocd_blob_backend *be; void *store; };
 struct ocd_blob_writer { const ocd_blob_backend *be; void *w; };
-struct ocd_blob_reader { const ocd_blob_backend *be; void *r; };
+struct ocd_blob_reader { const ocd_blob_backend *be; void *r; uint8_t *mem; size_t len, at; };     /* `mem`: no backend, these bytes */
 
 /* --- Local filesystem backend --------------------------------------------- */
 
@@ -53,6 +53,10 @@ static void *fs_open(const char *base_dir, const void *unused) {
     (void)unused;
     if (!base_dir || !*base_dir) return NULL;
     if (mkdir(base_dir, 0700) != 0 && errno != EEXIST) return NULL;
+    /* Already there: it must be a directory. A file of that name would open
+     * and then fail every upload, where the start should have said so. */
+    struct stat sb;
+    if (stat(base_dir, &sb) != 0 || !S_ISDIR(sb.st_mode)) return NULL;
     fs_store *s = calloc(1, sizeof *s);
     if (!s) return NULL;
     size_t n = strlen(base_dir);
@@ -238,6 +242,24 @@ ocd_blob_writer *ocd_blob_put_begin(ocd_blobstore *bs, const char *key, uint64_t
     return pw;
 }
 
+ocd_blob_writer *ocd_blob_put_begin_held(ocd_blobstore *bs, const char *key, uint64_t size_hint) {
+    if (!bs) return NULL;
+    if (bs->be != &ocd_blob_backend_cache) return ocd_blob_put_begin(bs, key, size_hint);
+    void *w = ocd_blob_cache_put_begin_held(bs->store, key, size_hint);
+    if (!w) return NULL;
+    ocd_blob_writer *pw = calloc(1, sizeof *pw);
+    if (!pw) { bs->be->put_abort(w); return NULL; }
+    pw->be = bs->be;
+    pw->w = w;
+    return pw;
+}
+
+int ocd_blob_release(ocd_blobstore *bs, const char *key) {
+    if (!bs) return -1;
+    if (bs->be != &ocd_blob_backend_cache) return 0;
+    return ocd_blob_cache_release(bs->store, key);
+}
+
 int ocd_blob_put_chunk(ocd_blob_writer *w, const void *data, size_t len) {
     return (w && w->be) ? w->be->put_chunk(w->w, data, len) : -1;
 }
@@ -266,13 +288,27 @@ ocd_blob_reader *ocd_blob_get_begin(ocd_blobstore *bs, const char *key, uint64_t
     return pr;
 }
 
+ocd_blob_reader *ocd_blob_get_memory(uint8_t *data, size_t len) {
+    ocd_blob_reader *r = data ? calloc(1, sizeof *r) : NULL;
+    if (!r) { free(data); return NULL; }
+    r->mem = data;
+    r->len = len;
+    return r;
+}
+
 long ocd_blob_get_chunk(ocd_blob_reader *r, void *buf, size_t cap) {
+    if (r && r->mem) {
+        size_t n = r->len - r->at < cap ? r->len - r->at : cap;
+        memcpy(buf, r->mem + r->at, n);
+        r->at += n;
+        return (long)n;
+    }
     return (r && r->be) ? r->be->get_chunk(r->r, buf, cap) : -1;
 }
 
 void ocd_blob_get_close(ocd_blob_reader *r) {
     if (!r) return;
-    r->be->get_close(r->r);
+    if (r->mem) free(r->mem); else r->be->get_close(r->r);
     free(r);
 }
 

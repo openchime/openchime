@@ -34,14 +34,19 @@ the history and on its page.
   channel's name, or "Call with" and who a DM is with — and its people asked, as many as the
   call holds, the most recently active first. A subject left blank becomes "Call with" and
   the people asked. It is at most `OCW_CALL_SUBJECT_MAX` (200 bytes), and anyone in the call
-  may rename it.
+  may rename it. A channel can keep starting a call from it to its managers and admins,
+  or to nobody (REQ-301, `call_policy`); a start it does not allow is refused
+  `CALLS_RESTRICTED`, and the header's call button is not shown to whom it refuses.
 - **The call's message.** A call started from a conversation posts one message there,
   readable by any client ("alice started a call: Weekly review"), which carries the call's
   id: a client draws it as the call's **summary card** (§2), which follows the call — who
   is in it and **Join** (**Open** once you are in it) while it runs; who took part, for how
   long, the recording's **Play** and **Details** after. It notifies nobody (the invitation
-  does that) and is edited in place as the call goes. A call started from the Calls panel
-  posts nothing anywhere.
+  does that) and is edited in place as the call goes. A call started from a thread
+  (`CALL_START`'s `from_thread`) posts that message in the thread, as a reply to its
+  root, and nothing in the main scroll; the thread pane's call button starts one, with
+  the thread's people asked and its first message as the subject. A call started from
+  the Calls panel posts nothing anywhere.
 - **The call's chat.** Every call has a conversation of its own, made with it: a DM in
   kind, marked with the call's id, its members the call's invitees and participants. No
   conversation list shows it; it is reached from the call view and the call's page.
@@ -192,8 +197,9 @@ invitation), which opens the pre-join screen.
 its length — or who is sharing a screen — and the recording mark while it is recorded, with
 Mute (and its tooltip), Leave, and a way back to the call view.
 
-**Sharing a screen** (REQ-161): anyone in the call can share a screen or a window, one
-person at a time — starting a share takes over from whoever was sharing. The others see it
+**Sharing a screen** (REQ-161): anyone in the call can share a screen or a window, up to
+four at once. Each viewer sees one of the shares — the newest until they choose another
+from the names above the stage, when more than one is shared. The others see it
 on the call view's stage, fitted, or full screen, or at actual size, with each person in the
 call under it by face and name and the ring on whoever is speaking; the sharer's view says
 "You're sharing", with **Stop sharing** on that banner, and a bar and a green frame around
@@ -220,7 +226,21 @@ which has other ids, uses its own defaults.
 `callpage.transcript.more`, beside the call view's own. New Call's and the pre-join
 screen's Start, Invite, Join and Cancel are the dialog's buttons.
 
-**The terminal client** has no calls to join, but lists them: **Calls**, from the launcher,
+**The terminal client** takes part in calls, audio only (`libs/octui/src/ocui/call.c`):
+it plugs the same engine into the core as the desktop app does, so it is in the
+same encrypted calls. **Start a call**, from a channel's actions or the launcher,
+asks what it is about and then lists the conversation's people, ticked, up to the
+call's cap. An invitation shows as "bob is calling: Lunch plans." with Ctrl+Y to
+answer and Ctrl+N to decline; a call going on is joined from its conversation's
+actions, or from its page with `j`. In a call the status line is the call: its
+subject and time, who is in it, who is speaking and who is muted, and who is
+sharing a screen, whose picture a terminal does not show (ARCH-75). Ctrl+U mutes
+and unmutes, Ctrl+D held talks while muted, and Ctrl+E leaves. A terminal never
+says a key was let go, so Ctrl+D is held while its repeats come
+([VOICE-INPUT.md](./VOICE-INPUT.md) §2a). A recorded call says so and sends
+nothing until Ctrl+Y. The microphone and speaker are the system's defaults, and
+the call has the microphone: voice input waits until it is over. The call goes on
+while another workspace is on screen. It also lists past calls: **Calls**, from the launcher,
 is the history, newest first, with each call's subject, when, how many were in it and
 whether it was missed, recorded or has a transcript; Enter opens its page — its people and
 their times, its recordings, its transcript (**m** for more) — and **c** opens its chat as
@@ -253,7 +273,8 @@ The engine is [AUDIO.md](./AUDIO.md)'s design, in `libs/occall/src/occ/`:
   `CALL_ROSTER` to the others: the participants and the epoch, on every change.
 - `CALL_INVITE`, `CALL_DECLINE`, `CALL_END` (the starter only), `CALL_LEAVE`;
   `CALL_SUBJECT {call, subject}` renames it.
-- `CALL_SHARE {call, on}` — start or stop sharing a screen; one sharer at a time.
+- `CALL_SHARE {call, on}` — start or stop sharing a screen; up to four at once.
+- `CALL_SHARE_SUB {call, sharer}` — whose share the relay sends this participant (§6).
 - `CALL_CAMERA {call, on}` — turn this participant's camera on or off; the roster
   marks whose are on (§7.5).
 - `CALL_VIDEO_SUB {call, all, users}` — whose cameras the relay sends this
@@ -296,7 +317,14 @@ by anything but its own act stops its media — its token is dead — and rememb
 - **its media path moved:** the engine reports UDP that worked going quiet for 12 s ([AUDIO.md](./AUDIO.md)
   §4), and it rejoins for a fresh token, which the relay binds to the new address.
 
-It gives up 60 s after the loss, when the rejoin is refused, or after three rejoins in 60 s.
+The first rejoin goes at once, and each later one waits a delay doubling from 1 s to
+30 s (`OCA_CALLSIG_BACKOFF_*`), reset once the device has held its place for 30 s; the
+call view counts the wait down ("Reconnecting… next try in 8 s"). There is no overall
+limit: it stops when it is back in, when the call ends or is not reported within 5 s of
+signing in, or when the person leaves. A rejoin refused because the call is full is tried
+again on the same backoff, since a seat can open, and the refusal is not shown; any other
+refusal ends it. A camera that was on when it was lost is turned on again once back in
+(`CALL_CAMERA`); a screen share is not resumed.
 Leaving while getting back in stops it, and a client closing on purpose sends `CALL_LEAVE`
 first. Each rejoin is an ordinary join: a new epoch, new keys (§5.3). A participant whose
 network passes no UDP carries the same packets over its connection (`CALL_MEDIA`, offered
@@ -367,10 +395,11 @@ encryption, with the header as AAD, of a plaintext whose first byte is its **typ
 | Type | Then |
 |---|---|
 | 0 audio | the frame number (u32) and the Opus packet |
-| 1 state | one byte: bit 0 muted |
+| 1 state | one byte: bit 0 muted, bit 1 a hand raised, bit 2 be right back (§5.8) |
 | 2 video | a fragment of a shared screen's frame (§6.5.2) |
 | 3 control | a viewer's NACK, keyframe request or report, to the sharer (§6.5.3), or a watcher's to a camera's sender (§7.3) |
 | 4 camera | a fragment of a camera's frame (§7.2) |
+| 6 react | one byte: a reaction, an index into 👍 ❤️ 😂 🎉 👏 😮 (§5.8) |
 
 Every type is sealed under the same key with the same counter, so the counter never
 repeats however the types interleave.
@@ -387,7 +416,7 @@ The relay's framing is `token ‖ seq ‖ stream ‖ payload` in, `sender ‖ se
 payload` out, with the SFrame ciphertext as the payload. Its 16-bit `seq` is
 unauthenticated and not used: the jitter buffer orders by the frame number inside the
 encryption, and loss is counted from the authenticated CTR. **`stream`** says which of
-the sender's streams a packet is on — 0 audio (types 0, 1 and 3), 1 a shared screen
+the sender's streams a packet is on — 0 audio (types 0, 1, 3 and 6), 1 a shared screen
 (type 2), 2 a camera (type 4) — in the clear, because the relay acts on it: it sends a
 camera's packets only while that camera is on and only to those who take it (§7.4). It
 is the SFrame **metadata**, authenticated with the header, so a relay that relabelled a
@@ -420,7 +449,7 @@ CTR is older than a **1024-packet window** or already seen in it (replay).
   REQ-318).
 - **The daemon hands out the device keys.** A daemon that substituted its own key for a
   participant's could sit in the middle of the key exchange. Detecting that needs a
-  **safety number** the people can compare, and there is none: the
+  **safety words** the people can compare, and there are none: the
   guarantee holds against a daemon that follows the protocol and against everything
   between the daemon and the devices — the network, the relay, a copy of its memory or
   database — but not against a daemon that has been altered to attack its own users.
@@ -440,6 +469,25 @@ cover: tampering, a wrong key or another sender, another info or aad, low-order 
 replay window. The client end-to-end test, which runs the switches between epochs, (`tests/test/client_core.c`) taps the relay and checks it sees only
 ciphertext, and that after a participant leaves every packet is under an epoch it was
 never given a key for; and a shared screen crosses it as SFrame too (§6.9).
+
+### 5.8 Signals: a hand, a reaction, be right back
+
+What a person says in a call without speaking travels in its own packets, inside
+SFrame like every other, so the daemon and relay see nothing of it and needed no change
+(`libs/occall/src/occ/engine.c`, the pieces in `share.c`).
+
+- **State** (type 1) carries flags: muted, a **hand raised**, **be right back**. It is sent
+  at once when one changes, and about once a second while any holds -- from the
+  microphone's loop while muted, otherwise from the engine's viewing thread, so it does
+  not depend on the microphone. A receiver holds each flag 2.5 seconds past the last
+  state that said it, and keeps when a hand went up: raised hands come first among the
+  people in the call view, in the order they went up, each with a hand, and the others are
+  told "<name> raised their hand".
+- **A reaction** (type 6) is one of six, shown over the sender's tile for 3 seconds; a
+  sender sends at most one a second ("One reaction a second." when held back).
+- **In the call view** the bar has **React**, whose menu holds **Raise hand** (or Lower
+  hand), the six reactions and **Be right back** (or I'm back); a ✋ button for the hand
+  sits beside it when the bar has room. Ctrl+Shift+H raises or lowers the hand.
 
 ## 6. Screen sharing
 
@@ -464,7 +512,7 @@ tiers. It buys **parity, not differentiation**.
 | One participant shares a screen or window; the others view it | A camera — that is §7, and may run beside a share |
 | View-only for the viewers | Remote control of the sharer's machine |
 | Screen audio is **not** captured; voice rides the call's audio | Recording the share |
-| **One sharer at a time**; starting a share takes over from whoever was sharing | Simultaneous shares / picture-in-picture grids |
+| **Up to four sharers at once**; each viewer sees the one they choose, the newest at first | Remote control — it would hand the sharer's machine to someone else |
 | | Drawing on someone's share |
 
 Sharing is part of every call: there is no switch to turn it off. What bounds its
@@ -647,11 +695,21 @@ smooth.
   (`OCW_CALL_CODEC_VP9` = 1); `CALL_JOINED` and `CALL_ROSTER` carry each
   participant's. Every client decodes VP9, so it is VP9; another codec is a
   new bit, used only when everyone has it.
-- `CALL_SHARE {channel, on}` starts or stops sharing. The daemon keeps **one
-  sharer per call**: a start takes over. Someone not in the call is refused
-  (`NOT_IN_CALL`); a stop from someone not sharing changes nothing.
-- `CALL_STATE` carries `sharer` (0 for nobody), so Calls home, the call
-  view and every participant know who is sharing.
+- `CALL_SHARE {channel, on}` starts or stops sharing. The daemon keeps **up
+  to four sharers per call**, in the order they began; a fifth is refused with
+  `SHARE_LIMIT`. Someone not in the call is refused (`NOT_IN_CALL`); a stop from
+  someone not sharing, or a second start, changes nothing.
+- `CALL_STATE` carries everyone sharing and `sharer`, the newest (0 for
+  nobody), so Calls home, the call view and every participant know who is
+  sharing. A recording shows the newest share.
+- **Which share a viewer sees.** The client core shows the share the viewer
+  chose while that person shares, else the newest that is not its own. When
+  that changes it tells the engine, which asks the new sharer for a keyframe
+  at once, and sends `CALL_SHARE_SUB {call, sharer}`, after which the relay
+  sends that participant that share alone. The share stream carries only a
+  share's frames (its viewers' NACKs, keyframe requests and reports travel on
+  the audio stream), so the relay filters it by stream and sender alone, as it
+  does cameras. A participant starts with every share, and again on a rejoin.
 - A sharer who leaves, disconnects, is swept by the relay, or rejoins stops
   sharing.
 
@@ -701,8 +759,47 @@ cross into the app's media layer (`libs/ocav/`) and are encoded there, so the wi
   between them — dana shares the synthetic screen and erik decodes it at its size
   with rising frame numbers; the relay carries only SFrame; 10% loss at the tap
   costs NACKs and resends, not the picture; faye joins late and has a picture
-  within seconds; erik takes over, which stops dana's; erik stops and the picture
-  goes.
+  within seconds; erik stops and the picture goes.
+- `tests/test/netloop.c`: two sharers at once, each viewer receiving only the
+  share it chose; a leaving sharer removed; the cap of four.
+- `tests/test/callsig.c`: which share is shown, and each change told once.
+
+
+### 6.10 Drawing on a share
+
+A viewer draws on the share it sees with the pointer (`libs/ocgui/src/ocg/calls.c`), and each
+stroke goes to everyone in the call as a stroke packet, `OCC_CALLPKT_STROKE` (5), inside SFrame
+like every call packet, so the relay forwards what it cannot read (`libs/occall/src/occ/share.h`):
+
+```
+type(u8)=5 sharer(u64) stroke(u32) flags(u8) colour(u8) n(u8) n × { x(u16) y(u16) }
+```
+
+- **Points** are in the shared picture's coordinates scaled to 0..65535, so a stroke lands in
+  the same place at any size, fitted or at actual size; at most 32 to a packet, sent as the
+  stroke is drawn, each batch carrying on from the last point.
+- **A stroke** is its drawer's (the SFrame sender) and its number; every receiver joins its
+  batches and draws it in the drawer's colour -- one of eight, by the drawer's place in the
+  call -- fading to nothing over 3 seconds from its last point (`occ_strokes`). Strokes on
+  another share, or before the share changed, are dropped.
+- **The sharer's say.** Flags `STATE` with or without `ALLOW`: whether drawing is allowed, on
+  by default, sent when it changes and every 2 seconds while sharing, so a viewer who joins
+  later hears it; turning it off clears every stroke (`CLEAR`). With it off a viewer's drawing
+  is refused ("Drawing is off: the sharer turned it off") and strokes that still arrive are
+  ignored. It is the call's own business, so it travels in the call's packets and the daemon
+  holds nothing of it.
+- **The sharer** is shown no picture of their own screen, so the banner says who is drawing
+  ("bob is drawing on it.") while their stroke shows. Where the desktop can keep a window out
+  of a capture -- Windows 10 2004 and later, `ocg_plat_window_capture_exclude` -- the strokes
+  are also drawn over what is shared, in their drawers' colours and fading as the viewers see
+  them: a window of the same kind as the green frame (§6.8), transparent, passing clicks to
+  what is under it and following a shared window (`ocg_bars_shareover_tick`). It is there
+  while sharing with drawing allowed, and left out of the capture, so the marks are never in
+  the picture; where that cannot be had it is not shown at all. A sharer on the web has no
+  preview to draw them in.
+- **Two at once.** A sharer may be watching another's share: what is drawn on their own is
+  kept apart from what is drawn on the one they watch (`occ_call_engine_my_strokes`), as are
+  the two sharers' says.
 
 ## 7. Camera video
 
@@ -772,7 +869,8 @@ open.
   marking it (`CAMERA`, flags bit 1) **in the same epoch**: nobody came or went, so
   nobody rekeys — a client rekeys only on a new epoch.
 - A participant who leaves, loses the connection or rejoins has its camera off, as a
-  sharer stops sharing; turning it on again is another `CALL_CAMERA`.
+  sharer stops sharing; turning it on again is another `CALL_CAMERA`, which a client
+  sends by itself after a rejoin when its camera was on (§4).
 - A sender's frames go out only once the roster marks its camera on; until then the
   camera is open and is the preview.
 
@@ -813,7 +911,41 @@ Each camera is at most 600 kbit/s, so the relay's egress for cameras is at most
 `0.6 Mbit/s × N × (N−1)` with everyone taking everyone — 54 Mbit/s for ten people — and
 less as views take fewer: a speaker layout of the speaker and a strip of four takes five.
 
-### 7.9 Tests
+### 7.9 Background blur
+
+A person may have **the background of their camera blurred** (REQ-428, ARCH-145): Blur
+background, in the call's settings and in Preferences' System, one choice of **Off, Light,
+Medium or Heavy**, kept with the desktop client's other settings (`B:` in its preferences:
+0 off, 2 light, 3 medium, 4 heavy; 1, the plain "on" of a build before the strengths, reads
+as medium) and off until chosen. In the call's settings each press takes the next. It is done
+on the sender's machine, before the frame is encoded, so it costs the relay and the
+receivers nothing, and the daemon never sees a picture to do it with (§7.4).
+
+- **The mask.** segkit (`libs/segkit/`) tells the person from the room with Google's
+  MediaPipe Selfie Segmentation, its landscape model, run in plain C on nnkit's kernels:
+  the frame shrunk to **256×144** RGB, the model's 55 convolutions, and a mask of how
+  likely each of its pixels is to be the person. Its weights, converted once into
+  `libs/segkit/data/segment.bin` (213,258 bytes, [VENDORS.md](./VENDORS.md)), are compiled into the
+  client; nothing is fetched or loaded from disk.
+- **Its cost, bounded by counting.** One mask is **36,052,864 multiply-adds**, the model's
+  count at that size. A mask is made on every **third** frame (`SG_MASK_EVERY`) and kept
+  for the two between, and again at once whenever the frame's size changes, so at the
+  ladder's 30 frames a second it is ten masks a second, and fewer as the ladder lowers
+  the rate (§7.1). The blur and the blend do **18 operations a pixel** of each plane
+  (`SG_BLUR_OPS_PER_PX`), whatever the picture.
+- **The blur** (`sg_blur_i420`) is on the frame **at the size it is sent**, after the
+  ladder has fitted it: two box blurs each way of every plane, the radius by the
+  strength (`SG_BLUR_LIGHT`, `SG_BLUR_MEDIUM`, `SG_BLUR_HEAVY`), an **80th, 40th or 20th**
+  of the width for the luma and half that for the chroma, by running sums, so a stronger
+  blur costs no more; then each pixel is
+  `mask × frame + (1 − mask) × blurred`, the mask resized to the plane, so where the
+  mask is sure of the person, the frame is left as it was.
+- **The self-view** shows the frame that is sent while blur is on, so a person sees what
+  the others see; off, it is the captured picture, as before.
+- Turning it on or off, or changing its strength, takes effect on the next frame (`occ_call_engine_camera_blur`);
+  the encoder is not reopened.
+
+### 7.10 Tests
 
 - `tests/test/share_media.c`: a camera's stream over the simulated network at 5% loss;
   its packets and control kept apart from a share's; its rate's bounds; the ladder down
@@ -833,6 +965,18 @@ less as views take fewer: a speaker layout of the speaker and a strip of four ta
   camera on and the other decodes both; one taking nobody's camera stops getting it but
   still hears, and no longer reports on it; a packet relabelled with another stream on
   the way does not open; a camera turned off stops its packets and its picture.
+- `tests/test/camera_blur.c`: a picture with a hand-masked person, captured at twice
+  the size sent, through the camera loop's own step: off, what is encoded is the frame
+  fitted and the preview the frame captured; on, at each strength, the person is
+  unchanged and the room around them is not, more at each step up, and the preview is
+  what is encoded.
+- `libs/segkit/tests/test/segkit.c`: the converter, its pinned output and refusals; the
+  mask against Google's own runtime on five pictures (at most 0.02 apart, 0.005 on
+  average) and against hand-made masks (an overlap of at least 0.90 on each); the counts
+  of §7.9, the same at every strength; the person left unchanged by the blur, and the
+  room's edges softer at each step up.
+- The nightly's `calls/call_settings_app`: Blur background in the call's settings and in
+  Preferences, one remembered choice of four.
 
 ---
 
@@ -897,7 +1041,7 @@ The recording goes into the store and is a **message in the call's chat**, from 
 it — a video, played as a video message is (ARCH-110) — and on the call's page. Its state is
 `recording`, then `processing`, then `ready` (or `failed`, with why); the spool goes once
 it is made or cannot be. A daemon stopped while making one makes it again from the spool
-when it starts. Making one holds up to about 200 MB, and waits while read-aloud renders.
+when it starts. Making one holds up to about 200 MB, asked of the heavy work's memory budget first (ARCH-135, `OPENCHIME_HEAVY_MEMORY_MB`); it waits while that memory is held, behind voice input, read-aloud and exports.
 
 The recording's profile bounds it: 200,000 audio and video frames together, about 51
 minutes, and 256 MB.
@@ -917,7 +1061,49 @@ the call when recording starts is not held back; they see the mark.
 A call may have a **transcript**: lines, each with who said it and when, stored through the
 daemon's transcript function (`ocd_dbwriter_call_transcript`) and indexed for search. It is
 on the call's page, a page of lines at a time, and found by search, for the call's invitees
-and nobody else. Nothing in this daemon makes one yet; the store is there for what will.
+and nobody else.
+
+**Made with its people's consent** (REQ-306). Anyone in a call, where the daemon offers
+voice input (`stt`), starts a transcript from the call's settings, **Transcribe the call**,
+and consents by doing so; anyone in the call stops it, for everyone. Each of the others is
+asked **"Allow your speech to be transcribed?"**, with **Allow** and **Don't**, once a run;
+each may stop their own later (**Stop transcribing me**) or allow it after all. The call's
+subtitle says to everyone whose speech is taken: "Transcribing: Ana, Ben". A consent goes
+with its giver when they leave; a rejoin is asked again.
+
+- `CALL_TRANSCRIBE {call, action}` starts, stops, allows or refuses; the daemon keeps who
+  consents and sends `CALL_TRANSCRIPTION {call, on, by, who}` to every participant on each
+  change, and to a joiner. A call in an encrypted conversation is not transcribed.
+- **Only consenting speech is taken.** A consenting device cuts what its call engine sends
+  into utterances with voice input's segmenter (`libs/ocvoice/src/ocvo/calltr.c`) and sends each as a
+  voice-input segment in mode `call`, naming the call ([VOICE-INPUT.md](./VOICE-INPUT.md) §5). The engine
+  hands the segmenter each frame the call sends, after its echo canceller, and nothing
+  while muted (`occ_call_engine_set_heard`). A device that does not consent sends
+  nothing, and the daemon refuses a segment from anyone not consenting at that moment
+  (`FORBIDDEN`). The call's media stay sealed (§5.5): what is transcribed is what each
+  consenting person sent of their own, over their connection.
+- The daemon hears each segment as voice input does ([VOICE-INPUT.md](./VOICE-INPUT.md) §6) and keeps the
+  words as a line of the call's transcript — its speaker, and when it was said, from when
+  its last chunk came less its length — and sends them back to the speaker.
+- **Told when it stops.** A stop waits for what was said before it to be heard; then
+  every line of the call is stored, and this run's are posted as one message in the
+  call's chat, from whoever started it, as a recording is: "Notes and transcript of
+  <subject>", the notes, then each line "m:ss Name: text". A long message folds in the
+  clients until opened ([CLIENT.md](./CLIENT.md) "Long messages"); past what a message holds it is
+  cut at a line, saying search finds the rest. Where summaries are on, the summary
+  worker writes the notes first, from the lines as it reads a conversation
+  ([SUMMARIES.md](./SUMMARIES.md) §5), ahead of any other work; where they are off, or the notes cannot be
+  made, it is posted without them. The call ending stops it, with what was heard by then.
+
+**Captions.** While a call is transcribed, each line is also sent, as it is heard,
+to everyone in the call (`CALL_CAPTION`); with no transcript there are no captions.
+They are the same consenting speech, shown to people who are hearing it, so a
+content check ([DLP.md](./DLP.md)), which judges what is stored and posted, does not
+hold them back. Each viewer turns them on for themselves, off to start: in the
+desktop app **Captions** in the call's settings shows the last three lines over the
+stage's foot, each with who said it, for six seconds, and remembers the choice; in
+the terminal client **Captions in the call**, from the launcher, puts the newest line
+on the call's line. They go when transcription stops.
 
 ### 8.6 Deleting
 
@@ -942,3 +1128,48 @@ recording past `OPENCHIME_CALL_RECORDING_DAYS` is deleted by the storage pass.
   not counted toward the cap, the recording's row and spool, and an empty one failed.
 - `tests/test/dbwriter.c`: a recording made and failed in the database, the list a start
   resumes, and the retention.
+- `tests/test/netloop.c`: a transcript — refused to someone not in the call, nobody's
+  speech taken before a start, the start and each consent told to everyone, a refused
+  person's speech refused, the stop telling every line with who said it and when in the
+  call's chat as its starter, stored and indexed, and a second run telling only its own.
+- `tests/test/summary.c`: a call's notes made first, one line a note; none when the model
+  fails or the worker stops.
+- `tests/test/voice.c`, `tests/test/client_core.c` and `tests/test/callsig.c`: a consenting
+  device's utterances sent as the call's and nothing said while muted; the engine's frames
+  handed over, and none while muted or once taken away; the frames and the model.
+- `tests/nightly/calls.c` (`transcript_app`): the whole of it in the desktop client.
+
+## 9. Capacity
+
+The cap of ten (§1, REQ-305) was set before anything was measured. Every join and
+leave starts a new epoch whose keys every participant must hold (§5, ARCH-113), and
+the relay sends each sender's packets to everyone else, so the relay's work grows with
+`N × (N−1)`. `tools/manual/call_bench.sh` measures both ([TESTING.md](./TESTING.md)
+§5): it fills one call with `call_load` participants, one of them sharing the synthetic
+screen, every participant's microphone a steady tone so all of them talk all the time,
+the last one leaving and joining again every 15 s, and holds it for 60 s.
+
+Measured on a 12-core WSL2 host, the clients on the same host as the daemon, over
+loopback; the lean profile is the daemon in a systemd user scope of 256 MB, no swap and
+one CPU ([DEVELOPMENT.md](./DEVELOPMENT.md)). Rekey is from a join until every
+participant holds the new epoch's keys; loss and jitter are what the participants heard
+over the hold, the jitter as their jitter buffers' targets.
+
+| Profile | People | Daemon CPU | Peak RSS | Relay in | Relay out | Rekey p50 / p95 / max | Loss avg / max | Jitter target avg / max |
+|---|---|---|---|---|---|---|---|---|
+| this host | 10 | 9% | 85 MB | 678 pkt/s, 227 kB/s | 6,065 pkt/s, 1,986 kB/s | 62 / 83 / 87 ms | 0 / 0% | 40 / 40 ms |
+| this host | 20 | 58% | 86 MB | 1,199 pkt/s, 272 kB/s | 22,649 pkt/s, 4,973 kB/s | 126 / 945 / 1,130 ms | 0 / 0% | 56 / 120 ms |
+| this host | 32 | 58% | 87 MB | 1,780 pkt/s, 328 kB/s | 52,555 pkt/s, 9,211 kB/s | 524 / 2,116 / 2,227 ms | 0 / 0% | 209 / 240 ms |
+| lean | 10 | 8% | 85 MB | 678 pkt/s, 226 kB/s | 6,059 pkt/s, 1,984 kB/s | 58 / 91 / 102 ms | 0 / 0% | 40 / 40 ms |
+| lean | 20 | 40% | 86 MB | 1,203 pkt/s, 276 kB/s | 22,738 pkt/s, 5,060 kB/s | 116 / 552 / 571 ms | 0 / 0% | 42 / 80 ms |
+| lean | 32 | 73% | 87 MB | 1,945 pkt/s, 451 kB/s | 59,920 pkt/s, 13,465 kB/s | 501 / 2,151 / 2,840 ms | 0.4 / 2.3% | 108 / 240 ms |
+
+CPU is the share of one core over the hold. The memory is almost all the 32 sign-ins'
+Argon2id buffers ([TESTING.md](./TESTING.md) §5); a call itself adds little. What limits a call is the
+relay's CPU and the time a rekey takes, not memory: the relay's output grows as
+`N × (N−1)` (about 60,000 packets a second at 32), and a rekey's last key arrives within
+a tenth of a second at 10, within a second at 20 and within about three seconds at 32,
+in which the joiner is not heard. At 32 on one CPU the first loss appears. The figures
+are an upper bound on what the daemon can do -- the network costs nothing on loopback,
+and the clients' own load shares the host -- and a 1-CPU hosted machine, measured
+apart, is the figure to set the cap by.

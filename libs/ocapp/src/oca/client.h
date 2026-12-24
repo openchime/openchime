@@ -39,6 +39,13 @@ typedef struct oca_client oca_client;
 oca_client *oca_client_start_verified(const char *workspace_key, const char *host, int port,
                                     const char *cred, const char *store_path, ocp_secret *secret,
                                     int remember, const char *published_fingerprint);
+/* As oca_client_start_verified with the session stored, for a workspace whose
+ * server is not known yet: `workspace`, as the person named it, is looked up
+ * (oca_resolve) by the client's own thread before it connects. model->finding
+ * until then; model->find_status is not OCA_RESOLVE_OK when there is nowhere to
+ * connect to, and the client is then only good for stopping. */
+oca_client *oca_client_start_named(const char *workspace_key, const char *workspace, const char *store_path,
+                                   ocp_secret *secret, int remember);
 /* As oca_client_start_verified, for a browser sign-in with no password (`cred`
  * ""): with the source `source_id` ("local", "relay", ...; NULL the first
  * browser source offered, else local accounts), and for local accounts with
@@ -103,6 +110,9 @@ size_t oca_client_thread_notify_take(oca_client *c, int quiet, int paused,
 
 /* Queue a message to `channel_id` for the network thread to send. */
 void oca_client_send(oca_client *c, uint64_t channel_id, const char *body);
+/* The same, pinned in its channel as soon as the daemon has it: on this connection or,
+ * when that is lost first, on the one that sends it again. */
+void oca_client_send_pinned(oca_client *c, uint64_t channel_id, const char *body);
 /* Forward `src_message` into `to_channel` with an optional note (REQ-057).
  * The reference is structured, not prose: the daemon resolves the source
  * author, excerpt and attachment count from the ids. */
@@ -172,16 +182,58 @@ void oca_client_close_search(oca_client *c);
  * everything this client sent before is done; its answer sets the model's
  * `sync_done` to `token` (non-zero), after every earlier event is folded. */
 void oca_client_sync(oca_client *c, uint64_t token);
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+int  oca_client_idle_harness(oca_client *c);        /* oca_net_idle_harness, of its connection */
+int  oca_client_transfers_harness(oca_client *c);   /* oca_net_transfers_harness, of its connection */
+#endif
 /* How many commands this client has ever handed its network thread: a
  * harness's sync repeats until a round's answers prompted none. */
 uint64_t oca_client_cmds_sent(oca_client *c);
 
 /* Channel management: create a public channel, join / leave one. The server
  * answers with a CHANNEL_INFO that folds into the channel list. */
-void oca_client_create_channel(oca_client *c, const char *name);          /* public */
+void oca_client_create_channel(oca_client *c, const char *name);
+/* A search channel (SEARCH-CHANNELS.md): made from a search, named `name` (empty:
+ * its query), in `scope` (OCW_SEARCH_SCOPE_*); its query changed, by its
+ * creator. */
+void oca_client_create_search_channel(oca_client *c, const char *name, const char *query, uint8_t scope);
+void oca_client_set_search_query(oca_client *c, uint64_t channel_id, const char *query);          /* public */
 void oca_client_create_channel_ex(oca_client *c, const char *name, int is_public);
+/* ...made with its topic and description (either NULL or "" for none). What came of
+ * it is the model's made_*: every channel asked for is answered there once. */
+void oca_client_create_channel_with(oca_client *c, const char *name, int is_public,
+                                    const char *topic, const char *description);
+
+/* A channel's bookmarks: listed (also asked once when the channel is first
+ * opened), set (`id` 0 adds at the end), removed, moved to `position`. The
+ * answer, and every later change, comes as the channel's whole list. */
+void oca_client_list_bookmarks(oca_client *c, uint64_t channel_id);
+/* `as_tab`: a tab after the fixed ones, at most OCW_MAX_TAB_BOOKMARKS of them. */
+void oca_client_set_bookmark(oca_client *c, uint64_t channel_id, uint64_t id, const char *title, const char *address, int as_tab);
+void oca_client_remove_bookmark(oca_client *c, uint64_t channel_id, uint64_t id);
+void oca_client_move_bookmark(oca_client *c, uint64_t channel_id, uint64_t id, uint16_t position);
+
+/* A channel's RSS and Atom feeds (REQ-403): listed, added by address, removed
+ * by id. The answer, and every later change, comes as the channel's whole list. */
+void oca_client_list_channel_feeds(oca_client *c, uint64_t channel_id);
+void oca_client_add_channel_feed(oca_client *c, uint64_t channel_id, const char *url);
+void oca_client_remove_channel_feed(oca_client *c, uint64_t channel_id, uint64_t feed_id);
+
+/* A DM or group DM turned into a private channel when everyone in it agrees:
+ * propose a name, agree or decline, withdraw one's own proposal. What is
+ * waiting comes back as DM_CONVERSION, on the channel (dmc_*). */
+void oca_client_dmconv_propose(oca_client *c, uint64_t channel_id, const char *name);
+void oca_client_dmconv_answer(oca_client *c, uint64_t channel_id, int agree);
+void oca_client_dmconv_withdraw(oca_client *c, uint64_t channel_id);
 void oca_client_join_channel(oca_client *c, uint64_t channel_id);
 void oca_client_leave_channel(oca_client *c, uint64_t channel_id);
+/* I opened a joined channel, at `now_ms`: told to the daemon (CHANNEL_VISITED)
+ * when the visit it knows is an hour old or more, and noted here at once. */
+void oca_client_channel_visited(oca_client *c, uint64_t channel_id, uint64_t now_ms);
+
+/* Ask for a message's earlier versions (REQ-051): they arrive as the model's
+ * `versions`, `versions_seq` moving. */
+void oca_client_message_versions(oca_client *c, uint64_t channel_id, uint64_t message_id);
 /* Refresh the channel list (to discover channels created since login). */
 void oca_client_list_channels(oca_client *c);
 
@@ -220,6 +272,13 @@ void oca_client_close_pins(oca_client *c);
  * tells this person when it is made. Offer it only where
  * oca_model_summarize_available. */
 uint32_t oca_client_summarize(oca_client *c, uint64_t channel_id, uint8_t scope, uint64_t start_ms, uint64_t end_ms);
+/* A thread's summary (REQ-310): its root `root` and every reply, opened as the
+ * other summaries are. The request's id, or 0. */
+uint32_t oca_client_summarize_thread(oca_client *c, uint64_t channel_id, uint64_t root);
+
+/* A text file's summary (OCW_SUM_FILE): the file `attachment_id` in
+ * `channel_id`, `name` the pane's title; answered as a conversation's is. */
+uint32_t oca_client_summarize_file(oca_client *c, uint64_t channel_id, uint64_t attachment_id, const char *name);
 void     oca_client_close_summary(oca_client *c);
 /* Ask again for the open summary that was not made, over the same span: the new
  * request id, or 0 when there is nothing to retry (none open, still waiting,
@@ -253,6 +312,9 @@ void oca_client_update_channel(oca_client *c, uint64_t channel_id, uint8_t op, c
  * model's `description`, with `description_known` set. Setting one is
  * oca_client_update_channel with OCW_CHUP_DESCRIPTION, and every member is told. */
 void oca_client_get_channel_description(oca_client *c, uint64_t channel_id);
+/* One channel's CHANNEL_INFO, read: who made it and who manages it, folded in
+ * as any CHANNEL_INFO is (managers_known). */
+void oca_client_get_channel_info(oca_client *c, uint64_t channel_id);
 
 /* Save/unsave a message (REQ-231, ARCH-95). Private: only you ever sees it, so
  * nothing is fanned out and the ack comes back to you alone. */
@@ -267,6 +329,14 @@ void oca_client_history_around(oca_client *c, uint64_t channel_id, uint64_t mess
 void oca_client_find_at_time(oca_client *c, uint64_t channel_id, uint64_t parent_id, uint64_t at_ms);
 
 void oca_client_save_item(oca_client *c, uint64_t message_id, uint8_t op);
+/* Check a saved message off, or back (REQ-231): it stays saved; every device is
+ * told (SAVED_UPDATED), and a done one's reminder does not fire. */
+void oca_client_saved_done(oca_client *c, uint64_t message_id, int done);
+/* My to-do items (REQ-231), not messages: add (`id` 0), edit, delete, done or
+ * not (`op` OCW_TODO_*); `text` for add and edit, 1 to OCW_TODO_TEXT_MAX bytes;
+ * `due_ms` and `remind_ms` 0 for none. The model's tasks follow when the
+ * daemon answers, on every device. */
+void oca_client_set_todo(oca_client *c, uint8_t op, uint64_t id, const char *text, uint64_t due_ms, uint64_t remind_ms);
 /* Remind me of a message at `at_ms` (REQ-283), saving it if it is not; 0
  * clears the reminder and leaves it saved. Every device of mine is told
  * (SAVED_UPDATED); when it comes due the model's reminder_seq moves on. */
@@ -281,6 +351,21 @@ void oca_client_set_collapsed(oca_client *c, uint64_t message_id, int on);
 void oca_client_move_message(oca_client *c, uint64_t message_id, uint64_t dest_channel,
                             uint64_t dest_parent, int leave_marker);
 void oca_client_list_saved(oca_client *c);
+/* Reminders (REQ-283): `op` OCW_REMINDER_SET (id 0 adds), _DELETE or _LIST;
+ * for `to_user` or `to_channel`, about `message_id` (0 for none), at `at_ms`,
+ * repeating by OCW_REPEAT_*. The list comes back as the model's reminders. */
+void oca_client_reminder(oca_client *c, uint64_t id, uint8_t op, uint64_t to_user, uint64_t to_channel,
+                             uint64_t message_id, uint64_t at_ms, uint8_t repeat, const char *text);
+
+/* Recently deleted files (REQ-052): the list, as the model's dfiles, and one
+ * posted again in its channel. */
+void oca_client_list_deleted_files(oca_client *c);
+void oca_client_restore_file(oca_client *c, uint64_t attachment_id);
+
+/* A workspace linkifier (MARKDOWN.md §4), an owner's or admin's: `op` 0 sets
+ * it (id 0 adds; `position` 0 keeps its place, or puts a new one last), 1
+ * deletes it. The list comes back to everyone. */
+void oca_client_set_linkifier(oca_client *c, uint64_t id, int op, uint16_t position, const char *pattern, const char *address);
 
 /* What involved you — mentions, reactions to your messages, replies under them
  * (REQ-139). Opening it stamps the seen watermark server-side. */
@@ -291,12 +376,40 @@ void oca_client_list_members(oca_client *c, uint64_t channel_id);
 
 /* Files shared in a channel, or (channel_id 0) across every channel the user
  * can read (REQ-143, ARCH-91). */
+/* One person's files only, everywhere (channel 0) or in one channel: a
+ * profile's View files. Load more keeps to them. */
+void oca_client_list_files_from(oca_client *c, uint64_t channel_id, uint64_t uploader_id);
 void oca_client_list_files(oca_client *c, uint64_t channel_id);
 /* The next page of the open list, from where it left off (REQ-143). A no-op
  * unless the daemon said more remain and no page is already in flight; the rows
  * are appended to `files`. */
 void oca_client_list_files_more(oca_client *c);
+/* Search's Files: files whose name or type holds `query` (ignoring case),
+ * across every channel the person reads, into m->sfiles; "" clears it. The
+ * next page, as list_files_more. */
+void oca_client_search_files(oca_client *c, const char *query);
+void oca_client_search_files_more(oca_client *c);
+
+/* My own file folders (REQ-143). The files in one, listed and paged as a
+ * channel's are (the model's file list, filelist_folder set); a folder made,
+ * renamed, deleted or moved (OCW_FOLDER_*: name for the first two, position
+ * for the last); a file put in one or taken out (OCW_FOLDER_ITEM_*). Every
+ * change brings FILE_FOLDERS, to every connection of mine. */
+void oca_client_list_folder_files(oca_client *c, uint64_t folder_id);
+void oca_client_file_folder(oca_client *c, uint8_t op, uint64_t folder_id, const char *name, uint16_t position);
+void oca_client_folder_item(oca_client *c, uint8_t op, uint64_t folder_id, uint64_t attachment_id);
+/* A file starred or not, and a file opened: in my Starred and Recent, which the
+ * daemon makes when they are first wanted. */
+void oca_client_file_star(oca_client *c, uint64_t attachment_id, int on);
+void oca_client_file_opened(oca_client *c, uint64_t attachment_id);
 void oca_client_close_files(oca_client *c);
+/* Who can see a file (REQ-143): the conversation it was posted in and how many
+ * people are in it, into the model's file_access_*; refused (an ERROR) when
+ * this person cannot read the file. */
+void oca_client_file_access(oca_client *c, uint64_t attachment_id);
+/* The sections my sidebar could have, asked for: into the model's `suggest`,
+ * suggest_known once an answer has come. */
+void oca_client_sidebar_suggestions(oca_client *c);
 
 void oca_client_list_reactions(oca_client *c, uint64_t channel_id, uint64_t message_id);
 void oca_client_close_reactions(oca_client *c);
@@ -339,7 +452,22 @@ int  oca_client_edit_poll(oca_client *c, uint64_t channel_id, uint64_t message_i
  * sync that folds into the channels + the model DND fields. Toggle the prefs
  * overlay (frontend view state; opening refreshes the sync). */
 void oca_client_set_notify_pref(oca_client *c, uint64_t channel_id, uint8_t level);
+/* An address email comes in at (REQ-177, REQ-409): a channel's, or with `channel_id`
+ * 0 my own. `op` OCW_MAIL_*; the answer is the model's mail_channel or mail_mine. */
+void oca_client_mail_address(oca_client *c, uint8_t op, uint64_t channel_id, uint8_t policy, const char *allow);
+/* Write to somebody outside the workspace by email (REQ-414): the private channel
+ * of it comes as CHANNEL_INFO, its topic "Email with <address>". */
+void oca_client_open_email(oca_client *c, const char *address);
+/* My email settings (REQ-367), all of them; the answer is EMAIL_PREFS, to every
+ * device of mine. */
+void oca_client_set_email_prefs(oca_client *c, const ocw_email_prefs *p);
 /* REQ-136: the recurring schedule, stating the hours notifications are ALLOWED. */
+/* The daily recap (REQ-310), set whole: the channels (at most OCW_RECAP_MAX),
+ * the minute of the day and the days (bit 0 Sunday), in this machine's local
+ * time, whose offset goes with it. */
+void oca_client_recap_set(oca_client *c, uint16_t time_min, uint8_t days, const uint64_t *channels, uint8_t n);
+/* A channel in or out of it, the rest kept: 1 added, 0 taken out, -1 full. */
+int  oca_client_recap_toggle(oca_client *c, uint64_t channel_id);
 void oca_client_set_schedule(oca_client *c, uint8_t mode, int16_t tz_offset_min,
                             uint16_t start_min, uint16_t end_min,
                             const ocw_schedule_day *days, uint8_t n_days);
@@ -353,6 +481,9 @@ void oca_client_set_priority(oca_client *c, const uint64_t *people, uint8_t n);
 void oca_client_set_user_mute(oca_client *c, uint64_t user_id, int on);
 /* Block (`on`) or unblock one person, for me alone; never told to them. The
  * answer is the whole list (the model's `blocks`). */
+/* Leave a conversation out of my search, or put it back (REQ-081): answered
+ * with the whole list, to every device of mine. */
+void oca_client_set_search_exclude(oca_client *c, uint64_t channel_id, int on);
 void oca_client_set_block(oca_client *c, uint64_t user_id, int on);
 /* Who may start a new direct conversation with me: anyone (0) or nobody (1). */
 void oca_client_set_dm_privacy(oca_client *c, int nobody);
@@ -380,8 +511,25 @@ void oca_client_toggle_prefs(oca_client *c, int open);
  * oca_model_setting) and syncs to the user's other same-type devices. */
 void oca_client_set_client_type(oca_client *c, const char *client_type);
 void oca_client_set_setting(oca_client *c, const char *key, const char *value);
+/* The settings changed here that no snapshot has shown stored, for a frontend
+ * that can be ended before they are sent (a page that is loaded again). `keep`
+ * is called with them, as text, on the calling thread at each change to what
+ * they are ("" when there are none); `kept` is the text it was last called with
+ * by the client before this one, or NULL. Each of those is sent again once the
+ * settings are here, unless what is stored is no longer what it was changed
+ * from: then it was stored, or changed elsewhere since. Once per client. */
+void oca_client_keep_unsaved(oca_client *c, const char *name, const char *kept,
+                             void (*keep)(const char *name, const char *text));
+int  oca_client_keeps_unsaved(const oca_client *c);
+/* The sidebar's options, as the settings oca_sidebar_opts_load reads. */
+void oca_client_save_sidebar(oca_client *c, const oca_sidebar_opts *o);
 /* Drafts (REQ-223, ARCH-101). `thread_root` is 0 for the channel itself; an
  * empty or NULL body deletes the draft. */
+/* A NAMED draft (REQ-223) in a conversation, beside its composer's: `draft_id`
+ * 0 a new one (the server answers with its id, to every device of yours), or
+ * the one to write over; an empty `body` deletes it. */
+void oca_client_set_named_draft(oca_client *c, uint64_t channel_id, uint64_t draft_id,
+                               const char *name, const char *body);
 void oca_client_set_draft(oca_client *c, uint64_t channel_id, uint64_t thread_root,
                          const char *body);
 void oca_client_list_drafts(oca_client *c);
@@ -454,6 +602,13 @@ void oca_client_reset_credential(oca_client *c, uint64_t user_id, int clear_step
 /* Bring a removed member back (owner/admin). A local account's reset link comes
  * with it, as the model's reset_token. */
 void oca_client_enable_user(oca_client *c, uint64_t user_id);
+/* A change to several members at once (OCA_BULK_ROLE to `role`, DEACTIVATE,
+ * REACTIVATE): each sent as its own per-member frame, so each meets that
+ * frame's rules, one at a time, the next once the last is answered. Progress
+ * and the count of changed and not changed in m->bulk. oca_client_admin_bulk_step
+ * sends the next: call it as the frontend ticks. */
+void oca_client_admin_bulk(oca_client *c, uint8_t op, uint8_t role, const uint64_t *ids, size_t n);
+void oca_client_admin_bulk_step(oca_client *c);
 
 /* Incoming-webhook management (REQ-170). Open the webhook overlay for a channel
  * (refreshes the list), close it, mint a webhook (the server answers with a
@@ -472,6 +627,9 @@ void oca_client_rotate_webhook(oca_client *c, uint64_t webhook_id);
 /* Mute a conversation (REQ-137) for `minutes` from now, or until unmuted with
  * 0; `muted` 0 unmutes. The daemon resolves the end and ends it. */
 void oca_client_set_mute(oca_client *c, uint64_t channel_id, int muted, uint32_t minutes);
+/* Close a DM or group DM (out of my sidebar until a message comes or I open
+ * it), or open it again: at once here, and told to my other devices. */
+void oca_client_set_closed(oca_client *c, uint64_t channel_id, int closed);
 
 /* The global notification default (REQ-134): the level for every channel without a
  * per-channel override. The daemon answers with a full NOTIFY_PREFS sync. */
@@ -487,6 +645,12 @@ void oca_client_upload_avatar(oca_client *c, uint64_t channel_id, const char *pa
  * set returns the same conversation. n must be >= 2 — two participants in total is a
  * 1:1 DM and belongs to oca_client_open_dm. */
 void oca_client_open_group_dm(oca_client *c, const uint64_t *user_ids, int n);
+/* People into a DM or group message, in place: it keeps its id and what was
+ * said, which they see when `history` is OCW_DM_HISTORY_FULL; with _FROM_NOW,
+ * only what comes after. Its CHANNEL_INFO follows; or, when those people have a
+ * conversation already, nothing changes and the model's dm_exists names that
+ * one, dm_exists_seq moving on. */
+void oca_client_add_to_dm(oca_client *c, uint64_t channel_id, uint8_t history, const uint64_t *user_ids, int n);
 
 /* Custom emoji (REQ-072). `add` claims an image the caller already uploaded, as an
  * avatar does; the daemon answers with the whole catalogue and fans it to everyone,
@@ -520,15 +684,17 @@ void oca_client_set_status(oca_client *c, const char *emoji, const char *text,
                           uint64_t expires_at);
 void oca_client_set_profile(oca_client *c, const char *full_name, const char *title,
                            const char *pronouns, const char *phone,
-                           const char *timezone, const char *voice_id);
+                           const char *timezone, const char *voice_id,
+                           const char *pronunciation);
 /* A member's whole profile, `user_id` 0 for mine; it arrives as PROFILE_INFO
- * (the model's users[], and for mine the phone too). */
+ * (the model's users[], the phone with it). */
 void oca_client_get_profile(oca_client *c, uint64_t user_id);
 /* An owner or admin adds (`field_id` 0), renames or moves (`position` not 0),
  * or deletes (`op` OCW_PROFILE_FIELD_DELETE) one of the workspace's own profile
- * fields, `kind` OCW_PROFILE_FIELD_TEXT or _LINK. Everyone is told PROFILE_FIELDS. */
+ * fields, `kind` OCW_PROFILE_FIELD_TEXT, _LINK, _DATE or _PERSON, under `section`
+ * ("" for none). Everyone is told PROFILE_FIELDS. */
 void oca_client_set_profile_field(oca_client *c, uint64_t field_id, int op, int kind,
-                                 uint16_t position, const char *label);
+                                 uint16_t position, const char *label, const char *section);
 /* My value for one profile field, "" to clear it; it comes back as PROFILE_INFO. */
 void oca_client_set_profile_field_value(oca_client *c, uint64_t field_id, const char *value);
 /* My out of office (REQ-122), from `start_ms` until `end_ms`, with a message
@@ -558,6 +724,19 @@ void oca_client_listen_done(oca_client *c);
  * The sample arrives in the model for oca_model_preview_take_audio; nothing
  * arrives if it cannot be had. Queued behind any transfer already running. */
 void oca_client_voice_preview(oca_client *c, const char *voice_id);
+/* A PDF's first page as its inline preview, and page `page` of it (0 the first), into memory:
+ * taken with oca_model_take_image, or told of by oca_model_take_missing when there is none.
+ * The original is never fetched in their place. A connection lost meanwhile is no answer:
+ * the page is asked for again on the next. */
+void oca_client_fetch_pdf(oca_client *c, uint64_t attachment_id);
+void oca_client_fetch_page(oca_client *c, uint64_t attachment_id, uint32_t page);
+/* No page of it is wanted any more: what was asked for and has not come is given up, the
+ * daemon stops drawing, and nothing more is told of it. */
+void oca_client_drop_pages(oca_client *c, uint64_t attachment_id);
+/* Hear how a person's name is said (REQ-240), in voice `voice_id` (theirs; ""
+ * for the workspace's first): answered as a preview is, so the audio arrives
+ * through oca_model_preview_take_audio. */
+void oca_client_name_say(oca_client *c, uint64_t user_id, const char *voice_id);
 
 /* Voice input (REQ-296-300, ARCH-112): send one segment of 16 kHz mono speech
  * for `mode` (OCW_STT_MODE_PTT / _FREE) spoken into (channel_id, thread_root).
@@ -577,6 +756,10 @@ uint32_t oca_client_stt_send(oca_client *c, uint8_t mode, uint64_t channel_id, u
  * is in, `call_error` for a refusal. */
 void oca_client_call_start(oca_client *c, uint64_t from_channel, const char *subject,
                           const uint64_t *invite, int n);
+/* As oca_client_call_start, from a thread: its message is a reply to `root`,
+ * a top-level message of `from_channel` (REQ-304). */
+void oca_client_call_start_thread(oca_client *c, uint64_t from_channel, uint64_t root, const char *subject,
+                                 const uint64_t *invite, int n);
 void oca_client_call_join(oca_client *c, uint64_t call_id);
 /* Start (on) or stop recording the call (CALLS.md §8), where the daemon
  * offers it; the model's `call.recording` follows CALL_STATE. */
@@ -596,7 +779,7 @@ void oca_client_call_detail(oca_client *c, uint64_t call_id, uint32_t line_from)
  * oca_client_open_dm(.., 1). What comes of each session is told as OCA_EV_PDM and
  * kept in the model (oca_model_pdm); what is said goes as in any DM. Accept or
  * decline an invitation on this device; end one; and trust the other device's
- * changed key (after comparing the safety number). */
+ * changed key (after comparing the safety words). */
 void oca_client_pdm_accept(oca_client *c, uint64_t pdm_id);
 void oca_client_pdm_decline(oca_client *c, uint64_t pdm_id);
 void oca_client_pdm_close(oca_client *c, uint64_t pdm_id);
@@ -613,9 +796,16 @@ void oca_client_call_share(oca_client *c, uint64_t call_id, int on);
  * whose cameras are on (oca_call_view.camera); the media engine sends once it
  * marks this device's. */
 void oca_client_call_camera(oca_client *c, uint64_t call_id, int on);
+/* A call's transcript (REQ-306, CALLS.md §8.5): `action` OCW_TRANSCRIBE_START,
+ * _STOP, _ALLOW or _REFUSE; the state comes back in the model's call.tr_*. */
+void oca_client_call_transcribe(oca_client *c, uint64_t call_id, uint8_t action);
 /* Whose cameras the relay sends this client: every one (`all`), or the `n`
  * users named -- what the call view shows (REQ-160). */
 void oca_client_call_video_sub(oca_client *c, uint64_t call_id, int all, const uint64_t *users, int n);
+/* Show `sharer`'s shared screen, or with 0 whoever began sharing last
+ * (REQ-161): the engine starts it from a keyframe and the relay sends this
+ * device that share alone. */
+void oca_client_call_watch_share(oca_client *c, uint64_t call_id, uint64_t sharer);
 /* Where the audio goes (callsig.h): a frontend that does calls plugs in its
  * media engine before offering them. NULL removes it; on return nothing is
  * calling into the old one. */
@@ -645,7 +835,11 @@ typedef struct {
     const uint8_t *data;
     size_t         len;
     const char    *name;
+    const char    *alt;     /* an image's description, or NULL */
 } oca_post_item;
+/* Change the description of an image you uploaded (SET_ALT_TEXT); the
+ * message's readers are told, and the model updated, by ALT_TEXT. */
+void oca_client_set_alt_text(oca_client *c, uint64_t attachment_id, const char *alt);
 /* oca_client_post_files, for files and in-memory items alike. `also_channel`, with
  * a `thread_root`, posts the reply to the channel's main scroll too (REQ-062). */
 uint64_t oca_client_post_items(oca_client *c, uint64_t channel_id, uint64_t thread_root,
@@ -715,6 +909,62 @@ void oca_client_create_outgoing_webhook(oca_client *c, const char *url, const ch
 void oca_client_list_outgoing_webhooks(oca_client *c);
 void oca_client_set_outgoing_webhook(oca_client *c, uint64_t webhook_id, int enabled);
 void oca_client_delete_outgoing_webhook(oca_client *c, uint64_t webhook_id);
+/* Apps (docs/details/APPS.md §9), an owner's or admin's: the list (into the
+ * model's `apps`), a package uploaded (copied; at most OCW_APP_PACKAGE_MAX
+ * bytes, else nothing is sent and -1), an upload approved or declined, an
+ * install ended, an in-workspace app's runtime switched, the delegate keys
+ * listed, one added (`key` its PEM or base64 DER) or removed (`key` its
+ * fingerprint). An approval's secrets wait in the model until a frontend
+ * takes them (oca_model_take_app_secrets); a refusal's reason too. */
+void oca_client_list_apps(oca_client *c);
+/* Apps' slash commands and shortcuts (docs/details/APPS.md §6). Ask which
+ * may be used in `channel_id` (the model's app_cmds when they come); run a
+ * command line ("/standup today", "/standup/today", in `thread_root` or 0);
+ * run a shortcut of app `install_id` by its callback_id -- a message's on
+ * `message_id`, a global one with 0. What the app answers comes as messages,
+ * or as one only this person sees; so does its not answering. 0, or -1. */
+void oca_client_app_commands(oca_client *c, uint64_t channel_id);
+int  oca_client_app_command(oca_client *c, uint64_t channel_id, uint64_t thread_root, const char *line);
+int  oca_client_app_shortcut(oca_client *c, uint64_t channel_id, uint64_t message_id, uint64_t install_id, const char *callback_id);
+/* Interactions with apps' blocks (docs/details/APPS.md §7.2): block `block`'s
+ * element `el` (-1 its accessory) acted on, set to `value` ("" a button; an
+ * option's value, several one a line; a date, a time, Unix seconds, text) --
+ * on message `message_id` in `channel_id`, or on view `view_id` (a modal's or
+ * a Home tab's) when that is not 0. A modal submitted with its inputs' values
+ * (`values` as APP_VIEW_SUBMIT carries them; oca_views_values builds them), or
+ * closed. An app's Home tab asked for (the model's homes when it comes). 0, or -1. */
+int  oca_client_app_action(oca_client *c, uint64_t channel_id, uint64_t message_id, uint64_t view_id, unsigned block, int el, const char *value);
+int  oca_client_view_submit(oca_client *c, uint64_t view_id, int closed, const char *values);
+void oca_client_app_home(oca_client *c, uint64_t bot_user_id);
+int  oca_client_upload_app(oca_client *c, const uint8_t *pkg, size_t len);
+void oca_client_decide_app(oca_client *c, uint64_t pending_id, int approve);
+void oca_client_uninstall_app(oca_client *c, uint64_t install_id);
+void oca_client_set_app_runtime(oca_client *c, uint64_t install_id, int on);
+void oca_client_app_delegate(oca_client *c, int op, const char *key);
+/* An in-workspace app's secret set, or removed with "" (its list comes back);
+ * its inbound webhook address made anew, shown once (oca_model_take_app_hook);
+ * the accounts people connected to apps, one's own or, an admin's, everyone's;
+ * one ended. 0, or -1 for one not sent. */
+int  oca_client_set_app_secret(oca_client *c, uint64_t install_id, const char *name, const char *value);
+void oca_client_rotate_app_hook(oca_client *c, uint64_t install_id);
+/* An external app's OAuth client secret made anew; the old one ends at once,
+ * the new one shown once (oca_model_take_app_secrets). */
+void oca_client_rotate_app_client_secret(oca_client *c, uint64_t install_id);
+/* An external select's options asked of its app for what was typed, the
+ * element named as oca_client_app_action names one: the request's number
+ * (oca_model_take_app_options), or 0. */
+uint32_t oca_client_app_options(oca_client *c, uint64_t channel_id, uint64_t message_id, uint64_t view_id, unsigned block, int el,
+                                const char *query);
+void oca_client_app_links(oca_client *c, int all);
+int  oca_client_app_link_revoke(oca_client *c, uint64_t install_id, uint64_t user_id, const char *provider);
+/* The apps acting as me by a user token (APPS.md §4): asked for, answered
+ * into the model's app_grants; one ended, its token stopping at once. */
+void oca_client_app_grants(oca_client *c);
+void oca_client_app_grant_revoke(oca_client *c, uint64_t install_id);
+/* An install by OAuth, by the code its page shows (OCW_APP_CODE_FIND, then
+ * _APPROVE or _DECLINE): the app arrives as OCA_EV_APP_CODE, an approval as
+ * the list and its secrets, a refusal as OCA_EV_APP_REFUSED. */
+void oca_client_app_code(oca_client *c, int op, const char *code);
 
 /* Transfers wait their turn in a queue rather than being refused while another
  * runs; each carries a tag that its OCA_EV_XFER progress and completion events
@@ -724,17 +974,38 @@ void oca_client_delete_outgoing_webhook(oca_client *c, uint64_t webhook_id);
  * core takes ownership of (both are freed whatever happens), its measured length
  * and size, and a caption (may be empty). `thread_root` 0 posts to the channel,
  * otherwise into that thread. The core uploads the poster and the video,
- * reports the media facts and sends the message; OCA_EV_MEDIA_POSTED says it
- * went. Returns the job's tag, or 0 if nothing was queued. */
+ * reports the media facts and sends the message; OCA_EV_MEDIA_POSTED says the
+ * daemon has it. Returns the job's tag, or 0 if nothing was queued. */
 uint64_t oca_client_post_video(oca_client *c, uint64_t channel_id, uint64_t thread_root,
                               uint8_t *video, size_t video_len, uint8_t *poster, size_t poster_len,
                               uint32_t duration_ms, uint16_t width, uint16_t height,
                               const char *caption, int also_channel);
+/* The same with its transcript (transcript.h; NULL or "" for none), uploaded
+ * after the video as a text file and named in its media facts, its words for
+ * search (VIDEO-MESSAGES.md §10b). */
+uint64_t oca_client_post_video_t(oca_client *c, uint64_t channel_id, uint64_t thread_root,
+                                uint8_t *video, size_t video_len, uint8_t *poster, size_t poster_len,
+                                uint32_t duration_ms, uint16_t width, uint16_t height,
+                                const char *caption, int also_channel, const char *transcript);
 /* Post a snippet (REQ-226): `text` (copied; at most OCW_SNIPPET_MAX_SIZE) as a
  * text/plain attachment with a title and a language (lexer.h names; "" for
  * none), into the channel or the thread `thread_root`. Returns the job's tag,
  * or 0 if nothing was queued. */
 uint64_t oca_client_post_snippet(oca_client *c, uint64_t channel_id, uint64_t thread_root,
+                                const char *title, const char *language, const char *text);
+/* An audio clip (REQ-273): the recorder's audio-only MP4 (`mp4`, heap, owned by
+ * the core from here, freed when refused) and its length, uploaded as
+ * "<who>-audio-<when>.m4a", marked one, and posted with `caption` as its
+ * message, in the thread `thread_root` when not 0 (`also_channel` as for a
+ * video). The transfer's tag, 0 when refused. */
+uint64_t oca_client_post_audio_clip(oca_client *c, uint64_t channel_id, uint64_t thread_root,
+                                    uint8_t *mp4, size_t len, uint32_t duration_ms, const char *caption,
+                                    int also_channel);
+/* Edit a snippet one posted (REQ-226): the new text uploaded as a snippet is,
+ * then put on `message_id` in the place of `attachment_id` (EDIT_SNIPPET).
+ * Every member is told (SNIPPET_EDITED) and the model's attachment follows.
+ * The transfer's tag, 0 when refused. */
+uint64_t oca_client_edit_snippet(oca_client *c, uint64_t channel_id, uint64_t message_id, uint64_t attachment_id,
                                 const char *title, const char *language, const char *text);
 /* Fetch a video message into memory for playing (REQ-165): like
  * oca_client_fetch_attachment, under the attachment ceiling rather than the

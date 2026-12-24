@@ -3,6 +3,9 @@
  * and the broadcast check. */
 
 #include "ocg/composer.h"
+#include "ocg/split.h"
+#include "oca/pdm.h"
+#include "oca/smartpunct.h"
 #include "ocg/composer.priv.h"
 #include "ocg/bars.h"
 #include "ocg/crash.h"
@@ -16,6 +19,7 @@
 #include "ocg/msgtext.h"
 #include "ocg/feedback.h"
 #include "ocg/ui.h"
+#include "oct/spell.h"
 
 /* The formatting toolbar on top, then attach, emoji, the text ocg_field
  * and send on the bottom row. The box grows downward as the message wraps, to
@@ -127,6 +131,21 @@ static int g_pref_richtext  = 1;
 static int g_pref_enter_newline = 0;
 
 static int g_pref_emoticons = 0;
+
+/* Spellcheck: on unless turned off; the unknown words the layout's text has,
+ * by byte; the words ignored until the app closes; the word a menu is for. */
+static int g_pref_spell = 1;
+enum { SPELL_MISS_MAX = 64, SPELL_IGNORE_MAX = 64 };
+typedef struct { size_t at, len; char word[OCT_SPELL_WORD_MAX]; } spell_miss;
+typedef struct { size_t at, len; char word[OCT_SPELL_WORD_MAX];
+                 char sug[OCT_SPELL_SUGGEST_MAX][OCT_SPELL_WORD_MAX]; int n_sug; } spell_menu;
+static spell_miss g_spm[SPELL_MISS_MAX];
+static int  g_n_spm;
+static char g_sp_ignored[SPELL_IGNORE_MAX][OCT_SPELL_WORD_MAX];
+static int  g_n_sp_ignored;
+static spell_menu g_sp_menu;
+
+static int g_pref_smart_punct = 0;   /* Preferences > Messages, the smart_punct setting */
 
 static uint64_t g_draft_sent_cid;
 
@@ -320,14 +339,14 @@ static const char *const g_fmt_chord[OCG_FMT_COUNT] = {
 };
 
 static const char *const g_act_name[OCG_ACT_COUNT] = {
-    "Attach a file", "Record a video message", "Emoji", "Mention someone", "Hold to talk",
+    "Attach a file", "Record a video message", "Record an audio clip", "Emoji", "Mention someone", "Hold to talk",
     "Free talk", "Send", "Send later",
     "Attach a file", "Emoji", "Mention someone", "Send", "Send later",
     "Insert a time"
 };
 
 static const char *const g_act_chord[OCG_ACT_COUNT] = {
-    "", "", "", "@", "Ctrl+Shift+Space", "Ctrl+Shift+T", "Enter", "",
+    "", "", "", "", "@", "Ctrl+Shift+Space", "Ctrl+Shift+T", "Enter", "",
     "", "", "@", "Enter", "",
     ""
 };
@@ -342,6 +361,7 @@ static int         g_nm_to_focus = 1;      /* the To: ocg_field owns the keys fi
 ocg_wch       ocg_composer_nm_saved[OCG_DRAFT_TEXT_MAX];  /* the text the draft holds */
 
 static ocg_rectf g_video_btn;                 /* composer: record a video message */
+static ocg_rectf g_audio_btn;                 /* composer: record an audio clip (REQ-273) */
 
 static ocg_rectf g_mic_btn;
 
@@ -424,7 +444,7 @@ void ocg_composer_draft_flush(uint64_t cid) {
         const oca_model *dm = ocg_ui_model();
         int stored = 0;
         if (dm) for (size_t i = 0; i < dm->n_drafts; i++)
-            if (dm->drafts[i].channel_id == cid && dm->drafts[i].thread_root == 0) { stored = 1; break; }
+            if (dm->drafts[i].channel_id == cid && dm->drafts[i].thread_root == 0 && !dm->drafts[i].name) { stored = 1; break; }
         if (!stored) { g_draft_sent_cid = cid; g_draft_sent[0] = 0; g_draft_dirty = 0; return; }
     }
     /* Compared as the ocg_field holds it, written as it would be sent: each table
@@ -467,6 +487,7 @@ static void bc_opened_back(const ocg_bc_held *h) {
     } else {
         ocg_composer_open_new_message(ocg_bars_main());
     }
+    ocg_composer_ftray_nm_back(h->cid, ocg_ui_view() == OCG_VIEW_NEWMSG ? 0 : h->cid);   /* its files with it */
     char *now = ocg_composer_ed_md_all();
     if (now && now[0]) {
         size_t a = strlen(now), b = strlen(h->text);
@@ -510,7 +531,9 @@ void ocg_composer_bc_resume(int path, ocg_bc_held h) {
         }
         break;
     case OCG_BCS_OPENED:
-        ocg_composer_newmsg_deliver(h.cid, h.text, h.at);
+        /* Checked again now the count is in, as every other path's resend is:
+         * a conversation large enough to ask about is asked about. */
+        if (ocg_composer_bc_gate(OCG_BCS_OPENED, h.cid, h.at, h.text)) ocg_composer_newmsg_deliver(h.cid, h.text, h.at);
         break;
     case OCG_BCS_POLL:
         ocg_composer_poll_compose_submit();
@@ -1122,6 +1145,16 @@ static int ed_enclosing_run(int a, int b, ocg_wch d0, int *op, int *cl) {
 
 /* Wrap (or unwrap) the selection in `d` — see the module comment above for
  * the rules. */
+/* Whether `a`..`b` holds a hidden `d` of its own: a delimiter at each end is
+ * then not one run's pair but the outer ends of two runs ("*one* two
+ * *three*"), and taking them off would leave the inner pair standing in the
+ * open. Such a range is a partly formatted one, which is made whole instead. */
+static int ed_two_runs(int a, int b, ocg_wch d) {
+    if (!g_ed_hidden_valid) ed_hidden_build();
+    for (int i = a; i < b; i++) if (g_ed_hidden[i] && g_ed[i] == d) return 1;
+    return 0;
+}
+
 static void ed_fmt_inline(const ocg_wch *d) {
     int dl = ocg_ui_wlen(d);
     int a = ed_sel_lo(), b = ed_sel_hi();
@@ -1144,13 +1177,13 @@ static void ed_fmt_inline(const ocg_wch *d) {
      * the delimiters just OUTSIDE the selection (you selected the word), and
      * just inside it (you selected the marked-up run). */
     if (a >= dl && b + dl <= g_ed_len &&
-        !memcmp(g_ed + a - dl, d, db) && !memcmp(g_ed + b, d, db)) {
+        !memcmp(g_ed + a - dl, d, db) && !memcmp(g_ed + b, d, db) && !ed_two_runs(a, b, d[0])) {
         ed_delete_range(b, b + dl);
         ed_delete_range(a - dl, a);
         g_ed_anchor = a - dl; g_ed_caret = b - dl;
         return;
     }
-    if (b - a >= 2 * dl && !memcmp(g_ed + a, d, db) && !memcmp(g_ed + b - dl, d, db)) {
+    if (b - a >= 2 * dl && !memcmp(g_ed + a, d, db) && !memcmp(g_ed + b - dl, d, db) && !ed_two_runs(a + dl, b - dl, d[0])) {
         ed_delete_range(b - dl, b);
         ed_delete_range(a, a + dl);
         g_ed_anchor = a; g_ed_caret = b - 2 * dl;
@@ -1169,13 +1202,13 @@ static void ed_fmt_inline(const ocg_wch *d) {
         while (b < g_ed_len && !ocg_msgtext_ed_is_space(g_ed[b]) && !ed_char_hidden(b)) b++;
         if ((a != a0 || b != b0)) {
             if (a >= dl && b + dl <= g_ed_len &&
-                !memcmp(g_ed + a - dl, d, db) && !memcmp(g_ed + b, d, db)) {
+                !memcmp(g_ed + a - dl, d, db) && !memcmp(g_ed + b, d, db) && !ed_two_runs(a, b, d[0])) {
                 ed_delete_range(b, b + dl);
                 ed_delete_range(a - dl, a);
                 g_ed_anchor = a - dl; g_ed_caret = b - dl;
                 return;
             }
-            if (b - a >= 2 * dl && !memcmp(g_ed + a, d, db) && !memcmp(g_ed + b - dl, d, db)) {
+            if (b - a >= 2 * dl && !memcmp(g_ed + a, d, db) && !memcmp(g_ed + b - dl, d, db) && !ed_two_runs(a + dl, b - dl, d[0])) {
                 ed_delete_range(b - dl, b);
                 ed_delete_range(a, a + dl);
                 g_ed_anchor = a; g_ed_caret = b - 2 * dl;
@@ -1224,13 +1257,13 @@ static void ed_fmt_inline(const ocg_wch *d) {
          * the second press, and it has to come off, so both unwrap tests run
          * again against the word we just chose. */
         if (a >= dl && b + dl <= g_ed_len &&
-            !memcmp(g_ed + a - dl, d, db) && !memcmp(g_ed + b, d, db)) {
+            !memcmp(g_ed + a - dl, d, db) && !memcmp(g_ed + b, d, db) && !ed_two_runs(a, b, d[0])) {
             ed_delete_range(b, b + dl);
             ed_delete_range(a - dl, a);
             g_ed_anchor = g_ed_caret = b - dl;
             return;
         }
-        if (b - a >= 2 * dl && !memcmp(g_ed + a, d, db) && !memcmp(g_ed + b - dl, d, db)) {
+        if (b - a >= 2 * dl && !memcmp(g_ed + a, d, db) && !memcmp(g_ed + b - dl, d, db) && !ed_two_runs(a + dl, b - dl, d[0])) {
             ed_delete_range(b - dl, b);
             ed_delete_range(a, a + dl);
             g_ed_anchor = g_ed_caret = b - 2 * dl;
@@ -1743,6 +1776,25 @@ static st_layout *ed_layout(float w) {
             }
         }
     }
+    /* The unknown words, for the draw to underline (the one the caret is in
+     * excepted, which is still being typed). */
+    g_n_spm = 0;
+    if (g_pref_spell && bytes) {
+        oct_spell_miss mm[SPELL_MISS_MAX];
+        size_t nm = oct_spell_scan(u8, bytes, mm, SPELL_MISS_MAX);
+        if (nm > SPELL_MISS_MAX) nm = SPELL_MISS_MAX;
+        for (size_t i = 0; i < nm; i++) {
+            if (mm[i].len >= OCT_SPELL_WORD_MAX) continue;
+            char wd[OCT_SPELL_WORD_MAX];
+            memcpy(wd, u8 + mm[i].start, mm[i].len); wd[mm[i].len] = 0;
+            int ign = 0;
+            for (int k = 0; k < g_n_sp_ignored && !ign; k++) ign = !strcmp(g_sp_ignored[k], wd);
+            if (ign) continue;
+            g_spm[g_n_spm].at = mm[i].start; g_spm[g_n_spm].len = mm[i].len;
+            memcpy(g_spm[g_n_spm].word, wd, mm[i].len + 1);
+            g_n_spm++;
+        }
+    }
     g_ed_layout_w = w;
     return g_ed_layout;
 }
@@ -1829,8 +1881,8 @@ static void ed_clip_copy(ocg_window *hwnd) {
 /* Paste what is not text as attachments (REQ-140): copied files as themselves,
  * so a GIF keeps its animation; otherwise an image, as the source put it on the
  * clipboard (the platform answers for its clipboard). Anything that also
- * carries text pastes as text. Returns 1 if it attached something. The tray
- * lives in the conversation, so the New message pane pastes text only. */
+ * carries text pastes as text. Returns 1 if it attached something. The New
+ * message pane pastes text only; its files come by Attach or a drop. */
 static int clip_paste_attach(ocg_window *hwnd) {
     if (!ocg_ui_client() || !ocg_ui_sel() || ocg_ui_view() == OCG_VIEW_NEWMSG) return 0;
     char *files = ocg_plat_clipboard_files();
@@ -2150,6 +2202,66 @@ void ocg_composer_snippet_compose(ocg_window *hwnd, const char *text) {
     else ocg_feedback_failed("The snippet could not be posted.");
 }
 
+/* `n` bytes of text: how many characters. */
+static size_t chars_of(const char *s, size_t n) {
+    size_t k = 0;
+    for (size_t i = 0; i < n; i++) if (((unsigned char)s[i] & 0xC0) != 0x80) k++;
+    return k;
+}
+
+/* Edit a snippet (REQ-226). One of up to SNIP_EDIT_CHARS characters is edited
+ * here, its title, language and text in one form. A longer one is not typed
+ * into a dialog: its text is replaced by the clipboard's, when that is asked
+ * for, and its title and language changed as any one's. */
+#define SNIP_EDIT_CHARS 2000
+void ocg_composer_snippet_edit(ocg_window *hwnd, uint64_t mid, uint64_t aid) {
+    const oca_msg *on = NULL;
+    const oca_attachment *at = ocg_msgtext_snip_find(mid, aid, &on);
+    if (!ocg_ui_client() || !at || !ocg_ui_msg_may_edit(ocg_ui_model(), on)) return;
+    size_t n = 0;
+    const char *now = ocg_msgtext_snip_text(aid, &n);
+    if (!now) { ocg_msgtext_snip_want(aid); ocg_feedback_failed("The snippet has not loaded yet."); return; }
+    int in_place = chars_of(now, n) <= SNIP_EDIT_CHARS && n < OCG_FIELD_BUF;
+    uint64_t cid = ocg_ui_msg_channel_of(mid);
+    char *was = malloc(n + 1), *clip = in_place ? NULL : SDL_GetClipboardText();
+    static char text[OCG_FIELD_BUF];
+    if (!was) { SDL_free(clip); return; }
+    memcpy(was, now, n); was[n] = '\0';          /* the cache may turn over while the dialog is up */
+    size_t cn = clip ? strlen(clip) : 0;
+    char clipsize[32], hint[160];
+    ocg_ui_human_bytes(cn, clipsize, sizeof clipsize);
+    if (cn) snprintf(hint, sizeof hint, "The clipboard has %s of text. It takes the place of all of the snippet's.", clipsize);
+    else snprintf(hint, sizeof hint, "The clipboard has no text: copy the new text first.");
+    ocg_text_field f[3] = {
+        { .kind = OCG_FF_TEXT,   .label = "Title", .hint = "What it is, for the card and for search." },
+        { .kind = OCG_FF_CHOICE, .label = "Language", .hint = "Plain text|C|Python|JavaScript|Shell|JSON|YAML|SQL|Go" },
+        { .kind = in_place ? OCG_FF_MULTILINE : OCG_FF_CHECK },
+    };
+    snprintf(f[0].value, sizeof f[0].value, "%s", at->title);
+    snprintf(f[1].value, sizeof f[1].value, "%d", oct_lex_language(at->language));
+    if (in_place) {
+        snprintf(text, sizeof text, "%s", was);
+        f[2].label = "Text"; ocg_modal_form_longer(2, text, sizeof text);
+    } else {
+        f[2].label = "Replace the text with the clipboard's"; f[2].hint = hint;
+        snprintf(f[2].value, sizeof f[2].value, "%d", cn ? 1 : 0);
+    }
+    if (ocg_modal_form_dialog(hwnd, "Edit snippet", f, 3)) {
+        int paste = !in_place && atoi(f[2].value) != 0;
+        const char *to = in_place ? text : paste ? (clip ? clip : "") : was;
+        int lang = atoi(f[1].value);
+        if (lang < 0 || lang >= OCT_LANG_COUNT) lang = OCT_LANG_NONE;
+        if (!f[0].value[0]) snprintf(f[0].value, sizeof f[0].value, "Snippet");
+        if (!to[0]) ocg_feedback_failed(paste ? "The clipboard has no text: copy the new text first." : "A snippet needs some text.");
+        else if (strlen(to) > OCW_SNIPPET_MAX_SIZE) ocg_feedback_failed("A snippet can be at most 1 MB.");
+        else if (oca_client_edit_snippet(ocg_ui_client(), cid, mid, aid, f[0].value, oct_lex_name(lang), to))
+            ocg_feedback_confirm("Saving the snippet\xE2\x80\xA6");
+        else ocg_feedback_failed("The snippet could not be saved.");
+    }
+    SDL_free(clip);
+    free(was);
+}
+
 static void ed_clip_paste(ocg_window *hwnd) {
     ocg_composer_pastechoice_close();
     if (clip_paste_attach(hwnd)) return;
@@ -2188,7 +2300,10 @@ void ocg_composer_ed_changed(ocg_window *hwnd) {
             /* In a thread when the box replies in one (ocg_composer_send), so it
              * shows in that thread's pane and not in the main scroll (REQ-121). */
             const oca_model *tm = ocg_ui_model();
-            if (tm && tm->thread_open) oca_client_typing(ocg_ui_client(), tm->thread_channel, tm->thread_parent);
+            /* Not where they may not post: nothing they type will be said. */
+            uint64_t tcid = tm && tm->thread_open ? tm->thread_channel : ocg_ui_sel();
+            if (tm && !oca_model_may_post(tm, tcid)) {}
+            else if (tm && tm->thread_open) oca_client_typing(ocg_ui_client(), tm->thread_channel, tm->thread_parent);
             else oca_client_typing(ocg_ui_client(), ocg_ui_sel(), 0);
             g_last_typing = now;
         }
@@ -2248,6 +2363,29 @@ static void ed_emoticon_at_caret(void) {
     ed_insert_n(w, wn);
 }
 
+/* Smart punctuation (smartpunct.h): when typing `ch` at the caret makes a
+ * quote curly or an ASCII spelling typographic, `ch` goes in as typed, then the
+ * replacement as an edit of its own, so Ctrl+Z puts back what was typed.
+ * Returns 1 when it did, and the caller is done with the character. */
+static int ed_smart_punct(ocg_window *hwnd, ocg_wch ch) {
+    if (!g_pref_smart_punct || ed_has_sel()) return 0;
+    static char text[OCG_ED_MAX * 4 + 1], head[OCG_ED_MAX * 4 + 1];
+    int len = ocg_ui_to_u8n(g_ed, g_ed_len, text, sizeof text);
+    int caret = ocg_ui_to_u8n(g_ed, g_ed_caret, head, sizeof head);
+    size_t start = 0;
+    char out[16];
+    if (!oca_smart_punct_typed(1, text, (size_t)len, (size_t)caret, (unsigned)ch, &start, out, sizeof out)) return 0;
+    int back = caret - (int)start;          /* what it takes before the caret is ASCII: bytes are units */
+    ocg_wch s[2] = { ch, 0 }, w[8];
+    int wn = ocg_ui_to_w(out, w, 8);
+    ocg_composer_ed_insert(s);
+    ocg_composer_ed_begin_edit();
+    ed_delete_range(g_ed_caret - back - 1, g_ed_caret);
+    ed_insert_n(w, wn);
+    ocg_composer_ed_changed(hwnd);
+    return 1;
+}
+
 int ocg_composer_ed_char(ocg_window *hwnd, ocg_wch ch) {
     /* The group's Add people ocg_field keeps every character while it has the
      * keys: the composer is off screen, and must not collect them. */
@@ -2265,6 +2403,7 @@ int ocg_composer_ed_char(ocg_window *hwnd, ocg_wch ch) {
     if (ch < 0x20 && ch != u'\n') return 1;  /* control chars: eaten, not inserted */
     if (ocg_composer_ed_tab_reserved(ch)) ch = 0xFFFD;    /* a table's character is never typed */
     if (ch == u' ' && !ed_has_sel()) ed_emoticon_at_caret();
+    if (ed_smart_punct(hwnd, ch)) return 1;
     ocg_wch s[2] = { ch, 0 };
     if (!ed_has_sel() && g_pref_richtext) {
         if (ch == u' ' || ch == u'\n') {
@@ -2513,7 +2652,17 @@ int ocg_composer_ed_key(ocg_window *hwnd, int vk) {
                           if (ed_has_sel()) { ocg_composer_ed_begin_edit(); ed_delete_range(ed_sel_lo(), ed_sel_hi()); }
                           changed = 1; break; } return 0;
     case 'V': if (ctrl) { ed_clip_paste(hwnd); changed = 1; break; } return 0;
-    case 'Z': if (ctrl) { if (shift) ed_redo(); else ed_undo(); changed = 1; break; } return 0;
+    case 'Z': if (ctrl) {
+                  /* An empty box with nothing to undo: take back your newest
+                   * message, as its Delete does, with Undo. Anything here --
+                   * text, its history, a composition, files, an edit -- and
+                   * Ctrl+Z undoes typing as ever. */
+                  if (!shift && ocg_composer_ed_len() == 0 && g_ed_n_undo == 0 && !g_ed_comp_len && !g_edit_msg &&
+                      !ocg_composer_ftray_waiting() && ocg_ui_view() != OCG_VIEW_NEWMSG) {
+                      ocg_ui_command(hwnd, OCG_CMD_UNSEND_LAST);
+                      return 1;
+                  }
+                  if (shift) ed_redo(); else ed_undo(); changed = 1; break; } return 0;
     case 'Y': if (ctrl) { ed_redo(); changed = 1; break; } return 0;
     default:
         /* Everything else — including the app's chords, which on_event has
@@ -2721,6 +2870,26 @@ void ocg_composer_ed_draw(ocg_gfx *rt, ocg_rectf box) {
         }
     }
 
+    /* Unknown words: a dotted red line under each, once the caret has left it.
+     * Each is a control a screen reader can find, named for the word. */
+    for (int k = 0, shown = 0; k < g_n_spm && !g_ed_comp_len; k++) {
+        size_t cb = ed_b(g_ed_caret);
+        if (ocg_composer_ed_focused() && !ed_has_sel() && cb >= g_spm[k].at && cb <= g_spm[k].at + g_spm[k].len) continue;
+        st_rect hm[4];
+        int got = st_hit_range(tl, g_spm[k].at, g_spm[k].len, hm, 4);
+        if (got > 4) got = 4;
+        for (int i = 0; i < got; i++) {
+            float y = oy + hm[i].y + hm[i].h - 2.0f;
+            for (float x = ox + hm[i].x; x < ox + hm[i].x + hm[i].w - 1.0f; x += 3.5f)
+                ocg_draw_fill(rt, ocg_draw_rf(x, y - 0.5f, x + 2.0f, y + 1.5f), OCG_COL_DANGER);
+            if (i == 0) {
+                char aid[32];
+                snprintf(aid, sizeof aid, "composer.spell.%d", shown++);
+                ocg_draw_control(aid, g_spm[k].word, ocg_draw_rf(ox + hm[i].x, oy + hm[i].y, ox + hm[i].x + hm[i].w, oy + hm[i].y + hm[i].h));
+            }
+        }
+    }
+
     /* The composition string is underlined, the convention every IME user reads
      * as "not committed yet". */
     if (g_ed_comp_len) {
@@ -2807,6 +2976,15 @@ void ocg_composer_ac_rebuild(void) {
     char u8[4096];
     if (ocg_ui_to_u8(buf, u8, sizeof u8) <= 0) { ocg_composer_ac_close(); return; }
 
+    /* A `/` that begins the text: the apps' commands here, asked for once. */
+    if (u8[0] == '/') {
+        static uint64_t asked;
+        uint64_t ch = m->thread_open ? m->thread_channel : ocg_ui_sel();
+        if (ch && ch != asked && !(m->app_cmds_have && m->app_cmds_channel == ch)) {
+            asked = ch;
+            oca_client_app_commands(ocg_ui_client(), ch);
+        }
+    }
     g_n_ac = (int)oca_complete(m, u8, g_ac, OCG_AC_MAX, NULL, &g_ac_kind);
     if (g_ac_sel >= g_n_ac) g_ac_sel = 0;
 }
@@ -2854,6 +3032,16 @@ void ocg_composer_send(void) {
             ocg_composer_hint("This channel is archived, so it is read-only.", 1);
             return;
         }
+        /* A search channel shows what its search matches: it takes no message. */
+        if (c && c->kind == OCW_CHANNEL_KIND_SEARCH) {
+            ocg_composer_hint("This channel shows what its search finds, so it takes no messages.", 1);
+            return;
+        }
+        /* Kept to its managers and admins: said, not sent to be refused. */
+        if (c && c->kind == OCW_CHANNEL_KIND && !oca_model_may_post(m, c->channel_id)) {
+            ocg_composer_hint("Only this channel's managers and admins can post here.", 1);
+            return;
+        }
         /* The workspace's own DM (its welcome): nobody reads a reply. */
         if (c && c->kind == OCW_CHANNEL_KIND_DM && oca_model_is_workspace_sender(m, c->peer_id)) {
             ocg_composer_hint("Messages from the workspace take no replies.", 1);
@@ -2865,7 +3053,7 @@ void ocg_composer_send(void) {
             const oca_pdm_view *v = oca_model_pdm((oca_model *)m, c->channel_id);
             if (!v || v->state != OCA_PDM_EV_OPEN) {
                 ocg_composer_hint(!v ? "This encrypted conversation is not on this device."
-                              : v->state == OCA_PDM_EV_KEY_CHANGED ? "Compare the safety number and trust the new key first."
+                              : v->state == OCA_PDM_EV_KEY_CHANGED ? "Compare the safety words and trust the new key first."
                               : v->state == OCA_PDM_EV_ENDED ? "This encrypted conversation has ended."
                               : "Waiting for the other device.", 1);
                 return;
@@ -2895,6 +3083,20 @@ void ocg_composer_send(void) {
         ocg_composer_hint("This message is too long to send. Make a table smaller, or split it in two.", 1);
         return;
     }
+    /* An encrypted DM's message is at most OCA_PDM_MAX_TEXT bytes (PRIVATE-DM.md).
+     * Past it the seal refused it after the box was emptied, and the words went
+     * with a sentence about the conversation not being open. Said here, while
+     * they are still in the box. */
+    {
+        const oca_model *em = ocg_ui_model();
+        uint64_t ecid = em && em->thread_open ? em->thread_channel : ocg_ui_sel();
+        const oca_channel *ec = em && ecid ? oca_model_channel((oca_model *)em, ecid) : NULL;
+        if (b && ec && ec->e2e && strlen(b) > OCA_PDM_MAX_TEXT) {
+            free(b);
+            ocg_composer_hint("This message is too long for an encrypted conversation (16,384 bytes at most). Split it in two.", 1);
+            return;
+        }
+    }
     /* A broadcast mention under the workspace's rule (REQ-221), checked as
      * every send path checks it (ocg_composer_bc_gate). An edit notifies nobody, so not. */
     if (b && !g_edit_msg) {
@@ -2911,7 +3113,10 @@ void ocg_composer_send(void) {
             ocg_history_scroll_set(0);
         } else if (nonspace) {
             const oca_model *mm = ocg_ui_model();
-            if (g_edit_msg)
+            uint64_t cch = mm && mm->thread_open ? mm->thread_channel : ocg_ui_sel();
+            if (!g_edit_msg && oca_model_command_match(mm, cch, b))     /* an app's command (APPS.md §6) */
+                oca_client_app_command(ocg_ui_client(), cch, mm && mm->thread_open ? mm->thread_parent : 0, b);
+            else if (g_edit_msg)
                 oca_client_edit(ocg_ui_client(), ocg_ui_sel(), g_edit_msg, b);
             else if (mm && mm->thread_open)
                 oca_client_reply(ocg_ui_client(), mm->thread_channel, mm->thread_parent, b, g_also_chan);
@@ -2927,14 +3132,17 @@ void ocg_composer_send(void) {
     /* Your own message ends the unread run; leaving the divider above it would
      * claim there is still something new to read. */
     ocg_msgtext_unread_from_set(0); g_unread_count = 0;
+    ocg_msgtext_unread_hold_set(0);      /* and writing in it is reading it */
     /* It is sent, so it is not a draft any more. The daemon clears the row in
      * the send's own transaction (REQ-223); this keeps our own model in step
      * without waiting to be told, since we are not told — a draft is never
      * echoed to the connection that wrote it. */
-    {
-        const oca_model *sm2 = ocg_ui_model();
-        if (sm2) oca_model_draft_local((oca_model *)sm2, ocg_ui_sel(), 0, "");
-    }
+    ocg_composer_sent_clear();
+}
+
+void ocg_composer_sent_clear(void) {
+    const oca_model *sm2 = ocg_ui_model();
+    if (sm2) oca_model_draft_local((oca_model *)sm2, ocg_ui_sel(), 0, "");
     g_draft_sent_cid = ocg_ui_sel(); g_draft_sent[0] = 0; g_draft_dirty = 0;
     ocg_composer_ed_clear();
     ocg_draw_preview_set(0);                         /* sent: back to an empty field */
@@ -2972,6 +3180,10 @@ void ocg_composer_cue(const oca_model *m, char *out, size_t cap) {
     /* Say why, not just that it is disabled (REQ-035). */
     else if (c && c->archived) snprintf(out, cap, "#%s is archived, read-only",
                                         c->name ? c->name : "this channel");
+    else if (c && c->kind == OCW_CHANNEL_KIND_SEARCH)
+                               snprintf(out, cap, "Shows what \u201c%s\u201d finds, read-only", c->sc_query);
+    else if (c && c->kind == OCW_CHANNEL_KIND && !oca_model_may_post(m, c->channel_id))
+        snprintf(out, cap, "Only this channel's managers and admins can post here.");
     else if (m && m->thread_open) snprintf(out, cap, "Reply");
     else if (!c)               snprintf(out, cap, "Message");
     else if (c->kind == OCW_CHANNEL_KIND_DM) {
@@ -3018,7 +3230,7 @@ int ocg_composer_refit(ocg_window *hwnd) {
  * them is Send, which posts to sel: in the New message pane a click on blank
  * space filed the message you were addressing into the channel you had left. */
 static void composer_btns_clear(void) {
-    g_send_btn = g_sched_btn = g_attach_btn = g_video_btn = ocg_draw_rf(0, 0, 0, 0);
+    g_send_btn = g_sched_btn = g_attach_btn = g_video_btn = g_audio_btn = ocg_draw_rf(0, 0, 0, 0);
     g_emoji_btn = g_at_btn = ocg_draw_rf(0, 0, 0, 0);
     g_mic_btn = g_freetalk_btn = ocg_draw_rf(0, 0, 0, 0);
 }
@@ -3052,6 +3264,7 @@ void ocg_composer_layout_composer(ocg_window *hwnd) {
     if (ocg_ui_view() == OCG_VIEW_CALL) { main_x = ocg_ui_call_chat_left((float)rc.right) + 1; members = 0; }
     /* Inside the composer box, between the attach (+) and send buttons. */
     float bx0 = main_x + 20, bx1 = (rc.right - members) - 20;
+    if (ocg_ui_view() != OCG_VIEW_CALL) bx1 = ocg_split_left(main_x, rc.right - members) - 20;   /* beside a split */
     /* The SAME call ocg_composer_draw_composer makes, so the rect ed_hit tests against is the
      * rect ocg_composer_ed_draw paints into — not a second derivation that has to be kept in
      * step by hand. See ocg_composer_geom(). */
@@ -3175,6 +3388,7 @@ ocg_rectf ocg_composer_act_rect(int i) {
     switch (i) {
     case OCG_ACT_ATTACH:      return g_attach_btn;
     case OCG_ACT_VIDEO:       return g_video_btn;
+    case OCG_ACT_AUDIO:       return g_audio_btn;
     case OCG_ACT_EMOJI:       return g_emoji_btn;
     case OCG_ACT_MENTION:     return g_at_btn;
     case OCG_ACT_MIC:         return g_mic_btn;
@@ -3283,6 +3497,11 @@ void ocg_composer_draw_autocomplete(ocg_gfx *rt, float x0, float w, float h) {
     for (int i = 0; i < g_n_ac; i++) {
         ocg_rectf r = ocg_draw_rf(px + 4, y, px + pw - 4, y + rowh);
         g_ac_rows[i] = r;
+        {   /* A suggestion, as a control: pressed, it is inserted as a click inserts it. */
+            char aid[24];
+            snprintf(aid, sizeof aid, "ac.%d", i);
+            ocg_draw_control(aid, g_ac[i].disp, r);
+        }
         if (i == g_ac_sel) ocg_draw_fill_round(rt, r, OCG_R_CONTROL, OCG_COL_ACCENT);
         ocg_draw_text(rt, g_ac[i].disp, ocg_draw_ui(), ocg_draw_rf(px + 12, y + 3, px + pw - 12, y + rowh),
                   i == g_ac_sel ? OCG_COL_ON_ACCENT : OCG_COL_TEXT);
@@ -3373,12 +3592,225 @@ void ocg_composer_hint_draw(ocg_gfx *rt) {
                                     r.bottom - OCG_UIS(5.0f)), OCG_COL_TEXT);
 }
 
+/* ---- A DM's proposal to become a private channel, above the composer ---- */
+
+static ocg_rectf g_dmc_btn[3];   /* Agree, Decline, Withdraw */
+
+void ocg_composer_dmconv_draw(ocg_gfx *rt) {
+    for (int k = 0; k < 3; k++) g_dmc_btn[k] = ocg_draw_rf(0, 0, 0, 0);
+    if (ocg_composer_cmp_hint_anchor.right <= ocg_composer_cmp_hint_anchor.left || ocg_composer_cmp_hint_below) return;
+    const oca_model *m = ocg_ui_model();
+    const oca_channel *c = m && ocg_ui_sel() ? oca_model_channel((oca_model *)m, ocg_ui_sel()) : NULL;
+    if (!c || c->kind != OCW_CHANNEL_KIND_DM || !c->dmc_proposer) return;
+    const char *who = oca_model_user_name((oca_model *)m, c->dmc_proposer);
+    int everyone = c->n_peers ? c->n_peers : 2;
+    char say[300];
+    snprintf(say, sizeof say, "%s proposed turning this into #%s. %u of %d agreed.",
+             c->dmc_proposer == m->user_id ? "You" : (who && who[0] ? who : "Someone"), c->dmc_name, (unsigned)c->dmc_n, everyone);
+    /* Above the hint when there is one, as it sits above the box. */
+    float above = 0;
+    if (g_cmp_hint[0] || ocg_composer_ooo_note[0]) {
+        const char *hs = g_cmp_hint[0] ? g_cmp_hint : ocg_composer_ooo_note;
+        above = ocg_draw_text_height(hs, ocg_draw_meta_w(), ocg_composer_cmp_hint_anchor.right - ocg_composer_cmp_hint_anchor.left - OCG_UIS(40.0f)) + OCG_UIS(14.0f);
+    }
+    /* As tall as the sentence needs beside its buttons: it wraps, never cut. */
+    float btnw = 0;
+    {
+        static const char *const L[3] = { "Agree", "Decline", "Withdraw" };
+        int mine = c->dmc_proposer == m->user_id, ans = !mine && !oca_model_dmconv_agreed(m, c->channel_id, m->user_id);
+        for (int k = 0; k < 3; k++)
+            if ((k == 2 && mine) || (k < 2 && ans)) btnw += ocg_draw_text_width(L[k], ocg_draw_meta()) + OCG_UIS(26.0f);
+    }
+    float tw = ocg_composer_cmp_hint_anchor.right - ocg_composer_cmp_hint_anchor.left - OCG_UIS(48.0f) - btnw;
+    float th = ocg_draw_text_height(say, ocg_draw_meta_w(), tw > OCG_UIS(60.0f) ? tw : OCG_UIS(60.0f));
+    float h = th + OCG_UIS(22.0f) > OCG_UIS(40.0f) ? th + OCG_UIS(22.0f) : OCG_UIS(40.0f);
+    ocg_rectf r = ocg_draw_rf(ocg_composer_cmp_hint_anchor.left, ocg_composer_cmp_hint_anchor.top - above - h - OCG_UIS(4.0f),
+                              ocg_composer_cmp_hint_anchor.right, ocg_composer_cmp_hint_anchor.top - above - OCG_UIS(4.0f));
+    ocg_draw_fill_round(rt, r, OCG_R_CONTROL, OCG_COL_INPUT);
+    ocg_draw_stroke_round(rt, r, OCG_R_CONTROL, OCG_COL_ACCENT, 1.0f);
+    static const char *const BL[3] = { "Agree", "Decline", "Withdraw" };
+    static const char *const BA[3] = { "dmconv.agree", "dmconv.decline", "dmconv.withdraw" };
+    int show[3] = { 0, 0, 0 };
+    if (c->dmc_proposer == m->user_id) show[2] = 1;
+    else if (!oca_model_dmconv_agreed(m, c->channel_id, m->user_id)) show[0] = show[1] = 1;
+    float bx = r.right - OCG_UIS(8.0f);
+    for (int k = 2; k >= 0; k--) {
+        if (!show[k]) continue;
+        float bw = ocg_draw_text_width(BL[k], ocg_draw_meta()) + OCG_UIS(20.0f);
+        float my = (r.top + r.bottom) / 2;
+        g_dmc_btn[k] = ocg_draw_rf(bx - bw, my - OCG_UIS(13.0f), bx, my + OCG_UIS(13.0f));
+        int hot = ocg_draw_in_rect(g_dmc_btn[k], ocg_draw_mouse_x(), ocg_draw_mouse_y());
+        ocg_draw_fill_round(rt, g_dmc_btn[k], OCG_R_CONTROL, k == 0 ? OCG_COL_ACCENT : hot ? OCG_COL_HOVER : OCG_COL_BASE);
+        ocg_draw_meta()->align = ST_ALIGN_CENTER;
+        ocg_draw_text(rt, BL[k], ocg_draw_meta(), ocg_draw_rf(g_dmc_btn[k].left, g_dmc_btn[k].top + OCG_UIS(4.0f), g_dmc_btn[k].right,
+                      g_dmc_btn[k].bottom), k == 0 ? OCG_COL_ON_ACCENT : OCG_COL_TEXT);
+        ocg_draw_meta()->align = ST_ALIGN_LEFT;
+        ocg_draw_control(BA[k], BL[k], g_dmc_btn[k]);
+        bx = g_dmc_btn[k].left - OCG_UIS(6.0f);
+    }
+    ocg_draw_lucide(rt, OCP_ICON_INFO, ocg_draw_rf(r.left + OCG_UIS(10.0f), r.top + OCG_UIS(12.0f), r.left + OCG_UIS(26.0f), r.top + OCG_UIS(28.0f)),
+                    OCG_COL_ACCENT);
+    ocg_rectf tr = ocg_draw_rf(r.left + OCG_UIS(34.0f), r.top + OCG_UIS(11.0f), bx - OCG_UIS(6.0f), r.bottom - OCG_UIS(5.0f));
+    ocg_draw_text(rt, say, ocg_draw_meta_w(), tr, OCG_COL_TEXT);
+    ocg_draw_control("dmconv.proposal", say, tr);
+}
+
+int ocg_composer_dmconv_click(float x, float y) {
+    for (int k = 0; k < 3; k++) {
+        if (!ocg_draw_in_rect(g_dmc_btn[k], x, y)) continue;
+        if (!ocg_ui_client() || !ocg_ui_sel()) return 1;
+        if (k == 2) oca_client_dmconv_withdraw(ocg_ui_client(), ocg_ui_sel());
+        else        oca_client_dmconv_answer(ocg_ui_client(), ocg_ui_sel(), k == 0);
+        return 1;
+    }
+    return 0;
+}
+
+/* ---- A message only you see (chat.postEphemeral), above the composer ---- */
+
+static ocg_rectf g_eph_btn;
+static uint64_t  g_eph_id;
+
+void ocg_composer_ephemeral_draw(ocg_gfx *rt) {
+    g_eph_btn = ocg_draw_rf(0, 0, 0, 0);
+    g_eph_id = 0;
+    if (ocg_composer_cmp_hint_anchor.right <= ocg_composer_cmp_hint_anchor.left || ocg_composer_cmp_hint_below) return;
+    const oca_model *m = ocg_ui_model();
+    const oca_ephemeral *e = m && ocg_ui_sel() ? oca_model_ephemeral(m, ocg_ui_sel()) : NULL;
+    const oca_channel *c = e ? oca_model_channel((oca_model *)m, ocg_ui_sel()) : NULL;
+    if (!e || (c && c->dmc_proposer)) return;           /* a proposal holds that place */
+    const char *who = e->author_name[0] ? e->author_name : oca_model_user_name((oca_model *)m, e->author_id);
+    char say[OCW_MAX_BODY_SIZE / 64 + 200];
+    /* From no one: the workspace's own word, as when a command went nowhere. */
+    snprintf(say, sizeof say, "Only visible to you. %s: %.600s", !e->author_id ? "OpenChime" : who && who[0] ? who : "An app",
+             e->body ? e->body : "");
+    float above = 0;
+    if (g_cmp_hint[0] || ocg_composer_ooo_note[0]) {
+        const char *hs = g_cmp_hint[0] ? g_cmp_hint : ocg_composer_ooo_note;
+        above = ocg_draw_text_height(hs, ocg_draw_meta_w(), ocg_composer_cmp_hint_anchor.right - ocg_composer_cmp_hint_anchor.left - OCG_UIS(40.0f)) + OCG_UIS(14.0f);
+    }
+    float bw = ocg_draw_text_width("Dismiss", ocg_draw_meta()) + OCG_UIS(20.0f);
+    float tw = ocg_composer_cmp_hint_anchor.right - ocg_composer_cmp_hint_anchor.left - OCG_UIS(56.0f) - bw;
+    float th = ocg_draw_text_height(say, ocg_draw_meta_w(), tw > OCG_UIS(60.0f) ? tw : OCG_UIS(60.0f));
+    float h = th + OCG_UIS(22.0f) > OCG_UIS(40.0f) ? th + OCG_UIS(22.0f) : OCG_UIS(40.0f);
+    ocg_rectf r = ocg_draw_rf(ocg_composer_cmp_hint_anchor.left, ocg_composer_cmp_hint_anchor.top - above - h - OCG_UIS(4.0f),
+                              ocg_composer_cmp_hint_anchor.right, ocg_composer_cmp_hint_anchor.top - above - OCG_UIS(4.0f));
+    ocg_draw_fill_round(rt, r, OCG_R_CONTROL, OCG_COL_INPUT);
+    ocg_draw_stroke_round(rt, r, OCG_R_CONTROL, OCG_COL_BORDER, 1.0f);
+    ocg_draw_lucide(rt, OCP_ICON_INFO, ocg_draw_rf(r.left + OCG_UIS(10.0f), r.top + OCG_UIS(12.0f), r.left + OCG_UIS(26.0f),
+                                                    r.top + OCG_UIS(28.0f)), OCG_COL_MUTED);
+    g_eph_btn = ocg_draw_rf(r.right - OCG_UIS(8.0f) - bw, r.top + OCG_UIS(8.0f), r.right - OCG_UIS(8.0f), r.top + OCG_UIS(32.0f));
+    ocg_draw_fill_round(rt, g_eph_btn, OCG_R_CONTROL, ocg_draw_in_rect(g_eph_btn, ocg_draw_mouse_x(), ocg_draw_mouse_y()) ? OCG_COL_HOVER : OCG_COL_INPUT);
+    ocg_draw_stroke_round(rt, g_eph_btn, OCG_R_CONTROL, OCG_COL_BORDER, 1.0f);
+    ocg_draw_text(rt, "Dismiss", ocg_draw_meta(), ocg_draw_rf(g_eph_btn.left + OCG_UIS(10.0f), g_eph_btn.top + OCG_UIS(4.0f), g_eph_btn.right,
+                                                            g_eph_btn.bottom), OCG_COL_TEXT);
+    ocg_draw_control("ephemeral.dismiss", "Dismiss", g_eph_btn);
+    ocg_rectf tr = ocg_draw_rf(r.left + OCG_UIS(34.0f), r.top + OCG_UIS(11.0f), g_eph_btn.left - OCG_UIS(6.0f), r.bottom - OCG_UIS(5.0f));
+    ocg_draw_text(rt, say, ocg_draw_meta_w(), tr, OCG_COL_TEXT);
+    ocg_draw_control("ephemeral.message", say, tr);
+    g_eph_id = e->id;
+}
+
+int ocg_composer_ephemeral_click(float x, float y) {
+    if (!g_eph_id || !ocg_draw_in_rect(g_eph_btn, x, y)) return 0;
+    oca_model_ephemeral_dismiss((oca_model *)ocg_ui_model(), g_eph_id);
+    g_eph_id = 0;
+    return 1;
+}
+
 /* This component's state, as the other components reach it. */
 int ocg_composer_pref_richtext(void) { return g_pref_richtext; }
 void ocg_composer_pref_richtext_set(int v) { g_pref_richtext = v; }
 int ocg_composer_pref_enter_newline(void) { return g_pref_enter_newline; }
 void ocg_composer_pref_enter_newline_set(int v) { g_pref_enter_newline = v; }
 int ocg_composer_pref_emoticons(void) { return g_pref_emoticons; }
+int ocg_composer_pref_spell(void) { return g_pref_spell; }
+void ocg_composer_pref_spell_set(int v) {
+    if (g_pref_spell != (v ? 1 : 0)) { g_pref_spell = v ? 1 : 0; ocg_composer_ed_invalidate_layout(); }
+}
+
+void ocg_composer_spell_load(const oca_model *m) {
+    static char list[OCG_SPELL_WORDS_KEYS * 512];
+    size_t o = 0;
+    list[0] = 0;
+    for (int i = 0; m && i < OCG_SPELL_WORDS_KEYS; i++) {
+        char key[32];
+        snprintf(key, sizeof key, "spell.words.%d", i);
+        const char *v = oca_model_setting(m, key);
+        if (!v || !v[0]) continue;
+        o += (size_t)snprintf(list + o, sizeof list - o, "%s%s", o ? "\n" : "", v);
+        if (o >= sizeof list) break;
+    }
+    oct_spell_personal_load(list);
+    ocg_composer_ed_invalidate_layout();
+}
+
+/* The dictionary into its settings: whole words, at most 511 bytes a key. */
+static void spell_save(void) {
+    static char all[OCT_SPELL_PERSONAL_BYTES + 1];
+    size_t n = oct_spell_personal_save(all, sizeof all), at = 0;
+    for (int i = 0; i < OCG_SPELL_WORDS_KEYS; i++) {
+        char key[32], v[512];
+        size_t take = n - at < sizeof v - 1 ? n - at : sizeof v - 1;
+        if (at + take < n) while (take > 0 && all[at + take] != '\n') take--;
+        memcpy(v, all + at, take); v[take] = 0;
+        at += take;
+        if (at < n && all[at] == '\n') at++;
+        snprintf(key, sizeof key, "spell.words.%d", i);
+        const char *had = ocg_ui_model() ? oca_model_setting(ocg_ui_model(), key) : NULL;
+        if (strcmp(had ? had : "", v)) oca_client_set_setting(ocg_ui_client(), key, v);
+    }
+}
+
+int ocg_composer_spell_menu(ocg_window *hwnd, float x, float y) {
+    (void)hwnd;
+    if (!g_n_spm || !g_ed_layout || !ocg_draw_in_rect(g_ed_box, x, y)) return 0;
+    size_t b = ed_b(ed_hit(x, y));
+    for (int k = 0; k < g_n_spm; k++) {
+        if (b < g_spm[k].at || b > g_spm[k].at + g_spm[k].len) continue;
+        g_sp_menu.at = g_spm[k].at; g_sp_menu.len = g_spm[k].len;
+        memcpy(g_sp_menu.word, g_spm[k].word, sizeof g_sp_menu.word);
+        g_sp_menu.n_sug = oct_spell_suggest(g_spm[k].word, g_spm[k].len, g_sp_menu.sug, OCT_SPELL_SUGGEST_MAX);
+        ocg_menu_n_mi_set(0);
+        for (int i = 0; i < g_sp_menu.n_sug; i++) OCG_MI_ITEM(i, g_sp_menu.sug[i]);
+        if (!g_sp_menu.n_sug) OCG_MI_ITEM_D(9, "No suggestions");
+        OCG_MI_SEP();
+        OCG_MI_ITEM(10, "Add to dictionary");
+        OCG_MI_ITEM(11, "Ignore");
+        ocg_ui_menu_set(OCG_MENU_SPELL); ocg_menu_headerblock_set(0); ocg_menu_hover_set(-1);
+        ocg_menu_target_set(0); ocg_menu_target2_set(0);
+        ocg_menu_w_set(OCG_UIS(220));
+        ocg_menu_x_set(x); ocg_menu_y_set(y);
+        return 1;
+    }
+    return 0;
+}
+
+void ocg_composer_spell_menu_run(ocg_window *hwnd, int cmd) {
+    /* The word must still be where it was: the text may have changed under the menu. */
+    size_t a = g_sp_menu.at, n = g_sp_menu.len;
+    char cur[OCT_SPELL_WORD_MAX] = "";
+    int ia = ed_u16(a), ib = ed_u16(a + n);
+    if (ia >= 0 && ib <= g_ed_len && ib > ia && ib - ia < OCT_SPELL_WORD_MAX)
+        ocg_ui_to_u8n(g_ed + ia, ib - ia, cur, sizeof cur);
+    if (strcmp(cur, g_sp_menu.word)) return;
+    if (cmd >= 0 && cmd < g_sp_menu.n_sug) {
+        ocg_wch w[OCT_SPELL_WORD_MAX];
+        ocg_ui_to_w(g_sp_menu.sug[cmd], w, OCT_SPELL_WORD_MAX);
+        ed_replace_range(ia, ib, w);                     /* undoable, as any edit */
+        ocg_composer_ed_invalidate_layout();
+        ocg_composer_ed_changed(hwnd);
+    } else if (cmd == 10) {
+        if (oct_spell_personal_add(g_sp_menu.word, strlen(g_sp_menu.word))) spell_save();
+        ocg_composer_ed_invalidate_layout();
+    } else if (cmd == 11) {
+        if (g_n_sp_ignored < SPELL_IGNORE_MAX) snprintf(g_sp_ignored[g_n_sp_ignored++], OCT_SPELL_WORD_MAX, "%s", g_sp_menu.word);
+        ocg_composer_ed_invalidate_layout();
+    }
+    ocg_ui_invalidate();
+}
+int ocg_composer_pref_smart_punct(void) { return g_pref_smart_punct; }
+void ocg_composer_pref_smart_punct_set(int v) { g_pref_smart_punct = v ? 1 : 0; }
 void ocg_composer_pref_emoticons_set(int v) { g_pref_emoticons = v; }
 void ocg_composer_draft_sent_cid_set(uint64_t v) { g_draft_sent_cid = v; }
 ocg_wch *ocg_composer_draft_sent(void) { return g_draft_sent; }
@@ -3446,6 +3878,9 @@ ocg_tfield *ocg_composer_tgt_q(void) { return &g_tgt_q; }
 int ocg_composer_nm_to_focus(void) { return g_nm_to_focus; }
 void ocg_composer_nm_to_focus_set(int v) { g_nm_to_focus = v; }
 ocg_rectf ocg_composer_video_btn(void) { return g_video_btn; }
+ocg_rectf ocg_composer_audio_btn(void) { return g_audio_btn; }
+void ocg_composer_audio_btn_set(ocg_rectf r) { g_audio_btn = r; }
+ocg_rectf *ocg_composer_audio_btn_ref(void) { return &g_audio_btn; }
 void ocg_composer_video_btn_set(ocg_rectf r) { g_video_btn = r; }
 ocg_rectf *ocg_composer_video_btn_ref(void) { return &g_video_btn; }
 ocg_rectf ocg_composer_mic_btn(void) { return g_mic_btn; }

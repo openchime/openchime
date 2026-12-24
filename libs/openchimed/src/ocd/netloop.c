@@ -10,6 +10,7 @@
  */
 
 #include "ocd/netloop.priv.h"
+#include "ocd/harness.h"
 
 static void deliver_result_to(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
 static void result_list_err(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
@@ -344,6 +345,14 @@ static void index_remove(conn *c) {
 
 static __thread ocd_ioloop *g_io;                 /* this loop's I/O threads */
 
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+void ocd_nl_io_settle_harness(conn *c) { c->io_settle = ocd_ioloop_settle_harness(g_io); }
+int ocd_nl_io_settled_harness(const conn *c) {
+    while (ocd_nl_relay && ocd_relay_on_readable(ocd_nl_relay, RELAY_BUDGET)) {}
+    return ocd_ioloop_settled_harness(g_io, c->io_settle);
+}
+#endif
+
 /* Hand what is staged to the connection's I/O thread, which writes it in order
  * after everything handed before. 1, or -1 if it could not be handed over. */
 int ocd_nl_flush_out(conn *c) {
@@ -369,7 +378,7 @@ size_t ocd_nl_pending_out(const conn *c) {
  * told when that changes. */
 void ocd_nl_update_interest(int ep, conn *c) {
     (void)ep;
-    int want = c->xfer.in_flight ? 1 : 0;
+    int want = c->xfer.in_flight || ocd_nl_webapi_hold(c) ? 1 : 0;
     if (want == c->read_paused || c->state != CONN_ESTABLISHED) return;
     if (!ocd_nl_seam)
     ocd_ioloop_pause(g_io, c->conn_id, c->fd, want);
@@ -397,6 +406,7 @@ void ocd_nl_conn_close(int ep, conn **conns, int fd) {
     uint64_t uid = c->user_id;
     uint64_t cid = c->conn_id;
     int was_authed = c->authed;
+    if (c->busy) ocd_activity_end(OCD_BUSY_SESSIONS);
     ocd_nl_xfer_reset(&c->xfer);
     ocd_nl_export_drop_waiters(cid);
     ocd_nl_tts_drop_waiters(cid);
@@ -407,7 +417,15 @@ void ocd_nl_conn_close(int ep, conn **conns, int fd) {
     free(c->dq);
     if (c->web) { ocx_e2e_wipe(c->web, sizeof *c->web); free(c->web); }
     ocd_nl_mcp_req_free(c->mcp);
+    ocd_nl_webapi_req_free(c->wa);
+    c->wa = NULL;
+    free(c->apphook);
+    c->apphook = NULL;
     ocd_nl_oa_req_free(c->oa);
+    ocd_nl_widget_req_free(c->wg);
+    c->wg = NULL;
+    if (c->app_ws) ocd_nl_appsock_closed(c);
+    ocd_nl_app_up_free(c);
     ocd_nl_flush_out(c);   /* what was staged goes, if the socket takes it now */
     if (ocd_nl_seam) ocd_nl_seam_closed(c);
     else
@@ -544,6 +562,13 @@ int ocd_nl_drain_frames(int ep, conn **conns, conn *c, ocd_dbwriter *dbw) {
                 ocd_nl_handle_auth_begin(c, &b, dbw);
                 continue;
             }
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+            if (hdr.msg_type == OCW_MSG_CLOCK_ADVANCE && ocd_config_get()->dev.test_hooks) {
+                int rc = ocd_nl_frame_clock_advance_harness(ep, conns, c, dbw, p);
+                if (rc == FRAME_NEXT) continue;
+                return rc;
+            }
+#endif
             /* A messaging frame before AUTH is a fatal protocol error. */
             ocw_wbuf w; uint8_t tmp[64];
             ocw_wbuf_init(&w, tmp, sizeof tmp);
@@ -560,6 +585,11 @@ int ocd_nl_drain_frames(int ep, conn **conns, conn *c, ocd_dbwriter *dbw) {
         }
         if (hdr.msg_type == OCW_MSG_EDIT) {
             int rc = ocd_nl_frame_edit(ep, conns, c, dbw, frame, flen, hdr, p);
+            if (rc == FRAME_NEXT) continue;
+            return rc;
+        }
+        if (hdr.msg_type == OCW_MSG_RECAP_SET) {
+            int rc = ocd_nl_frame_recap_set(ep, conns, c, dbw, frame, flen, hdr, p);
             if (rc == FRAME_NEXT) continue;
             return rc;
         }
@@ -588,6 +618,16 @@ int ocd_nl_drain_frames(int ep, conn **conns, conn *c, ocd_dbwriter *dbw) {
             if (rc == FRAME_NEXT) continue;
             return rc;
         }
+        if (hdr.msg_type == OCW_MSG_CREATE_SEARCH_CHANNEL) {
+            int rc = ocd_nl_frame_create_search_channel(ep, conns, c, dbw, frame, flen, hdr, p);
+            if (rc == FRAME_NEXT) continue;
+            return rc;
+        }
+        if (hdr.msg_type == OCW_MSG_SET_SEARCH_QUERY) {
+            int rc = ocd_nl_frame_set_search_query(ep, conns, c, dbw, frame, flen, hdr, p);
+            if (rc == FRAME_NEXT) continue;
+            return rc;
+        }
         if (hdr.msg_type == OCW_MSG_CREATE_CHANNEL) {
             int rc = ocd_nl_frame_create_channel(ep, conns, c, dbw, frame, flen, hdr, p);
             if (rc == FRAME_NEXT) continue;
@@ -595,6 +635,11 @@ int ocd_nl_drain_frames(int ep, conn **conns, conn *c, ocd_dbwriter *dbw) {
         }
         if (hdr.msg_type == OCW_MSG_LIST_CHANNELS) {
             int rc = ocd_nl_frame_list_channels(ep, conns, c, dbw, frame, flen, hdr, p);
+            if (rc == FRAME_NEXT) continue;
+            return rc;
+        }
+        if (hdr.msg_type == OCW_MSG_CHANNEL_VISITED) {
+            int rc = ocd_nl_frame_channel_visited(ep, conns, c, dbw, frame, flen, hdr, p);
             if (rc == FRAME_NEXT) continue;
             return rc;
         }
@@ -694,6 +739,18 @@ int ocd_nl_drain_frames(int ep, conn **conns, conn *c, ocd_dbwriter *dbw) {
             if (rc == FRAME_NEXT) continue;
             return rc;
         }
+        if (hdr.msg_type == OCW_MSG_LIST_BOOKMARKS || hdr.msg_type == OCW_MSG_SET_BOOKMARK ||
+            hdr.msg_type == OCW_MSG_REMOVE_BOOKMARK || hdr.msg_type == OCW_MSG_MOVE_BOOKMARK) {
+            int rc = ocd_nl_frame_bookmarks(ep, conns, c, dbw, frame, flen, hdr, p);
+            if (rc == FRAME_NEXT) continue;
+            return rc;
+        }
+        if (hdr.msg_type == OCW_MSG_PROPOSE_DM_CONVERSION || hdr.msg_type == OCW_MSG_ANSWER_DM_CONVERSION ||
+            hdr.msg_type == OCW_MSG_WITHDRAW_DM_CONVERSION) {
+            int rc = ocd_nl_frame_dm_conversion(ep, conns, c, dbw, frame, flen, hdr, p);
+            if (rc == FRAME_NEXT) continue;
+            return rc;
+        }
         if (hdr.msg_type == OCW_MSG_PIN) {
             int rc = ocd_nl_frame_pin(ep, conns, c, dbw, frame, flen, hdr, p);
             if (rc == FRAME_NEXT) continue;
@@ -711,6 +768,16 @@ int ocd_nl_drain_frames(int ep, conn **conns, conn *c, ocd_dbwriter *dbw) {
         }
         if (hdr.msg_type == OCW_MSG_UPDATE_CHANNEL) {
             int rc = ocd_nl_frame_update_channel(ep, conns, c, dbw, frame, flen, hdr, p);
+            if (rc == FRAME_NEXT) continue;
+            return rc;
+        }
+        if (hdr.msg_type == OCW_MSG_SET_TODO) {
+            int rc = ocd_nl_frame_set_todo(ep, conns, c, dbw, frame, flen, hdr, p);
+            if (rc == FRAME_NEXT) continue;
+            return rc;
+        }
+        if (hdr.msg_type == OCW_MSG_EDIT_SNIPPET) {
+            int rc = ocd_nl_frame_edit_snippet(ep, conns, c, dbw, frame, flen, hdr, p);
             if (rc == FRAME_NEXT) continue;
             return rc;
         }
@@ -734,6 +801,11 @@ int ocd_nl_drain_frames(int ep, conn **conns, conn *c, ocd_dbwriter *dbw) {
             if (rc == FRAME_NEXT) continue;
             return rc;
         }
+        if (hdr.msg_type == OCW_MSG_SET_ALT_TEXT) {
+            int rc = ocd_nl_frame_set_alt_text(ep, conns, c, dbw, frame, flen, hdr, p);
+            if (rc == FRAME_NEXT) continue;
+            return rc;
+        }
         if (hdr.msg_type == OCW_MSG_LIST_SAVED) {
             int rc = ocd_nl_frame_list_saved(ep, conns, c, dbw, frame, flen, hdr, p);
             if (rc == FRAME_NEXT) continue;
@@ -749,8 +821,40 @@ int ocd_nl_drain_frames(int ep, conn **conns, conn *c, ocd_dbwriter *dbw) {
             if (rc == FRAME_NEXT) continue;
             return rc;
         }
+        if (hdr.msg_type == OCW_MSG_LIST_CHANNEL_FEEDS || hdr.msg_type == OCW_MSG_SET_CHANNEL_FEED) {
+            int rc = ocd_nl_frame_channel_feeds(ep, conns, c, dbw, frame, flen, hdr, p);
+            if (rc == FRAME_NEXT) continue;
+            return rc;
+        }
         if (hdr.msg_type == OCW_MSG_LIST_FILES) {
             int rc = ocd_nl_frame_list_files(ep, conns, c, dbw, frame, flen, hdr, p);
+            if (rc == FRAME_NEXT) continue;
+            return rc;
+        }
+        if (hdr.msg_type == OCW_MSG_LIST_FILE_FOLDERS || hdr.msg_type == OCW_MSG_SET_FILE_FOLDER ||
+            hdr.msg_type == OCW_MSG_FILE_FOLDER_ITEM) {
+            int rc = ocd_nl_frame_file_folders(ep, conns, c, dbw, frame, flen, hdr, p);
+            if (rc == FRAME_NEXT) continue;
+            return rc;
+        }
+        if (hdr.msg_type == OCW_MSG_MAIL_ADDRESS || hdr.msg_type == OCW_MSG_OPEN_EMAIL_CONVERSATION) {
+            int rc = hdr.msg_type == OCW_MSG_MAIL_ADDRESS ? ocd_nl_frame_mail_address(ep, conns, c, dbw, frame, flen, hdr, p)
+                                                          : ocd_nl_frame_open_email_conversation(ep, conns, c, dbw, frame, flen, hdr, p);
+            if (rc == FRAME_NEXT) continue;
+            return rc;
+        }
+        if (hdr.msg_type == OCW_MSG_SET_EMAIL_PREFS) {
+            int rc = ocd_nl_frame_set_email_prefs(ep, conns, c, dbw, frame, flen, hdr, p);
+            if (rc == FRAME_NEXT) continue;
+            return rc;
+        }
+        if (hdr.msg_type == OCW_MSG_GET_SIDEBAR_SUGGESTIONS) {
+            int rc = ocd_nl_frame_sidebar_suggestions(ep, conns, c, dbw, frame, flen, hdr, p);
+            if (rc == FRAME_NEXT) continue;
+            return rc;
+        }
+        if (hdr.msg_type == OCW_MSG_FILE_ACCESS) {
+            int rc = ocd_nl_frame_file_access(ep, conns, c, dbw, frame, flen, hdr, p);
             if (rc == FRAME_NEXT) continue;
             return rc;
         }
@@ -869,6 +973,11 @@ int ocd_nl_drain_frames(int ep, conn **conns, conn *c, ocd_dbwriter *dbw) {
             if (rc == FRAME_NEXT) continue;
             return rc;
         }
+        if (hdr.msg_type == OCW_MSG_ADD_TO_DM) {
+            int rc = ocd_nl_frame_add_to_dm(ep, conns, c, dbw, frame, flen, hdr, p);
+            if (rc == FRAME_NEXT) continue;
+            return rc;
+        }
         if (hdr.msg_type == OCW_MSG_OPEN_GROUP_DM) {
             int rc = ocd_nl_frame_open_group_dm(ep, conns, c, dbw, frame, flen, hdr, p);
             if (rc == FRAME_NEXT) continue;
@@ -886,6 +995,11 @@ int ocd_nl_drain_frames(int ep, conn **conns, conn *c, ocd_dbwriter *dbw) {
         }
         if (hdr.msg_type == OCW_MSG_GET_CHANNEL_DESCRIPTION) {
             int rc = ocd_nl_frame_get_channel_description(ep, conns, c, dbw, frame, flen, hdr, p);
+            if (rc == FRAME_NEXT) continue;
+            return rc;
+        }
+        if (hdr.msg_type == OCW_MSG_GET_CHANNEL_INFO) {
+            int rc = ocd_nl_frame_get_channel_info(ep, conns, c, dbw, frame, flen, hdr, p);
             if (rc == FRAME_NEXT) continue;
             return rc;
         }
@@ -914,6 +1028,11 @@ int ocd_nl_drain_frames(int ep, conn **conns, conn *c, ocd_dbwriter *dbw) {
             if (rc == FRAME_NEXT) continue;
             return rc;
         }
+        if (hdr.msg_type == OCW_MSG_SET_LINKIFIER) {
+            int rc = ocd_nl_frame_set_linkifier(ep, conns, c, dbw, frame, flen, hdr, p);
+            if (rc == FRAME_NEXT) continue;
+            return rc;
+        }
         if (hdr.msg_type == OCW_MSG_SET_PROFILE_FIELD) {
             int rc = ocd_nl_frame_set_profile_field(ep, conns, c, dbw, frame, flen, hdr, p);
             if (rc == FRAME_NEXT) continue;
@@ -926,6 +1045,11 @@ int ocd_nl_drain_frames(int ep, conn **conns, conn *c, ocd_dbwriter *dbw) {
         }
         if (hdr.msg_type == OCW_MSG_SET_OUT_OF_OFFICE) {
             int rc = ocd_nl_frame_set_out_of_office(ep, conns, c, dbw, frame, flen, hdr, p);
+            if (rc == FRAME_NEXT) continue;
+            return rc;
+        }
+        if (hdr.msg_type == OCW_MSG_SET_CLOSED) {
+            int rc = ocd_nl_frame_set_closed(ep, conns, c, dbw, frame, flen, hdr, p);
             if (rc == FRAME_NEXT) continue;
             return rc;
         }
@@ -949,6 +1073,21 @@ int ocd_nl_drain_frames(int ep, conn **conns, conn *c, ocd_dbwriter *dbw) {
             if (rc == FRAME_NEXT) continue;
             return rc;
         }
+        if (hdr.msg_type == OCW_MSG_GET_MESSAGE_VERSIONS) {
+            int rc = ocd_nl_frame_message_versions(ep, conns, c, dbw, frame, flen, hdr, p);
+            if (rc == FRAME_NEXT) continue;
+            return rc;
+        }
+        if (hdr.msg_type == OCW_MSG_SET_REMINDER) {
+            int rc = ocd_nl_frame_set_reminder(ep, conns, c, dbw, frame, flen, hdr, p);
+            if (rc == FRAME_NEXT) continue;
+            return rc;
+        }
+        if (hdr.msg_type == OCW_MSG_LIST_DELETED_FILES || hdr.msg_type == OCW_MSG_RESTORE_FILE) {
+            int rc = ocd_nl_frame_deleted_files(ep, conns, c, dbw, frame, flen, hdr, p);
+            if (rc == FRAME_NEXT) continue;
+            return rc;
+        }
         if (hdr.msg_type == OCW_MSG_LIST_WEBHOOKS) {
             int rc = ocd_nl_frame_list_webhooks(ep, conns, c, dbw, frame, flen, hdr, p);
             if (rc == FRAME_NEXT) continue;
@@ -960,6 +1099,23 @@ int ocd_nl_drain_frames(int ep, conn **conns, conn *c, ocd_dbwriter *dbw) {
         if (hdr.msg_type == OCW_MSG_CREATE_OUTGOING_WEBHOOK || hdr.msg_type == OCW_MSG_LIST_OUTGOING_WEBHOOKS ||
             hdr.msg_type == OCW_MSG_SET_OUTGOING_WEBHOOK || hdr.msg_type == OCW_MSG_DELETE_OUTGOING_WEBHOOK) {
             int rc = ocd_nl_frame_create_outgoing_webhook(ep, conns, c, dbw, frame, flen, hdr, p);
+            if (rc == FRAME_NEXT) continue;
+            return rc;
+        }
+        /* Apps (docs/details/APPS.md §9): an owner's or an admin's, which the
+         * writer checks; an install's secrets go back to this connection alone. */
+        if (hdr.msg_type == OCW_MSG_APP_COMMANDS_GET || hdr.msg_type == OCW_MSG_APP_RUN || hdr.msg_type == OCW_MSG_APP_ACTION ||
+            hdr.msg_type == OCW_MSG_APP_VIEW_SUBMIT || hdr.msg_type == OCW_MSG_APP_HOME_GET ||
+            hdr.msg_type == OCW_MSG_APP_OPTIONS_GET) {
+            int rc = ocd_nl_frame_app_commands(ep, conns, c, dbw, hdr, p);
+            if (rc == FRAME_NEXT) continue;
+            return rc;
+        }
+        if ((hdr.msg_type >= OCW_MSG_APP_UPLOAD && hdr.msg_type <= OCW_MSG_APP_CODE_INFO) ||
+            (hdr.msg_type >= OCW_MSG_SET_APP_SECRET && hdr.msg_type <= OCW_MSG_APP_LINK_REVOKE) ||
+            hdr.msg_type == OCW_MSG_ROTATE_APP_CLIENT_SECRET || hdr.msg_type == OCW_MSG_APP_GRANTS_GET ||
+            hdr.msg_type == OCW_MSG_APP_GRANT_REVOKE) {
+            int rc = ocd_nl_frame_app(ep, conns, c, dbw, hdr, p);
             if (rc == FRAME_NEXT) continue;
             return rc;
         }
@@ -1018,6 +1174,11 @@ int ocd_nl_drain_frames(int ep, conn **conns, conn *c, ocd_dbwriter *dbw) {
         }
         if (hdr.msg_type == OCW_MSG_SET_KEYWORDS) {
             int rc = ocd_nl_frame_set_keywords(ep, conns, c, dbw, frame, flen, hdr, p);
+            if (rc == FRAME_NEXT) continue;
+            return rc;
+        }
+        if (hdr.msg_type == OCW_MSG_SET_SEARCH_EXCLUDE) {
+            int rc = ocd_nl_frame_set_search_exclude(ep, conns, c, dbw, frame, flen, hdr, p);
             if (rc == FRAME_NEXT) continue;
             return rc;
         }
@@ -1136,7 +1297,8 @@ int ocd_nl_drain_frames(int ep, conn **conns, conn *c, ocd_dbwriter *dbw) {
              hdr.msg_type == OCW_MSG_CALL_INVITE || hdr.msg_type == OCW_MSG_CALL_SUBJECT ||
              hdr.msg_type == OCW_MSG_CALL_RECORD ||
              hdr.msg_type == OCW_MSG_CALL_SHARE || hdr.msg_type == OCW_MSG_CALL_KEY ||
-             hdr.msg_type == OCW_MSG_CALL_CAMERA || hdr.msg_type == OCW_MSG_CALL_VIDEO_SUB) &&
+             hdr.msg_type == OCW_MSG_CALL_CAMERA || hdr.msg_type == OCW_MSG_CALL_VIDEO_SUB ||
+             hdr.msg_type == OCW_MSG_CALL_TRANSCRIBE) &&
             !ocd_nl_win_ok(&c->call_rl, CALL_RATE_MAX, CALL_RATE_MS)) {
             int rc = ocd_nl_frame_call_start(ep, conns, c, dbw, frame, flen, hdr, p);
             if (rc == FRAME_NEXT) continue;
@@ -1202,8 +1364,18 @@ int ocd_nl_drain_frames(int ep, conn **conns, conn *c, ocd_dbwriter *dbw) {
             if (rc == FRAME_NEXT) continue;
             return rc;
         }
+        if (hdr.msg_type == OCW_MSG_CALL_SHARE_SUB) {
+            int rc = ocd_nl_frame_call_share_sub(ep, conns, c, dbw, frame, flen, hdr, p);
+            if (rc == FRAME_NEXT) continue;
+            return rc;
+        }
         if (hdr.msg_type == OCW_MSG_CALL_VIDEO_SUB) {
             int rc = ocd_nl_frame_call_video_sub(ep, conns, c, dbw, frame, flen, hdr, p);
+            if (rc == FRAME_NEXT) continue;
+            return rc;
+        }
+        if (hdr.msg_type == OCW_MSG_CALL_TRANSCRIBE) {
+            int rc = ocd_nl_frame_call_transcribe(ep, conns, c, dbw, frame, flen, hdr, p);
             if (rc == FRAME_NEXT) continue;
             return rc;
         }
@@ -1262,6 +1434,11 @@ int ocd_nl_drain_frames(int ep, conn **conns, conn *c, ocd_dbwriter *dbw) {
             if (rc == FRAME_NEXT) continue;
             return rc;
         }
+        if (hdr.msg_type == OCW_MSG_PREVIEW_PAGE) {
+            int rc = ocd_nl_frame_preview_page(ep, conns, c, dbw, frame, flen, hdr, p);
+            if (rc == FRAME_NEXT) continue;
+            return rc;
+        }
         if (hdr.msg_type == OCW_MSG_PREVIEW_BEGIN) {
             int rc = ocd_nl_frame_preview_begin(ep, conns, c, dbw, frame, flen, hdr, p);
             if (rc == FRAME_NEXT) continue;
@@ -1303,6 +1480,11 @@ int ocd_nl_drain_frames(int ep, conn **conns, conn *c, ocd_dbwriter *dbw) {
             if (rc == FRAME_NEXT) continue;
             return rc;
         }
+        if (hdr.msg_type == OCW_MSG_CLOCK_ADVANCE && ocd_config_get()->dev.test_hooks) {
+            int rc = ocd_nl_frame_clock_advance_harness(ep, conns, c, dbw, p);
+            if (rc == FRAME_NEXT) continue;
+            return rc;
+        }
 #endif
         if (hdr.msg_type == OCW_MSG_TRANSFER_CANCEL) {
             int rc = ocd_nl_frame_transfer_cancel(ep, conns, c, dbw, frame, flen, hdr, p);
@@ -1339,12 +1521,27 @@ static void deliver_result_to(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres
     /* An MCP request's steps come back here; a post's answer then goes on to
      * its fan-out below, the HTTP connection already answered and closed. */
     if (r->conn_id && ocd_nl_mcp_result(ep, conns, dbw, r)) return;
+    if (r->conn_id && ocd_nl_webapi_result(ep, conns, dbw, r)) return;
     if (r->conn_id && ocd_nl_oa_result(ep, conns, dbw, r)) return;
+    if (r->type == OCD_RES_SCIM) { ocd_nl_result_scim(ep, conns, dbw, r); return; }
+    if (r->conn_id && ocd_nl_widget_result(ep, conns, dbw, r)) return;
+    ocd_nl_widget_after(ep, conns, dbw, r);
     /* Somebody joined -- by invitation, a first sign-in, an account made on the
      * pages: everyone connected learns them now, not at their next LIST_USERS.
      * Before the answer, so the newcomer's own first connection, not signed in
      * yet, is not sent a row its own roster request brings anyway. */
     if (r->joined) ocd_nl_send_to_all_authed(ep, conns, ocd_nl_enc, ocd_nl_encode_user_list(r));
+    /* ...and whoever invited them is told so, on each of their connections. */
+    if (r->joined && r->joined_inviter && r->n_ulist) {
+        ocw_wbuf jw;
+        ocw_wbuf_init(&jw, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
+        ocw_invitee_joined ij = { r->ulist[0].user_id };
+        if (ocw_encode_invitee_joined(&jw, OCW_PROTOCOL_VERSION, &ij) == OCW_OK)
+            for (conn *t = ocd_nl_user_head(r->joined_inviter), *next; t; t = next) {
+                next = t->u_next;
+                ocd_nl_send_bytes(ep, conns, t->fd, ocd_nl_enc, jw.len);
+            }
+    }
     switch (r->type) {
     case OCD_RES_AUTH_OK:
         ocd_nl_result_auth_ok(ep, conns, dbw, r);
@@ -1357,6 +1554,10 @@ static void deliver_result_to(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres
         break;
     case OCD_RES_SEND_OK:
         ocd_nl_result_send_ok(ep, conns, dbw, r);
+        ocd_nl_search_hits_fanout(ep, conns, r);
+        break;
+    case OCD_RES_SEARCH_CHANNEL:
+        ocd_nl_result_search_channel(ep, conns, dbw, r);
         break;
     case OCD_RES_SEND_ERR:
         ocd_nl_result_send_err(ep, conns, dbw, r);
@@ -1364,6 +1565,9 @@ static void deliver_result_to(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres
     case OCD_RES_DEVICE_TOKEN_OK:
     case OCD_RES_DEVICE_TOKEN_ERR:
         ocd_nl_result_device_token_ok(ep, conns, dbw, r);
+        break;
+    case OCD_RES_SNIPPET_EDITED:
+        ocd_nl_result_snippet_edited(ep, conns, dbw, r);
         break;
     case OCD_RES_EDIT_OK:
         ocd_nl_result_edit_ok(ep, conns, dbw, r);
@@ -1387,6 +1591,11 @@ static void deliver_result_to(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres
         break;
     case OCD_RES_CHANNEL_INFO:
         ocd_nl_result_channel_info(ep, conns, dbw, r);
+        /* A DM opened again by someone who had closed it: their other devices too. */
+        if (r->conv_reopened) ocd_nl_send_conv_closed(ep, conns, r->user_id, r->channel_id, 0, r->conn_id);
+        break;
+    case OCD_RES_CONV_CLOSED:
+        ocd_nl_result_conv_closed(ep, conns, dbw, r);
         break;
     case OCD_RES_CHANNEL_ERR:
         ocd_nl_result_channel_err(ep, conns, dbw, r);
@@ -1465,8 +1674,17 @@ static void deliver_result_to(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres
     case OCD_RES_REMINDER_DUE:
         ocd_nl_result_reminder_due(ep, conns, dbw, r);
         break;
+    case OCD_RES_RECAP:
+        ocd_nl_result_recap(ep, conns, dbw, r);
+        break;
+    case OCD_RES_RECAP_QUEUED:
+        ocd_nl_result_recap_queued(ep, conns, dbw, r);
+        break;
     case OCD_RES_COLLAPSED:
         ocd_nl_result_collapsed(ep, conns, dbw, r);
+        break;
+    case OCD_RES_TODO_ITEM:
+        ocd_nl_result_todo_item(ep, conns, dbw, r);
         break;
     case OCD_RES_SAVED_LIST:
         ocd_nl_result_saved_list(ep, conns, dbw, r);
@@ -1480,6 +1698,19 @@ static void deliver_result_to(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres
     case OCD_RES_FILE_LIST:
         ocd_nl_result_file_list(ep, conns, dbw, r);
         break;
+    case OCD_RES_FILE_FOLDERS:
+    case OCD_RES_FOLDER_ERR:
+        ocd_nl_result_file_folders(ep, conns, dbw, r);
+        break;
+    case OCD_RES_CHANNEL_FEEDS:
+    case OCD_RES_FEED_ERR:
+    case OCD_RES_FEEDS_DUE:
+        ocd_nl_result_channel_feeds(ep, conns, dbw, r);
+        break;
+    case OCD_RES_FILE_ACCESS:
+    case OCD_RES_FILE_ACCESS_ERR:
+        ocd_nl_result_file_access(ep, conns, dbw, r);
+        break;
     case OCD_RES_CHANNEL_DESCRIPTION:
         ocd_nl_result_channel_description(ep, conns, dbw, r);
         break;
@@ -1491,6 +1722,7 @@ static void deliver_result_to(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres
         break;
     case OCD_RES_REPLY_OK:
         result_reply_ok(ep, conns, dbw, r);
+        ocd_nl_search_hits_fanout(ep, conns, r);
         break;
     case OCD_RES_REPLY_ERR:
         result_reply_err(ep, conns, dbw, r);
@@ -1603,6 +1835,18 @@ static void deliver_result_to(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres
     case OCD_RES_OUTWH_SECRET:
         ocd_nl_result_outwh_secret(ep, conns, dbw, r);
         break;
+    case OCD_RES_MESSAGE_VERSIONS:
+    case OCD_RES_MESSAGE_VERSIONS_ERR:
+        ocd_nl_result_message_versions(ep, conns, dbw, r);
+        break;
+    case OCD_RES_REMINDERS:
+    case OCD_RES_REMINDER_ERR:
+        ocd_nl_result_reminders(ep, conns, dbw, r);
+        break;
+    case OCD_RES_DELETED_FILES:
+    case OCD_RES_RESTORE_FILE_ERR:
+        ocd_nl_result_deleted_files(ep, conns, dbw, r);
+        break;
     case OCD_RES_OUTWH_LIST:
         ocd_nl_result_outwh_list(ep, conns, dbw, r);
         break;
@@ -1611,6 +1855,58 @@ static void deliver_result_to(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres
         break;
     case OCD_RES_OUTWH_DUE:
         ocd_nl_result_outwh_due(ep, conns, dbw, r);
+        break;
+    case OCD_RES_APP_SOCK_DUE:
+        ocd_nl_result_app_sock_due(ep, conns, dbw, r);
+        break;
+    case OCD_RES_APP_COMMANDS:
+        ocd_nl_result_app_commands(ep, conns, r);
+        break;
+    case OCD_RES_APP_RUN:
+        ocd_nl_result_app_run(ep, conns, dbw, r);
+        break;
+    case OCD_RES_APP_OPTIONS:
+        ocd_nl_app_options_send(ep, conns, r->conn_id, (uint32_t)r->app_response_id, r->app_json, r->app_err);
+        break;
+    case OCD_RES_APP_RESPOND:
+        ocd_nl_result_app_respond(ep, conns, dbw, r);
+        break;
+    case OCD_RES_APP_SVC:
+        ocd_nl_result_app_svc(ep, conns, dbw, r);
+        break;
+    case OCD_RES_APP_VIEW:
+        ocd_nl_result_app_view(ep, conns, r);
+        break;
+    case OCD_RES_ALT_TEXT:
+        ocd_nl_result_alt_text(ep, conns, dbw, r);
+        break;
+    case OCD_RES_ALT_TEXT_ERR:
+        ocd_nl_result_alt_text_err(ep, conns, dbw, r);
+        break;
+    case OCD_RES_MAIL_ADDRESS:
+        ocd_nl_result_mail_address(ep, conns, dbw, r);
+        break;
+    case OCD_RES_MAIL_POSTED:
+    case OCD_RES_MAIL_REFUSED:
+        ocd_nl_result_mail_posted(ep, conns, dbw, r);
+        break;
+    case OCD_RES_EMAIL_PREFS:
+        ocd_nl_result_email_prefs(ep, conns, dbw, r);
+        break;
+    case OCD_RES_EMAIL_OWED:
+        if (r->email_owed) ocd_nl_email_wake();
+        break;
+    case OCD_RES_SIDEBAR_SUGGESTIONS:
+        ocd_nl_result_sidebar_suggestions(ep, conns, dbw, r);
+        break;
+    case OCD_RES_BOOKMARKS:
+        ocd_nl_result_bookmarks(ep, conns, dbw, r);
+        break;
+    case OCD_RES_BOOKMARK_ERR:
+        ocd_nl_result_bookmark_err(ep, conns, dbw, r);
+        break;
+    case OCD_RES_DMCONV:
+        ocd_nl_result_dmconv(ep, conns, dbw, r);
         break;
     case OCD_RES_OUTWH_DONE:
         break;   /* a webhook turned off has told its owners and admins already */
@@ -1622,6 +1918,19 @@ static void deliver_result_to(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres
         break;
     case OCD_RES_AGENT_ERR:
         ocd_nl_result_agent_err(ep, conns, dbw, r);
+        break;
+    case OCD_RES_APPS:
+    case OCD_RES_APP_DELEGATES:
+    case OCD_RES_APP_ERR:
+    case OCD_RES_APP_CODE:
+    case OCD_RES_APP_HOOK:
+    case OCD_RES_APP_LINKS:
+    case OCD_RES_APP_GRANTS:
+        ocd_nl_result_apps(ep, conns, dbw, r);
+        if (r->type == OCD_RES_APPS) ocd_nl_apprt_refresh(dbw);   /* an install, a switch, a package: the runtime's list again */
+        break;
+    case OCD_RES_EPHEMERAL:
+        ocd_nl_result_ephemeral(ep, conns, r);
         break;
     case OCD_RES_OAUTH_APPROVAL:
         ocd_nl_result_oauth_approval(ep, conns, dbw, r);
@@ -1659,6 +1968,10 @@ static void deliver_result_to(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres
         break;
     case OCD_RES_GROUP_ERR:
         ocd_nl_result_group_err(ep, conns, dbw, r);
+        break;
+    case OCD_RES_LINKIFIERS:
+    case OCD_RES_LINKIFIER_ERR:
+        ocd_nl_result_linkifiers(ep, conns, dbw, r);
         break;
     case OCD_RES_PROFILE_FIELDS:
         ocd_nl_result_profile_fields(ep, conns, dbw, r);
@@ -1702,6 +2015,9 @@ static void deliver_result_to(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres
     case OCD_RES_MUTED_USERS:
         ocd_nl_result_muted_users(ep, conns, dbw, r);
         break;
+    case OCD_RES_SEARCH_EXCLUDED:
+        ocd_nl_result_search_excluded(ep, conns, dbw, r);
+        break;
     case OCD_RES_BLOCKS:
         ocd_nl_result_blocks(ep, conns, dbw, r);
         break;
@@ -1729,7 +2045,10 @@ static void deliver_result_to(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres
     case OCD_RES_SCHED_FIRED:
         /* Nothing was due, or the one that was could not be delivered and has
          * been marked for its author. A delivered one comes back as SEND_OK and
-         * is broadcast by that case, which is the point of ARCH-102. */
+         * is broadcast by that case, which is the point of ARCH-102. One that
+         * failed names its id: the sweep goes on at once to whatever was due
+         * behind it, as it does after a delivery. */
+        if (r->sched.id) ocd_nl_sched_more = 1;
         break;
     case OCD_RES_DRAFT:
         ocd_nl_result_draft(ep, conns, dbw, r);
@@ -1774,7 +2093,11 @@ static void deliver_result_to(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres
         ocd_nl_result_recordings_pending(ep, conns, dbw, r);
         break;
     case OCD_RES_RECORDING_DONE:
+    case OCD_RES_TRANSCRIPT_POSTED:
         ocd_nl_result_recording_done(ep, conns, dbw, r);
+        break;
+    case OCD_RES_TRANSCRIPT_LINES:
+        ocd_nl_result_transcript_lines(ep, conns, dbw, r);
         break;
     case OCD_RES_CALL_FRAME:
         ocd_nl_result_call_frame(ep, conns, dbw, r);
@@ -1836,6 +2159,7 @@ static void maybe_run_maintenance(ocd_dbwriter *dbw) {
     uint64_t now = ocd_nl_now_ms();
     if (ocd_nl_last_maint_ms && now - ocd_nl_last_maint_ms < ocd_nl_spol.interval_ms) return;
     ocd_nl_last_maint_ms = now;
+    ocd_activity_wake_at(OCD_WAKE_MAINTENANCE, now + OCD_ACTIVITY_MAINT_WAKE_MS);
 
     /* Free space is measured on local disk only: an S3 store's is not ours to
      * sample, and a low local filesystem must not evict from S3 or refuse
@@ -1857,6 +2181,7 @@ static void maybe_run_maintenance(ocd_dbwriter *dbw) {
     j->maint_batch      = ocd_nl_spol.batch;
     j->maint_evict      = (pressure && ocd_nl_spol.evict_enabled);
     j->audit_max_age_ms = ocd_nl_spol.audit_max_age_ms;
+    j->maint_widget_days = ocd_config_get()->widget.enabled ? (uint32_t)ocd_config_get()->widget.idle_days : 0;   /* WEB-WIDGET.md §3 */
     j->maint_rec_days   = (uint32_t)ocd_config_get()->call_recording.days;   /* CALLS.md §8 */
     j->maint_retention_days = (uint32_t)ocd_config_get()->retention_days;   /* REQ-250 */
     ocd_dbwriter_submit(dbw, j);
@@ -1920,7 +2245,11 @@ void ocd_nl_loop_state_free(conn **conns) {
     free(ocd_nl_enc); ocd_nl_enc = NULL;
     free(ocd_nl_enc_participant); ocd_nl_enc_participant = NULL;
     /* A call still open when the loop stops: its invitees go with it. */
-    for (int i = 0; ocd_nl_calls && i < MAX_CALLS; i++) free(ocd_nl_calls[i].invitees);
+    for (int i = 0; ocd_nl_calls && i < MAX_CALLS; i++) {
+        free(ocd_nl_calls[i].invitees);
+        for (size_t k = 0; k < ocd_nl_calls[i].tr_n; k++) free(ocd_nl_calls[i].tr_lines[k].text);
+        free(ocd_nl_calls[i].tr_lines);
+    }
     free(ocd_nl_calls); ocd_nl_calls = NULL;
     if (ocd_nl_pdms) { for (int i = 0; i < PDM_MAX; i++) if (ocd_nl_pdms[i].id) ocd_nl_pdm_free(&ocd_nl_pdms[i]); }
     free(ocd_nl_pdms); ocd_nl_pdms = NULL;
@@ -1943,13 +2272,33 @@ static int bound_port(int fd) {
  * at most every half second, by `*last_sweep` -- the relay's silent participants
  * and the call seats nobody came back to. Each keeps its own interval on the
  * loop's clock. */
+/* In development mode, while anyone is in a call, the relay's traffic so far,
+ * every OCD_RELAY_TRAFFIC_LOG_MS: what a benchmark reads the relay's load from
+ * (tools/manual/call_bench.sh). */
+#define OCD_RELAY_TRAFFIC_LOG_MS 5000
+static uint64_t g_relay_logged_ms;
+static void relay_traffic_log(uint64_t now) {
+    if (ocd_config_get()->mode != OCD_MODE_DEVELOPMENT || !ocd_relay_count(ocd_nl_relay)) return;
+    if (g_relay_logged_ms && now - g_relay_logged_ms < OCD_RELAY_TRAFFIC_LOG_MS) return;
+    g_relay_logged_ms = now;
+    ocd_relay_traffic tr;
+    ocd_relay_traffic_of(ocd_nl_relay, &tr);
+    fprintf(stderr, "openchimed: relay traffic at %llu ms: in %llu datagrams %llu bytes, out %llu datagrams %llu bytes, %zu in calls\n",
+            (unsigned long long)now, (unsigned long long)tr.in_datagrams, (unsigned long long)tr.in_bytes,
+            (unsigned long long)tr.out_datagrams, (unsigned long long)tr.out_bytes, ocd_relay_count(ocd_nl_relay));
+}
+
 void ocd_nl_loop_sweeps(int ep, conn **conns, ocd_dbwriter *dbw, uint64_t *last_sweep) {
     maybe_run_maintenance(dbw);
     ocd_nl_maybe_fire_scheduled(dbw);
     ocd_nl_expire_snoozes(ep, conns);
     ocd_nl_pdm_expire(ep, conns);
     ocd_nl_call_recorders_tick();
+    ocd_nl_widget_tick(ep, conns);
     ocd_nl_owh_tick(ep, conns, dbw);
+    ocd_nl_apprt_tick(ep, conns, dbw);
+    ocd_nl_appsock_tick(ep, conns, dbw);
+    ocd_nl_feeds_tick(dbw);
     ocd_nl_deliver_release_notes(ep, conns);
     if (__atomic_exchange_n(&ocd_nl_sum_failed_pending, 0, __ATOMIC_ACQ_REL)) {
         ocd_job *j = ocd_job_new(OCD_JOB_SUMMARY_FAIL, 0);
@@ -1966,6 +2315,7 @@ void ocd_nl_loop_sweeps(int ep, conn **conns, ocd_dbwriter *dbw, uint64_t *last_
             *last_sweep = t;
             ocd_relay_sweep(ocd_nl_relay);
             ocd_nl_call_expire_detached(ep, conns);
+            relay_traffic_log(t);
         }
     }
 }
@@ -2031,6 +2381,15 @@ static int netloop_serve(int port, ocn_tls_server *tls, ocd_dbwriter *dbw,
     int ep = epoll_create1(0);
     if (ep < 0) { NETLOOP_FAIL("epoll_create1"); close(lfd); ocd_nl_loop_state_free(conns); return -1; }
     int evfd = ocd_dbwriter_eventfd(dbw);
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+    /* Work off the writer ending wakes the loop as a result would, so a
+     * barrier waiting on it is answered (harness.h). */
+    if (ocd_config_get()->dev.test_hooks) ocd_harness_work_wake_fd(evfd);
+    /* Not reset here: work main began before the loop (the summaries'
+     * bring-up, the enrollment claim) is still this daemon's, and ends on its
+     * own; reset, its end would take the count below zero and no barrier
+     * would be answered again. The in-process seam resets for itself. */
+#endif
     ocd_nl_call_dbw = dbw;
 
     /* Attachment blob store (ARCH-70) + upload size cap (REQ-140). Bytes are
@@ -2039,6 +2398,8 @@ static int netloop_serve(int port, ocn_tls_server *tls, ocd_dbwriter *dbw,
         const ocd_config *cfg = ocd_config_get();
         const char *bd = cfg->blob_dir;
         ocd_nl_blobs = ocd_blobstore_open(bd, cfg->s3.endpoint ? &cfg->s3 : NULL);
+        ocd_nl_mail_storage();
+        ocd_sum_set_blobs(ocd_nl_blobs);   /* a file's text, for its summary (OCW_SUM_FILE) */
         if (!ocd_nl_blobs) {
             /* The path is in the message because this is the failure that
              * actually happens: every path default points into `/data`, which
@@ -2096,6 +2457,7 @@ static int netloop_serve(int port, ocn_tls_server *tls, ocd_dbwriter *dbw,
         if (!ocd_nl_xfers) {
             fprintf(stderr, "openchimed: cannot start: starting %d transfer "
                             "worker(s): %s\n", nw, strerror(errno));
+            ocd_sum_set_blobs(NULL);
             ocd_blobstore_close(ocd_nl_blobs); ocd_nl_blobs = NULL;
             close(ep); close(lfd); ocd_nl_loop_state_free(conns); return -1;
         }
@@ -2137,7 +2499,7 @@ static int netloop_serve(int port, ocn_tls_server *tls, ocd_dbwriter *dbw,
             snprintf(tmp_dir, sizeof tmp_dir, "%s/export", cfg->data_dir ? cfg->data_dir : ".");
             if (mkdir(tmp_dir, 0700) != 0 && errno != EEXIST)
                 fprintf(stderr, "export: cannot make %s: %s\n", tmp_dir, strerror(errno));
-            ocd_nl_export = ocd_export_worker_start(ocd_nl_export_codecs, ocd_nl_blobs, tmp_dir, ocd_nl_export_gate, NULL);
+            ocd_nl_export = ocd_export_worker_start(ocd_nl_export_codecs, ocd_nl_blobs, tmp_dir, NULL, NULL);
             if (!ocd_nl_export) {
                 fprintf(stderr, "export: cannot start the export worker; export is off\n");
             } else {
@@ -2149,13 +2511,10 @@ static int netloop_serve(int port, ocn_tls_server *tls, ocd_dbwriter *dbw,
             }
         }
     }
-    /* The recordings' worker (CALLS.md §8), where calls may be recorded here:
-     * it makes each stopped recording from its spool, and those the daemon
-     * stopped in the middle of are given it again now. */
     ocd_nl_callrec_fd = -1;
-    ocd_nl_callrec_ensure(ep, dbw);
     /* The outgoing webhooks' worker wakes the loop when it finishes one. */
     ocd_nl_owh_taking = 0; ocd_nl_owh_last_take = 0;
+    ocd_nl_feeds_taking = 0; ocd_nl_feeds_last_take = 0;
     ocd_nl_rn_held = NULL; ocd_nl_rn_fd = -1;
     ocd_nl_rn_sync(ep);
     ocd_nl_owh_fd = ocd_webhooks_out_eventfd(__atomic_load_n(&ocd_nl_owh, __ATOMIC_ACQUIRE));
@@ -2165,6 +2524,7 @@ static int netloop_serve(int port, ocn_tls_server *tls, ocd_dbwriter *dbw,
         oev.events = EPOLLIN; oev.data.fd = ocd_nl_owh_fd;
         epoll_ctl(ep, EPOLL_CTL_ADD, ocd_nl_owh_fd, &oev);
     }
+    ocd_nl_apprt_start(ep, dbw);
     ocd_nl_tts_fresh = NULL;   /* another loop's store is not this one's */
     ocd_nl_tts_out = NULL; ocd_nl_n_tts_out = ocd_nl_cap_tts_out = 0; ocd_nl_tts_lookup_seq = 0;
     /* Read-aloud's render worker (ARCH-111), beside the transfer pool because it
@@ -2199,6 +2559,16 @@ static int netloop_serve(int port, ocn_tls_server *tls, ocd_dbwriter *dbw,
         } else {
             fprintf(stderr, "tts: read-aloud off\n");
         }
+    }
+
+    /* Send-time data-loss prevention (DLP.md): its workers, beside the transfer
+     * pool because they read uploads from the same store. */
+    ocd_nl_dlp_start(dbw, 1);
+    if (ocd_nl_dlp_fd >= 0) {
+        struct epoll_event dev;
+        memset(&dev, 0, sizeof dev);
+        dev.events = EPOLLIN; dev.data.fd = ocd_nl_dlp_fd;
+        epoll_ctl(ep, EPOLL_CTL_ADD, ocd_nl_dlp_fd, &dev);
     }
 
     /* Per-webhook rate limit (REQ-170); best-effort — if allocation fails the
@@ -2292,6 +2662,11 @@ static int netloop_serve(int port, ocn_tls_server *tls, ocd_dbwriter *dbw,
             fprintf(stderr, "netloop: the call relay could not start; calls are off\n");
         }
     }
+    /* The recordings' worker (CALLS.md §8), where calls may be recorded here,
+     * which needs the relay up: it makes each stopped recording from its
+     * spool, and those the daemon stopped in the middle of are given it again
+     * now -- not at the first recording to stop after this start. */
+    ocd_nl_callrec_ensure(ep, dbw);
 
     /* The indexes. Twice the connections the table can hold, so neither map
      * passes half full (idmap.h); a user needs a connection to be in the
@@ -2340,6 +2715,8 @@ static int netloop_serve(int port, ocn_tls_server *tls, ocd_dbwriter *dbw,
         /* Work carried over from the last turn is not waited for. */
         /* A presence change a DND edit made waits for no timeout either: it is
          * sent at the start of the next turn (ocd_nl_expire_snoozes). */
+        ocd_nl_mail_sync(ep);
+        ocd_nl_hfw_sync(ep);     /* a forwarding worker started since: its requests wake this loop too */
         int nfds = epoll_wait(ep, events, 64,
                               (db_more || xfer_more || relay_more || io_more || ocd_nl_dnd_dirty) ? 0 : 500);
         turn_start = mono_us();
@@ -2385,6 +2762,12 @@ static int netloop_serve(int port, ocn_tls_server *tls, ocd_dbwriter *dbw,
                 ocd_nl_deliver_release_notes(ep, conns);
                 continue;
             }
+            if (ocd_nl_mail_fd >= 0 && fd == ocd_nl_mail_fd) { ocd_nl_mail_drain(ep, conns, dbw); continue; }
+            if (ocd_nl_hfw_fd >= 0 && fd == ocd_nl_hfw_fd) {
+                ocd_nl_hfw_drain(ep, conns, dbw);
+                continue;
+            }
+            if (ocd_nl_apprt_fd >= 0 && fd == ocd_nl_apprt_fd) { ocd_nl_apprt_drain(ep, conns, dbw); continue; }
             if (ocd_nl_owh_fd >= 0 && fd == ocd_nl_owh_fd) {
                 uint64_t cnt;
                 while (read(ocd_nl_owh_fd, &cnt, sizeof cnt) > 0) { /* drain: ocd_nl_owh_tick reads the results */ }
@@ -2406,6 +2789,12 @@ static int netloop_serve(int port, ocn_tls_server *tls, ocd_dbwriter *dbw,
                 uint64_t cnt;
                 while (read(tts_eventfd, &cnt, sizeof cnt) > 0) { /* drain the counter */ }
                 ocd_nl_deliver_tts_results(ep, conns, dbw);
+                continue;
+            }
+            if (ocd_nl_dlp_fd >= 0 && fd == ocd_nl_dlp_fd) {
+                uint64_t cnt;
+                while (read(ocd_nl_dlp_fd, &cnt, sizeof cnt) > 0) { /* drain the counter */ }
+                ocd_nl_dlp_deliver(ep, conns, dbw);
                 continue;
             }
             if (fd == xfd) {
@@ -2450,15 +2839,6 @@ static int netloop_serve(int port, ocn_tls_server *tls, ocd_dbwriter *dbw,
                 ocd_dbres_free(r);
             }
             db_more = k == RESULT_BUDGET;
-            /* Every result queued is delivered: a SYNC whose connection has
-             * nothing left outstanding is answered (test hooks), and the
-             * answer handed over now -- a job that sent nothing back leaves
-             * nothing else to carry it. */
-            if (!db_more && ocd_nl_syncs_pending)
-                for (int fd = 0; fd < NETLOOP_MAX_FD; fd++)
-                    if (conns[fd] && conns[fd]->sync_pending &&
-                        (ocd_nl_sync_try(conns[fd], dbw) != 0 || ocd_nl_flush_out(conns[fd]) < 0))
-                        ocd_nl_conn_close(ep, conns, fd);
         }
         if (xfer_more) {
             int k = 0;
@@ -2470,8 +2850,20 @@ static int netloop_serve(int port, ocn_tls_server *tls, ocd_dbwriter *dbw,
             }
             xfer_more = k == XFER_BUDGET;
         }
+        /* Everything queued is delivered: a SYNC with nothing left outstanding
+         * is answered (test hooks), and the answer handed over now -- a job
+         * that sent nothing back leaves nothing else to carry it. */
+        if (!io_more && !db_more && !xfer_more && ocd_nl_syncs_pending)
+            for (int fd = 0; fd < NETLOOP_MAX_FD; fd++)
+                if (conns[fd] && (conns[fd]->sync_pending || conns[fd]->clock_pending) &&
+                    (ocd_nl_sync_try(conns[fd], dbw) != 0 || ocd_nl_flush_out(conns[fd]) < 0))
+                    ocd_nl_conn_close(ep, conns, fd);
     }
 
+    /* What waits for a content check is refused, before the connections it
+     * would answer close (DLP.md). */
+    if (ocd_nl_dlp_fd >= 0) epoll_ctl(ep, EPOLL_CTL_DEL, ocd_nl_dlp_fd, NULL);
+    ocd_nl_dlp_stop(ep, conns, dbw);
     for (int fd = 0; fd < NETLOOP_MAX_FD; fd++)
         if (conns[fd]) ocd_nl_conn_close(ep, conns, fd);
     /* Stop the workers before the store they borrow; this also drains any
@@ -2486,6 +2878,11 @@ static int netloop_serve(int port, ocn_tls_server *tls, ocd_dbwriter *dbw,
     ocd_nl_callrec_fd = -1;
     ocd_nl_rn_leave(ep);
     if (ocd_nl_owh_fd >= 0) epoll_ctl(ep, EPOLL_CTL_DEL, ocd_nl_owh_fd, NULL);
+    ocd_nl_apprt_stop(ep);
+    if (ocd_nl_hfw_fd >= 0) epoll_ctl(ep, EPOLL_CTL_DEL, ocd_nl_hfw_fd, NULL);
+    ocd_nl_hfw_fd = -1;
+    if (ocd_nl_mail_fd >= 0) epoll_ctl(ep, EPOLL_CTL_DEL, ocd_nl_mail_fd, NULL);
+    ocd_nl_mail_fd = -1;
     ocd_nl_owh_fd = -1;
     for (owh_wait *x = ocd_nl_owh_waits, *next; x; x = next) { next = x->next; ocd_nl_owh_wait_free(x); }
     ocd_nl_owh_waits = NULL;
@@ -2505,6 +2902,7 @@ static int netloop_serve(int port, ocn_tls_server *tls, ocd_dbwriter *dbw,
     free(ocd_nl_tts_out); ocd_nl_tts_out = NULL; ocd_nl_n_tts_out = ocd_nl_cap_tts_out = 0;
     ocd_xferpool_stop(ocd_nl_xfers);
     ocd_nl_xfers = NULL;
+    ocd_sum_set_blobs(NULL);
     ocd_blobstore_close(ocd_nl_blobs);
     ocd_nl_blobs = NULL;
     ocd_ratelimit_free(ocd_nl_webhook_rl);
@@ -2525,6 +2923,7 @@ static int netloop_serve(int port, ocn_tls_server *tls, ocd_dbwriter *dbw,
     free(ocd_nl_mcp_toks);
     ocd_nl_mcp_toks = NULL;
     ocd_nl_mcp_ntoks = 0;
+    ocd_nl_webapi_reset();
     ocd_nl_proof_rl = NULL;
     ocd_nl_webhook_rl = NULL;
     ocd_trusted_proxies_free(trusted);
@@ -2634,8 +3033,15 @@ void ocd_netloop_set_push(struct ocd_push *push) {
     __atomic_store_n(&ocd_nl_push, push, __ATOMIC_RELEASE);
 }
 
-void ocd_netloop_set_invite_mail(struct ocd_invite_mail *m) {
-    __atomic_store_n(&ocd_nl_invite_mail, m, __ATOMIC_RELEASE);
+void ocd_netloop_set_email(struct ocd_email *e, const uint8_t link_key[32]) {
+    static uint8_t kept[32];
+    if (link_key) memcpy(kept, link_key, sizeof kept);
+    __atomic_store_n(&ocd_nl_mail_key, link_key ? kept : NULL, __ATOMIC_RELEASE);
+    __atomic_store_n(&ocd_nl_email, e, __ATOMIC_RELEASE);
+}
+
+void ocd_netloop_set_hookfwd(struct ocd_hookfwd *h) {
+    __atomic_store_n(&ocd_nl_hfw, h, __ATOMIC_RELEASE);
 }
 
 void ocd_netloop_set_central_invites(struct ocd_central_invites *ci) {
@@ -2808,6 +3214,23 @@ void ocd_nl_on_io_event(int ep, conn **conns, ocd_dbwriter *dbw, ocd_io_event *e
         return;
     case OCD_IO_OPENED:
         c->state = CONN_ESTABLISHED;
+        if (e->http == 2) {
+            /* The web widget's WebSocket (WEB-WIDGET.md): its frames are the
+             * widget's JSON, never the protocol. */
+            c->http = 0;
+            c->widget_ws = 1;
+            ocd_nl_widget_ws_opened(ep, conns, c, e->data, e->len);
+            ocd_io_event_free(e);
+            return;
+        }
+        if (e->http == 3) {
+            /* An app's Socket Mode connection: JSON, never the protocol. */
+            c->http = 0;
+            c->app_ws = 1;
+            ocd_nl_appsock_opened(ep, conns, dbw, c, e->data, e->len);
+            ocd_io_event_free(e);
+            return;
+        }
         c->http = e->http;
         if (!e->http && e->len && e->len < sizeof c->ws_host) {
             memcpy(c->ws_host, e->data, e->len); c->ws_host[e->len] = '\0';
@@ -2816,6 +3239,18 @@ void ocd_nl_on_io_event(int ep, conn **conns, ocd_dbwriter *dbw, ocd_io_event *e
         return;
     case OCD_IO_FRAME:
         if (c->http) { ocd_io_event_free(e); return; }
+        if (c->app_ws) {
+            int ar = ocd_nl_appsock_frame(ep, conns, dbw, c, e->data, e->len);
+            ocd_io_event_free(e);
+            if (ar < 0) { ocd_nl_flush_out(c); ocd_nl_conn_close(ep, conns, fd); }
+            return;
+        }
+        if (c->widget_ws) {
+            int wr = ocd_nl_widget_ws_frame(ep, conns, c, dbw, e->data, e->len);
+            ocd_io_event_free(e);
+            if (wr < 0) { ocd_nl_flush_out(c); ocd_nl_conn_close(ep, conns, fd); }
+            return;
+        }
         if (c->fq_tail) c->fq_tail->next = e; else c->fq_head = e;
         c->fq_tail = e;
         if (ocd_nl_drain_frames(ep, conns, c, dbw) < 0) { ocd_nl_flush_out(c); ocd_nl_conn_close(ep, conns, fd); return; }
@@ -2826,10 +3261,20 @@ void ocd_nl_on_io_event(int ep, conn **conns, ocd_dbwriter *dbw, ocd_io_event *e
         if (rc < 0) { ocd_nl_flush_out(c); ocd_nl_conn_close(ep, conns, fd); return; }
         break;
     }
+    case OCD_IO_BODY: {
+        /* A piece of a streamed request's body: an upload through the API. */
+        int rc = c->wa ? ocd_nl_webapi_body(ep, conns, dbw, c, e->data, e->len) : -1;
+        ocd_io_event_free(e);
+        if (!conns[fd]) return;
+        if (rc < 0) { ocd_nl_conn_close(ep, conns, fd); return; }
+        break;
+    }
     case OCD_IO_WRITTEN:
         if (e->written > c->written_total) c->written_total = e->written;
         ocd_io_event_free(e);
         ocd_nl_download_pump(c);   /* refill an active download as the socket drains */
+        /* A file sent over HTTP ends with its connection, once all is written. */
+        if (ocd_nl_webapi_sent(c)) { ocd_nl_conn_close(ep, conns, fd); return; }
         if (ocd_nl_backfill_pump(c) < 0) { ocd_nl_conn_close(ep, conns, fd); return; }
         break;
     case OCD_IO_CLOSED:
@@ -2895,7 +3340,10 @@ static void result_reply_ok(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *
                                 * says so, to every member, so a client shows
                                 * the reply once, in both places. */
                                .also_channel = r->also_channel,
-                               .via = ocw_slice_str(r->via ? r->via : "") };
+                               .via = ocw_slice_str(r->via ? r->via : ""),
+                               /* The name and icon an app posted it under. */
+                               .author_name = ocw_slice_str(r->author_name ? r->author_name : ""),
+                               .author_icon = ocw_slice_str(r->author_icon ? r->author_icon : "") };
         tr.n_attach = ocd_nl_fill_attach_entries(tr.attach, r->attach, r->n_attach);
 
         ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
@@ -2921,6 +3369,8 @@ static void result_reply_ok(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *
                 if (in_thread) ocd_nl_send_bytes(ep, conns, c->fd, ocd_nl_enc_participant, in_len);
                 else           ocd_nl_send_bytes(ep, conns, c->fd, ocd_nl_enc,   out_len);
             }
+        size_t bklen = r->blocks ? ocd_nl_encode_blocks(r->channel_id, r->message_id, r->blocks) : 0;
+        if (bklen) ocd_nl_fanout_members(ep, conns, r->members, r->n_members, 0, ocd_nl_enc, bklen);   /* APPS.md §7 */
         ocd_nl_fanout_actions(ep, conns, r);   /* REQ-058 */
         ocd_nl_fanout_polls(ep, conns, r);     /* REQ-225 */
         ocd_nl_fanout_todos(ep, conns, r);

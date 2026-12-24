@@ -6,6 +6,7 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <stdlib.h>
 #include <time.h>
 
 static int sq_lower(int c) { return (c >= 'A' && c <= 'Z') ? c + 32 : c; }
@@ -34,6 +35,38 @@ static const char *sq_take(const char *p, char *dst, size_t cap) {
     }
     dst[n] = '\0';
     return p;
+}
+
+/* `during:`'s value: YYYY, YYYY-MM or YYYY-MM-DD, into its first and last day
+ * (YYYY-MM-DD). 1, or 0 for anything else. */
+/* A date into a 16-byte field, through a wider one: the year is checked to be
+ * 1970..9999 first, so it always fits; the compiler cannot see that. */
+#define SQ_DAY(dst, ...) do { char t_[48]; snprintf(t_, sizeof t_, __VA_ARGS__); snprintf((dst), 16, "%.10s", t_); } while (0)
+static int sq_during(const char *v, char *first, char *last) {
+    size_t n = strlen(v);
+    for (size_t i = 0; i < n; i++)
+        if (!((i == 4 || i == 7) ? v[i] == '-' : (v[i] >= '0' && v[i] <= '9'))) return 0;
+    int y = n >= 4 ? atoi(v) : 0;
+    if (y > 9999) return 0;
+    if (n == 4 && y >= 1970) {
+        SQ_DAY(first, "%04d-01-01", y); SQ_DAY(last, "%04d-12-31", y);
+        return 1;
+    }
+    if ((n == 7 || n == 10) && y >= 1970) {
+        int mo = atoi(v + 5);
+        if (mo < 1 || mo > 12) return 0;
+        static const int DAYS[12] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+        int dm = DAYS[mo - 1] + (mo == 2 && ((y % 4 == 0 && y % 100 != 0) || y % 400 == 0));
+        if (n == 7) {
+            SQ_DAY(first, "%04d-%02d-01", y, mo); SQ_DAY(last, "%04d-%02d-%02d", y, mo, dm);
+            return 1;
+        }
+        int d = atoi(v + 8);
+        if (d < 1 || d > dm) return 0;
+        SQ_DAY(first, "%s", v); SQ_DAY(last, "%s", v);
+        return 1;
+    }
+    return 0;
 }
 
 void oct_searchq_parse(const char *q, oct_searchq *out) {
@@ -72,12 +105,44 @@ void oct_searchq_parse(const char *q, oct_searchq *out) {
             else if (!strcmp(v, "image") || !strcmp(v, "images") ||
                      !strcmp(v, "pic") || !strcmp(v, "pics"))   bit = OCT_SQ_HAS_IMAGE;
             else if (!strcmp(v, "video") || !strcmp(v, "videos")) bit = OCT_SQ_HAS_VIDEO;
+            else if (!strcmp(v, "reaction") || !strcmp(v, "reactions")) bit = OCT_SQ_HAS_REACTION;
+            else if (!strcmp(v, "pin") || !strcmp(v, "pins") || !strcmp(v, "pinned")) bit = OCT_SQ_HAS_PIN;
             if (bit) { out->has |= bit; out->n_filters++; }
             else {
                 /* An unknown has: value is kept as TEXT rather than dropped: silently
                  * ignoring part of a query is how a search lies about its results. */
                 if (tn && tn + 1 < sizeof out->text) out->text[tn++] = ' ';
                 int w = snprintf(out->text + tn, sizeof out->text - tn, "has:%s", v);
+                if (w > 0) tn += (size_t)w;
+            }
+            continue;
+        }
+        if ((k = sq_prefix(p, "is:"))) {
+            char v[24];
+            p = sq_take(p + k, v, sizeof v);
+            unsigned bit = !strcmp(v, "thread") ? OCT_SQ_IS_THREAD : !strcmp(v, "saved") ? OCT_SQ_IS_SAVED : 0;
+            if (bit) { out->has |= bit; out->n_filters++; }
+            else {   /* unknown: kept as text, as has: is */
+                if (tn && tn + 1 < sizeof out->text) out->text[tn++] = ' ';
+                int w = snprintf(out->text + tn, sizeof out->text - tn, "is:%s", v);
+                if (w > 0) tn += (size_t)w;
+            }
+            continue;
+        }
+        if ((k = sq_prefix(p, "during:"))) {
+            /* A year, a month or a day: its first and last day, as before: and
+             * after: would hold them, so the caller needs no new case. */
+            char v[16];
+            p = sq_take(p + k, v, sizeof v);
+            char first[16], last[16];
+            if (sq_during(v, first, last)) {
+                snprintf(out->after, sizeof out->after, "%s", first);
+                snprintf(out->before, sizeof out->before, "%s", last);
+                snprintf(out->during, sizeof out->during, "%s", v);
+                out->n_filters++;
+            } else {
+                if (tn && tn + 1 < sizeof out->text) out->text[tn++] = ' ';
+                int w = snprintf(out->text + tn, sizeof out->text - tn, "during:%s", v);
                 if (w > 0) tn += (size_t)w;
             }
             continue;
@@ -134,9 +199,15 @@ void oct_searchq_describe(const oct_searchq *sq, char *out, size_t cap) {
     if (sq->has & OCT_SQ_HAS_LINK)  SQ_ADD("%shas:link",  n ? " " : "");
     if (sq->has & OCT_SQ_HAS_IMAGE) SQ_ADD("%shas:image", n ? " " : "");
     if (sq->has & OCT_SQ_HAS_VIDEO) SQ_ADD("%shas:video", n ? " " : "");
+    if (sq->has & OCT_SQ_HAS_REACTION) SQ_ADD("%shas:reaction", n ? " " : "");
+    if (sq->has & OCT_SQ_HAS_PIN)      SQ_ADD("%shas:pin",      n ? " " : "");
+    if (sq->has & OCT_SQ_IS_THREAD)    SQ_ADD("%sis:thread",    n ? " " : "");
+    if (sq->has & OCT_SQ_IS_SAVED)     SQ_ADD("%sis:saved",     n ? " " : "");
     /* before == after is what on: parsed into; describe it back the way it was
-     * typed rather than as two operators that happen to agree. */
-    if (sq->after[0] && sq->before[0] && !strcmp(sq->after, sq->before)) {
+     * typed rather than as two operators that happen to agree. during: too. */
+    if (sq->during[0]) {
+        SQ_ADD("%sduring:%s", n ? " " : "", sq->during);
+    } else if (sq->after[0] && sq->before[0] && !strcmp(sq->after, sq->before)) {
         SQ_ADD("%son:%s", n ? " " : "", sq->after);
     } else {
         if (sq->after[0])  SQ_ADD("%safter:%s",  n ? " " : "", sq->after);
@@ -179,11 +250,13 @@ int oct_searchq_set(const char *q, const char *op, const char *value, char *out,
             else return -1;
             t += k;
         }
-        sq.has = mask;
+        sq.has = mask | (sq.has & ~0x0Fu);   /* the panel sets the four kinds; the rest stay */
     } else if (!strcmp(op, "on")) {
+        sq.during[0] = '\0';
         snprintf(sq.before, sizeof sq.before, "%s", v);
         snprintf(sq.after, sizeof sq.after, "%s", v);
     } else if (!strcmp(op, "before") || !strcmp(op, "after")) {
+        if (sq.during[0]) { sq.during[0] = sq.before[0] = sq.after[0] = '\0'; }   /* a date replaces during: */
         if (sq.before[0] && !strcmp(sq.before, sq.after)) sq.before[0] = sq.after[0] = '\0';   /* on: goes */
         if (!strcmp(op, "before")) snprintf(sq.before, sizeof sq.before, "%s", v);
         else                       snprintf(sq.after, sizeof sq.after, "%s", v);
@@ -198,7 +271,13 @@ int oct_searchq_set(const char *q, const char *op, const char *value, char *out,
         { OCT_SQ_HAS_FILE, "file" }, { OCT_SQ_HAS_LINK, "link" }, { OCT_SQ_HAS_IMAGE, "image" }, { OCT_SQ_HAS_VIDEO, "video" } };
     for (int i = 0; i < 4; i++)
         if ((sq.has & H[i].bit) && sq_put(tmp, sizeof tmp, &n, "has", H[i].name)) return -1;
-    if (sq.after[0] && sq.before[0] && !strcmp(sq.after, sq.before)) {
+    if (((sq.has & OCT_SQ_HAS_REACTION) && sq_put(tmp, sizeof tmp, &n, "has", "reaction")) ||
+        ((sq.has & OCT_SQ_HAS_PIN)      && sq_put(tmp, sizeof tmp, &n, "has", "pin")) ||
+        ((sq.has & OCT_SQ_IS_THREAD)    && sq_put(tmp, sizeof tmp, &n, "is", "thread")) ||
+        ((sq.has & OCT_SQ_IS_SAVED)     && sq_put(tmp, sizeof tmp, &n, "is", "saved"))) return -1;
+    if (sq.during[0]) {
+        if (sq_put(tmp, sizeof tmp, &n, "during", sq.during)) return -1;
+    } else if (sq.after[0] && sq.before[0] && !strcmp(sq.after, sq.before)) {
         if (sq_put(tmp, sizeof tmp, &n, "on", sq.after)) return -1;
     } else if (sq_put(tmp, sizeof tmp, &n, "after", sq.after) || sq_put(tmp, sizeof tmp, &n, "before", sq.before)) {
         return -1;

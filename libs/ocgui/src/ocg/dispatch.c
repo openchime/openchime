@@ -3,9 +3,15 @@
  * or a link, changing workspace, the picker and the palette, closing what is
  * open, and the shared drafts. */
 
+#include "ocg/split.h"
+#include "ocg/tour.h"
+#include "ocg/help.h"
+#include "ocs/clock.h"
+#include "oct/url.h"
 #include "ocg/dispatch.h"
 #include "ocg/dispatch.priv.h"
 #include "ocg/about.h"
+#include "ocg/chprops.h"
 #include "ocg/activity.h"
 #include "ocg/admin.h"
 #include "ocg/bars.h"
@@ -42,6 +48,7 @@
 #include "ocg/voice.h"
 #include "ocg/workspaces.h"
 #include "ocg/wsmgr.h"
+#include "oca/templates.h"
 
 #define SUBCMD_PAUSE  (-100)   /* OCG_MK_SUB sentinel: the pause-notifications flyout */
 
@@ -57,6 +64,11 @@ typedef struct { uint64_t cid, root; char to[256]; char body[OCG_DRAFT_TEXT_MAX 
 static undo_draft g_undo_draft;
 
 static oca_summary_notice g_sum_toasts[8];
+/* The "say hello" toast (ocg_dispatch_invitee_tick): which model, the count it
+ * has seen, and whom its Message opens a DM with. */
+static const oca_model *g_hello_m;
+static uint32_t g_hello_seen;
+static uint64_t g_hello_user;
 
 int  ocg_dispatch_modal_entering;
 
@@ -69,6 +81,8 @@ static int g_hs_front = 1;   /* driven: the window in front of a person, or not 
 static uint64_t g_dmenu_cid;
 
 static uint64_t g_dmenu_root;
+
+static uint64_t g_dmenu_did;
 
 int ocg_dispatch_sidebar_kind(void) {
     /* NONE first, and it is the reason this enum starts there: Later and Admin
@@ -117,6 +131,148 @@ void ocg_dispatch_main_open_conversation_at(ocg_window *hwnd, uint64_t chan, uin
     ocg_ui_select_tab(OCG_TAB_MESSAGES);
     ocg_composer_layout_composer(hwnd);
     ocg_ui_invalidate();
+}
+
+/* ---- A channel's bookmarks ---- */
+
+static const oca_channel *bm_channel(void) {
+    const oca_model *m = ocg_ui_model();
+    return m && ocg_ui_sel() ? oca_model_channel((oca_model *)m, ocg_ui_sel()) : NULL;
+}
+
+/* As many tabs as a channel may have: said, for whoever asked for one more. */
+static int bm_tabs_full(void) {
+    const oca_channel *c = bm_channel();
+    int n = 0;
+    for (uint16_t i = 0; c && i < c->n_bookmarks; i++) n += c->bookmarks[i].as_tab != 0;
+    if (n < (int)OCW_MAX_TAB_BOOKMARKS) return 0;
+    ocg_feedback_failed("A channel can have 5 tabs of its own. Take one away first.");
+    return 1;
+}
+
+/* Only a link to a message, which brings its files, can be a tab: said, for
+ * whoever asked for another address as one. */
+static int bm_not_tab(const char *address) {
+    if (oct_url_is_message_link(address)) return 0;
+    ocg_feedback_failed("Only a link to a message or file can be a tab.");
+    return 1;
+}
+
+/* The bookmark before (`d` -1) or after (1) `ix` that is shown as it is, a tab
+ * or a chip; -1 when there is none. */
+static int bm_beside(const oca_channel *c, int ix, int d) {
+    for (int i = ix + d; i >= 0 && i < c->n_bookmarks; i += d) if (c->bookmarks[i].as_tab == c->bookmarks[ix].as_tab) return i;
+    return -1;
+}
+
+void ocg_dispatch_bookmark_open(ocg_window *hwnd, int ix) {
+    const oca_channel *c = bm_channel();
+    if (!c || ix < 0 || ix >= c->n_bookmarks || !c->bookmarks[ix].address) return;
+    char addr[OCW_MAX_BOOKMARK_ADDRESS + 1];
+    snprintf(addr, sizeof addr, "%s", c->bookmarks[ix].address);
+    if (!strncmp(addr, "http://", 7) || !strncmp(addr, "https://", 8)) ocg_transcript_link_open_labelled(hwnd, addr);
+    else ocg_ui_permalink_follow(hwnd, addr);
+}
+
+void ocg_dispatch_bookmark_edit(ocg_window *hwnd, int ix) {
+    const oca_channel *c = bm_channel();
+    if (!c || !ocg_ui_client()) return;
+    uint64_t cid = c->channel_id, id = 0;
+    ocg_text_field f[3] = {
+        { OCG_FF_TEXT,  "Title",   "What the chip or tab says. Up to 80 characters.", "" },
+        { OCG_FF_TEXT,  "Address", "An https:// address, or a link to a message or file here.", "" },
+        { OCG_FF_CHECK, "Show as a tab", "For a link to a message or file here; a channel has up to 5.", "0" },
+    };
+    int was_tab = 0;
+    if (ix >= 0 && ix < c->n_bookmarks) {
+        id = c->bookmarks[ix].id;
+        snprintf(f[0].value, sizeof f[0].value, "%s", c->bookmarks[ix].title);
+        snprintf(f[1].value, sizeof f[1].value, "%s", c->bookmarks[ix].address ? c->bookmarks[ix].address : "");
+        was_tab = c->bookmarks[ix].as_tab;
+        snprintf(f[2].value, sizeof f[2].value, "%d", was_tab);
+    }
+    if (!ocg_modal_form_dialog(hwnd, id ? "Edit bookmark" : "Add a bookmark", f, 3) || !f[0].value[0] || !f[1].value[0]) return;
+    int tab = atoi(f[2].value) != 0;
+    if (tab && (bm_not_tab(f[1].value) || (!was_tab && bm_tabs_full()))) tab = 0;   /* a bookmark, then */
+    oca_client_set_bookmark(ocg_ui_client(), cid, id, f[0].value, f[1].value, tab);
+}
+
+static void bm_menu_show(ocg_window *hwnd, int ix, float x, float y);
+
+void ocg_dispatch_bookmark_menu(ocg_window *hwnd, int ix, float x, float y) {
+    const oca_model *m = ocg_ui_model();
+    const oca_channel *c = bm_channel();
+    if (!m || !c) return;
+    ocg_menu_n_mi_set(0);
+    if (ix < 0) {                                  /* "+N": the ones that did not fit */
+        int n = 0;
+        const ocg_bm_chip *shown = ocg_header_bm_chips(&n);
+        for (int i = 0; i < c->n_bookmarks && i < 100; i++) {
+            int on = 0;
+            for (int k = 0; k < n; k++) if (shown[k].ix == i) on = 1;
+            if (!on && !c->bookmarks[i].as_tab) OCG_MI_ITEM(100 + i, c->bookmarks[i].title);
+        }
+    } else {
+        int edit = ocg_header_bm_may_edit(m, c);
+        OCG_MI_ITEM(1, "Open");
+        OCG_MI_ITEM(2, "Copy address");
+        if (edit) {
+            OCG_MI_SEP();
+            OCG_MI_ITEM(3, "Edit\xE2\x80\xA6");
+            if (bm_beside(c, ix, -1) >= 0) OCG_MI_ITEM(4, "Move left");
+            if (bm_beside(c, ix, 1) >= 0) OCG_MI_ITEM(5, "Move right");
+            if (c->bookmarks[ix].as_tab) OCG_MI_ITEM(7, "Show as a bookmark");
+            else if (oct_url_is_message_link(c->bookmarks[ix].address)) OCG_MI_ITEM(7, "Show as a tab");
+            OCG_MI_ITEM(6, "Remove");
+        }
+    }
+    bm_menu_show(hwnd, ix, x, y);
+}
+
+/* The channel's own tabs: Files & links and Pins, hidden here or shown again. */
+void ocg_dispatch_tabs_menu(ocg_window *hwnd, float x, float y) {
+    const oca_model *m = ocg_ui_model();
+    const oca_channel *c = bm_channel();
+    if (!m || !c || !ocg_header_bm_may_edit(m, c)) return;
+    ocg_menu_n_mi_set(0);
+    OCG_MI_ITEM(20, (c->hidden_tabs & OCW_TAB_FILES) ? "Show Files & links" : "Hide Files & links");
+    OCG_MI_ITEM(21, (c->hidden_tabs & OCW_TAB_PINS) ? "Show Pins" : "Hide Pins");
+    bm_menu_show(hwnd, -1, x, y);
+}
+
+static void bm_menu_show(ocg_window *hwnd, int ix, float x, float y) {
+    ocg_ui_menu_set(OCG_MENU_BOOKMARK); ocg_menu_headerblock_set(0); ocg_menu_hover_set(-1); ocg_menu_w_set(220);
+    ocg_menu_target_set((uint64_t)(ix + 1)); ocg_menu_target2_set(0);
+    ocg_menu_x_set(x); ocg_menu_y_set(y);
+    float h = 12; for (int i = 0; i < ocg_menu_n_mi(); i++) h += ocg_menu_item_h(ocg_menu_mi()[i].kind);
+    ocg_irect rc; ocg_ui_client_rect(hwnd, &rc);
+    float H = OCG_DIPF(rc.bottom), W = OCG_DIPF(rc.right);
+    if (ocg_menu_y() + h > H - 8) ocg_menu_y_set(H - 8 - h);
+    if (ocg_menu_x() + ocg_menu_w() > W - 8) ocg_menu_x_set(W - 8 - ocg_menu_w());
+}
+
+static void bookmark_menu_run(ocg_window *hwnd, int cmd) {
+    const oca_channel *c = bm_channel();
+    if (!c || !ocg_ui_client()) return;
+    if (cmd >= 100) { ocg_dispatch_bookmark_open(hwnd, cmd - 100); return; }
+    if (cmd == 20) oca_client_update_channel(ocg_ui_client(), c->channel_id, (c->hidden_tabs & OCW_TAB_FILES) ? OCW_CHUP_SHOW_FILES : OCW_CHUP_HIDE_FILES, "");
+    if (cmd == 21) oca_client_update_channel(ocg_ui_client(), c->channel_id, (c->hidden_tabs & OCW_TAB_PINS) ? OCW_CHUP_SHOW_PINS : OCW_CHUP_HIDE_PINS, "");
+    int ix = (int)ocg_menu_target() - 1;
+    if (ix < 0 || ix >= c->n_bookmarks) return;
+    uint64_t cid = c->channel_id, id = c->bookmarks[ix].id;
+    if (cmd == 1)      ocg_dispatch_bookmark_open(hwnd, ix);
+    else if (cmd == 2) ocg_ui_copy_to_clipboard(hwnd, c->bookmarks[ix].address ? c->bookmarks[ix].address : "");
+    else if (cmd == 3) ocg_dispatch_bookmark_edit(hwnd, ix);
+    else if (cmd == 4 || cmd == 5) {
+        int to = bm_beside(c, ix, cmd == 4 ? -1 : 1);
+        if (to >= 0) oca_client_move_bookmark(ocg_ui_client(), cid, id, (uint16_t)to);
+    }
+    else if (cmd == 7) {
+        int tab = !c->bookmarks[ix].as_tab;
+        if (!tab || (!bm_not_tab(c->bookmarks[ix].address) && !bm_tabs_full()))
+            oca_client_set_bookmark(ocg_ui_client(), cid, id, c->bookmarks[ix].title, c->bookmarks[ix].address ? c->bookmarks[ix].address : "", tab);
+    }
+    else if (cmd == 6) oca_client_remove_bookmark(ocg_ui_client(), cid, id);
 }
 
 int ocg_dispatch_main_permalink_follow(ocg_window *hwnd, const char *text) {
@@ -189,6 +345,9 @@ void ocg_dispatch_menu_run_kind(ocg_window *hwnd, int kind, int cmd) {
     else if (kind == OCG_MENU_AUDIT)   ocg_admin_audit_menu_run(hwnd, cmd);
     else if (kind == OCG_MENU_CHANNEL) ocg_sidebar_channel_menu_run(hwnd, cmd);
     else if (kind == OCG_MENU_THUMB)   ocg_messagemenu_thumb_menu_run(hwnd, cmd);
+    else if (kind == OCG_MENU_BOOKMARK) bookmark_menu_run(hwnd, cmd);
+    else if (kind == OCG_MENU_SPELL)   ocg_composer_spell_menu_run(hwnd, cmd);
+    else if (kind == OCG_MENU_HISTORY) ocg_history_recent_menu_run(cmd);
     else                           ocg_ui_command(hwnd, cmd);
 }
 
@@ -203,12 +362,14 @@ void ocg_dispatch_view_go(ocg_window *hwnd, int act) {
         if (am && am->audit_open)   oca_client_toggle_audit(ocg_ui_client(), 0);
     }
     ocg_ui_view_set(act); ocg_composer_layout_composer(hwnd);
+    if (act == OCG_VIEW_DIRECTORY) ocg_members_dir_tab_set(OCG_DIR_PEOPLE);
     if (act == OCG_VIEW_ADMIN) ocg_admin_select(ocg_admin_entry_tab(ocg_ui_model()));
     if (act == OCG_VIEW_FILES) { ocg_files_file_chan_set(0); ocg_ui_filelist_from_view_set(1);
-                             oca_client_list_files(ocg_ui_client(), 0);
+                             oca_client_list_files_from(ocg_ui_client(), 0, ocg_files_from_next_take());
                              oca_client_list_file_channels(ocg_ui_client()); }
     if (act == OCG_VIEW_ACTIVITY) oca_client_list_activity(ocg_ui_client(), ocg_activity_act_wire_filter());
-    if (act == OCG_VIEW_LATER)  { ocg_thread_later_chan_set(0); oca_client_list_saved(ocg_ui_client()); }
+    if (act == OCG_VIEW_LATER)  { ocg_thread_later_chan_set(0); oca_client_list_saved(ocg_ui_client());
+                                  oca_client_reminder(ocg_ui_client(), 0, OCW_REMINDER_LIST, 0, 0, 0, 0, 0, NULL); }
 }
 
 int ocg_dispatch_geom_capture(ocg_window *hwnd) {
@@ -253,7 +414,6 @@ void ocg_dispatch_main_close_overlays(void) {
     const oca_model *mm = ocg_ui_model();
     if (!ocg_dispatch_modal_entering) ocg_composer_n_modal_stack_set(0);
     ocg_ui_prefs_open_set(0);
-    ocg_ui_browse_open_set(0);
     ocg_ui_sessions_open_set(0);
     ocg_members_profile_close();
     ocg_ui_notify_open_set(0);
@@ -312,7 +472,53 @@ void ocg_dispatch_draft_delete_ask(ocg_window *hwnd, uint64_t cid, uint64_t root
     ocg_dispatch_draft_delete(cid, root);
 }
 
+/* "Leave what I haven't seen unread" (Preferences > Messages): the
+ * conversation opened, where its unread began, whether it has been taken
+ * there yet, and the read position last sent. */
+static uint64_t g_rm_cid, g_rm_from, g_rm_sent;
+static int      g_rm_jumped;
+
+int ocg_dispatch_read_holding(uint64_t cid) { return g_rm_cid && g_rm_cid == cid; }
+
+void ocg_dispatch_read_tick(void) {
+    const oca_model *m = ocg_ui_model();
+    if (!m || !ocg_prefs_read_mode() || !ocg_ui_client()) return;
+    uint64_t sel = ocg_ui_sel();
+    const oca_channel *c = sel ? oca_model_channel((oca_model *)m, sel) : NULL;
+    if (!c) return;
+    if (g_rm_cid && g_rm_cid != sel) g_rm_cid = 0;            /* left it */
+    if (g_rm_cid == sel) {
+        if (!g_rm_jumped) {
+            /* To the first unread, once its history is here. */
+            uint64_t first = 0;
+            for (size_t i = 0; i < c->n_msgs && !first; i++)
+                if (c->msgs[i].message_id > g_rm_from && !c->msgs[i].parent_id) first = c->msgs[i].message_id;
+            if (!first) return;
+            ocg_history_jump_mid_set(first);
+            ocg_history_jump_deadline_set(ocg_ui_now_ms() + 1500);
+            ocg_history_hist_jump(sel, first);
+            g_rm_jumped = 1;
+            return;
+        }
+        if (ocg_history_jump_mid()) return;                   /* still on its way */
+        g_rm_cid = 0;                                         /* there: from now, what is seen is read */
+    }
+    if (!ocg_ui_transcript_shell() || ocg_composer_edit_msg() || ocg_draw_preview()) return;
+    /* The messages wholly on screen, and the read position to the newest of them. */
+    uint64_t on[OCG_HISTORY_MSGROWS_MAX];
+    size_t n = 0;
+    ocg_rectf reg = ocg_history_msglist_reg();
+    for (int i = 0; i < ocg_history_n_msgrows() && n < OCG_HISTORY_MSGROWS_MAX; i++) {
+        const ocg_msgrow *r = &ocg_history_msgrows()[i];
+        if (r->mid && r->top >= reg.top - 0.5f && r->bot <= reg.bottom + 0.5f) on[n++] = r->mid;
+    }
+    uint64_t base = c->read_marker > g_rm_sent ? c->read_marker : g_rm_sent;
+    uint64_t upto = oca_read_upto(on, n, base);
+    if (upto > base) { oca_client_set_read_cursor(ocg_ui_client(), sel, upto); g_rm_sent = upto; }
+}
+
 void ocg_dispatch_main_select_channel(uint64_t cid) {
+    ocg_sidebar_sel_clear();     /* a conversation chosen, however: the several chosen are not */
     if (!ocg_ui_client() || !cid) return;
     ocg_crash_crumb("select_channel %llu", (unsigned long long)cid);
     /* If the New message pane still holds the editor, it gives it up HERE --
@@ -322,6 +528,10 @@ void ocg_dispatch_main_select_channel(uint64_t cid) {
     ocg_composer_cmp_hint()[0] = '\0';                 /* the hint was about the conversation left */
     ocg_composer_bc_drop_box();                        /* and so was a send waiting on its size */
     if (ocg_ui_sel() && ocg_ui_sel() != cid) ocg_composer_draft_flush(ocg_ui_sel());   /* leaving writes it, if changed */
+    {   /* A closed DM opened: open again, here and on the person's other devices. */
+        const oca_channel *oc = ocg_ui_model() ? oca_model_channel((oca_model *)ocg_ui_model(), cid) : NULL;
+        if (oc && oc->closed) oca_client_set_closed(ocg_ui_client(), cid, 0);
+    }
     ocg_ui_close_overlays();
     ocg_msgtext_has_sel_set(0);                       /* drop any transcript text selection */
 
@@ -345,7 +555,15 @@ void ocg_dispatch_main_select_channel(uint64_t cid) {
         if (ocg_ui_n_backfilled() < OCG_UI_BACKFILLED_MAX)
             { ocg_ui_backfilled()[ocg_ui_n_backfilled()] = cid; ocg_ui_n_backfilled_set(ocg_ui_n_backfilled() + 1); }
     }
-    oca_client_mark_read(ocg_ui_client(), cid);
+    /* "Leave what I haven't seen unread": nothing marked on the way in; it
+     * opens at the first unread, and what comes on screen is read (the tick). */
+    if (ocg_prefs_read_mode() && sc && sc->unread > 0 && sc->high_water > sc->read_marker) {
+        g_rm_cid = cid; g_rm_from = sc->read_marker; g_rm_jumped = 0; g_rm_sent = sc->read_marker;
+    } else {
+        g_rm_cid = 0;
+        oca_client_mark_read(ocg_ui_client(), cid);
+    }
+    oca_client_channel_visited(ocg_ui_client(), cid, ocs_clock_wall_ms());   /* for tidying up */
     /* This channel's own roster (REQ-031). Asked on every switch rather than
      * cached: membership changes from other clients, a client stores nothing
      * (ARCH-88), and the list is small. */
@@ -372,10 +590,43 @@ void ocg_dispatch_main_pdm_start(uint64_t uid, const char *text) {
     oca_client_open_dm(ocg_ui_client(), uid, 1);
 }
 
+/* Create a channel's template chosen: its topic and description into the form's
+ * fields, over what the one chosen before put there but not over anything the
+ * person wrote. */
+enum { NEWCHAN_F_TEMPLATE = 2, NEWCHAN_F_TOPIC, NEWCHAN_F_DESCRIPTION };
+static const oca_channel_template *g_tpl_shown;
+static void template_picked(int field, int val) {
+    if (field != NEWCHAN_F_TEMPLATE) return;
+    const oca_channel_template *t = val > 0 ? oca_channel_template_at((size_t)val - 1) : NULL;
+    for (int k = NEWCHAN_F_TOPIC; k <= NEWCHAN_F_DESCRIPTION; k++) {
+        ocg_field *e = ocg_field_form_edit()[k];
+        const char *had = !g_tpl_shown ? "" : k == NEWCHAN_F_TOPIC ? g_tpl_shown->topic : g_tpl_shown->description;
+        if (e && !strcmp(e->buf, had)) ocg_field_set(e, !t ? "" : k == NEWCHAN_F_TOPIC ? t->topic : t->description);
+    }
+    g_tpl_shown = t;
+    ocg_ui_invalidate();
+}
+
 void ocg_dispatch_menu_dispatch(ocg_window *hwnd, int cmd) {
     const oca_model *m = ocg_ui_model();
-    if ((cmd >= OCG_CC_MUTE && cmd <= OCG_CC_LAST) || (cmd >= OCG_CH_MORE && cmd <= OCG_CH_LAST)) { ocg_calls_call_cmd(hwnd, cmd); return; }
+    if ((cmd >= OCG_CC_MUTE && cmd <= OCG_CC_LAST) || (cmd >= OCG_CH_MORE && cmd <= OCG_CH_LAST) ||
+        (cmd >= OCG_CC_HAND && cmd <= OCG_CC_SIG_LAST)) { ocg_calls_call_cmd(hwnd, cmd); return; }
     if (cmd >= OCG_PD_FIRST && cmd <= OCG_PD_LAST) { ocg_calls_pdm_cmd(hwnd, cmd); return; }
+    if (cmd >= OCG_HELP_CMD_ART0 && cmd <= OCG_HELP_CMD_ART_LAST) {
+        /* A help article, in the About card. */
+        size_t i = (size_t)(cmd - OCG_HELP_CMD_ART0);
+        if (i < ocg_help_n) {
+            ocg_about_whatsnew_set(0);
+            ocg_about_article_set((int)i);
+            if (!ocg_ui_about_open()) ocg_ui_modal_enter(hwnd, ocg_ui_about_open_ref());
+            ocg_ui_invalidate();
+        }
+        return;
+    }
+    if (cmd >= OCG_FOLDER_CMD_ADD && cmd < OCG_FOLDER_CMD_ADD + (int)OCW_MAX_FOLDER_ROWS) {
+        ocg_files_folder_cmd(hwnd, cmd);       /* a file into one of my folders (REQ-143) */
+        return;
+    }
     switch (cmd) {
     case 88:     /* REQ-310: the header's Summarize menu, from the palette too */
         if (ocg_ui_sel()) {
@@ -429,23 +680,87 @@ void ocg_dispatch_menu_dispatch(ocg_window *hwnd, int cmd) {
         if (ocg_ui_pc_open()) ocg_composer_poll_compose_close_now();
         break;
     case 1: {   /* the wire has always carried is_public; now so does the UI. */
-        ocg_text_field f[2] = {
+        static char offered[256];     /* Blank, then each template by name */
+        size_t ol = (size_t)snprintf(offered, sizeof offered, "Blank");
+        for (size_t i = 0; oca_channel_template_at(i) && ol < sizeof offered; i++)
+            ol += (size_t)snprintf(offered + ol, sizeof offered - ol, "|%s", oca_channel_template_at(i)->name);
+        ocg_text_field f[5] = {
             { OCG_FF_TEXT,   "Channel name", "Lower-case, no spaces. Names are unique.", "" },
             { OCG_FF_CHOICE, "Visibility",   "Public|Private",                            "0" },
+            { OCG_FF_SELECT, "Start from a template", offered,                            "0" },
+            { OCG_FF_TEXT,   "Topic",        "Optional. One line in the channel's header.", "" },
+            { OCG_FF_MULTILINE, "Description", "Optional. What the channel is for, on its About tab.", "" },
         };
-        if (ocg_modal_form_dialog(hwnd, "Create a channel", f, 2) && f[0].value[0])
-            oca_client_create_channel_ex(ocg_ui_client(), f[0].value, atoi(f[1].value) == 0);
+        static char prefixes[1024];   /* the workspace's name prefixes, suggested */
+        if (oca_model_workspace_setting(ocg_ui_model(), "channel_prefixes", prefixes, sizeof prefixes)) ocg_modal_form_suggest_arm(0, prefixes);
+        g_tpl_shown = NULL;
+        ocg_modal_form_on_pick_set(template_picked);
+        int ok = ocg_modal_form_dialog(hwnd, "Create a channel", f, 5);
+        ocg_modal_form_on_pick_set(NULL);
+        if (ok && f[0].value[0]) {
+            /* Then, as Slack does, it opens with Add people, and the rest of its
+             * template is set (ocg_members_created_tick). */
+            int t = atoi(f[2].value);
+            oca_client_create_channel_with(ocg_ui_client(), f[0].value, atoi(f[1].value) == 0, f[3].value, f[4].value);
+            ocg_members_await_created(f[0].value, t > 0 ? oca_channel_template_at((size_t)t - 1) : NULL);
+        }
         break; }
     case OCG_CERT_CMD_COPY: ocg_workspaces_cert_q_copy(hwnd); break;
     case OCG_CERT_CMD_VIEW: ocg_workspaces_cert_q_view(hwnd); break;
+    case OCG_CMD_UNSEND_LAST: {                        /* Ctrl+Z in an empty message box */
+        const oca_model *um = ocg_ui_model();
+        const oca_msg *em = ocg_ui_newest_editable(um);
+        if (em) ocg_messagemenu_delete(um->thread_open ? um->thread_channel : ocg_ui_sel(), em->message_id);
+        break; }
+    case OCG_CMD_SIDEBAR_RESET:                        /* the sidebar's edge, double-clicked or pressed */
+        ocg_ui_sidebar_pts_set(OCG_SIDEBAR_PTS_DEFAULT);
+        ocg_ui_sidebar_save();
+        ocg_composer_layout_composer(hwnd);
+        ocg_ui_invalidate();
+        break;
+    case OCG_CMD_FOCUS: {                              /* Focus...: how long, then start */
+        if (ocg_ui_focus()->active) { ocg_ui_command(hwnd, OCG_CMD_FOCUS_END); break; }
+        ocg_text_field f[1] = { { OCG_FF_CHOICE, "Focus for", "30 minutes|1 hour|2 hours|Until I turn it off", "0" } };
+        if (!ocg_modal_form_dialog(hwnd, "Focus", f, 1)) break;
+        static const uint32_t MINS[4] = { 30, 60, 120, 0 };
+        int k = atoi(f[0].value);
+        if (k < 0 || k > 3) break;
+        const oca_model *fm = ocg_ui_model();
+        const char *em = "", *tx = ""; uint64_t ex = 0;
+        for (size_t i = 0; fm && i < fm->n_users; i++)
+            if (fm->users[i].user_id == fm->user_id) { em = fm->users[i].status_emoji; tx = fm->users[i].status_text; ex = fm->users[i].status_expires; break; }
+        oca_focus_start(ocg_ui_focus(), MINS[k], ocg_ui_wall_ms(), em, tx, ex);
+        oca_client_set_snooze(ocg_ui_client(), MINS[k] ? MINS[k] : OCA_FOCUS_FOREVER_MIN);
+        oca_client_set_status(ocg_ui_client(), OCA_FOCUS_EMOJI, OCA_FOCUS_TEXT, ocg_ui_focus()->until_ms);
+        ocg_ui_invalidate();
+        break; }
+    case OCG_CMD_FOCUS_END: {                          /* End focus, or its time up */
+        const oca_model *fm = ocg_ui_model();
+        const char *tx = "";
+        for (size_t i = 0; fm && i < fm->n_users; i++)
+            if (fm->users[i].user_id == fm->user_id) { tx = fm->users[i].status_text; break; }
+        if (!ocg_ui_focus()->active) break;
+        int back = oca_focus_end(ocg_ui_focus(), tx);
+        oca_client_set_snooze(ocg_ui_client(), 0);
+        if (back) {
+            /* The earlier status, as it was -- unless its own end has passed meanwhile. */
+            uint64_t pe = ocg_ui_focus()->prev_expires;
+            if (pe && pe <= ocg_ui_wall_ms()) oca_client_set_status(ocg_ui_client(), "", "", 0);
+            else oca_client_set_status(ocg_ui_client(), ocg_ui_focus()->prev_emoji, ocg_ui_focus()->prev_text, pe);
+        }
+        ocg_ui_invalidate();
+        break; }
     case 2600:                                         /* DRAFT_CMD_OPEN */
         if (!g_dmenu_cid) ocg_composer_open_new_message(hwnd);
         else { ocg_ui_select_channel(g_dmenu_cid); ocg_ui_view_set(OCG_VIEW_HOME); }
         break;
     case 2601:                                         /* DRAFT_CMD_DELETE */
-        ocg_dispatch_draft_delete_ask(hwnd, g_dmenu_cid, g_dmenu_root);
+        if (g_dmenu_did) ocg_dispatch_named_draft_delete(g_dmenu_cid, g_dmenu_did);
+        else ocg_dispatch_draft_delete_ask(hwnd, g_dmenu_cid, g_dmenu_root);
         break;
     case 900: case 901: case 902: case 903: case 904: ocg_files_file_filter_set(cmd - 900); break;
+    case OCG_FOLDER_CMD_STAR:
+    case OCG_FOLDER_CMD_NEW: ocg_files_folder_cmd(hwnd, cmd); break;
     case 950: case 951: case 952: case 953: case 954: case 955: case 956: case 957:
     case 970: case 971: case 972: case 973: case 974: case 975: case 976: case 977:
         ocg_composer_vm_pick_device(hwnd, cmd < 970, cmd < 970 ? cmd - 950 : cmd - 970);
@@ -485,7 +800,12 @@ void ocg_dispatch_menu_dispatch(ocg_window *hwnd, int cmd) {
     case 1000: ocg_field_show_and_focus(hwnd); break;
     case 1001: ocg_ui_app_quit(hwnd); break;
     case 8:  ocg_palette_open(hwnd); break;                    /* */
-    case 9:  ocg_ui_modal_enter(hwnd, ocg_ui_browse_open_ref()); break;     /* REQ-038 */
+    case 9:  /* Browse channels (REQ-038): the directory's Channels tab */
+        ocg_ui_close_overlays();
+        ocg_dispatch_view_go(hwnd, OCG_VIEW_DIRECTORY);
+        ocg_members_dir_tab_set(OCG_DIR_CHANNELS);
+        oca_client_list_channels(ocg_ui_client());
+        break;
     /* Pausing notifications (REQ-278). Presets are durations, as Slack's
      * are; "until tomorrow" resolves against the LOCAL clock here, which is the
      * whole reason the wire carries minutes rather than an instant. */
@@ -551,8 +871,10 @@ void ocg_dispatch_menu_dispatch(ocg_window *hwnd, int cmd) {
         ocg_dms_open_dm_go(id);
         break; }
     case 7:  ocg_ui_view_set(OCG_VIEW_HOME); ocg_composer_upload_file(hwnd); break;
-    case 10: oca_client_set_presence(ocg_ui_client(), OCW_PRESENCE_ONLINE); break;
-    case 11: oca_client_set_presence(ocg_ui_client(), OCW_PRESENCE_AWAY); break;
+    /* By hand: an away of the person's own, never undone by input; active
+     * ends either kind. */
+    case 10: ocg_ui_away_manual_set(0); ocg_ui_away_auto_set(0); oca_client_set_presence(ocg_ui_client(), OCW_PRESENCE_ONLINE); break;
+    case 11: ocg_ui_away_manual_set(1); ocg_ui_away_auto_set(0); oca_client_set_presence(ocg_ui_client(), OCW_PRESENCE_AWAY); break;
     case 51:     /* the status dialog — bespoke modal, see ocg_status_open */
         ocg_status_open(hwnd);
         break;
@@ -642,8 +964,16 @@ void ocg_dispatch_menu_dispatch(ocg_window *hwnd, int cmd) {
         /* The voice is only a ocg_field where the daemon speaks (REQ-295); against
          * one that does not, the form is the six it always was. */
         const oca_model *vm2 = ocg_ui_model();
-        int nfields = (vm2 && oca_model_tts_available(vm2)) ? 7 : 6;
-        if (nfields == 7) f[6].hint = ocg_prefs_voice_options(vm2);
+        int has_voice = vm2 && oca_model_tts_available(vm2);
+        int nfields = has_voice ? 7 : 6;
+        if (has_voice) f[6].hint = ocg_prefs_voice_options(vm2);
+        /* How the name is said (REQ-240), after the fields above so theirs keep
+         * their places. */
+        int pron_at = nfields++;
+        f[pron_at].kind = OCG_FF_TEXT;
+        f[pron_at].label = "Name pronunciation";
+        f[pron_at].hint = "How your name is said, for example DAH-na LEE.";
+        f[pron_at].value[0] = '\0';
         /* The whole profile, fresh, before the fields are filled: Save sends
          * every ocg_field back (SET_PROFILE replaces them all), so a phone this
          * device was never told would otherwise be saved as empty. Two seconds
@@ -670,7 +1000,8 @@ void ocg_dispatch_menu_dispatch(ocg_window *hwnd, int cmd) {
                 f[5].hint = ocg_prefs_tz_options_for(pm2->users[i].timezone);
                 { int ti = ocg_prefs_tz_find(f[5].hint, pm2->users[i].timezone);
                   snprintf(f[5].value, sizeof f[5].value, "%d", ti < 0 ? 0 : ti); }
-                if (nfields == 7)
+                snprintf(f[pron_at].value, sizeof f[pron_at].value, "%s", pm2->users[i].pronunciation);
+                if (has_voice)
                     snprintf(f[6].value, sizeof f[6].value, "%d",
                              ocg_prefs_voice_index_of(pm2, pm2->users[i].voice_id));
                 had_name = pm2->users[i].name;
@@ -681,6 +1012,11 @@ void ocg_dispatch_menu_dispatch(ocg_window *hwnd, int cmd) {
          * pumps the loop, and the model may change under it. */
         static char pf_lbl[OCW_MAX_PROFILE_FIELDS][OCW_PROFILE_FIELD_LABEL_MAX + 1];
         static char pf_had[OCW_MAX_PROFILE_FIELDS][OCW_PROFILE_FIELD_VALUE_MAX + 1];
+        enum { PPL_MAX = 256 };
+        static char ppl_opts[16384];
+        static uint64_t ppl_ids[PPL_MAX];
+        int n_ppl = 0;
+        int pf_person[OCW_MAX_PROFILE_FIELDS] = { 0 };
         uint64_t pf_ids[OCW_MAX_PROFILE_FIELDS];
         int nbuilt = nfields, npf = 0;
         if (pm2) for (uint8_t k = 0; k < pm2->n_pfields && nfields < OCG_FORM_MAX_FIELDS; k++) {
@@ -690,8 +1026,31 @@ void ocg_dispatch_menu_dispatch(ocg_window *hwnd, int cmd) {
             pf_ids[npf] = pf->id;
             f[nfields].kind  = OCG_FF_TEXT;
             f[nfields].label = pf_lbl[npf];
-            f[nfields].hint  = pf->kind == OCW_PROFILE_FIELD_LINK ? "A link, starting https://" : "";
+            f[nfields].hint  = pf->kind == OCW_PROFILE_FIELD_LINK ? "A link, starting https://"
+                             : pf->kind == OCW_PROFILE_FIELD_DATE ? "A date, as YYYY-MM-DD (such as 2026-06-01)" : "";
             snprintf(f[nfields].value, sizeof f[nfields].value, "%s", pf_had[npf]);
+            pf_person[npf] = pf->kind == OCW_PROFILE_FIELD_PERSON;
+            if (pf_person[npf]) {
+                /* A person: picked from the workspace's people, the row the
+                 * value names chosen (REQ-240). */
+                if (!n_ppl) {
+                    size_t o = (size_t)snprintf(ppl_opts, sizeof ppl_opts, "Nobody");
+                    for (size_t u = 0; u < pm2->n_users && n_ppl < PPL_MAX; u++) {
+                        const oca_member *mb = &pm2->users[u];
+                        if (mb->disabled || mb->agent || oca_model_is_workspace_sender(pm2, mb->user_id)) continue;
+                        int w = snprintf(ppl_opts + o, sizeof ppl_opts - o, "|%s", mb->full_name[0] ? mb->full_name : mb->name);
+                        if (w <= 0 || (size_t)w >= sizeof ppl_opts - o) break;
+                        o += (size_t)w;
+                        ppl_ids[n_ppl++] = mb->user_id;
+                    }
+                }
+                f[nfields].kind = OCG_FF_SELECT;
+                f[nfields].hint = ppl_opts;
+                int at = 0;
+                uint64_t had = strtoull(pf_had[npf], NULL, 10);
+                for (int u = 0; u < n_ppl; u++) if (had && ppl_ids[u] == had) at = u + 1;
+                snprintf(f[nfields].value, sizeof f[nfields].value, "%d", at);
+            }
             nfields++; npf++;
         }
         /* The photo sits beside the fields rather than behind a separate action:
@@ -705,8 +1064,8 @@ void ocg_dispatch_menu_dispatch(ocg_window *hwnd, int cmd) {
         }
         /* Hear each voice as it is picked, rather than choosing a name blind and
          * finding out on every message afterwards. */
-        ocg_modal_form_on_pick_set(nbuilt == 7 ? ocg_voice_profile_voice_picked : NULL);
-        if (nbuilt == 7) {
+        ocg_modal_form_on_pick_set(has_voice ? ocg_voice_profile_voice_picked : NULL);
+        if (has_voice) {
             ocg_modal_form_action_field_set(6);
             ocg_modal_form_action_label_set("Play");
             ocg_modal_form_action_busy_label_set("Playing\u2026");
@@ -725,13 +1084,19 @@ void ocg_dispatch_menu_dispatch(ocg_window *hwnd, int cmd) {
         /* An empty voice keeps whatever is set, which is exactly what
          * "Automatic" means to the daemon: it picks, once, and that choice then
          * shows here as the voice it chose. */
-        const char *voice = nbuilt == 7 ? ocg_ui_voice_id_at(ocg_ui_model(), atoi(f[6].value)) : "";
-        oca_client_set_profile(ocg_ui_client(), f[0].value, f[2].value, f[3].value, f[4].value, tz, voice);
+        const char *voice = has_voice ? ocg_ui_voice_id_at(ocg_ui_model(), atoi(f[6].value)) : "";
+        oca_client_set_profile(ocg_ui_client(), f[0].value, f[2].value, f[3].value, f[4].value, tz, voice, f[pron_at].value);
         /* The workspace's fields are one value each on the wire: only those that
          * changed are sent, each answered by my whole profile. */
-        for (int k = 0; k < npf; k++)
+        for (int k = 0; k < npf; k++) {
+            if (pf_person[k]) {   /* the row picked, as the person's id ("" for Nobody) */
+                int at = atoi(f[nbuilt + k].value);
+                if (at > 0 && at <= n_ppl) snprintf(f[nbuilt + k].value, sizeof f[nbuilt + k].value, "%llu", (unsigned long long)ppl_ids[at - 1]);
+                else f[nbuilt + k].value[0] = '\0';
+            }
             if (strcmp(f[nbuilt + k].value, pf_had[k]))
                 oca_client_set_profile_field_value(ocg_ui_client(), pf_ids[k], f[nbuilt + k].value);
+        }
         /* The display name is its own op on the wire (SET_DISPLAY_NAME), so the
          * one screen makes two calls — and only when it CHANGED, because a
          * rename fans a PROFILE_UPDATED to every connection in the workspace and
@@ -785,6 +1150,9 @@ void ocg_dispatch_menu_dispatch(ocg_window *hwnd, int cmd) {
         ocg_ui_view_set(OCG_VIEW_ADMIN); ocg_composer_layout_composer(hwnd);
         ocg_admin_select(OCG_ADM_GROUPS);
         break;
+    case OCG_CMD_DEVICE_CHECK_MIC:   /* before voice input: the preferred microphone */
+        ocg_calls_device_check(hwnd, 0);
+        break;
     case 94:   /* Admin > Custom emoji (REQ-072), which a member is shown too */
         ocg_admin_emoji_manage_open(hwnd);
         break;
@@ -825,6 +1193,7 @@ void ocg_dispatch_menu_dispatch(ocg_window *hwnd, int cmd) {
     case 75:  /* The people directory (REQ-289). */
         ocg_ui_close_overlays();
         ocg_ui_view_set(OCG_VIEW_DIRECTORY);
+        ocg_members_dir_tab_set(OCG_DIR_PEOPLE);
         oca_client_list_users(ocg_ui_client());
         break;
     case 50:  /* The schedule lives in the Notifications overlay now (REQ-136),
@@ -846,9 +1215,23 @@ void ocg_dispatch_menu_dispatch(ocg_window *hwnd, int cmd) {
                   * the model, because it is what to SAY -- the daemon decides
                   * what to mark, and may reach one message further. */
         if (!m) break;
+        /* What the sidebar shows unread, by the same rule as its badges and
+         * dots. Comparing the newest message seen with the read marker counted
+         * a conversation whose newest was a thread reply, your own message or
+         * anything else that is no one's unread, so a second Shift+Esc said
+         * "Marked 1 conversation read." with nothing unread anywhere. */
         int n = 0;
-        for (size_t i = 0; i < m->n_channels; i++)
-            if (m->channels[i].high_water > m->channels[i].read_marker) n++;
+        for (size_t i = 0; i < m->n_channels; i++) {
+            int an = 0, adot = 0;
+            oca_model_badge(m, &m->channels[i], &an, &adot);
+            if (an || adot) n++;
+        }
+        if (n && ocg_prefs_confirm_all()) {   /* asked first: the answer clears them (OCG_CONF_MARK_ALL) */
+            char q[80];
+            snprintf(q, sizeof q, "Mark %d conversation%s as read?", n, n == 1 ? "" : "s");
+            ocg_modal_confirm_open(hwnd, OCG_CONF_MARK_ALL, (uint64_t)n, "Mark all as read", q, "Mark read");
+            break;
+        }
         if (n) oca_client_mark_all_read(ocg_ui_client());
         char msg[64];
         snprintf(msg, sizeof msg, n ? "Marked %d conversation%s read." : "Nothing unread.",
@@ -857,8 +1240,15 @@ void ocg_dispatch_menu_dispatch(ocg_window *hwnd, int cmd) {
         break; }
     case 71: oca_client_list_notify_prefs(ocg_ui_client()); ocg_ui_modal_enter(hwnd, ocg_ui_notify_open_ref()); break;   /* */
     case 72: ocg_ui_modal_enter(hwnd, ocg_ui_keys_open_ref()); break;   /* */
-    case 89: ocg_about_whatsnew_set(0); ocg_ui_modal_enter(hwnd, ocg_ui_about_open_ref()); break;
+    case 89: ocg_about_whatsnew_set(0); ocg_about_article_set(-1); ocg_ui_modal_enter(hwnd, ocg_ui_about_open_ref()); break;
+    case OCG_HELP_CMD_LIST:
+        /* The articles: the palette, in its help mode, over whatever is open. */
+        if (ocg_ui_about_open()) { ocg_ui_about_open_set(0); ocg_about_article_set(-1); }
+        ocg_palette_open_help(hwnd);
+        break;
+    case OCG_HELP_CMD_TOUR: ocg_ui_close_overlays(); ocg_tour_start(); break;
     case OCG_ABOUT_CMD_WHATSNEW:
+        ocg_about_article_set(-1);
         /* This build's notes, asked of the workspace's daemon by its build id,
          * which asks central (PROTOCOL.md §5.16r); a source build is not a
          * release and is not asked about. */
@@ -877,6 +1267,7 @@ void ocg_dispatch_menu_dispatch(ocg_window *hwnd, int cmd) {
     case OCG_WSM_CMD_UNUSED:    ocg_workspaces_wsu_open(hwnd); break;
     case OCG_WSM_CMD_UNUSED_GO: ocg_workspaces_wsu_continue(hwnd); break;
     case OCG_WSM_CMD_UNREACH:   ocg_workspaces_wsp_start(); break;
+    case OCG_WSM_CMD_UNREACH_GO: ocg_workspaces_wsp_remove(hwnd); break;
     case OCG_WSM_CMD_REMOVE_ALL: {
         if (ocg_workspaces_n_sw() <= 0) break;
         char what[48], body[320];
@@ -889,6 +1280,12 @@ void ocg_dispatch_menu_dispatch(ocg_window *hwnd, int cmd) {
                  "entering its address.", what);
         ocg_modal_confirm_open(hwnd, OCG_CONF_WS_FORGET_ALL, 0, "Remove all workspaces?", body, "Remove all");
         break; }
+    case OCG_CHP_CMD_COPY: {               /* Channel properties' footer: the channel's id */
+        char t[32];
+        snprintf(t, sizeof t, "%llu", (unsigned long long)ocg_chprops_cid());
+        ocg_ui_copy_to_clipboard(hwnd, t);
+        ocg_feedback_confirm("Channel ID copied.");
+        break; }
     case OCG_ABOUT_CMD_COPY: {
         char t[256];
         ocg_about_text(ocg_ui_model(), t, sizeof t);
@@ -897,8 +1294,13 @@ void ocg_dispatch_menu_dispatch(ocg_window *hwnd, int cmd) {
         break; }
     case OCG_SV_CMD_COPY: {                /* a snippet's whole text (REQ-226) */
         const char *t = ocg_msgtext_snip_text(ocg_transcript_sv_aid(), NULL);
-        if (t) { ocg_ui_copy_to_clipboard(hwnd, t); ocg_feedback_confirm("Snippet copied."); }
+        if (t) { ocg_ui_copy_to_clipboard(hwnd, t); ocg_feedback_confirm(ocg_transcript_sv_is_file() ? "Copied." : "Snippet copied."); }
         else ocg_feedback_failed("The snippet has not loaded yet.");
+        break; }
+    case OCG_SV_CMD_EDIT: {                /* its uploader's: the viewer makes way for the dialog */
+        uint64_t mid = ocg_transcript_sv_mid(), aid = ocg_transcript_sv_aid();
+        ocg_ui_modal_finish(0);
+        ocg_composer_snippet_edit(hwnd, mid, aid);
         break; }
     case OCG_SRC_CMD_COPY:                 /* a message's source, every byte as stored */
         if (ocg_transcript_src_text()) { ocg_ui_copy_to_clipboard(hwnd, ocg_transcript_src_text()); ocg_feedback_confirm("Source copied."); }
@@ -931,7 +1333,7 @@ void ocg_dispatch_menu_dispatch(ocg_window *hwnd, int cmd) {
         ocg_text_field f[1] = { { OCG_FF_TEXT, "Shortcode",
                             "Letters, digits, - and _ . Used as :name: in messages.", "" } };
         if (!ocg_modal_form_dialog(hwnd, "Add custom emoji", f, 1) || !f[0].value[0]) break;
-        char name[48];
+        char name[OCW_EMOJI_NAME_MAX + 1];      /* 48 bytes and the terminator, as the daemon takes */
         snprintf(name, sizeof name, "%s", f[0].value);
         for (char *q2 = name; *q2; q2++) if (*q2 >= 'A' && *q2 <= 'Z') *q2 += 32;
         char path[1024];
@@ -946,6 +1348,7 @@ void ocg_dispatch_menu_dispatch(ocg_window *hwnd, int cmd) {
         if (!up) up = ocg_ui_sel();
         if (!up) { ocg_feedback_confirm("Open a conversation first."); break; }
         oca_client_upload_emoji(ocg_ui_client(), up, name, path);
+        ocg_admin_emoji_add_wait(name);
         break; }
     case 83:      /* REQ-056: a group DM — open the picker */
         /* This was a one-line form asking for "two to eight usernames, comma
@@ -1002,6 +1405,11 @@ void ocg_dispatch_menu_dispatch(ocg_window *hwnd, int cmd) {
                     if (ocg_modal_form_dialog(hwnd, "Rename section", f, 1) && f[0].value[0])
                         oca_sidebar_section_rename(ocg_menu_sb(), ci, f[0].value);
                 }
+            } else if (slot >= 9 && slot <= 11) {       /* the display options, whichever menu */
+                oca_sidebar_opts *so = ocg_menu_sb();
+                if (slot == 9)       so->hide_muted = (uint8_t)!so->hide_muted;
+                else if (slot == 10) so->private_apart = (uint8_t)!so->private_apart;
+                else                 so->mentions_first = (uint8_t)!so->mentions_first;
             } else if (slot == 8) {                     /* remove */
                 int ci = oca_sb_custom_index(sec);
                 /* No confirmation: a section is a view, its conversations return to
@@ -1016,7 +1424,10 @@ void ocg_dispatch_menu_dispatch(ocg_window *hwnd, int cmd) {
         if (cmd >= 100 && cmd - 100 < ocg_workspaces_n_sw() && !ocg_workspaces_sw()[cmd - 100].current) {
             int i = cmd - 100;
             int slot = ocg_workspaces_ws_find(ocg_workspaces_sw()[i].ws);
-            if (slot >= 0 && ocg_workspaces_wss()[slot].client) ocg_ui_switch_workspace(hwnd, ocg_workspaces_sw()[i].ws, "");
+            /* Open, or with its session still saved: back to it, signing in only
+             * when there is no session to go back with. */
+            if ((slot >= 0 && ocg_workspaces_wss()[slot].client) || ocg_workspaces_have_stored_token(ocg_workspaces_sw()[i].ws))
+                ocg_ui_switch_workspace(hwnd, ocg_workspaces_sw()[i].ws, "");
             else ocg_workspaces_signin_begin_known(hwnd, ocg_workspaces_sw()[i].ws, ocg_workspaces_sw()[i].user);
         }
         break;
@@ -1043,6 +1454,7 @@ int ocg_dispatch_main_main_is_conversation(void) {
          m->storage_open || m->audit_open))
         return 0;
     if (ocg_ui_tab() == OCG_TAB_ABOUT) return 0;
+    if (ocg_ui_tab() == OCG_TAB_LINK && m && !m->thread_open) return 0;   /* a link on its card */
     return !ocg_ui_dm_index_view();
 }
 
@@ -1059,8 +1471,14 @@ void ocg_dispatch_main_palette_close(ocg_window *hwnd) {
     (void)hwnd;
     /* Dismissing the picker cancels the forward. Leaving ocg_palette_fwd_mid() set would turn
      * the NEXT palette open — a plain jump-to — into a silent forward. */
-    if (ocg_palette_fwd_mid() && !ocg_palette_pal_accepting()) { ocg_palette_fwd_mid_set(0); ocg_palette_fwd_cid_set(0); }
-    if (ocg_palette_move_mid() && !ocg_palette_pal_accepting()) { ocg_palette_move_mid_set(0); ocg_palette_move_cid_set(0); }
+    /* Said, as choosing no conversation says it: closed in silence, a person
+     * could not tell a cancelled forward from one still on its way. */
+    if (ocg_palette_fwd_mid() && !ocg_palette_pal_accepting()) {
+        ocg_palette_fwd_mid_set(0); ocg_palette_fwd_cid_set(0); ocg_feedback_confirm("Forward cancelled.");
+    }
+    if (ocg_palette_move_mid() && !ocg_palette_pal_accepting()) {
+        ocg_palette_move_mid_set(0); ocg_palette_move_cid_set(0); ocg_feedback_confirm("Move cancelled.");
+    }
     ocg_ui_pal_open_set(0); ocg_palette_pal_sel_set(0);
     if (ocg_field_pal_edit()) ocg_field_show(ocg_field_pal_edit(), 0);
     ocg_composer_ed_focus(ocg_bars_main());
@@ -1085,6 +1503,7 @@ void ocg_dispatch_main_switch_workspace(ocg_window *hwnd, const char *ws, const 
         ocg_workspaces_ws_save_active();
         ocg_ui_close_overlays();
         ocg_workspaces_ws_load(existing);
+        ocg_workspaces_announce_current();   /* said, as Ctrl+N's switch is: from the switcher it was silent */
         ocg_ui_view_set(OCG_VIEW_HOME);
         ocg_ui_layout_signin(hwnd);
         ocg_composer_layout_composer(hwnd);
@@ -1098,11 +1517,10 @@ void ocg_dispatch_main_switch_workspace(ocg_window *hwnd, const char *ws, const 
     ocg_ui_n_backfilled_set(0); ocg_composer_edit_msg_set(0); ocg_feedback_fb()->n = 0; ocg_workspaces_err_seen()[0] = '\0';
     ocg_ui_view_set(OCG_VIEW_HOME);
     if (!ocg_workspaces_connect_start(ws, cred ? cred : "")) {
-        /* Nothing is running now, so the sign-in view is where the user can act:
-         * it words an unresolvable workspace already. */
+        /* Nothing is running now, so the sign-in view is where the user can act. */
         ocg_ui_view_set(OCG_VIEW_SIGNIN);
         ocg_workspaces_signin_begin(hwnd, ws, cred);
-        snprintf(ocg_workspaces_si_err(), OCG_WORKSPACES_SI_ERR_CAP, "'%s' not found: does not resolve in DNS", ws);
+        snprintf(ocg_workspaces_si_err(), OCG_WORKSPACES_SI_ERR_CAP, "invalid workspace '%s'", ws);
     }
     ocg_ui_layout_signin(hwnd);
     ocg_composer_layout_composer(hwnd);
@@ -1159,6 +1577,7 @@ void ocg_dispatch_open_profile_menu(ocg_window *hwnd) {
     } else {
         mi_subitem(SUBCMD_PAUSE, "Pause notifications");
     }
+    OCG_MI_ITEM(OCG_CMD_FOCUS, ocg_ui_focus()->active ? "End focus" : "Focus\xE2\x80\xA6");
     OCG_MI_SEP();
     OCG_MI_ITEM(65, "Profile");
     OCG_MI_ITEM(70, "Preferences  (Ctrl+,)");
@@ -1212,6 +1631,7 @@ void ocg_dispatch_open_new_menu(ocg_window *hwnd) {
 }
 
 void ocg_dispatch_fields_create(void) {
+    ocg_split_fields_create();
     static ocg_field find, efind, srch, pal, pick, si[3], csubj, sfd[3];
     for (int i = 0; i < 3; i++) {
         ocg_field_init(&sfd[i], "YYYY-MM-DD", 0, 0);
@@ -1222,6 +1642,7 @@ void ocg_dispatch_fields_create(void) {
     static ocg_field cq;
     ocg_field_init(&cq, "Add people, a group or a channel", 0, 0);
     cq.maxlen = 79; ocg_calls_cpick_q_set(&cq);
+    ocg_field_cpick_set(&csubj, &cq);
     ocg_field_init(&find, "Find a conversation", 0, 0);
     find.key = ocg_header_find_key; find.changed = ocg_header_find_changed; find.maxlen = 63; ocg_field_find_set(&find);
     ocg_field_init(&efind, "Search custom emoji", 0, 0);
@@ -1322,6 +1743,11 @@ void ocg_dispatch_main_toast_action_run(int action) {
     } else if (action == OCG_FBA_UNDO_DELETE && ocg_messagemenu_undo_delete()->mid && ocg_ui_client()) {
         oca_client_restore_message(ocg_ui_client(), ocg_messagemenu_undo_delete()->cid, ocg_messagemenu_undo_delete()->mid);
         ocg_messagemenu_undo_delete()->cid = ocg_messagemenu_undo_delete()->mid = 0;
+    } else if (action == OCG_FBA_SAY_HELLO && g_hello_user && ocg_ui_client()) {
+        oca_client_open_dm(ocg_ui_client(), g_hello_user, 0);   /* the DM, opened as from a profile */
+        g_hello_user = 0;
+    } else if (action == OCG_FBA_DEVICE || action == OCG_FBA_DEVICE + 1) {
+        ocg_calls_device_notice_act(ocg_bars_main(), action - OCG_FBA_DEVICE);   /* */
     } else if (action >= OCG_FBA_SUMMARY && action < OCG_FBA_SUMMARY + 8 && ocg_ui_client()) {
         /* A summary notice: View opens it; Try again asks for its span anew. */
         const oca_summary_notice n = g_sum_toasts[action - OCG_FBA_SUMMARY];
@@ -1333,6 +1759,59 @@ void ocg_dispatch_main_toast_action_run(int action) {
             ocg_summary_summarize_start(ocg_bars_main(), n.channel_id, n.scope, n.start_ms, n.end_ms);
         }
     }
+}
+
+/* A refusal of the keyring's, said once for each one the workspace's model
+ * counts: its sign-in or trusted certificate was not kept, so the person will
+ * be asked again at the next launch. Kept per model, so switching between
+ * workspaces neither repeats one nor loses one. */
+#define KEYRING_TOLD_MAX 16
+static struct { const oca_model *m; uint32_t seen; } g_keyring_told[KEYRING_TOLD_MAX];
+
+
+void ocg_dispatch_invitee_tick(const oca_model *m) {
+    if (!m) return;
+    if (m != g_hello_m) { g_hello_m = m; g_hello_seen = m->invitee_joined_seq; return; }   /* a workspace's old news is not new */
+    if (m->invitee_joined_seq == g_hello_seen) return;
+    g_hello_seen = m->invitee_joined_seq;
+    g_hello_user = m->invitee_joined_user;
+    const char *who = oca_model_user_name((oca_model *)m, g_hello_user);
+    char t[160];
+    snprintf(t, sizeof t, "%s joined. Say hello?", who && who[0] ? who : "Someone you invited");
+    ocg_feedback_action(t, "Message", OCG_FBA_SAY_HELLO);
+}
+
+/* A message refused for good: said at the composer, and its text put back to
+ * change and send again (ocg_composer_text_back). Kept per model, as the toast above. */
+static const oca_model *g_refused_m;
+static uint32_t         g_refused_seen;
+
+void ocg_dispatch_refused_tick(const oca_model *m) {
+    if (!m) return;
+    if (m != g_refused_m) { g_refused_m = m; g_refused_seen = m->refused_seq; return; }
+    if (m->refused_seq == g_refused_seen) return;
+    g_refused_seen = m->refused_seq;
+    if (m->refused_channel) ocg_composer_text_back(ocg_bars_main(), ocg_ui_client(), m->refused_channel, m->refused_thread, m->refused_text);
+    ocg_composer_hint(m->last_error, 1);
+}
+
+void ocg_dispatch_keyring_tick(const oca_model *m) {
+    if (!m) return;
+    int at = -1, free_at = -1;
+    for (int i = 0; i < KEYRING_TOLD_MAX; i++) {
+        if (g_keyring_told[i].m == m) { at = i; break; }
+        if (!g_keyring_told[i].m && free_at < 0) free_at = i;
+    }
+    if (at < 0) {
+        if (!m->keyring_refused_seq || free_at < 0) return;
+        at = free_at;
+        g_keyring_told[at].m = m;
+        g_keyring_told[at].seen = 0;
+    }
+    if (m->keyring_refused_seq == g_keyring_told[at].seen) return;
+    g_keyring_told[at].seen = m->keyring_refused_seq;
+    ocg_feedback_failed("Your sign-in could not be saved to this computer's keyring. "
+                        "You will be asked to sign in again next time.");
 }
 
 void ocg_dispatch_main_picker_open(ocg_window *hwnd, uint64_t mid) {
@@ -1424,3 +1903,53 @@ uint64_t ocg_dispatch_dmenu_cid(void) { return g_dmenu_cid; }
 void     ocg_dispatch_dmenu_cid_set(uint64_t cid) { g_dmenu_cid = cid; }
 uint64_t ocg_dispatch_dmenu_root(void) { return g_dmenu_root; }
 void     ocg_dispatch_dmenu_root_set(uint64_t root) { g_dmenu_root = root; }
+
+/* A day `days` from today's, at `hour`:00 local time, in ms. */
+static uint64_t local_day_at(int days, int hour) {
+    time_t now = (time_t)(ocs_clock_wall_ms() / 1000);
+    struct tm tv;
+    if (!ocs_localtime_r(&now, &tv)) return 0;
+    tv.tm_mday += days; tv.tm_hour = hour; tv.tm_min = 0; tv.tm_sec = 0; tv.tm_isdst = -1;
+    time_t t = mktime(&tv);
+    return t > 0 ? (uint64_t)t * 1000 : 0;
+}
+
+void ocg_dispatch_todo_dialog(ocg_window *hwnd, uint64_t id) {
+    const oca_model *m = ocg_ui_model();
+    if (!m || !ocg_ui_client()) return;
+    const oca_task_view *t = NULL;
+    for (size_t i = 0; id && i < m->n_tasks; i++) if (m->tasks[i].id == id) t = &m->tasks[i];
+    if (id && !t) return;
+    /* Due at 17:00 of the day; reminded at 9:00 of the due day (of tomorrow
+     * with none), or in an hour. An edit offers to keep what it has. */
+    ocg_text_field f[3] = {
+        { OCG_FF_TEXT, "To-do", "", "" },
+        { OCG_FF_CHOICE, "Due", t ? "As it is|None|Today|Tomorrow|Next Monday" : "None|Today|Tomorrow|Next Monday", "0" },
+        { OCG_FF_CHOICE, "Remind me", t ? "As it is|None|At 9:00 on the due day|In an hour" : "None|At 9:00 on the due day|In an hour", "0" },
+    };
+    if (t) snprintf(f[0].value, sizeof f[0].value, "%s", t->text);
+    if (!ocg_modal_form_dialog(hwnd, t ? "Edit to-do" : "New to-do", f, 3) || !f[0].value[0]) return;
+    int dc = atoi(f[1].value) - (t ? 1 : 0), rc = atoi(f[2].value) - (t ? 1 : 0);
+    uint64_t due = t ? t->due_at : 0, remind = t ? t->remind_at : 0;
+    if (dc >= 0) {
+        time_t now = (time_t)(ocs_clock_wall_ms() / 1000);
+        struct tm tv;
+        int to_monday = ocs_localtime_r(&now, &tv) ? (8 - tv.tm_wday) % 7 : 7;
+        if (!to_monday) to_monday = 7;
+        due = dc == 0 ? 0 : local_day_at(dc == 1 ? 0 : dc == 2 ? 1 : to_monday, 17);
+    }
+    if (rc >= 0) {
+        if (rc == 0) remind = 0;
+        else if (rc == 2) remind = ocs_clock_wall_ms() + 3600000ull;
+        else if (due) remind = due - 8ull * 3600000ull;                /* 9:00 on the day it is due at 17:00 */
+        else remind = local_day_at(1, 9);
+    }
+    oca_client_set_todo(ocg_ui_client(), t ? OCW_TODO_EDIT : OCW_TODO_ADD, id, f[0].value, due, remind);
+}
+void     ocg_dispatch_dmenu_did_set(uint64_t did) { g_dmenu_did = did; }
+
+void ocg_dispatch_named_draft_delete(uint64_t cid, uint64_t did) {
+    if (!ocg_ui_client() || !cid || !did) return;
+    oca_client_set_named_draft(ocg_ui_client(), cid, did, "Draft", "");
+    ocg_feedback_confirm("Named draft deleted.");
+}

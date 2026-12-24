@@ -26,6 +26,16 @@ void ocd_nl_maybe_fire_scheduled(ocd_dbwriter *dbw) {
     /* And timed mutes that have run out (REQ-137), on the same tick. */
     ocd_job *mj = ocd_job_new(OCD_JOB_EXPIRE_MUTES, 0);
     if (mj) ocd_dbwriter_submit(dbw, mj);
+    /* And daily recaps that have come due (REQ-310), on the same tick. */
+    ocd_job *rcj = ocd_job_new(OCD_JOB_RECAP_DUE, 0);
+    if (rcj) ocd_dbwriter_submit(dbw, rcj);
+    /* And the email that has come due (REQ-365, REQ-366), on the same tick; the
+     * outbox's worker looks then too, at what a sign-in or an invitation owed. */
+    if (ocd_config_get()->email.provider != OCD_EMAIL_NONE) {
+        ocd_job *ej = ocd_job_new(OCD_JOB_EMAIL_DUE, 0);
+        if (ej) ocd_dbwriter_submit(dbw, ej);
+    }
+    ocd_nl_email_wake();
 }
 
 int ocd_nl_frame_schedule_message(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame,
@@ -41,7 +51,7 @@ int ocd_nl_frame_schedule_message(int ep, conn **conns, conn *c, ocd_dbwriter *d
     if (bl) { j->body = malloc(bl); if (!j->body) return -1;
               memcpy(j->body, sm.body.ptr, bl); }
     j->body_len = bl;
-    ocd_dbwriter_submit(dbw, j);
+    ocd_nl_submit_content(ep, conns, dbw, j, "schedule", c->conn_id);
     return FRAME_NEXT;
 }
 
@@ -79,7 +89,7 @@ int ocd_nl_frame_update_scheduled(int ep, conn **conns, conn *c, ocd_dbwriter *d
     if (bl) { j->body = malloc(bl); if (!j->body) return -1;
               memcpy(j->body, us.body.ptr, bl); }
     j->body_len = bl;
-    ocd_dbwriter_submit(dbw, j);
+    ocd_nl_submit_content(ep, conns, dbw, j, "schedule", c->conn_id);
     return FRAME_NEXT;
 }
 
@@ -103,6 +113,12 @@ int ocd_nl_frame_set_draft(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, con
     {   /* Who it is for, when it is not for a channel yet (REQ-229). */
         size_t rl = sd.recipients.len < 160 ? sd.recipients.len : 160;
         j->recipients = strndup((const char *)sd.recipients.ptr, rl);
+    }
+    /* A named draft (REQ-223): its id, and its name, cut to the cap. */
+    j->draft_id = sd.draft_id;
+    if (sd.name.len) {
+        size_t nl = sd.name.len < OCW_DRAFT_NAME_MAX ? sd.name.len : OCW_DRAFT_NAME_MAX;
+        j->draft_name = strndup((const char *)sd.name.ptr, nl);
     }
     ocd_dbwriter_submit(dbw, j);
     return FRAME_NEXT;
@@ -128,6 +144,10 @@ void ocd_nl_result_reminder_due(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbr
     ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
     ocw_activity_entry ae = { OCW_ACT_REMINDER, r->message_id, r->channel_id, 0, r->server_time,
                              { NULL, 0 }, 0 };
+    if (r->todo_reminder) {   /* a to-do item's: its id and its text */
+        ae.kind = OCW_ACT_TODO; ae.channel_id = 0;
+        ae.text = ocw_slice_str(r->todo_text ? r->todo_text : "");
+    }
     if (ocw_encode_activity_entry(&w, OCW_PROTOCOL_VERSION, &ae) != OCW_OK) return;
     size_t len = w.len;
     for (conn *t = ocd_nl_user_head(r->user_id), *next; t; t = next) {
@@ -185,11 +205,15 @@ void ocd_nl_result_draft(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r) 
     ocw_draft d = { r->draft.id, r->draft.channel_id, r->draft.thread_root,
                    r->draft.updated_ms,
                    ocw_slice_str(r->draft.recipients ? r->draft.recipients : ""),
-                   ocw_slice_str(r->draft.body ? r->draft.body : "") };
+                   ocw_slice_str(r->draft.body ? r->draft.body : ""),
+                   ocw_slice_str(r->draft.name ? r->draft.name : "") };
     ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
     ocw_encode_draft(&w, OCW_PROTOCOL_VERSION, &d);
     size_t len = w.len;
-    ocd_nl_send_to_user(ep, conns, r->user_id, r->conn_id, ocd_nl_enc, len);
+    /* A named draft goes to the device that wrote it too: the server gave it
+     * its id, which that device needs to load, replace or delete it. */
+    int named = r->draft.name && r->draft.name[0];
+    ocd_nl_send_to_user(ep, conns, r->user_id, named ? 0 : r->conn_id, ocd_nl_enc, len);
 }
 
 void ocd_nl_result_drafts(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r) {
@@ -203,7 +227,8 @@ void ocd_nl_result_drafts(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r)
         ocw_draft d = { r->drafts[i].id, r->drafts[i].channel_id,
                        r->drafts[i].thread_root, r->drafts[i].updated_ms,
                        ocw_slice_str(r->drafts[i].recipients ? r->drafts[i].recipients : ""),
-                       ocw_slice_str(r->drafts[i].body ? r->drafts[i].body : "") };
+                       ocw_slice_str(r->drafts[i].body ? r->drafts[i].body : ""),
+                       ocw_slice_str(r->drafts[i].name ? r->drafts[i].name : "") };
         ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
         if (ocw_encode_draft(&w, OCW_PROTOCOL_VERSION, &d) == OCW_OK)
             ocd_nl_send_bytes(ep, conns, c->fd, ocd_nl_enc, w.len);

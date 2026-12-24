@@ -3,6 +3,9 @@
 
 #include "ocg/draw.h"
 #include "ocg/ui.h"
+#include "oct/mathlayout.h"
+
+#include <stdio.h>
 
 /* Typography tokens (ARCH-97), in DIPs. Named for their ROLE; the family comes
  * from the platform (ui_family()). One table, so a size is stated once and every
@@ -188,13 +191,12 @@ static thumbs_entry g_thumbs[OCG_THUMB_CACHE];
 
 static int      g_n_thumbs;
 
-static uint64_t g_thumb_missing[OCG_THUMB_CACHE];   /* asked for, nothing came back */
+static uint64_t g_thumb_missing[OCG_THUMB_CACHE];   /* asked for, and answered that there is none to show */
 
 static int      g_n_thumb_missing;
 
 static uint64_t g_thumb_pending;                /* one fetch in flight */
 
-static uint64_t g_thumb_deadline;
 
 static int g_mouse_x = -1;
 
@@ -511,9 +513,52 @@ void ocg_draw_emoji_glyph(ocg_gfx *rt, const char *s, ocg_rectf r) {
     ocg_draw_emoji_fmt(rt, s, r, g_emoji);
 }
 
+/* ---- what a frame drew for reading (draw.h) ---- */
+static ocg_draw_drawn g_drawn[OCG_DRAWN_MAX];
+static int            g_n_drawn, g_layer;
+static ocg_draw_drawn g_controls[256];
+static char           g_control_aid[256][64];
+static int            g_n_controls;
+
+void ocg_draw_drawn_reset(void) { g_n_drawn = 0; g_layer = 0; g_n_controls = 0; }
+void ocg_draw_layer_up(void) { g_layer++; }
+int  ocg_draw_layer(void) { return g_layer; }
+int  ocg_draw_drawn_n(void) { return g_n_drawn; }
+const ocg_draw_drawn *ocg_draw_drawn_at(int i) { return i >= 0 && i < g_n_drawn ? &g_drawn[i] : NULL; }
+
+static void drawn_add(const char *s, ocg_rectf r) {
+    if (!s || !s[0] || g_n_drawn >= OCG_DRAWN_MAX) return;
+    ocg_draw_drawn *d = &g_drawn[g_n_drawn++];
+    snprintf(d->text, sizeof d->text, "%s", s);
+    d->r = r;
+    d->layer = g_layer;
+}
+
+void ocg_draw_control(const char *aid, const char *name, ocg_rectf r) {
+    if (!aid || g_n_controls >= (int)(sizeof g_controls / sizeof g_controls[0])) return;
+    snprintf(g_control_aid[g_n_controls], sizeof g_control_aid[0], "%s", aid);
+    snprintf(g_controls[g_n_controls].text, sizeof g_controls[0].text, "%s", name ? name : "");
+    g_controls[g_n_controls].r = r;
+    g_controls[g_n_controls].layer = g_layer;
+    g_n_controls++;
+}
+
+int ocg_draw_controls_n(void) { return g_n_controls; }
+
+/* Text a painter laid out itself (a rich layout ocg_draw_text did not draw),
+ * recorded as ocg_draw_text records its own. */
+void ocg_draw_drawn_add(const char *s, ocg_rectf r) { drawn_add(s, r); }
+
+const ocg_draw_drawn *ocg_draw_control_at(int i, const char **aid) {
+    if (i < 0 || i >= g_n_controls) return NULL;
+    if (aid) *aid = g_control_aid[i];
+    return &g_controls[i];
+}
+
 void ocg_draw_text(ocg_gfx *rt, const char *s, ocg_fmtw *fmt,
                       ocg_rectf r, uint32_t rgb) {
     if (!fmt) return;
+    drawn_add(s, r);
     txt_blit(rt, txt_get(s, fmt, r.right - r.left, rgb), r, fmt);
 }
 
@@ -521,6 +566,7 @@ void ocg_draw_text_hl(ocg_gfx *rt, const char *s, ocg_fmtw *fmt,
                          ocg_rectf r, uint32_t rgb, const char *terms) {
     if (!fmt) return;
     if (!terms || !terms[0] || !s || !s[0]) { ocg_draw_text(rt, s, fmt, r, rgb); return; }
+    drawn_add(s, r);
     st_layout *tl = st_layout_create(g_st, fmt->f, s, strlen(s),
                                      r.right - r.left, r.bottom - r.top,
                                      fmt->align);
@@ -565,6 +611,8 @@ void ocg_draw_text_hl(ocg_gfx *rt, const char *s, ocg_fmtw *fmt,
 void ocg_draw_lucide(ocg_gfx *rt, int id, ocg_rectf box, uint32_t rgb) {
     ocg_gfx_icon(rt, id, ocg_draw_gr(box), 2.0f, rgb, 1.0f);
 }
+
+static void mathf_release(void);
 
 static ocg_fmtw *mk_fmt_s(const char *family, float size, int wt,
                       int ta, int pa, int wrap, int italic,
@@ -647,6 +695,7 @@ void ocg_draw_fonts_build(void) {
                      &g_meta, &g_meta_w, &g_meta_r, &g_avatar, &g_micro,
                      &g_meta_i, &g_fmt_bold, &g_fmt_ital, &g_fmt_quote, &g_ui_w, &g_code, &g_code_w };
     for (size_t i = 0; i < sizeof all / sizeof all[0]; i++) ocg_draw_fmt_release(all[i]);
+    mathf_release();
     ocg_draw_txt_drop_all();
 
     /* Two weights in all chrome (ARCH-97). Bold 700 is markdown's, applied to a
@@ -758,7 +807,7 @@ void ocg_draw_thumb_decode(uint64_t id, const uint8_t *data, size_t len) {
     unsigned thumb_stride = (unsigned)iw * 4;
 
     if (!thumb_px) {  /* not decodable: remember, so we do not re-fetch every frame */
-        if (g_n_thumb_missing < OCG_THUMB_CACHE) g_thumb_missing[g_n_thumb_missing++] = id;
+        ocg_draw_thumb_missed(id);
         return;
     }
     if (g_n_thumbs == OCG_THUMB_CACHE) {          /* oldest out */
@@ -782,6 +831,7 @@ void ocg_draw_download_attachment(ocg_window *hwnd, const oca_attachment *a) {
     char path[1024];
     if (!ocg_plat_pick_save(hwnd->sdl, a->filename, path, sizeof path)) return;
     oca_client_download(ocg_ui_client(), a->id, path);
+    oca_client_file_opened(ocg_ui_client(), a->id);
     for (int i = 0; i < 8; i++)
         if (!g_dl[i].tag) { g_dl[i].tag = a->id; snprintf(g_dl[i].path, sizeof g_dl[i].path, "%s", path); break; }
 }
@@ -844,8 +894,7 @@ void ocg_draw_mem_head_button(ocg_gfx *rt, ocg_rectf b, int icon) {
                 hot ? OCG_COL_TEXT : OCG_COL_MUTED);
 }
 
-float ocg_draw_agent_tag(ocg_gfx *rt, float x, ocg_rectf line) {
-    static const char T[] = "Agent";
+static float draw_tag(ocg_gfx *rt, float x, ocg_rectf line, const char *T) {
     float tw = ocg_draw_text_width(T, g_meta) + OCG_UIS(10), h = OCG_UIS(16), cy = (line.top + line.bottom) / 2;
     if (x + tw > line.right) return 0;
     ocg_rectf r = ocg_draw_rf(x, cy - h / 2, x + tw, cy + h / 2);
@@ -856,6 +905,9 @@ float ocg_draw_agent_tag(ocg_gfx *rt, float x, ocg_rectf line) {
     g_meta->align = ST_ALIGN_LEFT;
     return tw + OCG_UIS(6);
 }
+
+float ocg_draw_agent_tag(ocg_gfx *rt, float x, ocg_rectf line) { return draw_tag(rt, x, line, "Agent"); }
+float ocg_draw_app_tag(ocg_gfx *rt, float x, ocg_rectf line) { return draw_tag(rt, x, line, "App"); }
 
 int ocg_draw_file_kind(const char *mime) {
     if (ocg_draw_mime_is_image(mime)) return OCG_FF_IMAGES;
@@ -874,6 +926,8 @@ void ocg_draw_file_badge_named(ocg_gfx *rt, const char *filename, const char *mi
     uint32_t col = 0x5B6270;                       /* generic */
     if (media_kind == OCW_MEDIA_VIDEO_MESSAGE ||
         strncmp(mime, "video/", 6) == 0)             { col = 0xE0701A; snprintf(tag, sizeof tag, "VID"); }
+    else if (media_kind == OCW_MEDIA_AUDIO_CLIP ||
+             strncmp(mime, "audio/", 6) == 0)        { col = 0x0E9F8E; snprintf(tag, sizeof tag, "AUD"); }   /* audio clips (REQ-273) */
     else if (ocg_draw_mime_is_image(mime))                   { col = 0x8B5CF6; snprintf(tag, sizeof tag, "IMG"); }
     else if (ext && !SDL_strcasecmp(ext, ".pdf"))       { col = 0xD64545; snprintf(tag, sizeof tag, "PDF"); }
     else if (ext && (!SDL_strcasecmp(ext, ".doc") || !SDL_strcasecmp(ext, ".docx")))
@@ -935,7 +989,6 @@ void ocg_draw_avatar_want(uint64_t aid) {
      * after the preview closes asks. */
     if (g_preview) return;
     g_thumb_pending = aid;
-    g_thumb_deadline = ocg_ui_now_ms() + 8000;
     oca_client_fetch_attachment(ocg_ui_client(), aid);
 }
 
@@ -1020,17 +1073,30 @@ int ocg_draw_mime_is_image(const char *mime) {
                     strcmp(mime, "image/webp") == 0);
 }
 
+int ocg_draw_mime_is_pdf(const char *mime) { return mime && SDL_strcasecmp(mime, "application/pdf") == 0; }
+
+void ocg_draw_thumb_missed(uint64_t key) {
+    if (!ocg_draw_thumb_failed(key)) {
+        if (g_n_thumb_missing == OCG_THUMB_CACHE) memmove(g_thumb_missing, g_thumb_missing + 1, --g_n_thumb_missing * sizeof g_thumb_missing[0]);   /* oldest out */
+        g_thumb_missing[g_n_thumb_missing++] = key;
+    }
+    if (g_thumb_pending == key) g_thumb_pending = 0;
+}
+
+void ocg_draw_thumbs_retry(void) { g_n_thumb_missing = 0; }
+
 int ocg_draw_mime_previewed(const char *mime) {
     return mime && (strcmp(mime, "image/png") == 0 || strcmp(mime, "image/jpeg") == 0 ||
                     strcmp(mime, "image/webp") == 0);
 }
 
 uint64_t ocg_draw_img_key(uint64_t id, const char *mime, uint8_t rung) {
-    return ocg_draw_mime_previewed(mime) ? OCG_IMG_KEY(id, rung) : id;
+    return ocg_draw_mime_previewed(mime) || ocg_draw_mime_is_pdf(mime) ? OCG_IMG_KEY(id, rung) : id;
 }
 
 void ocg_draw_img_fetch(uint64_t id, const char *mime, uint8_t rung) {
-    if (ocg_draw_mime_previewed(mime)) oca_client_fetch_image(ocg_ui_client(), id, rung);
+    if (ocg_draw_mime_is_pdf(mime)) oca_client_fetch_pdf(ocg_ui_client(), id);
+    else if (ocg_draw_mime_previewed(mime)) oca_client_fetch_image(ocg_ui_client(), id, rung);
     else oca_client_fetch_attachment(ocg_ui_client(), id);
 }
 
@@ -1183,7 +1249,62 @@ ocg_fmtw *ocg_draw_fmt_quote(void) { return g_fmt_quote; }
 ocg_fmtw *ocg_draw_code(void) { return g_code; }
 ocg_fmtw *ocg_draw_code_w(void) { return g_code_w; }
 ocg_fmtw *ocg_draw_emoji_s(void) { return g_emoji_s; }
+/* Formats for formulas, by size and slant: a few sizes a page of them needs,
+ * kept until the fonts are built again. */
+enum { MATHF_MAX = 24 };
+static struct { float size; int italic; ocg_fmtw *f; unsigned stamp; } g_mathf[MATHF_MAX];
+static unsigned g_mathf_stamp;
+
+static void mathf_release(void) {
+    for (int i = 0; i < MATHF_MAX; i++) ocg_draw_fmt_release(&g_mathf[i].f);
+    memset(g_mathf, 0, sizeof g_mathf);
+}
+
+static ocg_fmtw *mathf(float size, int italic) {
+    size = (float)(int)(size * 4.0f + 0.5f) / 4.0f;
+    int slot = 0;
+    for (int i = 0; i < MATHF_MAX; i++) {
+        if (g_mathf[i].f && g_mathf[i].size == size && g_mathf[i].italic == italic) {
+            g_mathf[i].stamp = ++g_mathf_stamp;
+            return g_mathf[i].f;
+        }
+        if (!g_mathf[i].f) slot = i;
+        else if (g_mathf[slot].f && g_mathf[i].stamp < g_mathf[slot].stamp) slot = i;
+    }
+    ocg_draw_fmt_release(&g_mathf[slot].f);
+    float lh, bl;
+    pin_metrics(size, &lh, &bl);
+    g_mathf[slot].f = mk_fmt_s(ui_family(), size, 400, ST_ALIGN_LEFT, OCG_PARA_TOP, 0, italic, lh, bl);
+    g_mathf[slot].size = size; g_mathf[slot].italic = italic; g_mathf[slot].stamp = ++g_mathf_stamp;
+    return g_mathf[slot].f;
+}
+
+float ocg_draw_math_measure(void *user, const char *utf8, float size, int italic) {
+    (void)user;
+    ocg_fmtw *f = mathf(size, italic);
+    return f ? ocg_draw_text_width(utf8, f) : size * 0.5f * (float)strlen(utf8);
+}
+
+void ocg_draw_math(ocg_gfx *rt, const void *box, float x, float y, uint32_t rgb) {
+    const oct_math_box *b = box;
+    for (int i = 0; b && i < b->n; i++) {
+        const oct_math_item *it = &b->item[i];
+        if (it->kind == OCT_MATH_TEXT) {
+            ocg_fmtw *f = mathf(it->size, it->italic);
+            if (!f) continue;
+            float w = ocg_draw_text_width(it->text, f) + it->size;
+            ocg_rectf r = ocg_draw_rf(x + it->x, y + it->y - f->baseline, x + it->x + w, y + it->y - f->baseline + f->line_h);
+            txt_blit(rt, txt_get(it->text, f, w, rgb), r, f);
+        } else if (it->kind == OCT_MATH_RULE) {
+            ocg_draw_fill(rt, ocg_draw_rf(x + it->x, y + it->y, x + it->x + it->w, y + it->y + it->h), rgb);
+        } else if (it->kind == OCT_MATH_LINE) {
+            ocg_gfx_line(rt, x + it->x, y + it->y, x + it->x + it->w, y + it->y + it->h, it->size, rgb, 1.0f);
+        }
+    }
+}
+
 void ocg_draw_fmts_release(void) {
+    mathf_release();
     ocg_draw_fmt_release(&g_display); ocg_draw_fmt_release(&g_title); ocg_draw_fmt_release(&g_body);
     ocg_draw_fmt_release(&g_ui); ocg_draw_fmt_release(&g_ui_b); ocg_draw_fmt_release(&g_meta);
     ocg_draw_fmt_release(&g_meta_w); ocg_draw_fmt_release(&g_meta_r); ocg_draw_fmt_release(&g_avatar);
@@ -1216,13 +1337,8 @@ const ocg_agtbtns *ocg_draw_agtbtns(void) { return g_agtbtns; }
 int   ocg_draw_n_agtbtns(void) { return g_n_agtbtns; }
 void  ocg_draw_n_agtbtns_set(int n) { g_n_agtbtns = n; }
 ocg_dl *ocg_draw_dl(void) { return g_dl; }
-uint64_t *ocg_draw_thumb_missing(void) { return g_thumb_missing; }
-int   ocg_draw_n_thumb_missing(void) { return g_n_thumb_missing; }
-void  ocg_draw_n_thumb_missing_set(int n) { g_n_thumb_missing = n; }
 uint64_t ocg_draw_thumb_pending(void) { return g_thumb_pending; }
 void     ocg_draw_thumb_pending_set(uint64_t key) { g_thumb_pending = key; }
-uint64_t ocg_draw_thumb_deadline(void) { return g_thumb_deadline; }
-void     ocg_draw_thumb_deadline_set(uint64_t at_ms) { g_thumb_deadline = at_ms; }
 int   ocg_draw_mouse_x(void) { return g_mouse_x; }
 void  ocg_draw_mouse_x_set(int x) { g_mouse_x = x; }
 int   ocg_draw_mouse_y(void) { return g_mouse_y; }

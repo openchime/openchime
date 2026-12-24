@@ -13,6 +13,8 @@
 #include <stdint.h>
 
 #include "oca/event.h"
+#include "ocw/manifest.h"
+#include "oct/richtext.h"
 #include "oca/summary.h"
 
 /* One emoji's aggregate on a message: the running count and whether we reacted. */
@@ -25,21 +27,22 @@ typedef struct { char id[32]; char label[32]; char lang[16]; } oca_voice;
  * listener who has fallen this far behind a busy channel is not going to catch
  * up by hearing every one. */
 #define OCA_STT_WORDS_MAX 16
+#define OCA_VM_SEGMENTS_MAX 128
 #define OCA_LISTEN_QUEUE_MAX 64
 
 typedef struct { char emoji[40]; uint32_t count; uint8_t mine; } oca_reaction;
 
 /* One synced client setting (the daemon-side config bucket). key/value sizes
  * mirror OCW_SETTING_KEY_MAX / OCW_SETTING_VALUE_MAX (+1 for NUL). */
-typedef struct { char key[65]; char value[513]; } oca_setting;
+typedef struct { char key[65]; char value[513]; uint32_t gen; } oca_setting;
 /* Custom emoji (REQ-072): the workspace catalogue, replaced wholesale by each
  * EMOJI_LIST — a partial catalogue means a shortcode that renders on one client and
  * not another. The image is an attachment id, which is what a frontend fetches. */
-typedef struct { char name[48]; uint64_t attachment_id; uint64_t created_by;
+typedef struct { char name[OCW_EMOJI_NAME_MAX + 1]; uint64_t attachment_id; uint64_t created_by;
                  /* When it was added, and the old names a rename kept: each
                   * still shows this image (REQ-072). */
                  uint64_t created_at;
-                 char aliases[OCW_MAX_EMOJI_ALIASES][48]; uint8_t n_aliases; } oca_custom_emoji;
+                 char aliases[OCW_MAX_EMOJI_ALIASES][OCW_EMOJI_NAME_MAX + 1]; uint8_t n_aliases; } oca_custom_emoji;
 
 /* One member's read cursor in a channel (REQ-090 seen-by). */
 typedef struct { uint64_t user_id; uint64_t message_id; } oca_read_cursor_view;
@@ -61,10 +64,17 @@ typedef struct {
     uint32_t duration_ms;
     uint16_t width, height;
     uint64_t poster_id;
+    uint64_t transcript_id;   /* its transcript, a text upload (VIDEO-MESSAGES.md §10b), or 0 */
     /* A snippet (REQ-226): media_kind OCW_MEDIA_SNIPPET, its title and its
      * language (lexer.h's name, "" for plain); its text is the download. */
     char     title[OCW_SNIPPET_TITLE_MAX + 1];
     char     language[OCW_SNIPPET_LANG_MAX + 1];
+    /* An image's description, for a reader who cannot see it; "" for none. */
+    char     alt[OCW_ALT_TEXT_MAX + 1];
+    uint64_t edited_at;            /* a snippet edited by its uploader: when; 0 never */
+
+    /* An audio clip (REQ-273): media_kind OCW_MEDIA_AUDIO_CLIP with its length
+     * alone; its bytes are an audio-only MP4. */
 } oca_attachment;
 
 /* One link preview under a message (REQ-222, ARCH-105): the daemon's fetched
@@ -99,6 +109,10 @@ typedef struct {
 typedef struct {
     char    *body;         /* heap */
     char     author_name[64]; /* author display name ("" = fall back to id) */
+    /* The icon an app posted it under (docs/details/APPS.md §7.3): an emoji's
+     * `:name:` or an address, cut to fit; "" for its own. oca_msg_face says
+     * what it stands for. */
+    char     author_icon[64];
     char     via[104];        /* the AI client it was posted through, "" for none (AUTH.md §8.13) */
     uint64_t author_id;
     uint64_t message_id;
@@ -159,6 +173,9 @@ typedef struct {
     /* Such a reply already queued as a thread notice (notice_push): the
      * channel's notification scan leaves it alone, so it notifies once. */
     uint8_t         thread_noticed;
+    /* An app's Block Kit (MESSAGE_BLOCKS, APPS.md §7): its JSON, heap, NULL
+     * for none. Drawn in place of the body, which holds its text form. */
+    char           *blocks;
 } oca_msg;
 
 /* How many live thread replies can be waiting for the toast pass at once. The
@@ -231,7 +248,7 @@ typedef struct {
     /* An encrypted DM (PRIVATE-DM.md): its session is oca_model_pdm(id). Its
      * texts are wiped from memory when it is forgotten, which also takes it out
      * of the sidebar. */
-    uint8_t  e2e, forgotten;
+    uint8_t  e2e, forgotten;   /* forgotten: also a private channel or a group message this person is out of */
     /* A call's own chat (CALLS.md §1): the call's id. In no conversation list;
      * reached from the call's view and its page. */
     uint64_t call_id;
@@ -256,8 +273,17 @@ typedef struct {
     uint64_t last_message_at;
     uint32_t srv_unread;
     uint8_t  joined;
+    /* When I last opened it, or joined it when never (CHANNEL_LIST); 0 not
+     * known. may_leave: 0 when I am in only through a group. */
+    uint64_t last_visit;
+    uint8_t  may_leave;
     uint8_t  history_requested; /* a backfill has been asked for (once per open) */
-    uint8_t  kind;             /* OCW_CHANNEL_KIND / _DM */
+    uint8_t  kind;             /* OCW_CHANNEL_KIND / _DM / _SEARCH */
+    /* A search channel (SEARCH-CHANNELS.md): its query, its scope
+     * (OCW_SEARCH_SCOPE_*) and who made it, as SEARCH_CHANNEL_INFO said. */
+    char     sc_query[OCW_SEARCH_QUERY_MAX + 1];
+    uint8_t  sc_scope;
+    uint64_t sc_creator;
     uint8_t  is_public;        /* 1 public, 0 private/DM (REQ-031) */
     uint64_t peer_id;          /* DM: the other participant (for the title) */
     /* GROUP DM (REQ-056): every participant, including you. n_peers is 0 for a
@@ -292,6 +318,38 @@ typedef struct {
     uint64_t managers[OCW_MAX_CHANNEL_MANAGERS];
     uint16_t n_managers;
     uint8_t  managers_known;
+    /* Its bookmarks, in order (heap; NULL with none), from BOOKMARKS, which
+     * carries the whole list each time; `bookmarks_known` once one has come. */
+    oca_bookmark *bookmarks;
+    uint16_t      n_bookmarks;
+    uint8_t       bookmarks_known;
+    /* The RSS and Atom feeds it follows (REQ-403; heap, NULL with none), from
+     * CHANNEL_FEEDS, the whole list each time; `feeds_known` once one has come. */
+    oca_feed     *feeds;
+    uint16_t      n_feeds;
+    uint8_t       feeds_known;
+
+    /* Who may post here (OCW_POST_*), from CHANNEL_INFO and CHANNEL_LIST. */
+    uint8_t  post_policy;
+
+    /* A DM this person closed: out of the sidebar until a message comes or
+     * they open it (CHANNEL_LIST, CONVERSATION_CLOSED). */
+    uint8_t  closed;
+
+    /* A DM proposed to become a private channel (DM_CONVERSION): who proposed
+     * it (0 when none waits), the name, and who has agreed. */
+    uint64_t dmc_proposer;
+    char     dmc_name[OCW_MAX_CHANNEL_NAME + 1];
+    uint64_t dmc_agreed[OCW_MAX_GROUP_DM + 1];
+    uint8_t  dmc_n;
+
+    /* Who may start a call from it (OCW_CALLS_*, REQ-301), from CHANNEL_INFO
+     * and CHANNEL_LIST. */
+    uint8_t  call_policy;
+    uint8_t  hidden_tabs;          /* the tabs hidden in it, OCW_TAB_* */
+    /* How many members it has, from CHANNEL_LIST (protocol 92); 0 until a
+     * list has said. */
+    uint32_t member_count;
 } oca_channel;
 
 /* `dnd` is a SECOND AXIS beside status, not a status value (REQ-122): a person
@@ -328,6 +386,7 @@ typedef struct {
     char     full_name[64];
     char     pronouns[32];
     char     voice_id[32];   /* read aloud in this voice (REQ-292); "" = not chosen yet */
+    char     pronunciation[104];   /* how their name is said (REQ-240): "DAH-na LEE"; "" = not given */
     /* Filled by PROFILE_INFO only, never by USER_LIST: a phone number reaches
      * the person who opened the card, not every roster fan-out. Empty until a
      * card is fetched, which is what "not on the roster" means here. */
@@ -339,13 +398,40 @@ typedef struct {
     /* An agent (USER_LIST's OCW_USER_AGENT): not a person; every surface that
      * names it tags it, and none shows its presence, status or local time. */
     uint8_t  agent;
+    /* An app's bot (USER_LIST's OCW_USER_BOT): posts as its app, and every
+     * surface that names it marks it "App" (docs/details/APPS.md §4). */
+    uint8_t  bot;
+    /* Their address and when they were last around (USER_LIST): the last for
+     * an owner or an admin alone, 0 otherwise (the admin console's Members). */
+    char     email[255];
+    uint64_t last_seen;
 } oca_member;
+
+/* A message only this person sees (EPHEMERAL), never stored. */
+#define OCA_EPHEMERAL_MAX 16
+typedef struct {
+    uint64_t id, channel_id, author_id, at, thread_root;
+    char    *body;   /* heap */
+    char    *blocks; /* heap, its Block Kit JSON, NULL none */
+    char     author_name[64], author_icon[64];   /* the name and icon an app posted it under, "" its own */
+} oca_ephemeral;
+
+/* A view an app shows: a modal, or a Home tab. `json` the view as the app
+ * sent it, `errors` the app's or the daemon's errors by block_id ("" the key
+ * for the whole), NULL for none. Heap both. */
+#define OCA_MODALS_MAX 3
+#define OCA_HOMES_MAX  8
+typedef struct {
+    uint64_t id, install, bot;
+    char     app_name[96];
+    char    *json, *errors;
+} oca_appview;
 
 /* One token of an agent, as member administration lists it: never the token. */
 typedef struct {
     uint64_t id, created_by, created_at, last_used_at;
     char     name[64];
-    char     scopes[512];
+    char     scopes[1024];
     char     last_from[64];
 } oca_agent_token_row;
 
@@ -369,7 +455,8 @@ typedef struct {
 
 /* A workspace's own profile field, and one person's value for one. */
 typedef struct { uint64_t id; uint8_t kind; uint16_t position;
-                 char label[OCW_PROFILE_FIELD_LABEL_MAX + 1]; } oca_pfield;
+                 char label[OCW_PROFILE_FIELD_LABEL_MAX + 1];
+                 char section[OCW_PROFILE_FIELD_SECTION_MAX + 1]; } oca_pfield;   /* section: "" none (REQ-240) */
 typedef struct { uint64_t user_id, field_id; char value[OCW_PROFILE_FIELD_VALUE_MAX + 1]; } oca_pfvalue;
 
 /* An ephemeral "user is typing in channel" mark, expiring on a timeout. */
@@ -414,13 +501,14 @@ typedef struct { uint64_t channel_id; uint32_t count; } oca_chan_count;
 typedef struct {
     uint64_t id, channel_id, message_id, uploader_id, size, created_at;
     uint8_t  reclaimed;
-    char     filename[128], mime[64];
+    char     filename[128], mime[128];
     uint8_t  media_kind;         /* a video message lists as video (REQ-165) */
     uint32_t duration_ms;
 } oca_file_view;
 
 /* One outstanding invite (REQ-026). No token: only its SHA-256 is stored
  * server-side, so there is nothing to carry. */
+#define OCA_INVITE_BATCH_MAX 50   /* Invite people: at most this many at once */
 typedef struct { uint64_t invite_id, expires_at, created_by; uint8_t role;
                  uint16_t uses, used; } oca_invite_row;   /* uses 0 = no limit */
 
@@ -431,7 +519,15 @@ typedef struct {
     char     attach_name[128];
     uint8_t  action;               /* body is an action's text (REQ-058) */
     uint64_t remind_at;            /* its reminder (REQ-283), 0 for none */
+    uint64_t done_at;              /* checked off (REQ-231), 0 not */
 } oca_saved_view;
+
+/* One of my to-do items (REQ-231): not a message, and not one of a message's
+ * to-do lists (oca_todo_view): a task of my own. */
+typedef struct {
+    uint64_t id, due_at, remind_at, done_at, created_at;
+    char     text[OCW_TODO_TEXT_MAX + 1];
+} oca_task_view;
 
 /* One draft (REQ-223, ARCH-101). Keyed by the conversation, not by time: there
  * is exactly one per (channel, thread root), which is why a write replaces
@@ -443,6 +539,14 @@ typedef struct {
     char    *body;        /* heap, never NULL for a stored draft */
     char    *recipients;  /* heap or NULL; the unaddressed draft's ids (REQ-229) */
     uint32_t gen;
+    /* Written here while signed out: the server has not had it, so the list a
+     * sign-in brings cannot know it. Kept through that one list (the save
+     * queued behind it reaches the server after), and the next decides. */
+    uint8_t  offline;
+    /* A NAMED draft (REQ-223): the server's id and its name; 0 and NULL for
+     * the composer's own, which is the one a conversation shows in its box. */
+    uint64_t id;
+    char    *name;
 } oca_draft_view;
 
 /* One thread in the aggregated view (REQ-062). `gen` is the sync generation, as
@@ -485,13 +589,18 @@ typedef struct { uint64_t webhook_id; char label[64]; uint8_t disabled; } oca_we
 
 /* One transfer's latest notice (0 tag = an empty slot): bytes moved of the
  * total, the phase (0 running, 1 done, 2 failed) and, for a job that posts
- * several files, which file is moving. */
+ * several files, which file is moving: one past the last once the message is
+ * written and the daemon's answer is waited for. */
 #define OCA_MODEL_XFERS 32
 typedef struct { uint64_t tag, done, total; uint8_t phase, file; } oca_xfer_state;
+
+#define OCA_CAPTIONS    3     /* how many are kept */
+#define OCA_CAPTION_MAX 400   /* bytes of one, cut at a whole character */
 
 typedef struct {
     bool     connected;
     bool     authed;
+    bool     greeted;                 /* the workspace answered this connection's HELLO */
     uint64_t user_id;                 /* our own id, from AUTH_OK */
     /* Workspace facts from WORKSPACE_INFO (infra config the daemon serves). */
     uint8_t  deployment_mode;         /* 0 self-hosted · 1 managed */
@@ -541,11 +650,18 @@ typedef struct {
      * order spoken. Owned here until the frontend takes them. */
     struct { char *text; uint64_t channel_id, thread_root; } stt_words[OCA_STT_WORDS_MAX];
     uint8_t  n_stt_words;
+    /* A video message's transcript in the making (VIDEO-MESSAGES.md §10b): the
+     * recognizer's answer to each segment sent in OCW_STT_MODE_TRANSCRIPT. */
+    struct { uint32_t segment_id; char *text; } vm_stt[OCA_VM_SEGMENTS_MAX];
+    uint8_t  n_vm_stt;
     /* Segments answered, and the last one refused and why, for the frontend to
      * say so once. */
     uint32_t stt_answered;
     uint32_t stt_error_seq;
     uint16_t stt_error_code;
+    /* How many times the keyring refused to keep a sign-in or a trusted
+     * certificate (OCA_EV_KEYRING_REFUSED), for the frontend to say so once each. */
+    uint32_t keyring_refused_seq;
     oca_channel      *channels;
     size_t           n_channels, cap_channels;
     oca_presence_row *presence;
@@ -585,6 +701,9 @@ typedef struct {
      * apology; it still exists to be honest about the cap
      * rather than to drive a load-more. */
     uint8_t   search_truncated;
+    /* The server has answered the open query (any page, an empty one
+     * included): what tells "Loading…" from "nothing matched". */
+    uint8_t   search_answered;
     /* The open "who reacted" view (REQ-071): the inspected message + its full
      * reactor list. reactlist_open is 0 when no such overlay is open. */
     uint8_t   reactlist_open;
@@ -612,6 +731,14 @@ typedef struct {
      * (oca_msg.remind_at) and saved row; oca_model_reminder finds one. */
     uint32_t  reminder_seq;
     uint64_t  reminder_mid, reminder_channel;
+    /* A reminder on one of my to-do items, come due: it and its text; the
+     * same sequence moves (reminder_mid 0 then). */
+    uint64_t  reminder_todo;
+    char      reminder_todo_text[OCW_TODO_TEXT_MAX + 1];
+    /* My to-do items (REQ-231), listed with saved items and kept up to date
+     * by every change on any device: open ones and those done in 30 days. */
+    oca_task_view *tasks;
+    size_t    n_tasks, cap_tasks;
     oca_reactor_row *reactors;
     size_t    n_reactors, cap_reactors;
     /* The open "who voted" view (REQ-225), on the who-reacted pattern: the
@@ -643,6 +770,11 @@ typedef struct {
     uint64_t  summary_notice;    /* opened from this notice (SUMMARY_OPEN), 0 when asked */
     uint64_t  summary_channel;
     uint64_t  summary_start, summary_end;   /* the span: asked for, then as covered */
+    uint64_t  summary_root;      /* OCW_SUM_THREAD: the thread's root */
+
+    /* OCW_SUM_FILE: the file summarized, and its name, for the pane's title. */
+    uint64_t  summary_attachment;
+    char      summary_file_name[256];
     char     *summary_error;
     oca_summary_view summary;
     /* Summaries made while their asker was not watching, not yet opened or
@@ -664,12 +796,26 @@ typedef struct {
     size_t    n_chanmem_via;
     uint8_t   filelist_open, filelist_loading;
     uint64_t  filelist_channel;      /* 0 = the workspace-wide view */
+    uint64_t  filelist_folder;       /* a folder of mine listed in its place; 0 none (REQ-143) */
+    uint64_t  filelist_uploader;     /* one person's files only (a profile's View files), 0 anyone's */
     oca_file_view *files;
     size_t    n_files, cap_files;
     /* The daemon stopped at a page boundary and more remain (REQ-143): what a
      * "load more" affordance is drawn from, and what oca_client_list_files_more
      * refuses without. */
     uint8_t   files_more;
+    /* Search's files (its Files tab): files by name or type, across every
+     * channel the person reads, kept apart from the Files view's list. */
+    oca_file_view *sfiles;
+    size_t    n_sfiles, cap_sfiles;
+    uint8_t   sfiles_loading, sfiles_more;
+    char      sfiles_query[OCW_MAX_FILE_SEARCH + 1];
+    /* The files lists asked for and not yet answered, oldest first: which list
+     * each is for (1 search's) and the channel asked about. Replies come in
+     * order, so a row goes to the oldest; a refused one, answered with a bare
+     * error, is passed over when a reply for another channel comes. */
+    struct { uint8_t search; uint64_t ch; } freq[16];
+    uint8_t   n_freq;
     /* The caller's own live sessions (REQ-182). Refreshed on open like every other
      * report; a client caches nothing (ARCH-88). */
     uint8_t   sessions_open, sessions_loading;
@@ -683,6 +829,17 @@ typedef struct {
      * lists refreshed on open — a client caches nothing (ARCH-88). */
     uint8_t   saved_open, saved_loading;
     oca_saved_view *saved;
+    /* The reminders I made (REQ-283), soonest first; `reminders_seq` moves
+     * with each list. */
+    oca_reminder *reminders;
+    uint16_t  n_reminders;
+    uint32_t  reminders_seq;
+
+    /* Files I may restore (REQ-052), newest deletion first; `dfiles_seq`
+     * moves with each list. */
+    oca_deleted_file *dfiles;
+    uint16_t  n_dfiles;
+    uint32_t  dfiles_seq;
     size_t    n_saved, cap_saved;
     /* Drafts (REQ-223). Always loaded — the sidebar marks conversations that
      * hold one — so unlike `saved` this has no open/close, only a generation
@@ -699,6 +856,9 @@ typedef struct {
     size_t    n_scheds, cap_scheds;
     uint32_t  sched_gen;
     uint8_t   activity_open, activity_loading;
+    /* Requests for the list whose end has not come back: the rows that arrive
+     * while more than one is out belong to one superseded by a newer filter. */
+    uint8_t   activity_pending;
     oca_activity_view *activity;
     size_t    n_activity, cap_activity;
     uint64_t  activity_seen;      /* watermark from the last feed read */
@@ -743,6 +903,12 @@ typedef struct {
      * `pfields_seq` moves on every change. Each person's values, from the
      * PROFILE_INFO that carried them (heap, one row per person and field). */
     oca_pfield pfields[OCW_MAX_PROFILE_FIELDS];
+    /* The workspace's linkifiers (MARKDOWN.md §4), in order, and each compiled
+     * once as it is told, for oct_rt_linkifiers_set. */
+    oca_linkifier lks[OCW_MAX_LINKIFIERS];
+    oct_linkifier lk_compiled[OCW_MAX_LINKIFIERS];
+    uint16_t  n_lks;
+    uint32_t  lks_seq;
     uint8_t   n_pfields;
     uint32_t  pfields_seq;
     oca_pfvalue *pfvals;
@@ -762,6 +928,9 @@ typedef struct {
      * folded away until revealed, which is each frontend's own view state. */
     uint64_t  muted_users[OCW_MAX_MUTED_USERS];
     uint16_t  n_muted_users;
+    /* The conversations I leave out of my search (REQ-081), as the daemon holds them. */
+    uint64_t  search_excluded[OCW_MAX_SEARCH_EXCLUDED];
+    uint16_t  n_search_excluded;
     uint32_t  muted_seq;          /* moves with every change */
     /* Whom I block and who may start a DM with me (BLOCKS), as the daemon last
      * said; `blocks_seq` moves with every change. `block_list` is the
@@ -792,6 +961,13 @@ typedef struct {
      * one asked for but not answered yet: INVITE_CREATED does not repeat it. */
     char      invite_email[256];
     char      invite_asked_email[256];
+    /* Several invited at once (Invite people): the addresses in the order
+     * asked, and each answer paired with the next one unanswered -- a
+     * connection's requests are answered in order. */
+    int       invite_batch_n, invite_batch_asked, invite_batch_answered;
+    char      invite_batch_addr[OCA_INVITE_BATCH_MAX][256];
+    uint8_t   invite_batch_ok[OCA_INVITE_BATCH_MAX];
+    char      invite_batch_why[OCA_INVITE_BATCH_MAX][96];
     /* How the workspace signs people in, from AUTH_CHALLENGE: one bit per
      * source kind, 1u << OCW_SOURCE_*. 0 until a connection has said. */
     uint32_t  signin_kinds;
@@ -815,7 +991,7 @@ typedef struct {
     int       rn_ready, rn_status;
     char     *rn_body;
     char      agent_token[96];
-    char      agent_token_scopes[512];
+    char      agent_token_scopes[1024];
     uint64_t  agent_token_agent, agent_token_id;
     uint64_t  atokens_agent;
     oca_agent_token_row atokens[OCW_AGENT_TOKEN_LIST_MAX];
@@ -841,6 +1017,63 @@ typedef struct {
     uint8_t   n_outwhs, outwhs_have;
     char      outwh_secret[64];
     uint64_t  outwh_secret_id;
+    /* Apps (docs/details/APPS.md §9): the list, uploads waiting first, once
+     * asked for (`apps_have`; heap); the one arriving; an install's secrets,
+     * held until a frontend takes them (oca_model_take_app_secrets); the last
+     * refusal's reason (oca_model_take_app_refusal); the delegate keys, once
+     * asked for (`app_dels_have`; heap). */
+    oca_app_view *apps, *apps_next;
+    size_t    n_apps, n_apps_next;
+    uint8_t   apps_have;
+    char      app_bot_token[96], app_level_token[96], app_signing_secret[72], app_client_secret[72];
+    /* An external select's options, the last answer: its request, the
+     * options' JSON (heap, or NULL) or why none (APPS.md §7.4). */
+    uint32_t  app_options_req;
+    char     *app_options;
+    char      app_options_err[200];
+    uint64_t  app_secrets_install;
+    char      app_refusal[OCW_MANIFEST_ERR_MAX + 96];
+    oca_app_delegate_view *app_dels;
+    uint16_t  n_app_dels;
+    uint8_t   app_dels_have;
+    /* An inbound webhook's address, held until a frontend takes it
+     * (oca_model_take_app_hook); the accounts connected to apps, once asked
+     * for (`app_links_have`; heap), everyone's when `app_links_all`. */
+    char      app_hook_url[300];
+    uint64_t  app_hook_install;
+    oca_app_link_view *app_links;
+    uint16_t  n_app_links;
+    uint8_t   app_links_have, app_links_all;
+    /* The apps acting as me by a user token, once asked for (`app_grants_have`; heap). */
+    oca_app_grant_view *app_grants;
+    uint16_t  n_app_grants;
+    uint8_t   app_grants_have;
+    /* An install by OAuth an owner or admin entered the code of: the app and
+     * what it asks for, the code, and where it returns, until approved,
+     * declined or put away (oca_model_clear_app_code). */
+    oca_app_view app_code_app;
+    char      app_code[16], app_code_redirect[300];
+    uint8_t   app_code_have;
+    uint8_t   app_code_as_me;   /* it asks only to act as me, an installed app: mine to approve */
+    /* Messages only this person sees (EPHEMERAL), never stored: the newest
+     * OCA_EPHEMERAL_MAX, oldest first, each shown in its conversation after
+     * what is stored there, and gone on reload. */
+    oca_ephemeral ephemerals[OCA_EPHEMERAL_MAX];
+    size_t    n_ephemerals;
+    /* The commands and shortcuts usable in app_cmds_channel, as last told
+     * (oca_client_app_commands); app_cmds_have once they have come. */
+    oca_app_cmd *app_cmds;    /* heap */
+    size_t    n_app_cmds;
+    uint64_t  app_cmds_channel;
+    uint8_t   app_cmds_have;
+    /* An app's modal (APPS.md §7.2): its stack, the top last, at most
+     * OCA_MODALS_MAX; and the Home tabs opened, the newest OCA_HOMES_MAX, one
+     * an app. `views_seq` moves with every change. */
+    oca_appview modals[OCA_MODALS_MAX];
+    size_t    n_modals;
+    oca_appview homes[OCA_HOMES_MAX];
+    size_t    n_homes;
+    uint32_t  views_seq;
     /* The last reset link made (AUTH.md §2): whose, and its token -- shown once. */
     uint64_t  reset_user_id;
     char      reset_token[80];
@@ -852,13 +1085,21 @@ typedef struct {
     uint64_t  webhook_new_id;
     /* The synced client-settings bucket (the daemon-side config layer). A
      * CLIENT_SETTINGS frame — solicited or a device-sync push — replaces it
-     * wholesale (OCA_EV_SETTINGS_BEGIN clears, OCA_EV_SETTING entries refill). The
+     * wholesale (OCA_EV_SETTINGS_BEGIN, then an OCA_EV_SETTING each), what it had
+     * before being there until the new one is whole. The
      * frontend reads values with oca_model_setting and layers them over its
      * machine-local file defaults. */
     oca_setting *settings;
     size_t    n_settings, cap_settings;
     uint8_t   settings_synced;        /* a whole snapshot has arrived at least once */
+    uint8_t   visits_known;           /* a CHANNEL_LIST has said when channels were last visited */
+
+    /* The earlier versions last asked for (REQ-051); `versions_seq` moves
+     * with each answer. */
+    oca_versions *versions;
+    uint32_t  versions_seq;
     uint16_t  settings_due;           /* the entries of the snapshot still to come */
+    uint32_t  settings_gen;           /* which snapshot it is */
 
     /* Storage report (REQ-214). Owner/admin only, so it stays zeroed for a
      * member — the daemon refuses the request rather than sending zeros.
@@ -871,6 +1112,12 @@ typedef struct {
      * for the console's Usage tab; `usage_have` once one has come. */
     oca_usage_view usage;
     uint8_t   usage_have;
+    /* The last HEAVY_QUEUED: a read-aloud render (kind 1, a message) or an
+     * export (kind 2, an attachment) waits for the daemon's memory; the
+     * sequence moves with each, for the app to say it once. */
+    uint8_t   heavy_queued_kind;
+    uint64_t  heavy_queued_id;
+    uint32_t  heavy_queued_seq;
 
     /* The daemon's critical failures (REQ-263), owner/admin only. `srvalerts_have`
      * once a summary has come -- which only an owner's or admin's sign-in
@@ -892,6 +1139,7 @@ typedef struct {
     uint64_t  audit_actor;
     char      audit_action[64];
     char     status[160];             /* last status / error line */
+    char     moved_to[288];           /* the key the workspace said it is under now (WORKSPACE_ADDRESS), or "" */
     /* The last hard error (auth failed, unreachable, …). Unlike `status` it is
      * NOT overwritten by the "disconnected" line, so a login flow can read the
      * reason after the connection drops; cleared on a successful connect. */
@@ -902,6 +1150,9 @@ typedef struct {
      * land between two frames, and the second must not free the first. */
     struct { uint64_t id; uint8_t *data; size_t len; uint8_t rung; } fetched[8];
     uint8_t  n_fetched;
+    struct { uint64_t id; uint8_t rung; } missing[16];   /* fetches that ended with nothing, until taken */
+    uint8_t  n_missing;
+    uint64_t pdf_id; uint32_t pdf_pages;             /* the PDF a page last came of, and how many it has */
     /* The transfer running now (0 tag = none), for a progress bar or ring. */
     uint64_t xfer_tag, xfer_done, xfer_total;
     uint8_t  xfer_phase;             /* the last notice: 0 running, 1 done, 2 failed */
@@ -918,12 +1169,31 @@ typedef struct {
      * once per backoff, which cannot tick; a frontend that wants a live
      * countdown needs the deadline itself. */
     uint64_t reconnect_at_ms;
+    /* The wait is over and an attempt is under way, until it is answered. */
+    bool     retrying;
 
     char     last_error[160];
     /* What the last error is about (event.h oca_client_err) and, for a refusal,
      * the daemon's OCW_ERR_* code: what a frontend decides by, never the text. */
     uint8_t  last_error_kind;
     uint16_t last_error_code;
+    /* The last send the workspace's content check refused (DLP.md): its channel,
+     * the text as written (heap; NULL unknown), and a counter that moves each
+     * time, so a frontend puts the text back in that channel's composer once. */
+    /* Adding people to a DM refused, since they have a conversation already:
+     * which, and how many times, for the frontend to open it. */
+    uint64_t dm_exists;
+    uint32_t dm_exists_seq;
+    /* The last channel asked for that was answered (OCA_EV_CHANNEL_MADE): its name,
+     * its id, or 0 and the daemon's code, 0 when the connection went first; and how
+     * many have been. */
+    char     made_name[OCW_MAX_CHANNEL_NAME + 1];
+    uint64_t made_channel;
+    uint16_t made_code;
+    uint32_t made_seq;
+    uint64_t refused_channel, refused_thread;   /* the thread it replied in, or 0 */
+    char    *refused_text;
+    uint32_t refused_seq;
     /* A browser sign-in is waiting (AUTH.md §8.1): the URL to open, and a counter
      * that moves each time one starts, so a frontend opens each URL once. Empty
      * again once the sign-in ends either way. */
@@ -931,6 +1201,13 @@ typedef struct {
      * up: a frontend opens this workspace's sign-in rather than leave an error line
      * over a dead workspace. Cleared by the next successful sign-in. */
     bool     signed_out;
+    /* Started by its name (oca_client_start_named): its server is still being
+     * looked for; then how that went (an oca_resolve_status, 0 when found) and
+     * where it is. */
+    bool     finding;
+    uint8_t  find_status;
+    char     host[256];
+    int      port;
     char     signin_url[2048];
     uint32_t signin_seq;
     /* A device code waiting to be entered (AUTH.md §8.11): where, the code, the
@@ -954,6 +1231,8 @@ typedef struct {
      * notices only when the TEXT changes stays silent when you repeat a failing
      * action — the second attempt looks like it worked. */
     uint32_t error_seq;
+    uint64_t moved_mid;      /* the message a MESSAGE_MOVED last named, and a count of them, so a */
+    uint32_t moved_seq;      /*   frontend can tell its own move was done (REQ-053) */
 
     /* REQ-287: the last SEND that named people who are not in that channel.
      * `seq` bumps per occurrence for the same reason `error_seq` does — mention
@@ -984,6 +1263,11 @@ typedef struct {
     size_t       n_calls;
     uint8_t      call_max;              /* the daemon's cap on a call (REQ-305) */
     uint64_t     max_video_size;        /* the daemon's cap on a video message (REQ-164); 0 until WORKSPACE_INFO */
+    /* Captions (REQ-306): what was said last in the call this client is in,
+     * while it is transcribed, the oldest first. `at_ms` is when it came, on the
+     * monotonic clock; how long it shows is the frontend's. */
+    struct { uint64_t speaker, at_ms; char text[OCA_CAPTION_MAX]; } captions[OCA_CAPTIONS];
+    uint8_t      n_captions;
     uint8_t      in_call;
     oca_call_view call;
     uint8_t      call_pending;          /* a start or join on its way */
@@ -993,6 +1277,11 @@ typedef struct {
      * when it is given up -- each once, for a frontend to say so. */
     uint64_t     call_rejoining;
     uint32_t     call_back_seq, call_lost_seq;
+    /* While getting back in: when the next try goes (oca_model_now_ms), 0 when
+     * none is waiting on the backoff. `call_cam_seq` bumps when a rejoin turned
+     * this device's camera back on, for the frontend to start it again. */
+    uint64_t     call_rejoin_next_ms;
+    uint32_t     call_cam_seq;
     /* The call history (CALLS.md §1): the pages fetched so far, newest first
      * (heap, `n_call_hist` of them); `call_hist_more` while older ones are
      * there to ask for (oca_client_call_history with the oldest's start). */
@@ -1029,7 +1318,62 @@ typedef struct {
      * a frontend watches to say so. */
     uint64_t     pdm_refused_peer;
     uint32_t     pdm_refused_seq;
+    /* The admin console's bulk action: one per-member change sent at a time,
+     * each waiting for its answer (USER_UPDATED, or an error), counted. */
+    struct {
+        uint8_t  op;            /* OCA_BULK_*; 0 none */
+        uint8_t  role;          /* OCA_BULK_ROLE's */
+        uint8_t  running, awaiting;
+        uint64_t ids[512];
+        uint16_t n, next, ok, failed;
+        uint64_t awaiting_id;
+        char     first_reason[160];
+    } bulk;
+
+    /* My email settings (REQ-367), as EMAIL_PREFS last said; `email_known` once
+     * it has. */
+    uint8_t         email_known;
+    ocw_email_prefs email;
+
+    /* Addresses email comes in at, as MAIL_ADDRESS_INFO last said: my own, and the
+     * one of the channel last asked about. `known` once it was said. */
+    struct oca_mail_address { uint8_t known, sources, on, policy; uint64_t channel_id; char address[300]; char *allow; } mail_mine, mail_channel;
+
+    /* The daily recap (REQ-310), as RECAP last said: `recap_known` once it
+     * has; else the defaults stand and nothing is chosen. */
+    uint8_t      recap_known;
+    uint16_t     recap_time;
+    uint8_t      recap_days;
+    uint8_t      recap_n;
+    uint64_t     recap_ch[OCW_RECAP_MAX];
+
+    /* My own file folders (REQ-143), in order, as the daemon last said; each
+     * change brings them all again. folders_seq counts each arrival. */
+    oca_file_folder file_folders[OCW_MAX_FOLDER_ROWS];   /* Starred and Recent first, once there are any */
+    uint64_t *starred;                                   /* heap: the files in Starred */
+    uint16_t  n_starred;
+    uint16_t  n_file_folders;
+    uint32_t  folders_seq;
+
+    /* Who can see a file (REQ-143), the last one asked about: the
+     * conversation it was posted in, its kind and name ("" for a DM), and how
+     * many people are in it. file_access_id 0 until an answer has come. */
+    /* Someone this person's invitation brought in has joined (INVITEE_JOINED):
+     * who, and a count that moves with each, for the frontend's "say hello". */
+    uint64_t  invitee_joined_user;
+    uint32_t  invitee_joined_seq;
+
+    /* The sections my sidebar could have, once asked for and answered. */
+    ocw_sidebar_suggestions suggest;
+    uint8_t   suggest_known;
+    uint64_t  file_access_id, file_access_channel;
+    uint8_t   file_access_kind;
+    char      file_access_name[OCW_MAX_CHANNEL_NAME + 1];
+    uint32_t  file_access_members;
 } oca_model;
+
+/* The bulk actions (oca_client_admin_bulk). */
+enum { OCA_BULK_NONE = 0, OCA_BULK_ROLE, OCA_BULK_DEACTIVATE, OCA_BULK_REACTIVATE };
 
 /* The private DM `id`, or NULL. */
 oca_pdm_view *oca_model_pdm(oca_model *m, uint64_t id);
@@ -1037,6 +1381,8 @@ oca_pdm_view *oca_model_pdm(oca_model *m, uint64_t id);
 void oca_model_pdm_forget(oca_model *m, uint64_t id);
 
 void oca_model_init(oca_model *m);
+/* Is the file in my Starred (REQ-143)? */
+int oca_model_file_starred(const oca_model *m, uint64_t attachment_id);
 void oca_model_free(oca_model *m);
 
 /* Fold one net event into the model. Takes ownership of `e->body` (moves it into
@@ -1052,6 +1398,9 @@ int oca_snippet_offer(const char *text, size_t len);
 
 /* Find a channel by id, or NULL. */
 oca_channel *oca_model_channel(oca_model *m, uint64_t channel_id);
+/* Whether `ch` is a search channel: shown as its query's matches, and taking
+ * no message (SEARCH-CHANNELS.md). */
+int oca_model_is_search_channel(oca_model *m, uint64_t channel_id);
 
 /* User groups (REQ-307-309). A group by id or by @handle (without case), or
  * NULL; whether a person is in it; and, for someone in the channel ONLY through
@@ -1095,7 +1444,12 @@ int      oca_model_mentions_me_in(const oca_model *m, uint8_t broadcast_stored,
  * top and REMOVED from their normal section, so a starred channel appears once. It
  * is last in the enum so the existing per-section arrays keep their indices — the
  * order on SCREEN is decided by the builder, not by this numbering. */
-enum { OCA_SB_CHANNELS = 0, OCA_SB_DMS = 1, OCA_SB_STARRED = 2, OCA_SB_SECTIONS = 3 };
+/* OCA_SB_PINNED: the workspace's pins (pinned_channels), first on screen,
+ * for everyone; a person may close it but not remove it or unpin. */
+/* PRIVATE: private channels in a section of their own, with the private_apart
+ * option on; numbered after the others so no saved choice shifts. */
+enum { OCA_SB_CHANNELS = 0, OCA_SB_DMS = 1, OCA_SB_STARRED = 2, OCA_SB_PINNED = 3, OCA_SB_PRIVATE = 4,
+       OCA_SB_SECTIONS = 5 };
 #define OCA_SB_STARRED_MAX 32u
 
 /* User-defined sections (REQ-234's other half). A custom section is a NAME
@@ -1113,6 +1467,18 @@ enum { OCA_SB_CHANNELS = 0, OCA_SB_DMS = 1, OCA_SB_STARRED = 2, OCA_SB_SECTIONS 
 #define OCA_SB_CUSTOM_IDS   32u
 #define OCA_SB_CUSTOM_BASE  16
 #define OCA_SB_NAME_MAX     32
+/* The workspace's sidebar folders (REQ-234), set by its operator and told on
+ * WORKSPACE_SETTINGS as sidebar_folder_<n> = "Name:id,id": sections numbered
+ * from OCA_SB_FOLDER_BASE in folder order, after the person's own sections. */
+#define OCA_SB_FOLDER_BASE  24
+#define OCA_SB_FOLDER_MAX   16u
+#define OCA_SB_FOLDER_IDS   64u
+/* The folder a section number is (0-based), or -1. */
+int oca_sb_folder_index(int section);
+/* The folders the workspace set, in order: each one's name, channel ids and
+ * how many; their count. */
+typedef struct { char name[OCA_SB_NAME_MAX + 1]; uint64_t ids[OCA_SB_FOLDER_IDS]; uint8_t n_ids; uint8_t number; } oca_sb_folder;
+int oca_model_sidebar_folders(const oca_model *m, oca_sb_folder *out, int cap);
 enum { OCA_SB_SORT_AZ = 0, OCA_SB_SORT_RECENT, OCA_SB_SORT_UNREAD };
 enum { OCA_SB_FILTER_ALL = 0, OCA_SB_FILTER_UNREAD, OCA_SB_FILTER_ACTIVE };
 
@@ -1140,10 +1506,18 @@ typedef struct {
      * unread, on top of its own filter — the sidebar collapsed to what wants
      * attention. Persisted with the rest. */
     uint8_t  unreads_only;
+    /* Hide muted: muted conversations are left out, but the open one.
+     * Private apart: private channels in a section of their own.
+     * Mentions first: within each section, conversations with something unread
+     * that is about you come first. All persisted with the rest. */
+    uint8_t  hide_muted, private_apart, mentions_first;
     /* The conversation open right now, which unreads-only KEEPS even once it is
      * read: reading the channel you are in must not make it vanish from under
      * you. View state set by the frontend on each build; never persisted. */
     uint64_t keep_id;
+    /* The workspace's folders a person has collapsed: bit n-1 for folder n.
+     * A folder can be collapsed but not hidden. Persisted with the rest. */
+    uint16_t folder_collapsed;
 } oca_sidebar_opts;
 
 /* Per-section sort / filter / collapse, for BOTH kinds of section. A frontend must
@@ -1170,7 +1544,7 @@ void oca_sidebar_section_remove(oca_sidebar_opts *o, int idx);
 int  oca_sidebar_section_of(const oca_sidebar_opts *o, uint64_t channel_id);
 /* Put `channel_id` in section `idx`, or take it out of every section with idx < 0.
  * A conversation is in at most one section: assigning moves it. Returns 1 when
- * something changed. */
+ * something changed; a full section refuses it, and it stays where it was. */
 int  oca_sidebar_assign(oca_sidebar_opts *o, uint64_t channel_id, int idx);
 
 /* Is `channel_id` starred? Shared so a frontend's menu and the builder cannot
@@ -1185,6 +1559,7 @@ typedef struct {
     uint64_t channel_id;     /* 0 on a header */
     char     label[96];      /* rendered: "general", or a DM peer's name */
     uint8_t  is_private;     /* draw a lock */
+    uint8_t  is_search;      /* a search channel: draw a magnifier, and no unread badge */
     uint8_t  is_self;        /* the self-DM: render the name, then a dimmed "you" */
     uint64_t peer_id;        /* DM only: lets a frontend draw an avatar + presence
                               * instead of a bare "@" marker, as Slack does */
@@ -1211,11 +1586,24 @@ size_t oca_model_sidebar(const oca_model *m, const oca_sidebar_opts *o,
 /* Default options: both sections open, A-Z, unfiltered. */
 void oca_sidebar_opts_defaults(oca_sidebar_opts *o);
 
-/* Serialize/parse the options for the daemon's client_settings bucket, so the
- * choice survives a restart without the client storing anything (ARCH-88).
- * Format is a compact "c:s,f,x;d:s,f,x" so one setting key carries all of it. */
+/* The options in the daemon's client_settings bucket, so the choice survives a
+ * restart without the client storing anything (ARCH-88), as OCA_SB_KEYS
+ * settings, each within OCW_SETTING_VALUE_MAX at every limit above whatever the
+ * ids: the options themselves, "c:s,f,x;d:s,f,x" and what follows, with the
+ * custom sections' names; then the starred ids; then each custom section's, in
+ * order. oca_client_save_sidebar writes them, oca_sidebar_opts_load reads them. */
+#define OCA_SB_KEYS (2 + (int)OCA_SB_CUSTOM_MAX)
+/* Setting `k`'s key: "sidebar", "sidebar.s", "sidebar.u1" to "sidebar.u8". */
+const char *oca_sidebar_key(int k);
+/* The options, without the ids; and the ids that setting `k` (from 1) holds. */
 void oca_sidebar_opts_encode(const oca_sidebar_opts *o, char *out, size_t cap);
-void oca_sidebar_opts_parse(oca_sidebar_opts *o, const char *s);
+void oca_sidebar_ids_encode(const oca_sidebar_opts *o, int k, char *out, size_t cap);
+/* 1 when the ids are in settings of their own, for oca_sidebar_ids_parse; 0 for
+ * a value from before they were, which held them itself, as `s` was read. */
+int  oca_sidebar_opts_parse(oca_sidebar_opts *o, const char *s);
+void oca_sidebar_ids_parse(oca_sidebar_opts *o, int k, const char *s);
+/* All of it, from the settings `m` has. Nothing changes when there are none. */
+void oca_sidebar_opts_load(oca_sidebar_opts *o, const oca_model *m);
 
 /* The graphical client's rail, as a person arranges it: its views in their
  * order, each shown or hidden. Views are named by stable short names the
@@ -1270,6 +1658,32 @@ void oca_model_badge(const oca_model *m, const oca_channel *c, int *count, int *
 
 /* Clear a channel's unread count and advance its read marker to high_water. */
 void oca_model_mark_read(oca_model *m, uint64_t channel_id);
+/* A preferred audio device (a hash of its id; 0 for none), the devices present
+ * (their hashes) and the one selected: whether to ask (the card a frontend shows). */
+enum { OCA_APREF_NONE = 0, OCA_APREF_OK, OCA_APREF_ABSENT, OCA_APREF_NOT_SELECTED };
+int oca_audio_pref_check(uint32_t pref, const uint32_t *present, int n, uint32_t selected);
+
+/* "Leave what I haven't seen unread": the read position from the message ids
+ * wholly on screen -- the highest of them when it is past `current`, else
+ * `current`. Never back. */
+uint64_t oca_read_upto(const uint64_t *visible, size_t n, uint64_t current);
+
+/* The automatic "In a call" status: what to do as this client joins (`joined`
+ * 1) or leaves (0) a call, given the person's own status now, whether they
+ * want it (`setting_on`), and whether this client set the one showing
+ * (`auto_set`). OCA_AUTO_STATUS_SET: set 📞 "In a call"; _CLEAR: clear it;
+ * _NONE: leave the status alone. */
+enum { OCA_AUTO_STATUS_NONE = 0, OCA_AUTO_STATUS_SET, OCA_AUTO_STATUS_CLEAR };
+#define OCA_AUTO_STATUS_EMOJI "\xF0\x9F\x93\x9E"
+#define OCA_AUTO_STATUS_TEXT  "In a call"
+int oca_auto_status_call(int joined, const char *own_emoji, const char *own_text, int setting_on, int auto_set);
+
+/* Away when idle: what this connection's presence should become, given how
+ * long the machine has had no input, the person's setting in minutes (0: off),
+ * whether they set away by hand, and whether the away showing is this one's.
+ * OCA_IDLE_AWAY: set away; OCA_IDLE_ONLINE: back online; OCA_IDLE_NONE: as is. */
+enum { OCA_IDLE_NONE = 0, OCA_IDLE_AWAY, OCA_IDLE_ONLINE };
+int oca_idle_presence(uint64_t idle_ms, unsigned setting_min, int manual_away, int auto_away);
 /* Minutes from a local time (`now_hour`:`now_min`) to `hh`:`mm`: later today, or
  * tomorrow when that has passed or `force_tomorrow` is set. "Until tomorrow"
  * in the pause and mute menus is (9, 0, force_tomorrow 1): 09:00 the next day.
@@ -1321,7 +1735,22 @@ void oca_model_close_summary(oca_model *m);
 /* A channel's own member roster (REQ-031) and shared files (REQ-143). */
 void oca_model_chanmem_begin(oca_model *m, uint64_t channel_id);
 void oca_model_filelist_begin(oca_model *m, uint64_t channel_id);
+/* May this person post in `channel_id`? Everywhere they may, but in a channel
+ * kept to its managers and admins (post_policy), where they must be one: an
+ * owner or an admin of the workspace, or a manager of the channel. */
+int oca_model_may_post(const oca_model *m, uint64_t channel_id);
 void oca_model_close_filelist(oca_model *m);
+/* A files list asked for: which list (1 search's) and the channel (0 every one). */
+void oca_model_files_asked(oca_model *m, int search, uint64_t channel_id);
+/* Search's Channels and People: indexes into m->channels and m->users that
+ * match `q` (ignoring case), most `cap`. A channel the person is in or may
+ * join (public), by name or topic; a person not deactivated, by name, display
+ * name or title. Returns how many. */
+size_t oca_model_search_channels(const oca_model *m, const char *q, size_t *out, size_t cap);
+size_t oca_model_search_people(const oca_model *m, const char *q, size_t *out, size_t cap);
+
+/* Has `user_id` agreed to the proposal waiting in `channel_id`? */
+int oca_model_dmconv_agreed(const oca_model *m, uint64_t channel_id, uint64_t user_id);
 
 /* Saved items / activity (REQ-231/139). */
 void oca_model_saved_begin(oca_model *m);
@@ -1341,8 +1770,26 @@ void oca_model_close_sessions(oca_model *m);
 /* A synced setting's value by key, or NULL if the bucket has no such key. Valid
  * until the next CLIENT_SETTINGS frame folds in. */
 const char *oca_model_setting(const oca_model *m, const char *key);
+/* The same, as the model has it until the next snapshot; empty removes it. */
+void oca_model_setting_put(oca_model *m, const char *key, const char *value);
+
+/* Channels to offer to tidy up: joined channels (no DM or group DM), not
+ * archived, that I could leave, last opened more than OCA_TIDY_AGE_MS before
+ * `now_ms`; their ids into `out`, oldest visit first. How many there are. */
+#define OCA_TIDY_AGE_MS    (30ull * 24 * 3600 * 1000)
+#define OCA_TIDY_SNOOZE_MS (30ull * 24 * 3600 * 1000)
+#define OCA_TIDY_SNOOZE_KEY "tidy.snooze_until"
+size_t oca_model_tidy_candidates(const oca_model *m, uint64_t now_ms, uint64_t *out, size_t cap);
+
+/* Make this model's linkifiers the ones rich text applies (oct_rt_scan): a
+ * frontend calls it before it draws a workspace's messages. */
+void oca_model_use_linkifiers(const oca_model *m);
 /* The draft for a conversation, or NULL. `thread_root` is 0 for the channel. */
 const char *oca_model_draft(const oca_model *m, uint64_t channel_id, uint64_t thread_root);
+/* The conversation's named drafts (REQ-223), newest first: up to `cap` of
+ * them into `out` (pointers into the model, good until it next changes).
+ * Returns how many there are. */
+size_t oca_model_named_drafts(const oca_model *m, uint64_t channel_id, const oca_draft_view **out, size_t cap);
 /* Does this channel hold any draft? (the sidebar marker) */
 int         oca_model_has_draft(const oca_model *m, uint64_t channel_id);
 /* A full LIST is starting: bump the generation so oc_model_drafts_end can drop
@@ -1384,14 +1831,66 @@ uint8_t *oca_model_take_attachment(oca_model *m, uint64_t *attachment_id, size_t
 /* The same, with the preview rung the bytes were asked for at (ARCH-137;
  * oca_client_fetch_image): 0 for a fetch of the original. */
 uint8_t *oca_model_take_image(oca_model *m, uint64_t *attachment_id, size_t *len, uint8_t *rung);
+/* A PDF's page among them: at OCW_PREVIEW_RUNG_PAGE_WIRE the id has the page in it. */
+#define OCA_PAGE_ID(id, page) ((uint64_t)(id) | (uint64_t)(page) << 40)
+/* A fetch that ended with nothing to show, its id and rung as oca_model_take_image
+ * gives them: 1, once for each; else 0. Every fetch is answered here or there. */
+int oca_model_take_missing(oca_model *m, uint64_t *id, uint8_t *rung);
+/* How many pages it has: 0 until a page of it has come. */
+uint32_t oca_model_pdf_pages(const oca_model *m, uint64_t attachment_id);
 
 /* Whether `user_id` is an agent (USER_LIST's OCW_USER_AGENT). */
 int oca_model_user_is_agent(const oca_model *m, uint64_t user_id);
+/* The newest message only this person sees in `channel_id` (EPHEMERAL), or
+ * NULL; and one put away by its id. */
+const oca_ephemeral *oca_model_ephemeral(const oca_model *m, uint64_t channel_id);
+/* The modal on top, or NULL; app `bot`'s Home tab as last shown, or NULL. */
+const oca_appview *oca_model_modal(const oca_model *m);
+const oca_appview *oca_model_home(const oca_model *m, uint64_t bot);
+/* A modal's input `value` for block `block`, element `el`, added to the
+ * values `*acc` (heap, NULL to begin) oca_client_view_submit sends. 0 or -1. */
+int oca_views_value_add(char **acc, unsigned block, int el, const char *value);
+/* A people, channel or conversation picker's answer, as typed: names
+ * separated by commas (one for a single picker), "@" and "#" optional, each
+ * a person's or a conversation's name here, case not minded -- as the ids
+ * the daemon takes ("U12", "C5", "D7"), one a line, in `out`. A DM is named
+ * by the person in it. `el_type` an OCT_EL_*. 0, or -1 with the name not
+ * found (or several typed for a single picker) in `err`. */
+int oca_views_pick(const oca_model *m, int el_type, int multi, const char *typed, char *out, size_t cap, char *err, size_t ecap);
+void oca_model_ephemeral_dismiss(oca_model *m, uint64_t id);
+/* 1 when `user_id` is an app's bot (OCW_USER_BOT). */
+int oca_model_user_is_bot(const oca_model *m, uint64_t user_id);
+/* The app command the start of `text` names in `channel_id`, "/name" by its
+ * alias or "/app/name": it, or NULL -- also when the list for that
+ * conversation has not come, so text that only looks like one is sent as
+ * written. */
+const oca_app_cmd *oca_model_command_match(const oca_model *m, uint64_t channel_id, const char *text);
 /* The token just minted, copied to `out` (with its agent, id and scopes when
  * asked) and forgotten: it is shown once. 1 when there was one, else 0. */
 /* A new outgoing webhook's secret, once: 1 with it in `out` (and the webhook's
  * id), the model's copy wiped; 0 when there is none. */
 int oca_model_take_outwh_secret(oca_model *m, char *out, size_t cap, uint64_t *webhook_id);
+/* An install's secrets, shown once: copied out (each `cap` bytes; "" where it
+ * has none; `client` an external app's OAuth client secret) and wiped from
+ * the model. 1 when there were some, else 0. */
+int oca_model_take_app_secrets(oca_model *m, char *bot, char *app_level, char *signing, char *client, size_t cap,
+                               uint64_t *install_id);
+/* The answer to options request `req`, once: 1 with the options' JSON in
+ * `*json` (heap, the caller's; NULL when none) and why none in `why`; 0 when
+ * it has not come. */
+int oca_model_take_app_options(oca_model *m, uint32_t req, char **json, char *why, size_t cap);
+/* An inbound webhook address just made, once: 1 with it, 0 when none waits. */
+int oca_model_take_app_hook(oca_model *m, char *url, size_t cap, uint64_t *install_id);
+/* Why the last upload, approval or key was refused: copied out and cleared.
+ * 1 when there was a refusal, else 0. */
+int oca_model_take_app_refusal(oca_model *m, char *out, size_t cap);
+void oca_model_clear_app_code(oca_model *m);
+/* A manifest's `len` bytes in words, for an owner or admin deciding: what it
+ * is, what it may do (each scope's description), the hosts it reaches, the
+ * secrets it keeps, its commands, shortcuts, events and schedules; one item a
+ * line, into `out`. 1 for an in-workspace app, 0 for an external one, -1 when
+ * it is not a manifest (its reason in `out`). */
+int oca_app_describe(const char *js, size_t len, char *out, size_t cap);
 /* The release notes asked for with oca_client_get_release_notes, once they
  * came: an OCA_RN_* result with `out` (an oca_releasenotes) filled, or -1 while
  * they have not. Taken once. */
@@ -1415,6 +1914,16 @@ void oca_model_format_duration(uint32_t ms, char *out, size_t cap);
 /* A workspace setting by key ("default_channels"), as the daemon told it,
  * into `out`; returns 1, or 0 (and "") when the daemon did not tell it. */
 int oca_model_workspace_setting(const oca_model *m, const char *key, char *out, size_t cap);
+/* Is `channel_id` in the person's daily recap (REQ-310)? */
+int oca_model_recap_has(const oca_model *m, uint64_t channel_id);
+
+
+/* The channel name prefixes a client suggests (`channel_prefixes`,
+ * "prefix:description,..."): at most OCA_CHANNEL_PREFIX_MAX, in order. A pair
+ * with no prefix, or a prefix over 20 characters, is skipped. Returns how many. */
+#define OCA_CHANNEL_PREFIX_MAX 8
+typedef struct { char prefix[24]; char desc[96]; } oca_channel_prefix;
+int oca_channel_prefixes_parse(const char *s, oca_channel_prefix *out, int max);
 /* Whether the workspace lets people connect their own AI clients
  * (OPENCHIME_MCP_CONNECTIONS, read-only): on unless it says off. */
 int oca_model_connections_on(const oca_model *m);
@@ -1507,6 +2016,8 @@ int oca_model_keyword_hit(const oca_model *m, const char *body, size_t len,
 int oca_model_is_priority(const oca_model *m, uint64_t user_id);
 /* Have I muted `user_id`? */
 int oca_model_is_muted_user(const oca_model *m, uint64_t user_id);
+/* Is this conversation left out of my search? (REQ-081) */
+int oca_model_search_excluded(const oca_model *m, uint64_t channel_id);
 /* Do I block `user_id`? */
 int oca_model_is_blocked(const oca_model *m, uint64_t user_id);
 
@@ -1535,6 +2046,12 @@ int oca_model_is_blocked(const oca_model *m, uint64_t user_id);
 const oca_msg *oca_model_notify_scan(const oca_model *m, const oca_channel *c,
                                    uint64_t since_id, int quiet, int paused,
                                    int *mentioned, int *keyword_hit, int *vip);
+
+/* A conversation's notification mark, `since_id`, raised past every loaded
+ * message whose server time is at or before `listed_at`: the newest time the
+ * channel list reported when the conversation was first seen. History comes
+ * as messages do, so what the list had counted and loads after is not news. */
+uint64_t oca_model_notify_mark(const oca_channel *c, uint64_t since_id, uint64_t listed_at);
 
 /* The same question for THREAD REPLIES, which oca_model_notify_scan structurally
  * cannot answer: it walks a channel's scroll, and a reply is deliberately not in
@@ -1571,6 +2088,10 @@ const oca_msg *oca_model_last_reactable(const oca_channel *c);
  * table (the oldest go first, finished ones before any still running). */
 const oca_xfer_state *oca_model_xfer(const oca_model *m, uint64_t tag);
 
+/* How many more people DM `c` takes (REQ-056): 0 for one that is full,
+ * encrypted, one's own notes or the workspace's, and for a channel. */
+int oca_model_dm_room(const oca_model *m, const oca_channel *c);
+
 /* Calls (REQ-301-305, CALLS.md §1). A running call this user is invited to,
  * by its id, or NULL; and the one started from conversation `channel_id`, or
  * NULL -- what that conversation's call button joins rather than starts. */
@@ -1602,6 +2123,12 @@ const char *oca_model_user_name(const oca_model *m, uint64_t user_id);
 /* Whether `user_id` is the workspace's own sender, not a person: its messages
  * are the workspace's, and it is offered nowhere a person is. */
 int oca_model_is_workspace_sender(const oca_model *m, uint64_t user_id);
+
+/* Activity's "From" (REQ-139): who caused an item. People are members who are
+ * not agents (a webhook's post is its maker's); the workspace's own notices
+ * are nobody's, shown only to Anyone. */
+enum { OCA_ACT_FROM_ANYONE = 0, OCA_ACT_FROM_PEOPLE, OCA_ACT_FROM_AGENTS, OCA_ACT_FROM_COUNT };
+int oca_model_activity_from(const oca_model *m, const oca_activity_view *a, int from);
 /* `user_id`'s value for the workspace profile field `field_id`, as their last
  * PROFILE_INFO carried it; "" when they gave none or no card has been fetched. */
 const char *oca_model_profile_value(const oca_model *m, uint64_t user_id, uint64_t field_id);
@@ -1638,6 +2165,14 @@ const char *oca_model_signin_provider(const oca_model *m);
 /* Note the address an invite is being asked for ("" or NULL for a token), so the
  * INVITE_CREATED that answers it is read as that invitation. */
 void oca_model_invite_asked(oca_model *m, const char *email);
+/* A batch of `n` invitations about to be asked for, one oca_client_invite each:
+ * done when every one is answered, created or refused. The text to send is
+ * one for all of them, listing who was invited and who was not, and why. */
+void   oca_model_invite_batch_begin(oca_model *m, int n);
+int    oca_model_invite_batch_done(const oca_model *m);
+int    oca_model_invite_batch_created(const oca_model *m);
+void   oca_model_invite_batch_end(oca_model *m);
+size_t oca_model_invitation_batch_text(const oca_model *m, const char *address, char *out, size_t cap);
 /* The invitation to hand the invited person, for the last INVITE_CREATED: the
  * workspace's name and `address` (what people type to reach it), how to sign in
  * -- the provider and the invited address, or the token for a local account --
@@ -1697,6 +2232,12 @@ uint8_t         oca_model_summarize_available(const oca_model *m);
  * malloc'd string the caller frees, or 0 if none are waiting. Words for another
  * conversation stay until asked for there. */
 int             oca_model_stt_take_words(oca_model *m, uint64_t channel_id, uint64_t thread_root, char **text);
+/* A video message's transcript in the making: whether the recognizer has
+ * answered segment `segment_id` (sent in OCW_STT_MODE_TRANSCRIPT), with its
+ * words in *text ("" for none, or a refusal); and forgetting them all once
+ * the recording is posted or dropped. */
+int             oca_model_transcript_seg(const oca_model *m, uint32_t segment_id, const char **text);
+void            oca_model_transcript_forget(oca_model *m);
 uint8_t         oca_model_tts_voice_count(const oca_model *m);
 const oca_voice *oca_model_tts_voice(const oca_model *m, uint8_t i);
 const char     *oca_model_tts_preview(const oca_model *m);
@@ -1722,5 +2263,16 @@ int      oca_model_preview_take_audio(oca_model *m, uint8_t **mp4, size_t *len);
  * `exclude` (typically self). Fills `out` up to `cap`; returns count. */
 size_t oca_model_typing(const oca_model *m, uint64_t channel_id, uint64_t thread_root, uint64_t exclude,
                        uint64_t *out, size_t cap);
+
+/* May this person start a call from `channel_id` (REQ-301)? From anywhere but
+ * a channel kept to its managers and admins, where they must be one (an owner
+ * or admin of the workspace, or a manager of the channel), or kept to nobody. */
+int oca_model_may_call(const oca_model *m, uint64_t channel_id);
+
+/* Whether I may write to `address` by email from here: it is one, the workspace
+ * allows it, and mail goes out and comes in. */
+int oca_model_may_email(const oca_model *m, const char *address);
+/* The conversation by email with `address`, or NULL. */
+const oca_channel *oca_model_email_with(const oca_model *m, const char *address);
 
 #endif /* OCA_MODEL_H */

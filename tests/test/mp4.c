@@ -1,10 +1,14 @@
 /* Tests for the video message's file (REQ-162-165, ARCH-110,
  * docs/details/VIDEO-MESSAGES.md §11): the MP4 writer and reader over fake
  * samples, a video message's two tracks and a read-aloud render's audio alone,
- * written and read back exactly. No codec runs: the samples are bytes the test
- * makes. (The reader under mutation is the fuzzing suite's, tests/fuzzing/mp4.c.) */
+ * written and read back exactly. No codec runs there: the samples are bytes the
+ * test makes. Last, an audio clip (REQ-273) recorded from the synthetic
+ * microphone on the held clock and read back. (The reader under mutation is the
+ * fuzzing suite's, tests/fuzzing/mp4.c.) */
 #include "check.h"
 #include "ocm/mp4.h"
+#include "ocv/media.h"
+#include "ocv/recorder.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -120,9 +124,65 @@ static void test_mp4_audio_only(void) {
     CHECK(ocm_mp4_writer_open_audio(0) == NULL);
 }
 
+/* An audio clip: the stepped recorder in its audio-only mode, the synthetic
+ * microphone on the held clock. Two seconds recorded and stopped make one Opus
+ * track, no video, about two seconds long, and no poster; a clip stops itself
+ * at its cap; a denied microphone is said as such. */
+static ocv_rec_result clip_record(uint32_t cap_ms, int64_t run_us, int stop, int *state) {
+    ocv_rec_result res = {0};
+    ocv_recorder_opts o = {0};
+    o.audio_only = 1; o.cap_ms = cap_ms; o.max_bytes = 10u * 1024u * 1024u;
+    int err = 0;
+    ocv_recorder *r = ocv_recorder_open_stepped(&o, &err);
+    CHECK(r != NULL && err == OCV_REC_OK);
+    if (!r) return res;
+    CHECK(ocv_recorder_start(r) == 0);
+    ocv_recorder_step(r);
+    for (int64_t t = 0; t < run_us; t += 20000) { ocv_media_clock_advance_us(20000); ocv_recorder_step(r); }
+    if (stop) { ocv_recorder_stop(r); ocv_recorder_step(r); }
+    ocv_rec_status st;
+    ocv_recorder_status(r, &st);
+    *state = st.state;
+    CHECK(st.audio_only == 1 && st.has_audio == 1);
+    if (st.state == OCV_REC_DONE) CHECK(ocv_recorder_take(r, &res) == 0);
+    ocv_recorder_close(r);
+    return res;
+}
+
+static void test_audio_clip_recorded(void) {
+    setenv("OPENCHIME_DEV_AUDIO", "synthetic", 1);
+    ocv_media_clock_hold();
+    int state = -1;
+    ocv_rec_result res = clip_record(0, 2000000, 1, &state);
+    CHECK(state == OCV_REC_DONE && res.video && !res.poster && res.width == 0 && res.height == 0);
+    ocm_mp4_info info;
+    if (res.video) {
+        CHECK(ocm_mp4_parse(res.video, res.video_len, &info) == 0);
+        CHECK(!info.video.present && info.audio.present && info.opus_channels == 1);
+        CHECK_IS(res.duration_ms, 1993);      /* a hundred 20 ms blocks, less Opus's pre-skip */
+        ocm_mp4_info_free(&info);
+    }
+    ocv_rec_result_free(&res);
+    /* Its cap: it stops itself, no longer than that. */
+    res = clip_record(1000, 3000000, 0, &state);
+    CHECK(state == OCV_REC_DONE && res.video);
+    CHECK_IS(res.duration_ms, 993);
+    ocv_rec_result_free(&res);
+    /* A denied microphone. */
+    setenv("OPENCHIME_DEV_AUDIO", "mic-denied", 1);
+    ocv_recorder_opts o = {0};
+    o.audio_only = 1; o.max_bytes = 1024u * 1024u;
+    int err = 0;
+    ocv_recorder *r = ocv_recorder_open_stepped(&o, &err);
+    CHECK(r == NULL && err == OCV_REC_MIC_DENIED);
+    unsetenv("OPENCHIME_DEV_AUDIO");
+    ocv_media_clock_advance_us(0);
+}
+
 int run_mp4_tests(void) {
-    printf("test_mp4: a video message's two tracks and an audio-only render, written and read back\n");
+    printf("test_mp4: a video message's two tracks and an audio-only render, written and read back; an audio clip recorded\n");
     test_mp4_roundtrip();
     test_mp4_audio_only();
+    test_audio_clip_recorded();
     return failures;
 }

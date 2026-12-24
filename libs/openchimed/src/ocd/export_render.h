@@ -55,6 +55,7 @@ typedef enum {
     OCD_EXPORT_NOT_VIDEO,       /* not a video message's file: no VP9 track, or not the profile */
     OCD_EXPORT_CANCELLED,       /* `*cancel` was set: the daemon is stopping */
     OCD_EXPORT_FAILED,          /* reading, decoding, encoding or writing failed */
+    OCD_EXPORT_QUEUED,          /* not a result: the export waits for memory (heavy_budget.h) */
 } ocd_export_status;
 
 /* Export the `size`-byte source `read` gives to `out_path` with `c`. On

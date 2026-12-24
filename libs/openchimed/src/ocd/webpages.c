@@ -696,6 +696,26 @@ STATIC_PAGE(UNAVAILABLE, "unavailable", "OpenChime", "This workspace doesn&#39;t
 const char *ocd_page_invalid(size_t *len) { *len = sizeof INVALID - 1; return INVALID; }
 const char *ocd_page_unavailable(size_t *len) { *len = sizeof UNAVAILABLE - 1; return UNAVAILABLE; }
 
+char *ocd_page_mail(int confirm, int state, const char *address, size_t *len) {
+    char esc[6 * 256 + 1];
+    size_t o = 0, cap = sizeof HEAD + sizeof STYLE + sizeof TAIL + sizeof esc + 900;
+    if (ocd_html_escape(esc, sizeof esc, &o, address, strlen(address)) != 0) return NULL;
+    esc[o < sizeof esc ? o : sizeof esc - 1] = '\0';
+    char *p = malloc(cap);
+    if (!p) return NULL;
+    const char *title = state < 0 ? "This link isn't good" : confirm ? (state ? "You'll get email here" : "Get email here?") : (state ? "No more email here" : "Stop email here?");
+    int n = snprintf(p, cap, "%s%s%s<main data-oc-page=\"mail-%s\" data-oc-state=\"%s\">\n<h1>%s</h1>\n", HEAD, title, STYLE, confirm ? "confirm" : "stop",
+                     state < 0 ? "invalid" : state ? "done" : "ask", title);
+    if (state < 0) n += snprintf(p + n, cap - (size_t)n, "<p>It may have been cut short. Open it from the email again.</p>\n");
+    else if (state) n += snprintf(p + n, cap - (size_t)n, confirm ? "<p>%s will be emailed as your notification settings say. You can stop it there, or from any of those emails.</p>\n"
+                                                                  : "<p>%s will not be emailed again, unless you turn it back on in your notification settings.</p>\n", esc);
+    else n += snprintf(p + n, cap - (size_t)n, "<p>%s %s</p>\n<form method=\"post\"><button type=\"submit\">%s</button></form>\n",
+                       confirm ? "Email from this workspace will go to" : "Email from this workspace will no longer go to", esc, confirm ? "Yes, email me" : "Stop");
+    n += snprintf(p + n, cap - (size_t)n, "%s", TAIL);
+    *len = (size_t)n;
+    return p;
+}
+
 int ocd_page_headers_ex(const char *redirect_uri, int opts, char *out, size_t cap) {
     /* The callback's origin: scheme://host:port of a loopback redirect, which the
      * caller has checked. IPv6 loopback cannot be written in a policy's host

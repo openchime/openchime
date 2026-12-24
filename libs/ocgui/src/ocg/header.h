@@ -27,9 +27,13 @@
 
 oca_chan_colors *ocg_header_colors(void);
 ocg_rectf ocg_header_retry_btn(void);
+/* The channel's name in its header, which opens Channel properties. */
+ocg_rectf ocg_header_name_btn(void);
 int  ocg_header_banner_on(void);
 void ocg_header_banner_on_set(int on);
 int  ocg_header_banner_action(void);
+/* What the banner's button says ("" with none). */
+const char *ocg_header_banner_label(void);
 ocg_rectf ocg_header_top_clear(void);
 /* Help, at the bar's right end: a menu of the keyboard shortcuts, what is new
  * and about, each the existing action. */
@@ -44,7 +48,19 @@ ocg_rectf ocg_header_addppl_btn(void);
 ocg_rectf ocg_header_hist_back_btn(void);
 /* Back and forward (navigation history), at the header's left. */
 ocg_rectf ocg_header_hist_fwd_btn(void);
+ocg_rectf ocg_header_hist_list_btn(void);       /* History: the recent places */
 const ocg_rectf *ocg_header_tab_r(void);           /* OCG_TAB_COUNT of them */
+/* The channel's bookmarks, beside the tabs, as Slack has them: a chip each
+ * (`n` shown, each with its index into the channel's list), "+N" for the rest
+ * that do not fit, and + for those who may add one. Zero rects when absent. */
+typedef struct { ocg_rectf r; int ix; } ocg_bm_chip;
+const ocg_bm_chip *ocg_header_bm_chips(int *n);
+const ocg_bm_chip *ocg_header_link_tabs(int *n);   /* those shown as tabs */
+ocg_rectf ocg_header_bm_more(void);
+ocg_rectf ocg_header_bm_add(void);
+/* Whether this person may change the channel's bookmarks: an admin or an
+ * owner, or one of its managers. */
+int ocg_header_bm_may_edit(const oca_model *m, const oca_channel *c);
 ocg_rectf ocg_header_memchip(void);
 void      ocg_header_memchip_set(ocg_rectf r);
 /* Talking mode (REQ-291, ARCH-111): the header toggle, and what is being read

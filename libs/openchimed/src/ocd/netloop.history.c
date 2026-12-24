@@ -69,6 +69,45 @@ int ocd_nl_frame_save_item(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, con
     return FRAME_NEXT;
 }
 
+/* SET_TODO (REQ-231): one of the asker's own to-dos. */
+int ocd_nl_frame_set_todo(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame,
+                   size_t flen, ocw_header hdr, ocw_rbuf p) {
+    (void)ep; (void)conns; (void)frame; (void)flen; (void)hdr;
+    ocw_set_todo st;
+    if (ocw_decode_set_todo(&p, &st) != OCW_OK) return -1;
+    ocd_job *j = ocd_job_new(OCD_JOB_SET_TODO, c->conn_id);
+    if (!j) return -1;
+    j->user_id = c->user_id; j->todo_op = st.op; j->todo_id = st.id;
+    j->todo_due_ms = st.due_ms; j->remind_at_ms = st.remind_at_ms;
+    if (st.text.len) {
+        j->body = malloc(st.text.len);
+        if (!j->body) { ocd_job_free(j); return -1; }
+        memcpy(j->body, st.text.ptr, st.text.len);
+        j->body_len = st.text.len;
+    }
+    ocd_dbwriter_submit(dbw, j);
+    return FRAME_NEXT;
+}
+
+static size_t todo_encode(const ocd_todo_row *t) {
+    ocw_wbuf w;
+    ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
+    ocw_todo_item ti = { t->id, ocw_slice_str(t->text ? t->text : ""), t->due_ms, t->remind_at_ms, t->done_at_ms,
+                         t->created_at_ms, t->deleted };
+    return ocw_encode_todo_item(&w, OCW_PROTOCOL_VERSION, &ti) == OCW_OK ? w.len : 0;
+}
+
+/* One to-do changed: to every connection of its owner. */
+void ocd_nl_result_todo_item(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r) {
+    (void)dbw;
+    size_t len = todo_encode(&r->todo_item);
+    if (!len) return;
+    for (conn *t = ocd_nl_user_head(r->user_id), *next; t; t = next) {
+        next = t->u_next;
+        ocd_nl_send_bytes(ep, conns, t->fd, ocd_nl_enc, len);
+    }
+}
+
 int ocd_nl_frame_list_saved(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame,
                    size_t flen, ocw_header hdr, ocw_rbuf p) {
     (void)ep; (void)conns; (void)frame; (void)flen; (void)hdr; (void)p;
@@ -177,10 +216,10 @@ int ocd_nl_frame_history_request(int ep, conn **conns, conn *c, ocd_dbwriter *db
 int ocd_nl_frame_backfill_request(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame,
                    size_t flen, ocw_header hdr, ocw_rbuf p) {
     (void)ep; (void)conns; (void)frame; (void)flen; (void)hdr;
-    ocw_cursor cursors[256];
+    ocw_cursor cursors[OCW_BACKFILL_CURSORS_MAX];
     uint16_t count = 0;
-    if (ocw_decode_backfill_request(&p, cursors, 256, &count) != OCW_OK) return -1;
-    if (count > 256) count = 256; /* wire count may exceed our capacity */
+    if (ocw_decode_backfill_request(&p, cursors, OCW_BACKFILL_CURSORS_MAX, &count) != OCW_OK) return -1;
+    if (count > OCW_BACKFILL_CURSORS_MAX) count = OCW_BACKFILL_CURSORS_MAX; /* wire count may exceed our capacity */
     ocd_job *j = ocd_job_new(OCD_JOB_BACKFILL, c->conn_id);
     if (!j) return -1;
     j->user_id = c->user_id;
@@ -307,7 +346,7 @@ void ocd_nl_result_saved_ok(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *
     /* Private: to the actor's own connections and nobody else's, so a
      * reminder set on one device shows on the others (REQ-283). */
     ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
-    ocw_saved_updated su = { r->message_id, r->save_op, r->saved_at, r->remind_at };
+    ocw_saved_updated su = { r->message_id, r->save_op, r->saved_at, r->remind_at, r->saved_done_at };
     ocw_encode_saved_updated(&w, OCW_PROTOCOL_VERSION, &su);
     size_t len = w.len;
     if (!r->user_id) {
@@ -333,7 +372,7 @@ void ocd_nl_result_saved_list(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres
                             sr->created_at, sr->saved_at,
                             ocw_slice_str(sr->body ? sr->body : ""),
                             ocw_slice_str(sr->attach_name ? sr->attach_name : ""), sr->action,
-                            sr->remind_at };
+                            sr->remind_at, sr->done_at };
         ocw_encode_saved_msg(&w, OCW_PROTOCOL_VERSION, &sm);
         ocd_nl_send_bytes(ep, conns, c->fd, ocd_nl_enc, w.len);
     }
@@ -342,6 +381,15 @@ void ocd_nl_result_saved_list(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres
     ocw_saved term = { (uint32_t)r->n_slist };
     ocw_encode_saved(&w, OCW_PROTOCOL_VERSION, &term);
     ocd_nl_send_bytes(ep, conns, c->fd, ocd_nl_enc, w.len);
+    /* And the to-dos, which the list shows with them (REQ-231). */
+    for (size_t i = 0; i < r->n_todos && conns[c->fd]; i++) {
+        size_t len = todo_encode(&r->todos[i]);
+        if (len) ocd_nl_send_bytes(ep, conns, c->fd, ocd_nl_enc, len);
+    }
+    if (!conns[c->fd]) return;
+    ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
+    if (ocw_encode_todos(&w, OCW_PROTOCOL_VERSION, (uint32_t)r->n_todos) == OCW_OK)
+        ocd_nl_send_bytes(ep, conns, c->fd, ocd_nl_enc, w.len);
 }
 
 void ocd_nl_result_activity(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r) {
@@ -414,10 +462,15 @@ void ocd_nl_result_thread(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r)
                                .participant = (uint8_t)(in_thread != 0),
                                .body        = body,
                                .broadcast_stored = m->broadcast_stored,   /* REQ-221 */
-                               .via = ocw_slice_str(m->via ? m->via : "") };
+                               .via = ocw_slice_str(m->via ? m->via : ""),
+                               .kind = m->kind, .call_id = m->call_id,      /* a call's card (REQ-304) */
+                               .author_name = ocw_slice_str(m->author_name ? m->author_name : ""),
+                               .author_icon = ocw_slice_str(m->author_icon ? m->author_icon : "") };
         tr.n_attach = ocd_nl_fill_attach_entries(tr.attach, m->attach, m->n_attach);
         ocw_encode_thread_reply(&w, OCW_PROTOCOL_VERSION, &tr);
         ocd_nl_send_bytes(ep, conns, fd, ocd_nl_enc, w.len);
+        size_t bklen = m->blocks ? ocd_nl_encode_blocks(m->channel_id, m->message_id, m->blocks) : 0;
+        if (bklen && conns[fd]) ocd_nl_send_bytes(ep, conns, fd, ocd_nl_enc, bklen);
     }
     /* The replies' actions, before the terminator, so a client has them by
      * the time it is told the thread is complete (REQ-058). */
@@ -529,6 +582,10 @@ void ocd_nl_result_read_cursor(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbre
     /* Only when receipts are on and this reader shares (REQ-090); the
      * others' positions are already filtered to those who share. */
     if (r->rc_share) ocd_nl_fanout_members(ep, conns, r->members, r->n_members, r->user_id, ocd_nl_enc, len);
+    /* And to the reader's own other devices, whatever they share: it is their
+     * own reading. Left out, a conversation read on the phone stayed unread on
+     * the desktop, and its notification was never withdrawn. */
+    ocd_nl_send_to_user(ep, conns, r->user_id, r->conn_id, ocd_nl_enc, len);
     conn *ac = ocd_nl_find_by_id(conns, r->conn_id);
     if (ac) {
         for (size_t i = 0; i < r->n_rcur; i++) {
@@ -577,17 +634,26 @@ static size_t backfill_next(conn *c) {
         ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
         switch (c->bf_phase) {
         case BF_MSG: {
-            if (i >= r->n_replay) { c->bf_phase = BF_PIN; c->bf_i = 0; continue; }
+            if (i >= r->n_replay) { c->bf_phase = BF_EDITED; c->bf_i = 0; continue; }
             ocd_replay_msg *m = &r->replay[i];
             ocw_slice body = { m->body, m->body_len };
-            ocw_broadcast b = { m->message_id, m->channel_id, m->author_id, m->server_time, m->kind, body, 0, {{0}}, {0}, m->broadcast_stored, 0, 0, {0} };
+            ocw_broadcast b = { m->message_id, m->channel_id, m->author_id, m->server_time, m->kind, body, 0, {{0}}, {0}, m->broadcast_stored, 0, 0, {0}, {0} };
             ocd_nl_broadcast_set_attach(&b, m->attach, m->n_attach);
             b.author_name = ocw_slice_str(m->author_name ? m->author_name : "");
+            b.author_icon = ocw_slice_str(m->author_icon ? m->author_icon : "");   /* an app's own icon */
             b.parent_id = m->parent_id;   /* a reply also in the channel, with its thread (REQ-062) */
             b.call_id = m->call_id;       /* a call message's call (CALLS.md §1) */
             b.via = ocw_slice_str(m->via ? m->via : "");   /* the AI client it came through */
             ocw_encode_broadcast(&w, OCW_PROTOCOL_VERSION, &b);
+            c->bf_phase = BF_BLOCKS;
+            return w.len;
+        }
+        case BF_BLOCKS: {   /* its Block Kit, right behind it (APPS.md §7) */
+            ocd_replay_msg *m = &r->replay[i];
             c->bf_phase = BF_META;
+            if (!m->blocks) continue;
+            ocw_message_blocks mb = { m->channel_id, m->message_id, ocw_slice_str(m->blocks) };
+            if (ocw_encode_message_blocks(&w, OCW_PROTOCOL_VERSION, &mb) != OCW_OK) continue;
             return w.len;
         }
         case BF_META: {
@@ -598,6 +664,16 @@ static size_t backfill_next(conn *c) {
                                    .last_reply_at = m->last_reply_at, .n_repliers = m->n_repliers };
             memcpy(tm.repliers, m->repliers, sizeof tm.repliers);
             ocw_encode_thread_meta(&w, OCW_PROTOCOL_VERSION, &tm);
+            return w.len;
+        }
+        case BF_EDITED: {   /* "(edited)" across a reload (REQ-051) */
+            if (i >= r->n_replay) { c->bf_phase = BF_PIN; c->bf_i = 0; continue; }
+            c->bf_i = i + 1;
+            const ocd_replay_msg *m = &r->replay[i];
+            if (!m->edited_at) continue;
+            ocw_msg_edited me = { m->message_id, m->channel_id, m->author_id, m->edited_at,
+                                  { m->body, m->body_len } };
+            ocw_encode_msg_edited(&w, OCW_PROTOCOL_VERSION, &me);
             return w.len;
         }
         case BF_PIN: {
@@ -616,7 +692,7 @@ static size_t backfill_next(conn *c) {
             c->bf_i = i + 1;
             if (!r->replay[i].saved) continue;
             ocw_saved_updated su = { r->replay[i].message_id, OCW_SAVE_ADD,
-                                    r->replay[i].saved_at, r->replay[i].remind_at };
+                                    r->replay[i].saved_at, r->replay[i].remind_at, r->replay[i].saved_done_at };
             ocw_encode_saved_updated(&w, OCW_PROTOCOL_VERSION, &su);
             return w.len;
         }

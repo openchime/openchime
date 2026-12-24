@@ -24,6 +24,9 @@ struct ocvo_segmenter {
     int      frames_seen;       /* for the detector's warm-up */
     int16_t *ready;
     size_t   ready_len;
+    uint64_t pushed;            /* frames pushed, all told */
+    uint64_t buf_start;         /* the sample buf[0] was, among all pushed */
+    uint64_t ready_start;
 };
 
 ocvo_segmenter *ocvo_seg_new(int held, size_t max_samples, int vad_mode) {
@@ -55,6 +58,8 @@ static void emit(ocvo_segmenter *s, size_t n) {
     s->ready = malloc((n ? n : 1) * sizeof *s->ready);
     if (s->ready) memcpy(s->ready, s->buf, n * sizeof *s->ready);
     s->ready_len = s->ready ? n : 0;
+    s->ready_start = s->buf_start;
+    s->buf_start += n;
     memmove(s->buf, s->buf + n, (s->len - n) * sizeof *s->buf);
     s->len -= n;
     s->cut = 0;
@@ -73,6 +78,7 @@ static void reset(ocvo_segmenter *s) {
 }
 
 static void append(ocvo_segmenter *s, const int16_t *frame) {
+    if (!s->len) s->buf_start = (s->pushed - 1) * OCVO_SEG_FRAME;   /* the frame being pushed */
     memcpy(s->buf + s->len, frame, OCVO_SEG_FRAME * sizeof *frame);
     s->len += OCVO_SEG_FRAME;
 }
@@ -85,6 +91,7 @@ static int cap_check(ocvo_segmenter *s) {
 }
 
 int ocvo_seg_push(ocvo_segmenter *s, const int16_t *frame) {
+    s->pushed++;
     int v = fvad_process(s->vad, frame, OCVO_SEG_FRAME);
     /* The detector adapts to the room over its first frames and calls them
      * speech meanwhile; believing it would open a segment on the silence
@@ -115,6 +122,7 @@ int ocvo_seg_push(ocvo_segmenter *s, const int16_t *frame) {
         s->len = 0;
         int first = (s->pre_at - s->pre_n + OCVO_SEG_PREROLL_FRAMES) % OCVO_SEG_PREROLL_FRAMES;
         for (int i = 0; i < s->pre_n; i++) append(s, s->pre[(first + i) % OCVO_SEG_PREROLL_FRAMES]);
+        s->buf_start = (s->pushed - (uint64_t)s->pre_n) * OCVO_SEG_FRAME;   /* the pre-roll's first frame */
         s->speech = (size_t)s->onset_run;
         s->quiet_run = 0;
         s->cut = 0;
@@ -156,3 +164,8 @@ int16_t *ocvo_seg_take(ocvo_segmenter *s, size_t *samples) {
 }
 
 int ocvo_seg_speaking(const ocvo_segmenter *s) { return s->speaking; }
+
+int16_t *ocvo_seg_take_at(ocvo_segmenter *s, size_t *samples, uint64_t *start_sample) {
+    if (start_sample) *start_sample = s->ready ? s->ready_start : 0;
+    return ocvo_seg_take(s, samples);
+}

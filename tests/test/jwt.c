@@ -81,6 +81,10 @@ static void check_demo_invite(oc_issuer *is, const char *pem) {
     snprintf(bad_hdr, sizeof bad_hdr, "{\"alg\":\"ES256\",\"kid\":\"%s\"}", kid);
     n = oc_issuer_mint(is, bad_hdr, pay, tok);
     CHECK(ocd_jwt_verify_demo_invite(tok, n, pem, pl, ISS, AUD, NOW, &inv) == OCD_JWT_E_CLAIMS);
+    /* Signed claims that are not JSON, a key with no value: refused. */
+    snprintf(pay, sizeof pay, "{\"iss\":\"%s\",\"aud\"}", ISS);
+    n = oc_issuer_mint(is, hdr, pay, tok);
+    CHECK(ocd_jwt_verify_demo_invite(tok, n, pem, pl, ISS, AUD, NOW, &inv) != OCD_JWT_OK);
     #undef DEMO_PAY
 }
 

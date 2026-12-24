@@ -1,6 +1,7 @@
 /* The composer: recording, playing and sending a video message (REQ-160-165). */
 
 #include "ocg/composer.h"
+#include "ocg/platform.h"
 #include "ocg/composer.priv.h"
 #include "ocg/bars.h"
 #include "ocg/crash.h"
@@ -14,6 +15,8 @@
 #include "ocg/msgtext.h"
 #include "ocg/feedback.h"
 #include "ocg/ui.h"
+#include "oca/transcript.h"
+#include "ocvo/segmenter.h"
 
 #define VM_CACHE_N     8
 
@@ -28,6 +31,15 @@ static char         g_rec_detail[200];
 static ocv_player   *g_vplayer;
 
 static uint64_t     g_vplay_aid;              /* the video message being played (0 = a review) */
+static uint64_t     g_vplay_tid;              /* its transcript, for captions (VIDEO-MESSAGES.md §10b), or 0 */
+
+/* Captions over a playing video message: on unless turned off (the client
+ * setting vm_captions). */
+static int vm_captions_on(void) {
+    const oca_model *m = ocg_ui_model();
+    const char *v = m ? oca_model_setting(m, "vm_captions") : NULL;
+    return !(v && !strcmp(v, "off"));
+}
 
 static char         g_vplay_name[128];
 
@@ -57,6 +69,68 @@ static int          g_vm_sound;
 static float        g_vm_volume = 1.0f;      /* 0..1, Up and Down in the player */
 
 static uint64_t     g_vm_post_tag;            /* the last send, for its outcome toast */
+
+static int          g_vm_audio;               /* the card records an audio clip (REQ-273) */
+
+static int          g_vm_post_audio;          /* the last send was an audio clip */
+
+/* The recording's transcript in the making (VIDEO-MESSAGES.md §10b): each speech
+ * segment sent to the workspace's recognizer, and where it began; a send
+ * waits for their words, up to TS_WAIT_MS. */
+enum { TS_SEGMENTS = 128, TS_WAIT_MS = 15000 };
+static uint32_t g_ts_seg[TS_SEGMENTS], g_ts_start[TS_SEGMENTS];
+static int      g_ts_n;
+static uint64_t g_ts_send_since;            /* a send waiting on them, since; 0 for none */
+
+static void ts_reset(void) {
+    g_ts_n = 0;
+    g_ts_send_since = 0;
+    if (ocg_ui_model()) oca_model_transcript_forget((oca_model *)ocg_ui_model());
+}
+
+/* The take's speech, cut into segments the recognizer takes, each sent in
+ * transcript mode. Nothing is sent where the workspace has no recognizer. */
+static void ts_begin(void) {
+    const oca_model *m = ocg_ui_model();
+    ts_reset();
+    if (!m || !oca_model_stt_available(m) || !ocg_composer_rec_res.speech || !ocg_ui_client()) return;
+    size_t cap = (size_t)(m->stt_max_ms ? m->stt_max_ms : 30000) * 16;
+    ocvo_segmenter *sg = ocvo_seg_new(0, cap, 2);
+    if (!sg) return;
+    const int16_t *pcm = ocg_composer_rec_res.speech;
+    size_t n = ocg_composer_rec_res.speech_samples;
+    for (size_t at = 0; at + OCVO_SEG_FRAME <= n || at == n; at += OCVO_SEG_FRAME) {
+        int ready = at + OCVO_SEG_FRAME <= n ? ocvo_seg_push(sg, pcm + at) : ocvo_seg_finish(sg);
+        if (ready) {
+            size_t len = 0;
+            uint64_t start = 0;
+            int16_t *seg = ocvo_seg_take_at(sg, &len, &start);
+            if (seg && g_ts_n < TS_SEGMENTS) {
+                uint32_t id = oca_client_stt_send(ocg_ui_client(), OCW_STT_MODE_TRANSCRIPT, ocg_ui_sel(), 0, seg, len);
+                if (id) { g_ts_seg[g_ts_n] = id; g_ts_start[g_ts_n] = (uint32_t)(start / 16); g_ts_n++; }
+            }
+            free(seg);
+        }
+        if (at == n) break;
+    }
+    ocvo_seg_free(sg);
+}
+
+/* Whether every segment has its words. */
+static int ts_ready(const oca_model *m) {
+    for (int i = 0; i < g_ts_n; i++) if (!oca_model_transcript_seg(m, g_ts_seg[i], NULL)) return 0;
+    return 1;
+}
+
+/* The transcript from the words come back; NULL when there is none. */
+static char *ts_build(const oca_model *m) {
+    if (!g_ts_n || !m) return NULL;
+    const char *texts[TS_SEGMENTS];
+    for (int i = 0; i < g_ts_n; i++) { texts[i] = NULL; oca_model_transcript_seg(m, g_ts_seg[i], &texts[i]); }
+    char *out = malloc(OCW_TRANSCRIPT_MAX + 1);
+    if (out && !oca_transcript_build(g_ts_start, texts, (size_t)g_ts_n, out, OCW_TRANSCRIPT_MAX + 1)) { free(out); out = NULL; }
+    return out;
+}
 
 static uint32_t     g_vm_fb;                  /* its progress toast, until it ends (feedback.h) */
 
@@ -169,16 +243,19 @@ static void vm_update_away(ocg_window *hwnd) {
 
 void ocg_composer_vm_close(ocg_window *hwnd) {
     vm_player_close();
+    ts_reset();
     if (ocg_bars_rec()) { ocv_recorder_close(ocg_bars_rec()); ocg_bars_rec_set(NULL); }
     ocv_rec_result_free(&ocg_composer_rec_res);
     ocg_ui_vm_set(OCG_VM_CLOSED); ocg_bars_rec_phase_set(OCG_REC_PREVIEW); g_rec_err = 0;
-    g_vplay_aid = 0; g_vplay_loading = 0;
+    g_vplay_aid = 0; g_vplay_tid = 0; g_vplay_loading = 0;
     vm_update_away(hwnd);
     vm_set_title(hwnd, 0);
     ocg_ui_invalidate();
 }
 
 /* The chosen screen or window, or NULL for the camera (or when it has gone). */
+static void clip_close(void);   /* an audio clip playing in its message: below */
+
 static const ocv_capture_device *vm_source(void) {
     if (!g_vm_src[0]) return NULL;
     for (int i = 0; i < g_vm_nscreens; i++)
@@ -188,9 +265,26 @@ static const ocv_capture_device *vm_source(void) {
 
 void ocg_composer_rec_open_devices(ocg_window *hwnd) {
     ocv_recorder_opts o = {0};
+    if (g_vm_audio) {
+        /* An audio clip: the microphone alone, no camera or screen opened. */
+        ocg_composer_vm_nmics = ocv_audio_list(1, ocg_composer_vm_mics, 8);
+        if (ocg_composer_vm_nmics < 0) ocg_composer_vm_nmics = 0;
+        if (ocg_composer_vm_mic >= ocg_composer_vm_nmics) ocg_composer_vm_mic = 0;
+        if (ocg_composer_vm_nmics) o.mic_id = ocg_composer_vm_mics[ocg_composer_vm_mic].id;
+        o.audio_only = 1;
+        o.max_bytes = ocv_recorder_budget(ocg_ui_model()->max_video_size);
+        int err = 0;
+        ocg_bars_rec_set(ocv_recorder_open(&o, &err));
+        g_rec_err = err;
+        snprintf(g_rec_detail, sizeof g_rec_detail, "%s", ocg_bars_rec() ? "" : ocv_capture_detail());
+        ocg_bars_rec_phase_set(ocg_bars_rec() ? OCG_REC_PREVIEW : OCG_REC_ERROR);
+        ocg_crash_crumb("rec_open audio err=%d mic=%d/%d", err, ocg_composer_vm_mic, ocg_composer_vm_nmics);
+        (void)hwnd;
+        return;
+    }
     g_vm_ncams = ocv_capture_list(g_vm_cams, 8);
     if (g_vm_ncams < 0) g_vm_ncams = 0;
-    ocg_composer_vm_nmics = ocv_audio_list(1, ocg_composer_vm_mics, 8);
+    ocg_composer_vm_nmics = ocg_plat_audio_list(1, ocg_composer_vm_mics, 8);
     if (ocg_composer_vm_nmics < 0) ocg_composer_vm_nmics = 0;
     g_vm_nscreens = ocv_capture_list_screens(g_vm_screens, 24);
     if (g_vm_nscreens < 0) g_vm_nscreens = 0;
@@ -220,8 +314,10 @@ void ocg_composer_rec_open_devices(ocg_window *hwnd) {
     (void)hwnd;
 }
 
-static void vm_open_recorder(ocg_window *hwnd) {
+static void vm_open_recorder(ocg_window *hwnd, int audio) {
     if (!ocg_ui_client() || !ocg_ui_sel() || ocg_ui_vm()) return;
+    clip_close();                       /* a clip playing would be recorded */
+    g_vm_audio = audio;
     /* The microphone has one owner (ARCH-112): recording ends voice input. */
     ocg_composer_dict_stop(hwnd, 1);
     ocg_ui_vm_set(OCG_VM_REC);
@@ -233,8 +329,12 @@ static void vm_open_recorder(ocg_window *hwnd) {
 void ocg_composer_vm_open_player(ocg_window *hwnd, const oca_attachment *at) {
     (void)hwnd;
     if (!ocg_ui_client() || !at || at->reclaimed || ocg_ui_vm()) return;
+    clip_close();
     ocg_ui_vm_set(OCG_VM_PLAY);
+    oca_client_file_opened(ocg_ui_client(), at->id);
     g_vplay_aid = at->id;
+    g_vplay_tid = at->transcript_id;
+    if (g_vplay_tid) ocg_msgtext_snip_want(g_vplay_tid);   /* its words, for captions */
     snprintf(g_vplay_name, sizeof g_vplay_name, "%s", at->filename);
     ocg_field_focus_set(NULL);
     size_t n = 0;
@@ -251,7 +351,80 @@ void ocg_composer_vm_open_player(ocg_window *hwnd, const oca_attachment *at) {
     ocg_ui_invalidate();
 }
 
+/* ---- an audio clip played in its message (REQ-273) ---- */
+static ocv_player *g_clip_player;
+static uint64_t    g_clip_aid;
+static int         g_clip_loading;
+static uint8_t    *g_clip_bytes;      /* the player borrows them */
+
+static void clip_close(void) {
+    if (g_clip_player) ocv_player_close(g_clip_player);
+    g_clip_player = NULL;
+    free(g_clip_bytes); g_clip_bytes = NULL;
+    g_clip_aid = 0; g_clip_loading = 0;
+    ocg_msgtext_clip_state_set(0, 0, 0, 0, 0);
+}
+
+static void clip_open_bytes(const uint8_t *d, size_t n) {
+    g_clip_loading = 0;
+    g_clip_bytes = malloc(n ? n : 1);
+    if (g_clip_bytes && n) memcpy(g_clip_bytes, d, n);
+    g_clip_player = g_clip_bytes ? ocv_player_open(g_clip_bytes, n) : NULL;
+    if (g_clip_player) { ocv_player_volume(g_clip_player, g_vm_volume); ocv_player_play(g_clip_player); }
+    else { clip_close(); ocg_feedback_failed("This audio clip could not be played"); }
+}
+
+void ocg_composer_clip_press(uint64_t aid, float seek) {
+    if (!aid || !ocg_ui_client()) return;
+    if (aid == g_clip_aid && g_clip_player) {
+        ocv_player_status st; ocv_player_status_get(g_clip_player, &st);
+        if (seek >= 0) ocv_player_seek(g_clip_player, (uint32_t)(seek * (float)st.duration_ms));
+        else if (st.state == OCV_PLAYER_PLAYING) ocv_player_pause(g_clip_player);
+        else {
+            if (st.state == OCV_PLAYER_ENDED) ocv_player_seek(g_clip_player, 0);
+            ocv_player_play(g_clip_player);
+        }
+    } else if (aid != g_clip_aid || !g_clip_loading) {
+        if (seek >= 0 && aid != g_clip_aid) seek = -1;   /* a scrubber not playing starts it */
+        clip_close();
+        g_clip_aid = aid;
+        size_t n = 0;
+        const uint8_t *d = vcache_get(aid, &n);
+        if (d) clip_open_bytes(d, n);
+        else { g_clip_loading = 1; oca_client_fetch_media(ocg_ui_client(), aid); }
+    }
+    ocg_composer_clip_tick();
+    ocg_ui_invalidate();
+}
+
+void ocg_composer_clip_tick(void) {
+    if (!g_clip_aid) return;
+    if (!g_clip_player) { ocg_msgtext_clip_state_set(g_clip_aid, 0, 0, 0, g_clip_loading); return; }
+    ocv_player_status st; ocv_player_status_get(g_clip_player, &st);
+    if (st.state == OCV_PLAYER_ERROR) { clip_close(); ocg_feedback_failed("This audio clip could not be played"); return; }
+    int ended = st.state == OCV_PLAYER_ENDED;
+    ocg_msgtext_clip_state_set(g_clip_aid, ended ? 0 : st.position_ms, st.duration_ms, st.state == OCV_PLAYER_PLAYING, 0);
+    if (st.state == OCV_PLAYER_PLAYING) ocg_ui_invalidate();   /* the time moves */
+}
+
+void ocg_composer_clip_stop(void) { clip_close(); }
+
+int ocg_composer_vm_missed(uint64_t id) {
+    if (g_clip_loading && id == g_clip_aid) { clip_close(); ocg_feedback_failed("This clip could not be loaded"); return 1; }
+    if (ocg_ui_vm() != OCG_VM_PLAY || !g_vplay_loading || id != g_vplay_aid) return 0;
+    g_vplay_loading = 0;
+    ocg_feedback_failed("This video could not be loaded");
+    return 1;
+}
+
 int ocg_composer_vm_take_bytes(uint64_t id, uint8_t *d, size_t n) {
+    if (g_clip_loading && id == g_clip_aid) {
+        vcache_put(id, d, n);
+        size_t cn = 0;
+        const uint8_t *cd = vcache_get(id, &cn);
+        if (cd) clip_open_bytes(cd, cn); else clip_close();
+        return 1;
+    }
     if (ocg_ui_vm() != OCG_VM_PLAY || !g_vplay_loading || id != g_vplay_aid) return 0;
     vcache_put(id, d, n);
     size_t cn = 0;
@@ -265,6 +438,13 @@ int ocg_composer_vm_take_bytes(uint64_t id, uint8_t *d, size_t n) {
 
 void ocg_composer_vm_send(ocg_window *hwnd) {
     if (!ocg_composer_rec_res.video || !ocg_ui_client() || !ocg_ui_sel()) return;
+    /* Its words still coming: the send waits for them a little (the tick
+     * sends it), so the message goes with its transcript. */
+    if (g_ts_n && !ts_ready(ocg_ui_model()) &&
+        (!g_ts_send_since || ocg_ui_now_ms() - g_ts_send_since < TS_WAIT_MS)) {
+        if (!g_ts_send_since) { g_ts_send_since = ocg_ui_now_ms(); g_vm_fb = ocg_feedback_progress("Transcribing\xE2\x80\xA6"); }
+        return;
+    }
     char cap[8192] = "";
     {
         char *md = ocg_composer_ed_len() > 0 ? ocg_composer_ed_md_all() : NULL;
@@ -281,15 +461,34 @@ void ocg_composer_vm_send(ocg_window *hwnd) {
      * once the caption in the box is still the one judged. */
     if (cap[0] && !ocg_composer_bc_gate(OCG_BCS_VIDEO, pch, 0, cap)) return;
     vm_player_close();                                /* it borrows the bytes being handed over */
-    g_vm_post_tag = oca_client_post_video(ocg_ui_client(), pch, proot,
+    if (g_vm_audio) {
+        g_vm_post_tag = oca_client_post_audio_clip(ocg_ui_client(), pch, proot, ocg_composer_rec_res.video,
+                                                   ocg_composer_rec_res.video_len, ocg_composer_rec_res.duration_ms, cap,
+                                                   proot ? ocg_composer_also_chan() : 0);
+        g_vm_post_audio = 1;
+        ocg_composer_also_chan_set(0);
+        ocg_composer_rec_res.video = NULL;            /* the core owns it now */
+        if (cap[0]) ocg_composer_sent_clear();   /* the caption, and its draft */
+        g_vm_fb = ocg_feedback_progress("Sending audio clip\xE2\x80\xA6");
+        ts_reset();
+        ocg_composer_vm_close(hwnd);
+        return;
+    }
+    g_vm_post_audio = 0;
+    char *transcript = ts_build(ocg_ui_model());
+    g_vm_post_tag = oca_client_post_video_t(ocg_ui_client(), pch, proot,
                                          ocg_composer_rec_res.video, ocg_composer_rec_res.video_len,
                                          ocg_composer_rec_res.poster, ocg_composer_rec_res.poster_len,
                                          ocg_composer_rec_res.duration_ms, (uint16_t)ocg_composer_rec_res.width,
-                                         (uint16_t)ocg_composer_rec_res.height, cap, proot ? ocg_composer_also_chan() : 0);
+                                         (uint16_t)ocg_composer_rec_res.height, cap, proot ? ocg_composer_also_chan() : 0,
+                                         transcript);
+    free(transcript);
+    ts_reset();
     ocg_composer_also_chan_set(0);                                  /* per send (REQ-062) */
     ocg_composer_rec_res.video = ocg_composer_rec_res.poster = NULL;        /* the core owns them now */
-    if (cap[0]) ocg_composer_ed_clear();
-    g_vm_fb = ocg_feedback_progress("Sending video message\xE2\x80\xA6");
+    if (cap[0]) ocg_composer_sent_clear();   /* the caption, and its draft */
+    if (g_vm_fb) ocp_fb_update(ocg_feedback_fb(), g_vm_fb, OCP_FB_PROGRESS, "Sending video message\xE2\x80\xA6", ocg_feedback_now());
+    else g_vm_fb = ocg_feedback_progress("Sending video message\xE2\x80\xA6");
     ocg_composer_vm_close(hwnd);
 }
 
@@ -315,7 +514,8 @@ void ocg_composer_vm_pick_device(ocg_window *hwnd, int camera, int ix) {
 void ocg_composer_vm_command(ocg_window *hwnd, int cmd) {
     ocg_crash_crumb("vm_command %d", cmd);
     switch (cmd) {
-    case OCG_VMC_OPEN:     vm_open_recorder(hwnd); break;
+    case OCG_VMC_OPEN:       vm_open_recorder(hwnd, 0); break;
+    case OCG_VMC_OPEN_AUDIO: vm_open_recorder(hwnd, 1); break;
     case OCG_VMC_RECORD:
         if (ocg_ui_vm() == OCG_VM_REC && ocg_bars_rec() && ocg_bars_rec_phase() == OCG_REC_PREVIEW) {
             ocg_bars_rec_phase_set(OCG_REC_COUNTDOWN); ocg_bars_rec_count_at_set(ocg_ui_now_ms());
@@ -329,6 +529,7 @@ void ocg_composer_vm_command(ocg_window *hwnd, int cmd) {
     case OCG_VMC_CLOSE:    ocg_composer_vm_close(hwnd); break;
     case OCG_VMC_RETAKE:
         vm_player_close();
+        ts_reset();
         ocv_rec_result_free(&ocg_composer_rec_res);
         ocg_composer_rec_open_devices(hwnd);
         break;
@@ -446,6 +647,9 @@ void ocg_composer_vm_command(ocg_window *hwnd, int cmd) {
             if (st.state == OCV_PLAYER_PLAYING) ocv_player_pause(g_vplayer); else ocv_player_play(g_vplayer);
         }
         break;
+    case OCG_VMC_CAPTIONS:
+        if (ocg_ui_client()) oca_client_set_setting(ocg_ui_client(), "vm_captions", vm_captions_on() ? "off" : "on");
+        break;
     case OCG_VMC_MUTE:
         g_vm_muted = !g_vm_muted;
         if (g_vplayer) ocv_player_volume(g_vplayer, g_vm_muted ? 0.0f : g_vm_volume);
@@ -468,14 +672,17 @@ void ocg_composer_vm_command(ocg_window *hwnd, int cmd) {
 
 void ocg_composer_vm_tick(ocg_window *hwnd, const oca_model *m) {
     if (m && g_vm_post_tag) {
-        if (m->media_posted_tag == g_vm_post_tag) {
-            if (g_vm_fb) ocp_fb_update(ocg_feedback_fb(), g_vm_fb, OCP_FB_CONFIRM, "Video message sent.", ocg_feedback_now());
-        else ocg_feedback_confirm("Video message sent.");
+        const oca_xfer_state *st = oca_model_xfer(m, g_vm_post_tag);
+        if (m->media_posted_tag == g_vm_post_tag || (st && st->phase == 1)) {
+            const char *sent = g_vm_post_audio ? "Audio clip sent." : "Video message sent.";
+            if (g_vm_fb) ocp_fb_update(ocg_feedback_fb(), g_vm_fb, OCP_FB_CONFIRM, sent, ocg_feedback_now());
+            else ocg_feedback_confirm(sent);
         g_vm_fb = 0;
             g_vm_post_tag = 0;
-        } else if (m->xfer_tag == g_vm_post_tag && m->xfer_phase == 2) {
+        } else if (st && st->phase == 2) {
             {
-            const char *why = m->status[0] ? m->status : "The video message could not be sent.";
+            const char *why = m->status[0] ? m->status : g_vm_post_audio ? "The audio clip could not be sent."
+                                                                          : "The video message could not be sent.";
             if (g_vm_fb) ocp_fb_update(ocg_feedback_fb(), g_vm_fb, OCP_FB_FAILED, why, ocg_feedback_now()); else ocg_feedback_failed(why);
             g_vm_fb = 0;
         }
@@ -483,6 +690,9 @@ void ocg_composer_vm_tick(ocg_window *hwnd, const oca_model *m) {
         }
     }
     if (ocg_ui_vm() != OCG_VM_REC) return;
+    /* A send waiting on the transcript: sent once its words are in, or the wait is over. */
+    if (g_ts_send_since && m && (ts_ready(m) || ocg_ui_now_ms() - g_ts_send_since >= TS_WAIT_MS))
+        ocg_composer_vm_send(hwnd);
     if (ocg_bars_rec_phase() == OCG_REC_COUNTDOWN && ocg_ui_now_ms() - ocg_bars_rec_count_at() >= 3000) {
         if (ocg_bars_rec() && ocv_recorder_start(ocg_bars_rec()) == 0) { ocg_bars_rec_phase_set(OCG_REC_RECORDING); vm_set_title(hwnd, 1); }
         else ocg_bars_rec_phase_set(OCG_REC_PREVIEW);
@@ -496,6 +706,7 @@ void ocg_composer_vm_tick(ocg_window *hwnd, const oca_model *m) {
             ocv_recorder_close(ocg_bars_rec()); ocg_bars_rec_set(NULL);
             ocg_composer_vm_tex_drop();
             g_vplayer = ocv_player_open(ocg_composer_rec_res.video, ocg_composer_rec_res.video_len);
+            ts_begin();                       /* its words, while it is reviewed */
             ocg_bars_rec_phase_set(OCG_REC_REVIEW);
             vm_set_title(hwnd, 0);
         } else if (st.state == OCV_REC_ERROR) {
@@ -554,12 +765,136 @@ static const char *rec_error_text(int err) {
     case OCV_REC_CAMERA_NODEVICE: return "No camera was found.";
     case OCV_REC_CAMERA_BUSY:     return "The camera is in use by another app.";
     case OCV_REC_MIC_BUSY:        return "The microphone is in use by voice input.";
+    case OCV_REC_MIC_NODEVICE:    return "No microphone was found.";
     case OCV_REC_SCREEN_DENIED:
         snprintf(why, sizeof why, "%s would not let OpenChime record that.", ocg_plat_privacy_name()); return why;
     case OCV_REC_SCREEN_UNSUPPORTED:
         snprintf(why, sizeof why, "%s cannot record the screen.", ocg_plat_privacy_name()); return why;
     case OCV_REC_SCREEN_GONE:     return "That window is no longer open.";
     default:                     return "The recording could not start.";
+    }
+}
+
+/* The card recording an audio clip (REQ-273): the microphone, its level and the
+ * time while recording; play, retake, discard and send in review. No picture. */
+static void vm_draw_audio_card(ocg_gfx *rt, float W, float H) {
+    float bh = OCG_UIS(34);
+    float cw = OCG_UIS(520); if (cw > W - 40) cw = W - 40;
+    float ch = OCG_UIS(56) + OCG_UIS(110) + OCG_UIS(60);
+    ocg_rectf card = ocg_draw_rf((W - cw) / 2, (H - ch) / 2, (W + cw) / 2, (H + ch) / 2);
+    ocg_draw_fill_round(rt, card, OCG_R_OVERLAY, OCG_COL_BASE);
+    ocg_draw_stroke_round(rt, card, OCG_R_OVERLAY, OCG_COL_BORDER, 1.0f);
+    int phase = ocg_bars_rec_phase();
+    ocg_draw_text(rt, phase == OCG_REC_REVIEW ? "Review your audio clip" : "Record an audio clip", ocg_draw_display(),
+                  ocg_draw_rf(card.left + OCG_UIS(20), card.top + OCG_UIS(16), card.right - OCG_UIS(60), card.top + OCG_UIS(44)), OCG_COL_TEXT);
+    g_vm_close_rect = ocg_draw_rf(card.right - OCG_UIS(44), card.top + OCG_UIS(12), card.right - OCG_UIS(16), card.top + OCG_UIS(40));
+    ocg_draw_ui()->align = ST_ALIGN_CENTER;
+    ocg_draw_text(rt, "\xC3\x97", ocg_draw_ui(), g_vm_close_rect, OCG_COL_MUTED);
+    ocg_draw_ui()->align = ST_ALIGN_LEFT;
+
+    /* The middle: a microphone, then the line under it -- the time, the level. */
+    ocg_rectf mid = ocg_draw_rf(card.left + OCG_UIS(20), card.top + OCG_UIS(56), card.right - OCG_UIS(20), card.top + OCG_UIS(156));
+    ocg_draw_fill_round(rt, mid, OCG_R_CONTROL, OCG_COL_INPUT);
+    ocv_rec_status st; memset(&st, 0, sizeof st);
+    if (ocg_bars_rec()) ocv_recorder_status(ocg_bars_rec(), &st);
+    float cx = (mid.left + mid.right) / 2, ix = OCG_UIS(30);
+    uint32_t icol = phase == OCG_REC_RECORDING ? OCG_COL_DANGER : phase == OCG_REC_ERROR ? OCG_COL_MUTED : OCG_COL_ACCENT;
+    ocg_draw_lucide(rt, OCP_ICON_MIC, ocg_draw_rf(cx - ix / 2, mid.top + OCG_UIS(14), cx + ix / 2, mid.top + OCG_UIS(14) + ix), icol);
+    char errline[320];
+    snprintf(errline, sizeof errline, "%s%s%s%s", rec_error_text(g_rec_err),
+             g_rec_detail[0] && g_rec_err == OCV_REC_FAILED ? "  (" : "",
+             g_rec_detail[0] && g_rec_err == OCV_REC_FAILED ? g_rec_detail : "",
+             g_rec_detail[0] && g_rec_err == OCV_REC_FAILED ? ")" : "");
+    char line[96] = "";
+    if (phase == OCG_REC_ERROR) snprintf(line, sizeof line, "%s", errline);
+    else if (phase == OCG_REC_FINISHING) snprintf(line, sizeof line, "Finishing\xE2\x80\xA6");
+    else if (phase == OCG_REC_COUNTDOWN) {
+        int left = 3 - (int)((ocg_ui_now_ms() - ocg_bars_rec_count_at()) / 1000);
+        snprintf(line, sizeof line, "Recording in %d\xE2\x80\xA6", left < 1 ? 1 : left);
+    } else if (phase == OCG_REC_RECORDING) {
+        char e[16], c[16];
+        oca_model_format_duration(st.elapsed_ms, e, sizeof e);
+        oca_model_format_duration(st.cap_ms, c, sizeof c);
+        snprintf(line, sizeof line, "Recording  %s / %s", e, c);
+    } else if (phase == OCG_REC_REVIEW) {
+        char d[16], pp[16];
+        ocv_player_status ps; memset(&ps, 0, sizeof ps);
+        if (g_vplayer) ocv_player_status_get(g_vplayer, &ps);
+        oca_model_format_duration(ps.position_ms, pp, sizeof pp);
+        oca_model_format_duration(ocg_composer_rec_res.duration_ms, d, sizeof d);
+        snprintf(line, sizeof line, "%s / %s", pp, d);
+    } else {
+        snprintf(line, sizeof line, ocg_bars_rec() ? "Up to 5 minutes" : "Starting the microphone\xE2\x80\xA6");
+    }
+    ocg_draw_ui()->align = ST_ALIGN_CENTER;
+    ocg_rectf lr = ocg_draw_rf(mid.left + OCG_UIS(10), mid.top + OCG_UIS(52), mid.right - OCG_UIS(10), mid.top + OCG_UIS(74));
+    ocg_draw_text(rt, line, ocg_draw_ui(), lr, phase == OCG_REC_ERROR ? OCG_COL_DANGER : OCG_COL_TEXT);
+    ocg_draw_ui()->align = ST_ALIGN_LEFT;
+    ocg_draw_control("vm.audio.status", line, lr);
+    /* The level, or in review how far it has played. */
+    ocg_rectf meter = ocg_draw_rf(cx - OCG_UIS(120), mid.top + OCG_UIS(82), cx + OCG_UIS(120), mid.top + OCG_UIS(90));
+    float fill = 0;
+    if (phase == OCG_REC_REVIEW) {
+        ocv_player_status ps; memset(&ps, 0, sizeof ps);
+        if (g_vplayer) ocv_player_status_get(g_vplayer, &ps);
+        fill = ps.duration_ms ? (float)ps.position_ms / (float)ps.duration_ms : 0;
+    } else if (ocg_bars_rec() && st.has_audio && (phase == OCG_REC_PREVIEW || phase == OCG_REC_RECORDING)) {
+        fill = (float)st.level / 32767.0f;
+    }
+    if (fill > 1) fill = 1;
+    if (phase != OCG_REC_ERROR) {
+        ocg_draw_fill_round(rt, meter, OCG_UIS(4), OCG_COL_BASE);
+        if (fill > 0.01f)
+            ocg_draw_fill_round(rt, ocg_draw_rf(meter.left, meter.top, meter.left + (meter.right - meter.left) * fill, meter.bottom),
+                                OCG_UIS(4), phase == OCG_REC_REVIEW ? OCG_COL_ACCENT : OCG_COL_ONLINE);
+    }
+
+    float by = card.bottom - OCG_UIS(16) - bh, bx = card.right - OCG_UIS(20);
+    #define VA_RBTN(label, cmd, primary, danger) do { \
+        float w_ = ocg_draw_btn_width(label); ocg_rectf r_ = ocg_draw_rf(bx - w_, by, bx, by + bh); \
+        vm_btn(rt, r_, label, cmd, primary, danger); bx = r_.left - 10; } while (0)
+    switch (phase) {
+    case OCG_REC_PREVIEW:   VA_RBTN("Record", OCG_VMC_RECORD, 1, 0); VA_RBTN("Cancel", OCG_VMC_CLOSE, 0, 0); break;
+    case OCG_REC_COUNTDOWN: VA_RBTN("Cancel countdown", OCG_VMC_STOP, 0, 0); break;
+    case OCG_REC_RECORDING: VA_RBTN("Stop", OCG_VMC_STOP, 1, 0); break;
+    case OCG_REC_FINISHING: break;
+    case OCG_REC_REVIEW: {
+        VA_RBTN("Send", OCG_VMC_SEND, 1, 0);
+        VA_RBTN("Retake", OCG_VMC_RETAKE, 0, 0);
+        ocv_player_status rps; memset(&rps, 0, sizeof rps);
+        if (g_vplayer) ocv_player_status_get(g_vplayer, &rps);
+        VA_RBTN(rps.state == OCV_PLAYER_PLAYING ? "Pause" : "Play", OCG_VMC_PLAYPAUSE, 0, 0);
+        VA_RBTN("Discard", OCG_VMC_DISCARD, 0, 1);
+        break; }
+    case OCG_REC_ERROR:
+        if (g_rec_err == OCV_REC_MIC_DENIED && ocg_plat_has_privacy_settings())
+            VA_RBTN("Open privacy settings", OCG_VMC_PRIVACY, 1, 0);
+        VA_RBTN("Close", OCG_VMC_CLOSE, 0, 0);
+        break;
+    }
+    #undef VA_RBTN
+    /* Which microphone, left, before recording. */
+    if ((phase == OCG_REC_PREVIEW || phase == OCG_REC_ERROR) && ocg_composer_vm_nmics > 0) {
+        float lx = card.left + OCG_UIS(20), room = bx - lx - 10;
+        if (room > OCG_UIS(260)) room = OCG_UIS(260);
+        if (room > OCG_UIS(80)) {
+            ocg_rectf f = ocg_draw_rf(lx, by, lx + room, by + bh);
+            int hot = ocg_draw_in_rect(f, (float)ocg_draw_mouse_x(), (float)ocg_draw_mouse_y());
+            int open = ocg_ui_menu() == OCG_MENU_SECTION && ocg_menu_x() == f.left;
+            ocg_draw_fill_round(rt, f, OCG_R_CONTROL, hot || open ? OCG_COL_HOVER : OCG_COL_INPUT);
+            ocg_draw_stroke_round(rt, f, OCG_R_CONTROL, open ? OCG_COL_ACCENT : OCG_COL_BORDER, 1.0f);
+            const char *name = ocg_composer_vm_mics[ocg_composer_vm_mic].name;
+            ocg_draw_text(rt, name, ocg_draw_ui(), ocg_draw_rf(f.left + OCG_UIS(10), f.top + (bh - OCG_UIS(20)) / 2,
+                                                               f.right - OCG_UIS(30), f.top + (bh + OCG_UIS(20)) / 2), OCG_COL_TEXT);
+            ocg_draw_text(rt, "\xE2\x96\xBE", ocg_draw_ui(), ocg_draw_rf(f.right - OCG_UIS(22), f.top + (bh - OCG_UIS(20)) / 2,
+                                                                       f.right - OCG_UIS(6), f.top + (bh + OCG_UIS(20)) / 2), OCG_COL_MUTED);
+            if (g_n_vm_btns < OCG_VM_MAX_BTNS) {
+                g_vm_btns[g_n_vm_btns].r = f;
+                g_vm_btns[g_n_vm_btns].cmd = OCG_VMC_MIC;
+                snprintf(g_vm_btns[g_n_vm_btns].label, sizeof g_vm_btns[0].label, "Microphone: %s", name);
+                g_n_vm_btns++;
+            }
+        }
     }
 }
 
@@ -571,6 +906,7 @@ void ocg_composer_draw_video_overlay(ocg_gfx *rt, const oca_model *m, float W, f
     ocg_gfx_fill(rt, ocg_draw_gr(ocg_draw_rf(0, 0, W, H)), 0x000000, ocg_ui_vm() == OCG_VM_PLAY ? 0.95f : 0.55f);
     float bh = OCG_UIS(34);
 
+    if (ocg_ui_vm() == OCG_VM_REC && g_vm_audio) { vm_draw_audio_card(rt, W, H); return; }
     if (ocg_ui_vm() == OCG_VM_REC) {
         float cw = OCG_UIS(640); if (cw > W - 40) cw = W - 40;
         float vh = cw * 9.0f / 16.0f;
@@ -836,6 +1172,42 @@ void ocg_composer_draw_video_overlay(ocg_gfx *rt, const oca_model *m, float W, f
         g_vm_btns[g_n_vm_btns].r = dlr; g_vm_btns[g_n_vm_btns].cmd = OCG_VMC_DOWNLOAD;
         snprintf(g_vm_btns[g_n_vm_btns].label, sizeof g_vm_btns[0].label, "Download");
         g_n_vm_btns++;
+    }
+    /* Captions (VIDEO-MESSAGES.md §10b): the transcript's line at this moment,
+     * over the bottom of the picture, and CC beside the volume to turn them
+     * off and on. */
+    if (g_vplay_tid) {
+        ocg_rectf ccr = ocg_draw_rf(mur.left - OCG_UIS(8) - isz, dlr.top, mur.left - OCG_UIS(8), dlr.bottom);
+        int on = vm_captions_on();
+        if (on) ocg_draw_fill_round(rt, ccr, OCG_UIS(4), 0x606060);
+        ocg_draw_meta()->align = ST_ALIGN_CENTER;
+        ocg_draw_text(rt, "CC", ocg_draw_meta(), ocg_draw_rf(ccr.left, icy - OCG_UIS(9), ccr.right, icy + OCG_UIS(11)), on ? 0xFFFFFF : 0x909090);
+        ocg_draw_meta()->align = ST_ALIGN_LEFT;
+        if (g_n_vm_btns < OCG_VM_MAX_BTNS) {
+            g_vm_btns[g_n_vm_btns].r = ccr; g_vm_btns[g_n_vm_btns].cmd = OCG_VMC_CAPTIONS;
+            snprintf(g_vm_btns[g_n_vm_btns].label, sizeof g_vm_btns[0].label, "Captions: %s", on ? "on" : "off");
+            g_n_vm_btns++;
+        }
+        mur = ccr;                                   /* the time sits left of it */
+        size_t tl = 0;
+        const char *tt = on ? ocg_msgtext_snip_text(g_vplay_tid, &tl) : NULL;
+        if (on && !tt) ocg_msgtext_snip_want(g_vplay_tid);   /* one fetch at a time: asked again until it comes */
+        oca_tline lines[256];
+        size_t nl = tt ? oca_transcript_parse(tt, tl, lines, 256) : 0;
+        int at = nl ? oca_transcript_line_at(lines, nl, ps.position_ms) : -1;
+        if (at >= 0) {
+            char cap[512];
+            snprintf(cap, sizeof cap, "%.*s", (int)(lines[at].len < 500 ? lines[at].len : 500), lines[at].text);
+            float cw = ocg_draw_text_width(cap, ocg_draw_ui()) + OCG_UIS(24), maxw = (vbox.right - vbox.left) * 0.8f;
+            if (cw > maxw) cw = maxw;
+            float cx = (vbox.left + vbox.right) / 2;
+            ocg_rectf cb = ocg_draw_rf(cx - cw / 2, vbox.bottom - OCG_UIS(36), cx + cw / 2, vbox.bottom - OCG_UIS(4));
+            ocg_draw_fill_round_a(rt, cb, OCG_UIS(4), 0x000000, 0.72f);
+            ocg_draw_ui()->align = ST_ALIGN_CENTER;
+            ocg_draw_text(rt, cap, ocg_draw_ui(), ocg_draw_rf(cb.left + OCG_UIS(8), cb.top + OCG_UIS(6), cb.right - OCG_UIS(8), cb.bottom - OCG_UIS(6)), 0xFFFFFF);
+            ocg_draw_ui()->align = ST_ALIGN_LEFT;
+            ocg_draw_control("player.caption", cap, cb);
+        }
     }
     char p[16], d[16], t[40];
     oca_model_format_duration(ps.position_ms, p, sizeof p);

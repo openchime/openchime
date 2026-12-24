@@ -14,7 +14,7 @@
 
 typedef struct { ocg_rectf r; int row, act; } ocg_wsmgr_hit;
 
-enum { OCG_WSM_GO = 0, OCG_WSM_SIGNOUT, OCG_WSM_FORGET };
+enum { OCG_WSM_GO = 0, OCG_WSM_SIGNOUT, OCG_WSM_FORGET, OCG_WSM_PICK };
 
 ocg_rectf ocg_wsmgr_wsm_qbox(void);
 const char *ocg_wsmgr_confirm_ws(void);

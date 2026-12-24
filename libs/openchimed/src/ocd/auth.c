@@ -2,6 +2,7 @@
  * entropy (the daemon is Linux-only, per its epoll/eventfd core). */
 
 #include "ocd/auth.h"
+#include "ocs/random.h"
 
 #include "argon2.h"
 #include <mbedtls/md.h>
@@ -12,7 +13,13 @@
 #include <fcntl.h>
 #include <unistd.h>
 
-int ocd_rand_bytes(void *buf, size_t n) {
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+int ocd_rand_bytes_harness(const char *who, void *buf, size_t n) {
+    return ocs_random_seeded_harness(who, buf, n) ? 0 : (ocd_rand_bytes)(buf, n);
+}
+#endif
+
+int (ocd_rand_bytes)(void *buf, size_t n) {
     int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
     if (fd < 0) return -1;
     unsigned char *p = buf;

@@ -143,6 +143,15 @@ static void test_noise_rules(void) {
     ocx_noise_result r;
     CHECK(ocx_noise_xx_split(&a, &r) != 0);
     ocx_noise_xx_wipe(&a); ocx_noise_xx_wipe(&b);
+
+    /* A first message whose ephemeral is a small-order point (all zero): read,
+     * since reading it only stores and hashes it; refused when the reply mixes
+     * it, so the handshake never completes. */
+    uint8_t zero[32] = { 0 };
+    CHECK(ocx_noise_xx_init(&b, 0, pro, sizeof pro, sb) == 0);
+    CHECK(ocx_noise_xx_read(&b, zero, sizeof zero, p, sizeof p, &pn) == 0 && pn == 0);   /* contract: read */
+    CHECK(ocx_noise_xx_write(&b, NULL, 0, m, sizeof m, &n) == -1);                          /* contract: the reply fails */
+    ocx_noise_xx_wipe(&b);
 }
 
 /* --- the ratchet ------------------------------------------------------------ */

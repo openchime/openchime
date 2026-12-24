@@ -25,12 +25,15 @@
 
 #include "occ/call_media.h"   /* the media engine's seam, occ_call_media */
 
-/* Getting back into a call this device was put out of (PROTOCOL.md §5.17): at
- * most OCA_CALLSIG_REJOINS rejoins in any OCA_CALLSIG_REJOIN_MS, and given up
- * that long after the loss; after a reconnect, given up when the call is not
- * reported within OCA_CALLSIG_STATE_WAIT_MS of signing in. */
-#define OCA_CALLSIG_REJOINS         3
-#define OCA_CALLSIG_REJOIN_MS       60000u
+/* Getting back into a call this device was put out of (PROTOCOL.md §5.17): the
+ * first rejoin at once, each later one after a delay doubling from
+ * OCA_CALLSIG_BACKOFF_MIN_MS to OCA_CALLSIG_BACKOFF_MAX_MS, reset once the device
+ * has held its place for OCA_CALLSIG_BACKOFF_HELD_MS. There is no overall limit:
+ * it stops when it is back in, when the call ends -- or is not reported within
+ * OCA_CALLSIG_STATE_WAIT_MS of signing in -- or when the person leaves. */
+#define OCA_CALLSIG_BACKOFF_MIN_MS  1000u
+#define OCA_CALLSIG_BACKOFF_MAX_MS  30000u
+#define OCA_CALLSIG_BACKOFF_HELD_MS 30000u
 #define OCA_CALLSIG_STATE_WAIT_MS   5000u
 
 /* Packets queued for the connection, oldest first; past OCA_CALLSIG_TCPQ the
@@ -71,10 +74,23 @@ typedef struct {
         uint64_t call_id;
         uint64_t since_ms;         /* when it was lost */
         uint64_t authed_ms;        /* a connection signed in since; 0 = none yet */
-        int      sent;             /* its CALL_JOIN went on this connection */
+        int      sent;             /* its CALL_JOIN went on this connection, unanswered */
+        int      ready;            /* the call is known to be there: join when due */
+        uint64_t next_at;          /* no rejoin before this (the backoff) */
+        int      cam;              /* the camera was on when it was lost */
     } rj;
-    uint64_t rj_at[OCA_CALLSIG_REJOINS];   /* when the last rejoins were sent */
-    uint64_t rejoin_ms, state_wait_ms;    /* a test's shorter bounds; 0 = the defaults */
+    uint64_t rj_delay;                    /* the next wait after a rejoin; 0 = none yet */
+    uint64_t rj_sent_at;                  /* when the last rejoin went */
+    uint64_t joined_at;                   /* when this device last got in */
+    int      cam_on;                      /* this device's camera, as last told the daemon */
+    uint64_t state_wait_ms;               /* a test's shorter bound; 0 = the default */
+
+    /* Screens shared in the call (REQ-161): everyone sharing, in the order they
+     * began; the one this device shows -- the viewer's choice while it shares,
+     * else the newest that is not this device's -- and that choice. */
+    uint64_t sharers[OCW_MAX_CALL_SHARERS];
+    uint8_t  n_sharers;
+    uint64_t watching, watch_pref;
     uint64_t now_ms;                      /* the clock, as last told (lost, authed, tick) */
 } oca_callsig;
 
@@ -114,8 +130,11 @@ void oca_callsig_authed(oca_callsig *cs, uint64_t now_ms);
  * device is in, and no rejoin. */
 void oca_callsig_quit(oca_callsig *cs, oca_callsig_write write, void *wctx, oca_queue *to_ui);
 
-/* A call request was refused: a rejoin waiting on one is given up. */
-void oca_callsig_refused(oca_callsig *cs, oca_queue *to_ui);
+/* A call request was refused with `code`. A rejoin waiting on it is tried again
+ * on its backoff when the call was full (a seat can open), and given up
+ * otherwise. 1 when it will be tried again: the refusal is not the person's to
+ * see. */
+int oca_callsig_refused(oca_callsig *cs, oca_queue *to_ui, uint16_t code);
 
 /* Time passing: a moved media path is rejoined, and a rejoin past its bounds is
  * given up. `write` NULL while there is no connection. */

@@ -1,5 +1,6 @@
 /* The header and tab strip, the banner, and the find bar. */
 
+#include "ocg/help.h"
 #include "ocg/header.h"
 #include "ocg/admin.h"
 #include "ocg/bars.h"
@@ -28,6 +29,8 @@
 
 #define UNREAD_CHIP_W OCG_UIS(70)
 
+static ocg_rectf g_name_btn;      /* the channel's name: Channel properties */
+
 static void topbar_field_draw(ocg_gfx *rt, const oca_model *m, float W);
 static void topbar_help_draw(ocg_gfx *rt, float W);
 static void topbar_hist_buttons(ocg_gfx *rt, float x);
@@ -39,8 +42,11 @@ static ocg_rectf g_retry_btn;              /* banner action hit-box */
 static int  g_banner_on;                     /* banner drawn this frame (arms the hit-box) */
 
 static int  g_banner_action;           /* what the banner's button does (FBA_*) */
+static char g_banner_label[64];        /* ... and what it says */
 
 static ocg_rectf g_top_clear;      /* the field's clear button, while it holds text */
+
+static ocg_rectf g_focus_end_btn;  /* the top bar's End focus, while focusing */
 
 static ocg_rectf g_top_help;
 
@@ -55,6 +61,8 @@ static ocg_rectf g_addppl_btn;
 static ocg_rectf g_hist_back_btn;
 
 static ocg_rectf g_hist_fwd_btn;
+
+static ocg_rectf g_hist_list_btn;   /* History: the recent places */
 
 static ocg_rectf g_tab_r[OCG_TAB_COUNT];  /* tab hit-boxes */
 
@@ -73,8 +81,10 @@ int ocg_header_topbar_click(ocg_window *hwnd, int x, int y) {
     if (ocg_ui_menu()) { ocg_ui_menu_set(OCG_MENU_NONE); ocg_menu_hover_set(-1); ocg_menu_submenu_close(); ocg_ui_invalidate(); return 1; }
     if (ocg_draw_in_rect(g_hist_back_btn, x, y)) { ocg_history_hist_go(-1); ocg_ui_invalidate(); return 1; }
     if (ocg_draw_in_rect(g_hist_fwd_btn, x, y))  { ocg_history_hist_go( 1); ocg_ui_invalidate(); return 1; }
+    if (ocg_draw_in_rect(g_hist_list_btn, x, y)) { ocg_history_recent_menu_open(g_hist_list_btn.left, 4); return 1; }
     if (ocg_draw_in_rect(g_top_clear, x, y))     { ocg_header_topbar_clear(hwnd); return 1; }
     if (ocg_draw_in_rect(g_top_help, x, y))      { ocg_header_topbar_help_open(); return 1; }
+    if (ocg_draw_in_rect(g_focus_end_btn, x, y)) { ocg_ui_command(hwnd, OCG_CMD_FOCUS_END); return 1; }
     return 1;
 }
 
@@ -84,6 +94,25 @@ void ocg_header_draw_topbar(ocg_gfx *rt, const oca_model *m, float W) {
     topbar_hist_buttons(rt, OCG_RAIL_W + OCG_UIS(8));
     topbar_field_draw(rt, m, W);
     topbar_help_draw(rt, W);
+    /* Focusing: said, with how long is left and End focus, left of Help. */
+    g_focus_end_btn = ocg_draw_rf(0, 0, 0, 0);
+    const oca_focus *fo = ocg_ui_focus();
+    if (fo->active) {
+        char line[64];
+        uint64_t now = ocg_ui_wall_ms();
+        if (fo->until_ms > now) snprintf(line, sizeof line, "Focusing \xC2\xB7 %llu min left",
+                                         (unsigned long long)((fo->until_ms - now + 59999) / 60000));
+        else snprintf(line, sizeof line, "Focusing");
+        float bh = OCG_UIS(24), by = -OCG_TOPBAR_H + (OCG_TOPBAR_H - bh) / 2;
+        float ew = ocg_draw_text_width("End focus", ocg_draw_meta()) + 20;
+        float right = g_top_help.left > 0 ? g_top_help.left - 10 : W - 50;
+        g_focus_end_btn = ocg_draw_rf(right - ew, by, right, by + bh);
+        ocg_draw_chip_r(rt, g_focus_end_btn, "End focus", 0);
+        ocg_draw_control("focus.end", "End focus", g_focus_end_btn);
+        float lw = ocg_draw_text_width(line, ocg_draw_meta());
+        ocg_draw_text(rt, line, ocg_draw_meta(), ocg_draw_rf(g_focus_end_btn.left - 10 - lw, by, g_focus_end_btn.left - 6, by + bh),
+                      OCG_COL_RAIL_ICON);
+    }
 }
 
 /* The view's search: messages in a conversation (limited to it) or anywhere
@@ -154,6 +183,8 @@ static void topbar_help_draw(ocg_gfx *rt, float W) {
 
 void ocg_header_topbar_help_open(void) {
     ocg_menu_n_mi_set(0);
+    OCG_MI_ITEM(OCG_HELP_CMD_LIST, "Help articles");
+    OCG_MI_ITEM(OCG_HELP_CMD_TOUR, "Show the tour");
     OCG_MI_ITEM(72, "Keyboard shortcuts");
     OCG_MI_ITEM(OCG_ABOUT_CMD_WHATSNEW, "What's new");
     OCG_MI_ITEM(89, "About OpenChime");
@@ -207,6 +238,13 @@ static void topbar_hist_buttons(ocg_gfx *rt, float x) {
         ocg_draw_text(rt, ar, ocg_draw_ui(), ocg_draw_rf(ax, b.top, b.right, b.bottom),
                   can ? OCG_COL_RAIL_ICON : OCG_COL_FAINT);
     }
+    /* History: where you have been, to go straight back to one. */
+    g_hist_list_btn = ocg_draw_rf(g_hist_fwd_btn.right + OCG_UIS(2), by, g_hist_fwd_btn.right + OCG_UIS(2) + bs, by + bs);
+    ocg_history_list_btn_x_set(g_hist_list_btn.left);   /* where Ctrl+Shift+Y opens the list */
+    if (ocg_draw_in_rect(g_hist_list_btn, ocg_draw_mouse_x(), ocg_draw_mouse_y()))
+        ocg_draw_fill_round_a(rt, g_hist_list_btn, OCG_R_CONTROL, 0xFFFFFF, 0.12f);
+    ocg_draw_lucide(rt, OCP_ICON_CHEVRON_DOWN, ocg_draw_rf(g_hist_list_btn.left + 6, g_hist_list_btn.top + 6,
+                                                   g_hist_list_btn.right - 6, g_hist_list_btn.bottom - 6), OCG_COL_RAIL_ICON);
 }
 
 /* Back and forward, ahead of a header's title, as a browser's: dimmed while
@@ -229,6 +267,7 @@ static void draw_dms_header(ocg_gfx *rt, float x0, float w) {
     float bh = OCG_UIS(30), by = (OCG_EMOJI_HEADER_H - bh) / 2, right = x0 + w - OCG_UIS(16);
     g_dms_new_btn = ocg_draw_rf(right - ocg_msgtext_call_button_w("New message", OCP_ICON_SQUARE_PEN), by, right, by + bh);
     ocg_msgtext_call_button(rt, g_dms_new_btn, OCP_ICON_SQUARE_PEN, "New message", 0, 0);
+    ocg_draw_control("dms.new", "New message", g_dms_new_btn);
     ocg_draw_text(rt, "Direct messages", ocg_draw_title(), ocg_draw_rf(tx, 0, g_dms_new_btn.left - OCG_UIS(12), OCG_EMOJI_HEADER_H), OCG_COL_TEXT);
 }
 
@@ -240,7 +279,7 @@ void ocg_header_draw_header(ocg_gfx *rt, const oca_model *m, float x0, float w) 
     const oca_channel *c = ocg_ui_sel() ? oca_model_channel((oca_model *)m, ocg_ui_sel()) : NULL;
     char title[160] = "OpenChime";
     if (c) ocg_ui_channel_label(m, c, title, sizeof title);
-    /* An encrypted DM (PRIVATE-DM.md): a lock before its name, its safety number
+    /* An encrypted DM (PRIVATE-DM.md): a lock before its name, its safety words
      * and End on the right, and nothing that reads its text on the server. */
     const oca_pdm_view *pv = c && c->e2e ? oca_model_pdm((oca_model *)m, c->channel_id) : NULL;
     int e2e = c && c->e2e;
@@ -305,7 +344,7 @@ void ocg_header_draw_header(ocg_gfx *rt, const oca_model *m, float x0, float w) 
     if (c && c->kind != OCW_CHANNEL_KIND_DM) right_used += OCG_UIS(42);  /* Add people */
     if (c && !e2e && oca_model_summarize_available(m))               /* Summarize */
         right_used += OCG_UIS(38) + ocg_draw_text_width("Summarize", ocg_draw_meta()) + OCG_UIS(12);
-    if (pv && pv->safety[0]) right_used += ocg_msgtext_call_button_w("Safety number", OCP_ICON_SHIELD) + OCG_UIS(8);
+    if (pv && pv->safety[0]) right_used += ocg_msgtext_call_button_w("Safety words", OCP_ICON_SHIELD) + OCG_UIS(8);
     if (pv && pv->state != OCA_PDM_EV_ENDED) right_used += ocg_msgtext_call_button_w("End", -1) + OCG_UIS(8);
     /* Back and forward, ahead of the title, as a browser's: dimmed while there
      * is nowhere to go. The title starts after them. */
@@ -321,6 +360,18 @@ void ocg_header_draw_header(ocg_gfx *rt, const oca_model *m, float x0, float w) 
     }
     float title_r = x0 + w - right_used - OCG_UIS(12);
     if (title_r < tx + OCG_UIS(60)) title_r = tx + OCG_UIS(60);   /* never nothing at all */
+    /* A channel's name opens Channel properties (chprops.h); a DM's opens nothing. */
+    g_name_btn = ocg_draw_rf(0, 0, 0, 0);
+    if (c && c->kind != OCW_CHANNEL_KIND_DM) {
+        float nw = ocg_draw_text_width(title, ocg_draw_display()) + OCG_UIS(8);
+        float nr = tx + nw < title_r ? tx + nw : title_r;
+        g_name_btn = (typing[0] || topic) ? ocg_draw_rf(tx - 4, 6, nr, 34) : ocg_draw_rf(tx - 4, OCG_UIS(10), nr, OCG_EMOJI_HEADER_H - OCG_UIS(10));
+        if (ocg_draw_in_rect(g_name_btn, ocg_draw_mouse_x(), ocg_draw_mouse_y()) && !ocg_ui_pointer_blocked())
+            ocg_draw_fill_round(rt, g_name_btn, OCG_R_CONTROL, OCG_COL_HOVER);
+        char nm[200];
+        snprintf(nm, sizeof nm, "%s, channel properties", title);
+        ocg_draw_control("header.name", nm, g_name_btn);
+    }
 
     if (typing[0]) {
         ocg_draw_text(rt, title, ocg_draw_display(), ocg_draw_rf(tx, 6, title_r, 34), OCG_COL_TEXT);
@@ -345,11 +396,17 @@ void ocg_header_draw_header(ocg_gfx *rt, const oca_model *m, float x0, float w) 
         ocg_draw_text(rt, mc, ocg_draw_meta(), ocg_draw_rf(g_memchip.left + 25, g_memchip.top,
                                       g_memchip.right, g_memchip.bottom), mcol);
     g_members_btn = ocg_draw_rf(0, 0, 0, 0);   /* superseded by the chip */
+    {   /* the chip, as a screen reader finds it: what it counts, and whether the pane is open */
+        char nm[64];
+        snprintf(nm, sizeof nm, "Members%s%s%s", mc[0] ? ", " : "", mc, ocg_ui_show_members() ? ", shown" : "");
+        ocg_draw_control("header.members", nm, g_memchip);
+    }
 
     float statr = g_memchip.left - 12;
     /* Add people, beside the count it changes: the members pane opens with the
-     * people picker. A DM takes no one. */
-    if (c && c->kind != OCW_CHANNEL_KIND_DM) {
+     * people picker. A DM takes them until it is full; one's own notes and an
+     * encrypted one take no one. */
+    if (c && (c->kind != OCW_CHANNEL_KIND_DM || oca_model_dm_room(m, c))) {
         g_addppl_btn = ocg_draw_rf(statr - OCG_UIS(30), 13, statr, OCG_EMOJI_HEADER_H - 13);
         int hot = ocg_draw_in_rect(g_addppl_btn, ocg_draw_mouse_x(), ocg_draw_mouse_y());
         if (hot) ocg_draw_fill_round(rt, g_addppl_btn, OCG_R_CONTROL, OCG_COL_HOVER);
@@ -368,8 +425,10 @@ void ocg_header_draw_header(ocg_gfx *rt, const oca_model *m, float x0, float w) 
      * against a daemon without read-aloud has no dead control. Lit while it is
      * on, with what is still waiting to be read. */
     /* Calls (REQ-301): start one here, or -- lit, with how many are in it --
-     * go to the one going on. Only where the daemon carries calls. */
-    if (m && oca_model_calls_available(m) && c) {
+     * go to the one going on. Only where the daemon carries calls, and, with
+     * none going on, only for someone the channel lets start one. */
+    if (m && oca_model_calls_available(m) && c && c->kind != OCW_CHANNEL_KIND_SEARCH &&
+        (oca_model_call_from(m, ocg_ui_sel()) || oca_model_may_call(m, ocg_ui_sel()))) {
         const oca_call_view *cv = oca_model_call_from(m, ocg_ui_sel());
         int mine = ocg_ui_call_here(m) && m->call.from_channel == ocg_ui_sel();
         char cn[8] = "";
@@ -426,7 +485,7 @@ void ocg_header_draw_header(ocg_gfx *rt, const oca_model *m, float x0, float w) 
         g_sum_hdr_btn = ocg_draw_rf(0, 0, 0, 0);
     }
 
-    /* An encrypted DM's own two: End while it is going, and its safety number. */
+    /* An encrypted DM's own two: End while it is going, and its safety words. */
     if (pv && pv->state != OCA_PDM_EV_ENDED) {
         float bh = OCG_UIS(30), by = (OCG_EMOJI_HEADER_H - bh) / 2;
         ocg_rectf b = ocg_draw_rf(statr - ocg_msgtext_call_button_w("End", -1), by, statr, by + bh);
@@ -436,9 +495,9 @@ void ocg_header_draw_header(ocg_gfx *rt, const oca_model *m, float x0, float w) 
     }
     if (pv && pv->safety[0]) {
         float bh = OCG_UIS(30), by = (OCG_EMOJI_HEADER_H - bh) / 2;
-        ocg_rectf b = ocg_draw_rf(statr - ocg_msgtext_call_button_w("Safety number", OCP_ICON_SHIELD), by, statr, by + bh);
-        ocg_msgtext_call_button(rt, b, OCP_ICON_SHIELD, "Safety number", 0, 0);
-        ocg_msgtext_call_btn_add(b, OCG_PD_SAFETY, "pdm.safety", "Safety number");
+        ocg_rectf b = ocg_draw_rf(statr - ocg_msgtext_call_button_w("Safety words", OCP_ICON_SHIELD), by, statr, by + bh);
+        ocg_msgtext_call_button(rt, b, OCP_ICON_SHIELD, "Safety words", 0, 0);
+        ocg_msgtext_call_btn_add(b, OCG_PD_SAFETY, "pdm.safety", "Safety words");
         statr = b.left - OCG_UIS(8);
     }
 
@@ -447,6 +506,11 @@ void ocg_header_draw_header(ocg_gfx *rt, const oca_model *m, float x0, float w) 
         float bw = ocg_draw_text_width(lbl, ocg_draw_meta()) + OCG_UIS(22);
         g_unread_jump = ocg_draw_rf(statr - bw, 14, statr, OCG_EMOJI_HEADER_H - 14);
         ocg_draw_fill_round(rt, g_unread_jump, OCG_R_PILL, OCG_COL_DANGER);
+        {   /* As a control (REQ-290): it was drawn and clickable and absent from the tree. */
+            char an[64];
+            snprintf(an, sizeof an, "%d new: go to the first unread", ocg_composer_unread_count());
+            ocg_draw_control("header.unread", an, g_unread_jump);
+        }
         ocg_draw_meta()->align = ST_ALIGN_CENTER;
         ocg_draw_text(rt, lbl, ocg_draw_meta(), g_unread_jump, OCG_COL_ON_ACCENT);
         ocg_draw_meta()->align = ST_ALIGN_LEFT;
@@ -461,9 +525,110 @@ void ocg_header_draw_header(ocg_gfx *rt, const oca_model *m, float x0, float w) 
     (void)statr;
 }
 
+/* ---- A channel's bookmarks, beside the tabs ---- */
+
+static ocg_bm_chip g_bm[OCW_MAX_BOOKMARKS];
+static int         g_n_bm;
+static ocg_rectf   g_bm_more_r, g_bm_add_r;
+
+/* The bookmarks shown as tabs, where each was drawn. */
+static ocg_bm_chip g_ltab[OCW_MAX_TAB_BOOKMARKS];
+static int         g_n_ltab;
+const ocg_bm_chip *ocg_header_link_tabs(int *n) { if (n) *n = g_n_ltab; return g_ltab; }
+
+static float ltab_label_w(const oca_bookmark *b) {
+    float w = ocg_draw_text_width(b->title, ocg_draw_ui());
+    return w > OCG_UIS(140) ? OCG_UIS(140) : w;
+}
+
+const ocg_bm_chip *ocg_header_bm_chips(int *n) { if (n) *n = g_n_bm; return g_bm; }
+ocg_rectf ocg_header_bm_more(void) { return g_bm_more_r; }
+ocg_rectf ocg_header_bm_add(void) { return g_bm_add_r; }
+
+int ocg_header_bm_may_edit(const oca_model *m, const oca_channel *c) {
+    if (!m || !c || c->kind != OCW_CHANNEL_KIND || c->e2e) return 0;
+    if (ocg_ui_self_role(m) >= OCW_ROLE_ADMIN) return 1;
+    for (uint16_t i = 0; i < c->n_managers; i++) if (c->managers[i] == m->user_id) return 1;
+    return 0;
+}
+
+/* From `left` to `right` on the tab row: as many chips as fit, then "+N", then +. */
+static void bm_draw(ocg_gfx *rt, const oca_model *m, const oca_channel *c, float left, float right) {
+    g_n_bm = 0;
+    g_bm_more_r = g_bm_add_r = ocg_draw_rf(0, 0, 0, 0);
+    if (!c || c->kind != OCW_CHANNEL_KIND || c->e2e) return;
+    int edit = ocg_header_bm_may_edit(m, c), n = 0, at[OCW_MAX_BOOKMARKS];
+    for (int i = 0; i < c->n_bookmarks && n < (int)OCW_MAX_BOOKMARKS; i++) if (!c->bookmarks[i].as_tab) at[n++] = i;   /* the tabs are tabs */
+    if (!n && !edit) return;
+    float top = OCG_EMOJI_HEADER_H + OCG_UIS(8), bot = OCG_EMOJI_HEADER_H + OCG_TABBAR_H - OCG_UIS(8);
+    float addw = edit ? OCG_UIS(28) : 0, morew = OCG_UIS(40), gap = OCG_UIS(4);
+    if (n) ocg_draw_fill(rt, ocg_draw_rf(left - 6, top + 2, left - 5, bot - 2), OCG_COL_BORDER);   /* apart from the tabs */
+    float x = left;
+    int shown = 0;
+    for (int i = 0; i < n; i++) {
+        char lbl[OCW_MAX_BOOKMARK_TITLE + 8];
+        const oca_bookmark *bm = &c->bookmarks[at[i]];
+        snprintf(lbl, sizeof lbl, "%s", bm->title);
+        float tw = ocg_draw_text_width(lbl, ocg_draw_meta());
+        if (tw > OCG_UIS(140)) tw = OCG_UIS(140);
+        float cw = OCG_UIS(26) + tw + OCG_UIS(10);
+        float room = right - addw - (i + 1 < n ? morew + gap : 0);
+        if (x + cw > room) break;
+        ocg_rectf r = ocg_draw_rf(x, top, x + cw, bot);
+        int hov = !ocg_ui_pointer_blocked() && ocg_draw_in_rect(r, (float)ocg_draw_mouse_x(), (float)ocg_draw_mouse_y());
+        ocg_draw_fill_round(rt, r, OCG_R_CONTROL, hov ? OCG_COL_HOVER : OCG_COL_BASE);
+        ocg_draw_lucide(rt, OCP_ICON_BOOKMARK, ocg_draw_rf(r.left + 6, r.top + 4, r.left + 20, r.bottom - 4), OCG_COL_MUTED);
+        ocg_draw_text(rt, lbl, ocg_draw_meta(), ocg_draw_rf(r.left + OCG_UIS(26), r.top + 2, r.right - 4, r.bottom), OCG_COL_TEXT);
+        g_bm[g_n_bm].r = r; g_bm[g_n_bm].ix = at[i]; g_n_bm++;
+        char aid[32], nm[OCW_MAX_BOOKMARK_TITLE + 160];
+        snprintf(aid, sizeof aid, "bookmark.%d", i);
+        snprintf(nm, sizeof nm, "Bookmark: %s", bm->title);
+        ocg_draw_control(aid, nm, r);
+        x = r.right + gap;
+        shown++;
+    }
+    if (shown < n) {
+        /* "+N" after the chips that fit; with none fitting (a narrow pane),
+         * the bookmarks named as such, so the pill says what it holds. */
+        char more[32];
+        if (shown) snprintf(more, sizeof more, "+%d", n - shown);
+        else       snprintf(more, sizeof more, "%d bookmark%s", n, n == 1 ? "" : "s");
+        float mw = shown ? morew : OCG_UIS(26) + ocg_draw_text_width(more, ocg_draw_meta()) + OCG_UIS(10);
+        if (!shown && x + mw > right - addw) {   /* no room for the words: the mark and the count */
+            snprintf(more, sizeof more, "%d", n);
+            mw = OCG_UIS(26) + ocg_draw_text_width(more, ocg_draw_meta()) + OCG_UIS(10);
+        }
+        g_bm_more_r = ocg_draw_rf(x, top, x + mw, bot);
+        ocg_draw_fill_round(rt, g_bm_more_r, OCG_R_CONTROL, OCG_COL_HOVER);
+        if (shown) {
+            ocg_draw_meta()->align = ST_ALIGN_CENTER;
+            ocg_draw_text(rt, more, ocg_draw_meta(), ocg_draw_rf(g_bm_more_r.left, g_bm_more_r.top + 2, g_bm_more_r.right, g_bm_more_r.bottom), OCG_COL_MUTED);
+            ocg_draw_meta()->align = ST_ALIGN_LEFT;
+        } else {
+            ocg_draw_lucide(rt, OCP_ICON_BOOKMARK, ocg_draw_rf(g_bm_more_r.left + 6, g_bm_more_r.top + 4, g_bm_more_r.left + 20, g_bm_more_r.bottom - 4), OCG_COL_MUTED);
+            ocg_draw_text(rt, more, ocg_draw_meta(), ocg_draw_rf(g_bm_more_r.left + OCG_UIS(26), g_bm_more_r.top + 2, g_bm_more_r.right - 4, g_bm_more_r.bottom), OCG_COL_TEXT);
+        }
+        char nm[48];
+        if (shown) snprintf(nm, sizeof nm, "%d more bookmarks", n - shown);
+        else       snprintf(nm, sizeof nm, "Bookmarks: %d", n);
+        ocg_draw_control("bookmark.more", nm, g_bm_more_r);
+        x = g_bm_more_r.right + gap;
+    }
+    if (edit) {
+        g_bm_add_r = ocg_draw_rf(x, top, x + OCG_UIS(24), bot);
+        int hov = !ocg_ui_pointer_blocked() && ocg_draw_in_rect(g_bm_add_r, (float)ocg_draw_mouse_x(), (float)ocg_draw_mouse_y());
+        if (hov) ocg_draw_fill_round(rt, g_bm_add_r, OCG_R_CONTROL, OCG_COL_HOVER);
+        ocg_draw_lucide(rt, OCP_ICON_PLUS, ocg_draw_rf(g_bm_add_r.left + 4, g_bm_add_r.top + 4, g_bm_add_r.right - 4, g_bm_add_r.bottom - 4), OCG_COL_MUTED);
+        ocg_draw_control("bookmark.add", "Add a bookmark", g_bm_add_r);
+    }
+}
+
 float ocg_header_draw_tabbar(ocg_gfx *rt, const oca_model *m, float x0, float w) {
     for (int i = 0; i < OCG_TAB_COUNT; i++) g_tab_r[i] = ocg_draw_rf(0, 0, 0, 0);
+    g_n_ltab = 0;
     if (!ocg_ui_sel() || !oca_model_channel((oca_model *)m, ocg_ui_sel())) return 0;
+    /* The tab open here is gone -- hidden, or its bookmark taken away: Messages. */
+    if (!ocg_ui_tab_applies(oca_model_channel((oca_model *)m, ocg_ui_sel()), ocg_ui_tab())) ocg_ui_select_tab(OCG_TAB_MESSAGES);
 
     ocg_draw_fill(rt, ocg_draw_rf(x0, OCG_EMOJI_HEADER_H, x0 + w, OCG_EMOJI_HEADER_H + OCG_TABBAR_H), OCG_COL_HEADER);
     ocg_draw_fill(rt, ocg_draw_rf(x0, OCG_EMOJI_HEADER_H + OCG_TABBAR_H - 1, x0 + w, OCG_EMOJI_HEADER_H + OCG_TABBAR_H), OCG_COL_BORDER);
@@ -499,6 +664,13 @@ float ocg_header_draw_tabbar(ocg_gfx *rt, const oca_model *m, float x0, float w)
         need_icons += 34 + 4;
         if (ocg_ui_tab() == i) need_icons += ocg_draw_text_width(TABS[i].label, ocg_draw_ui()) + 8;
     }
+    for (int i = 0; tc && i < tc->n_bookmarks; i++) {
+        if (!tc->bookmarks[i].as_tab) continue;
+        float lw = ltab_label_w(&tc->bookmarks[i]);
+        need_full  += 26 + lw + 16 + 4;
+        need_icons += 34 + 4;
+        if (ocg_ui_tab() == OCG_TAB_LINK && ocg_ui_tab_link() == tc->bookmarks[i].id) need_icons += lw + 8;
+    }
     /* Two thresholds, not one. Keeping the label on the SELECTED tab is worth a
      * tier of its own -- an icon row says nothing about where you are -- but it
      * is not worth pushing the last tab off the window, which is what happened
@@ -524,8 +696,35 @@ float ocg_header_draw_tabbar(ocg_gfx *rt, const oca_model *m, float x0, float w)
          * which is how a tab reads as a tab rather than as a button. */
         if (on) ocg_draw_fill(rt, ocg_draw_rf(r.left + 4, r.bottom - 2, r.right - 4, r.bottom), OCG_COL_ACCENT);
         g_tab_r[i] = r;
+        {   /* A tab a screen reader reaches and presses, named in full even as an icon. */
+            static const char *const AID[OCG_TAB_COUNT] = { "tab.messages", "tab.files", "tab.pins", "tab.about" };
+            char nm[64];
+            snprintf(nm, sizeof nm, "%s%s", TABS[i].label, on ? ", selected" : "");
+            ocg_draw_control(AID[i], nm, r);
+        }
         tx = r.right + 4;
     }
+    for (int i = 0; tc && i < tc->n_bookmarks && g_n_ltab < (int)OCW_MAX_TAB_BOOKMARKS; i++) {
+        const oca_bookmark *b = &tc->bookmarks[i];
+        if (!b->as_tab) continue;
+        int on = ocg_ui_tab() == OCG_TAB_LINK && ocg_ui_tab_link() == b->id, show_label = labels || (on && sel_label);
+        float lw = ltab_label_w(b);
+        ocg_rectf r = ocg_draw_rf(tx, OCG_EMOJI_HEADER_H + 2, tx + (show_label ? 26 + lw + 16 : 34), OCG_EMOJI_HEADER_H + OCG_TABBAR_H - 1);
+        uint32_t col = on ? OCG_COL_TEXT : OCG_COL_MUTED;
+        int hov = !ocg_ui_pointer_blocked() && ocg_draw_in_rect(r, (float)ocg_draw_mouse_x(), (float)ocg_draw_mouse_y());
+        if (hov && !on) ocg_draw_fill_round(rt, r, OCG_R_CONTROL, OCG_COL_HOVER);
+        float ix = show_label ? r.left + 6 : r.left + 9;
+        ocg_draw_lucide(rt, OCP_ICON_BOOKMARK, ocg_draw_rf(ix, r.top + 8, ix + 16, r.bottom - 8), col);
+        if (show_label) ocg_draw_text(rt, b->title, ocg_draw_ui(), ocg_draw_rf(r.left + 26, r.top, r.left + 26 + lw + 2, r.bottom), col);
+        if (on) ocg_draw_fill(rt, ocg_draw_rf(r.left + 4, r.bottom - 2, r.right - 4, r.bottom), OCG_COL_ACCENT);
+        char aid[32], nm[OCW_MAX_BOOKMARK_TITLE + 16];
+        snprintf(aid, sizeof aid, "tab.link.%d", g_n_ltab);
+        snprintf(nm, sizeof nm, "%s%s", b->title, on ? ", selected" : "");
+        ocg_draw_control(aid, nm, r);
+        g_ltab[g_n_ltab].r = r; g_ltab[g_n_ltab].ix = i; g_n_ltab++;
+        tx = r.right + 4;
+    }
+    bm_draw(rt, m, tc, tx + 8, x0 + w - 16);
     return OCG_TABBAR_H;
 }
 
@@ -556,6 +755,7 @@ float ocg_header_draw_banner(ocg_gfx *rt, const oca_model *m, float x0, float w,
     }
     ocg_draw_text(rt, b->text, ocg_draw_meta(), ocg_draw_rf(x0 + 38, r.top, text_right, r.bottom), accent);
     g_banner_action = b->action_id;
+    snprintf(g_banner_label, sizeof g_banner_label, "%s", b->action);
     g_banner_on = 1;
     return BANNER_H;
 }
@@ -563,9 +763,11 @@ float ocg_header_draw_banner(ocg_gfx *rt, const oca_model *m, float x0, float w,
 /* This component's state, as the other components reach it. */
 oca_chan_colors *ocg_header_colors(void) { return &g_colors; }
 ocg_rectf ocg_header_retry_btn(void) { return g_retry_btn; }
+ocg_rectf ocg_header_name_btn(void) { return g_name_btn; }
 int  ocg_header_banner_on(void) { return g_banner_on; }
 void ocg_header_banner_on_set(int on) { g_banner_on = on; }
 int  ocg_header_banner_action(void) { return g_banner_action; }
+const char *ocg_header_banner_label(void) { return g_banner_label; }
 ocg_rectf ocg_header_top_clear(void) { return g_top_clear; }
 ocg_rectf ocg_header_top_help(void) { return g_top_help; }
 ocg_rectf ocg_header_dms_new_btn(void) { return g_dms_new_btn; }
@@ -574,6 +776,7 @@ ocg_rectf ocg_header_members_btn(void) { return g_members_btn; }
 ocg_rectf ocg_header_addppl_btn(void) { return g_addppl_btn; }
 ocg_rectf ocg_header_hist_back_btn(void) { return g_hist_back_btn; }
 ocg_rectf ocg_header_hist_fwd_btn(void) { return g_hist_fwd_btn; }
+ocg_rectf ocg_header_hist_list_btn(void) { return g_hist_list_btn; }
 const ocg_rectf *ocg_header_tab_r(void) { return g_tab_r; }
 ocg_rectf ocg_header_memchip(void) { return g_memchip; }
 void      ocg_header_memchip_set(ocg_rectf r) { g_memchip = r; }

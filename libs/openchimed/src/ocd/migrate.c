@@ -8,6 +8,7 @@
 
 #include <stddef.h>
 #include <stdlib.h>
+#include <string.h>
 
 /* --- Embedded migrations ------------------------------------------------ */
 
@@ -1865,8 +1866,8 @@ static const char MIGRATION_0087[] =
     "CREATE INDEX idx_call_recs_call ON call_recordings(call_id);"
     "CREATE INDEX idx_call_recs_state ON call_recordings(state);"
     /* A call's transcript, made by the system: lines of speaker, start, end
-     * (from the call's start) and text, indexed for search. Nothing makes one
-     * yet; the place for it is here. */
+     * (from the call's start) and text, indexed for search; a transcribed call's
+     * (CALLS.md §8.5). */
     "CREATE TABLE call_transcripts ("
     "  id            INTEGER PRIMARY KEY,"
     "  call_id       INTEGER NOT NULL UNIQUE REFERENCES calls(id),"
@@ -2098,6 +2099,759 @@ static const char MIGRATION_0093[] =
      * of `muted` stays as it was. */
     "ALTER TABLE notification_prefs ADD COLUMN muted_until_ms INTEGER NOT NULL DEFAULT 0;";
 
+static const char MIGRATION_0094[] =
+    /* Conversations a person leaves out of their search (REQ-081): theirs
+     * alone, kept here so every device of theirs searches the same. Leaving a
+     * channel keeps the row, so it holds again on rejoining. */
+    "CREATE TABLE search_excluded ("
+    "  user_id       INTEGER NOT NULL REFERENCES users(id),"
+    "  channel_id    INTEGER NOT NULL REFERENCES channels(id),"
+    "  created_at_ms INTEGER NOT NULL,"
+    "  PRIMARY KEY (user_id, channel_id)"
+    ");";
+
+/* 0095: a legal hold's kept originals (REQ-252). While the operator's hold is
+ * on, the message as it stood before a delete or an edit, kept here for
+ * compliance capture (REQ-345); no client frame reads it. `attachments` is
+ * the message's file ids then, comma-separated. The message is `original_id`,
+ * not `message_id`, so the sweeps that clear every table naming a message by
+ * that column (retention's, a channel purge's) do not take a held copy with
+ * it: retention removes a row by its message's creation time once the hold is
+ * lifted, and nothing else does. */
+static const char MIGRATION_0095[] =
+    "CREATE TABLE held_originals ("
+    "  id            INTEGER PRIMARY KEY,"
+    "  original_id   INTEGER NOT NULL,"
+    "  channel_id    INTEGER NOT NULL,"
+    "  author_id     INTEGER NOT NULL,"
+    "  body          TEXT,"
+    "  attachments   TEXT,"
+    "  created_at_ms INTEGER NOT NULL,"
+    "  edited_at_ms  INTEGER,"
+    "  action        TEXT NOT NULL CHECK (action IN ('delete','edit')),"
+    "  by_user       INTEGER NOT NULL,"
+    "  at_ms         INTEGER NOT NULL"
+    ");"
+    "CREATE INDEX idx_held_originals_message ON held_originals(original_id);"
+    "CREATE INDEX idx_held_originals_age ON held_originals(created_at_ms);";
+
+/* 0096: a member's history floor (SCHEMA.md §3ci). Someone added to a DM
+ * "from now" reads nothing at or below the message that was newest when they
+ * were added; 0, every row before this, reads all of it. */
+static const char MIGRATION_0096[] =
+    "ALTER TABLE channel_members ADD COLUMN history_from_id INTEGER NOT NULL DEFAULT 0;";
+
+static const char MIGRATION_0097[] =
+    /* An image's description (alt text), written for a reader who cannot see
+     * it: set at upload or later by its uploader, at most 1,000 bytes; '' for
+     * none. On the attachment, which is the image. */
+    "ALTER TABLE attachments ADD COLUMN alt_text TEXT NOT NULL DEFAULT '';";
+
+/* 0098: profile fields that are a date or a person, and grouped in sections
+ * (REQ-240). The kind's CHECK widens, so the table is made again, its rows and
+ * ids kept, and the values beside it untouched. */
+static const char MIGRATION_0098[] =
+    "CREATE TABLE profile_fields_new ("
+    "  id            INTEGER PRIMARY KEY,"
+    "  label         TEXT NOT NULL,"
+    "  kind          TEXT NOT NULL CHECK (kind IN ('text','link','date','person')),"
+    "  position      INTEGER NOT NULL,"
+    "  created_at_ms INTEGER NOT NULL,"
+    "  section       TEXT NOT NULL DEFAULT ''"
+    ");"
+    "INSERT INTO profile_fields_new(id, label, kind, position, created_at_ms) "
+    "  SELECT id, label, kind, position, created_at_ms FROM profile_fields;"
+    "DROP TABLE profile_fields;"
+    "ALTER TABLE profile_fields_new RENAME TO profile_fields;";
+
+static const char MIGRATION_0099[] =
+    /* When each member last opened each channel (CHANNEL_VISITED), so a client
+     * can offer to tidy up channels not visited in a while; 0 until the first
+     * visit, read as the join time. */
+    "ALTER TABLE channel_members ADD COLUMN last_visit_ms INTEGER NOT NULL DEFAULT 0;";
+
+static const char MIGRATION_0100[] =
+    /* A channel's bookmarks: its standing links, shown under its header.
+     * Kept by channel alone (no message_id), so purging a channel removes them
+     * with everything else it holds. */
+    "CREATE TABLE channel_bookmarks ("
+    "  id            INTEGER PRIMARY KEY,"
+    "  channel_id    INTEGER NOT NULL REFERENCES channels(id),"
+    "  title         TEXT NOT NULL,"
+    "  address       TEXT NOT NULL,"
+    "  position      INTEGER NOT NULL,"
+    "  created_by    INTEGER NOT NULL,"
+    "  created_at_ms INTEGER NOT NULL"
+    ");"
+    "CREATE INDEX channel_bookmarks_by_channel ON channel_bookmarks(channel_id, position);";
+
+static const char MIGRATION_0101[] =
+    /* What an edited message said before (REQ-051): each edit keeps the body
+     * it replaced, as stored (an encrypted DM's as ciphertext). Not searched,
+     * notified or unread: it is part of the message. A deleted message's go
+     * with its hold, or at once when it has none. */
+    "CREATE TABLE message_versions ("
+    "  id             INTEGER PRIMARY KEY,"
+    "  message_id     INTEGER NOT NULL REFERENCES messages(id),"
+    "  body           BLOB,"
+    "  replaced_at_ms INTEGER NOT NULL"
+    ");"
+    "CREATE INDEX message_versions_msg ON message_versions(message_id, id);";
+
+static const char MIGRATION_0102[] =
+    /* Reminders for oneself, another person or a channel, once or repeating
+     * (REQ-283). `anchor_day` is the day of the month a monthly one keeps,
+     * falling to the month's last when it has fewer. */
+    "CREATE TABLE reminders ("
+    "  id                INTEGER PRIMARY KEY,"
+    "  creator_id        INTEGER NOT NULL REFERENCES users(id),"
+    "  target_user_id    INTEGER NOT NULL DEFAULT 0,"
+    "  target_channel_id INTEGER NOT NULL DEFAULT 0,"
+    "  text              TEXT NOT NULL,"
+    "  message_id        INTEGER NOT NULL DEFAULT 0,"
+    "  next_at_ms        INTEGER NOT NULL,"
+    "  repeat            TEXT NOT NULL DEFAULT 'none' CHECK (repeat IN ('none','daily','weekdays','weekly','monthly')),"
+    "  anchor_day        INTEGER NOT NULL DEFAULT 1,"
+    "  created_at_ms     INTEGER NOT NULL"
+    ");"
+    "CREATE INDEX reminders_due ON reminders(next_at_ms);"
+    "CREATE INDEX reminders_creator ON reminders(creator_id);";
+
+static const char MIGRATION_0103[] =
+    /* A summary of a thread (REQ-310): the request names the thread's root, 0
+     * for a span of the conversation. */
+    "ALTER TABLE summary_requests ADD COLUMN root_id INTEGER NOT NULL DEFAULT 0;";
+
+static const char MIGRATION_0104[] =
+    /* A file a person's delete detached (REQ-052): when, and by whom, so it
+     * is kept OPENCHIME_FILE_RECOVERY_DAYS for them to restore. 0 for every
+     * other file, and for those a retention pass or a purge detached. */
+    "ALTER TABLE attachments ADD COLUMN detached_at_ms INTEGER NOT NULL DEFAULT 0;"
+    "ALTER TABLE attachments ADD COLUMN detached_by INTEGER NOT NULL DEFAULT 0;";
+
+static const char MIGRATION_0105[] =
+    /* Who may post in a channel: everyone (0, every channel there is), or its
+     * managers, admins and owners (1). Changed by UPDATE_CHANNEL ops 7 and 8. */
+    "ALTER TABLE channels ADD COLUMN post_policy INTEGER NOT NULL DEFAULT 0;";
+
+static const char MIGRATION_0106[] =
+    /* The workspace's linkifiers (MARKDOWN.md §4): a pattern and the https
+     * address it links to, in order; at most 50. */
+    "CREATE TABLE linkifiers ("
+    "  id            INTEGER PRIMARY KEY,"
+    "  pattern       TEXT NOT NULL,"
+    "  address       TEXT NOT NULL,"
+    "  position      INTEGER NOT NULL,"
+    "  created_at_ms INTEGER NOT NULL"
+    ");";
+
+static const char MIGRATION_0107[] =
+    /* A DM or group DM put out of one person's sidebar until a message comes
+     * (or they open it): theirs alone, beside their membership. */
+    "ALTER TABLE channel_members ADD COLUMN closed INTEGER NOT NULL DEFAULT 0;";
+
+
+static const char MIGRATION_0108[] =
+    /* A DM or group DM proposed to become a private channel, and who has
+     * agreed: one proposal at a time per conversation, gone when it is
+     * converted, declined or withdrawn. */
+    "CREATE TABLE dm_conversions ("
+    "  channel_id    INTEGER PRIMARY KEY REFERENCES channels(id),"
+    "  proposed_by   INTEGER NOT NULL,"
+    "  name          TEXT NOT NULL,"
+    "  created_at_ms INTEGER NOT NULL"
+    ");"
+    "CREATE TABLE dm_conversion_votes ("
+    "  channel_id    INTEGER NOT NULL REFERENCES channels(id),"
+    "  user_id       INTEGER NOT NULL,"
+    "  agreed_at_ms  INTEGER NOT NULL,"
+    "  PRIMARY KEY (channel_id, user_id)"
+    ");";
+
+static const char MIGRATION_0109[] =
+    /* To-do (REQ-231, REQ-283): a saved message can be checked off, and a
+     * person keeps to-do items of their own that are not messages, each with a
+     * due time and a reminder that fires once, as a saved item's does. */
+    "ALTER TABLE saved_items ADD COLUMN done_at_ms INTEGER;"
+    "CREATE TABLE todo_items ("
+    "  id             INTEGER PRIMARY KEY,"
+    "  user_id        INTEGER NOT NULL REFERENCES users(id),"
+    "  text           TEXT NOT NULL,"
+    "  due_ms         INTEGER,"
+    "  remind_at_ms   INTEGER,"
+    "  reminded_at_ms INTEGER,"
+    "  done_at_ms     INTEGER,"
+    "  created_at_ms  INTEGER NOT NULL"
+    ");"
+    "CREATE INDEX idx_todo_user ON todo_items(user_id, done_at_ms);"
+    "CREATE INDEX idx_todo_remind ON todo_items(remind_at_ms) WHERE remind_at_ms IS NOT NULL AND reminded_at_ms IS NULL;";
+
+static const char MIGRATION_0110[] =
+    /* A text file's summary (REQ-310): the request names the file (0 for a
+     * conversation's span). */
+    "ALTER TABLE summary_requests ADD COLUMN attachment_id INTEGER NOT NULL DEFAULT 0;";
+
+
+static const char MIGRATION_0111[] =
+    /* The daily recap (REQ-310): the channels a person chose; their time, days,
+     * time-zone offset and last recap; the summary requests a recap queued; and
+     * each run's answers until the last is in. */
+    "CREATE TABLE recap_channels ("
+    "  user_id    INTEGER NOT NULL REFERENCES users(id),"
+    "  channel_id INTEGER NOT NULL REFERENCES channels(id),"
+    "  PRIMARY KEY (user_id, channel_id)"
+    ");"
+    "ALTER TABLE users ADD COLUMN recap_time_min INTEGER NOT NULL DEFAULT 480;"
+    "ALTER TABLE users ADD COLUMN recap_days INTEGER NOT NULL DEFAULT 62;"
+    "ALTER TABLE users ADD COLUMN recap_tz_min INTEGER NOT NULL DEFAULT 0;"
+    "ALTER TABLE users ADD COLUMN recap_last_ms INTEGER NOT NULL DEFAULT 0;"
+    "ALTER TABLE summary_requests ADD COLUMN recap_run INTEGER NOT NULL DEFAULT 0;"
+    "CREATE TABLE recap_runs ("
+    "  id            INTEGER PRIMARY KEY AUTOINCREMENT,"
+    "  user_id       INTEGER NOT NULL REFERENCES users(id),"
+    "  pending       INTEGER NOT NULL,"
+    "  created_at_ms INTEGER NOT NULL"
+    ");"
+    "CREATE TABLE recap_parts ("
+    "  run_id     INTEGER NOT NULL REFERENCES recap_runs(id),"
+    "  channel_id INTEGER NOT NULL,"
+    "  ok         INTEGER NOT NULL,"
+    "  body       TEXT,"
+    "  PRIMARY KEY (run_id, channel_id)"
+    ");";
+
+static const char MIGRATION_0112[] =
+    /* Who may start a call from a channel (REQ-301): 0 everyone, the default
+     * and every channel there was; 1 its managers, admins and owners; 2 nobody. */
+    "ALTER TABLE channels ADD COLUMN call_policy INTEGER NOT NULL DEFAULT 0;";
+
+static const char MIGRATION_0113[] =
+    /* A person's own file folders (REQ-143): theirs alone, in their order, and
+     * the files in each -- an attachment may be in several. A folder's rows go
+     * with it, and an attachment's with the attachment. */
+    "CREATE TABLE file_folders ("
+    "  id        INTEGER PRIMARY KEY,"
+    "  user_id   INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,"
+    "  name      TEXT NOT NULL,"
+    "  position  INTEGER NOT NULL DEFAULT 0"
+    ");"
+    "CREATE INDEX file_folders_user ON file_folders(user_id, position);"
+    "CREATE TABLE file_folder_items ("
+    "  folder_id     INTEGER NOT NULL REFERENCES file_folders(id) ON DELETE CASCADE,"
+    "  attachment_id INTEGER NOT NULL REFERENCES attachments(id) ON DELETE CASCADE,"
+    "  added_at_ms   INTEGER NOT NULL,"
+    "  PRIMARY KEY (folder_id, attachment_id)"
+    ") WITHOUT ROWID;"
+    "CREATE INDEX file_folder_items_attachment ON file_folder_items(attachment_id);";
+
+static const char MIGRATION_0114[] =
+    /* SCIM provisioning (AUTH.md §8.14): the identity provider's own id for an
+     * account it made or manages, as it sent it; NULL for every other account.
+     * The account itself is a row like any, its subject `scim:<address>` until
+     * its first sign-in binds an identity to it. */
+    "ALTER TABLE users ADD COLUMN scim_external_id TEXT;";
+
+static const char MIGRATION_0115[] =
+    /* A video message's transcript (VIDEO-MESSAGES.md §10b): a text upload of
+     * its lines, kept as its poster is -- shared while its video is, collected
+     * with it -- and its words in snippets_fts under the video's id. */
+    "ALTER TABLE attachment_media ADD COLUMN transcript_id INTEGER REFERENCES attachments(id);"
+    "CREATE INDEX attachment_media_transcript ON attachment_media(transcript_id);";
+
+
+static const char MIGRATION_0116[] =
+    /* The web widget's visitors (WEB-WIDGET.md): each a users row of kind
+     * 'visitor' with a session of its own -- its token's SHA-256 (the token is
+     * shown once and never kept), the site it came from, and the thread its
+     * chat lives in once it has written (0 before). */
+    "CREATE TABLE widget_sessions ("
+    "  user_id       INTEGER PRIMARY KEY REFERENCES users(id),"
+    "  token_hash    BLOB NOT NULL UNIQUE,"
+    "  origin        TEXT NOT NULL,"
+    "  thread_root   INTEGER NOT NULL DEFAULT 0,"
+    "  created_at_ms INTEGER NOT NULL,"
+    "  seen_at_ms    INTEGER NOT NULL"
+    ");";
+
+static const char MIGRATION_0117[] =
+    /* How a person's name is said (REQ-240), as they write it for a reader
+     * ("DAH-na LEE"), at most 100 bytes; read aloud on request in their voice.
+     * Beside `pronouns` for the reason 0039 gives: read beside a name, so it
+     * rides USER_LIST too. Nullable: absent is "not said". */
+    "ALTER TABLE users ADD COLUMN pronunciation TEXT;";
+
+/* 0118: named drafts (REQ-223), up to ten a conversation beside its composer's.
+ * The composer's draft has no name, and the unique index that keeps one per
+ * conversation now covers it alone: a named draft is a row of its own, found
+ * by its id. */
+static const char MIGRATION_0118[] =
+    "ALTER TABLE drafts ADD COLUMN name TEXT NOT NULL DEFAULT '';"
+    "DROP INDEX idx_drafts_conv;"
+    "CREATE UNIQUE INDEX idx_drafts_conv ON drafts(user_id, channel_id, thread_root) "
+    "  WHERE channel_id IS NOT NULL AND name = '';";
+
+static const char MIGRATION_0119[] =
+    /* Search channels (SEARCH-CHANNELS.md): a third kind of conversation, whose
+     * contents are what its query matches, never stored. SQLite cannot widen a
+     * CHECK in place, so `channels` is rebuilt -- new table, copy, drop, rename
+     * -- with every column, index and default it has now, foreign keys off
+     * around it (OCD_MIGRATE_REBUILD) and checked before it commits. The three
+     * search-index triggers on `messages` read `channels`, so they are made
+     * again after it, as they were. A search channel's query, its scope -- 0
+     * public channels only, 1 also its creator's private channels and DMs --
+     * and its creator are a row of `search_channels`. */
+    OCD_MIGRATE_REBUILD "channels\n"
+    "DROP TRIGGER messages_fts_ai;"
+    "DROP TRIGGER messages_fts_ad;"
+    "DROP TRIGGER messages_fts_au;"
+    "CREATE TABLE channels_new ("
+    "  id            INTEGER PRIMARY KEY,"
+    "  kind          TEXT NOT NULL CHECK (kind IN ('channel','dm','search')),"
+    "  name          TEXT,"
+    "  is_public     INTEGER NOT NULL DEFAULT 0 CHECK (is_public IN (0,1)),"
+    "  created_at_ms INTEGER NOT NULL,"
+    "  dm_key        TEXT,"
+    "  topic         TEXT,"
+    "  archived_at_ms INTEGER,"
+    "  description   TEXT,"
+    "  e2e           INTEGER NOT NULL DEFAULT 0,"
+    "  created_by    INTEGER REFERENCES users(id),"
+    "  call_id       INTEGER REFERENCES calls(id),"
+    "  post_policy   INTEGER NOT NULL DEFAULT 0,"
+    "  call_policy   INTEGER NOT NULL DEFAULT 0"
+    ");"
+    "INSERT INTO channels_new(id, kind, name, is_public, created_at_ms, dm_key, topic, archived_at_ms, description, e2e, "
+    "  created_by, call_id, post_policy, call_policy) SELECT id, kind, name, is_public, created_at_ms, dm_key, topic, "
+    "  archived_at_ms, description, e2e, created_by, call_id, post_policy, call_policy FROM channels;"
+    "DROP TABLE channels;"
+    "ALTER TABLE channels_new RENAME TO channels;"
+    "CREATE UNIQUE INDEX idx_channels_dm_key ON channels(dm_key) WHERE dm_key IS NOT NULL;"
+    "CREATE UNIQUE INDEX idx_channels_name ON channels(lower(name)) WHERE kind='channel';"
+    "CREATE INDEX idx_channels_archived ON channels(archived_at_ms);"
+    "CREATE UNIQUE INDEX idx_channels_call ON channels(call_id) WHERE call_id IS NOT NULL;"
+    "CREATE TRIGGER messages_fts_ai AFTER INSERT ON messages "
+    "  WHEN (SELECT e2e FROM channels WHERE id=new.channel_id) IS NOT 1 BEGIN"
+    "  INSERT INTO messages_fts(rowid, body) VALUES (new.id, oc_unspoiled(new.body));"
+    "END;"
+    "CREATE TRIGGER messages_fts_ad AFTER DELETE ON messages "
+    "  WHEN (SELECT e2e FROM channels WHERE id=old.channel_id) IS NOT 1 BEGIN"
+    "  INSERT INTO messages_fts(messages_fts, rowid, body) VALUES('delete', old.id, oc_unspoiled(old.body));"
+    "END;"
+    "CREATE TRIGGER messages_fts_au AFTER UPDATE ON messages "
+    "  WHEN (SELECT e2e FROM channels WHERE id=new.channel_id) IS NOT 1 BEGIN"
+    "  INSERT INTO messages_fts(messages_fts, rowid, body) VALUES('delete', old.id, oc_unspoiled(old.body));"
+    "  INSERT INTO messages_fts(rowid, body) VALUES (new.id, oc_unspoiled(new.body));"
+    "END;"
+    "CREATE TABLE search_channels ("
+    "  channel_id    INTEGER PRIMARY KEY REFERENCES channels(id),"
+    "  query         TEXT NOT NULL,"
+    "  scope         INTEGER NOT NULL CHECK (scope IN (0,1)),"
+    "  created_by    INTEGER NOT NULL REFERENCES users(id),"
+    "  created_at_ms INTEGER NOT NULL"
+    ");"
+    "CREATE INDEX idx_search_channels_creator ON search_channels(created_by);";
+
+static const char MIGRATION_0120[] =
+    /* A channel's RSS and Atom feeds (REQ-403): what each is, what the last
+     * fetch said of it (its validators, its newest item), when it was last
+     * fetched and answered, and how many fetches in a row have failed; ten
+     * pause it. A channel's go with it. */
+    "CREATE TABLE channel_feeds ("
+    "  id             INTEGER PRIMARY KEY,"
+    "  channel_id     INTEGER NOT NULL REFERENCES channels(id) ON DELETE CASCADE,"
+    "  url            TEXT NOT NULL,"
+    "  title          TEXT NOT NULL DEFAULT '',"
+    "  added_by       INTEGER REFERENCES users(id) ON DELETE SET NULL,"
+    "  added_at_ms    INTEGER NOT NULL,"
+    "  etag           TEXT NOT NULL DEFAULT '',"
+    "  last_modified  TEXT NOT NULL DEFAULT '',"
+    "  last_item_id   TEXT NOT NULL DEFAULT '',"
+    "  last_polled_ms INTEGER NOT NULL DEFAULT 0,"
+    "  last_ok_ms     INTEGER NOT NULL DEFAULT 0,"
+    "  failures       INTEGER NOT NULL DEFAULT 0,"
+    "  paused         INTEGER NOT NULL DEFAULT 0,"
+    "  UNIQUE(channel_id, url)"
+    ");"
+    "CREATE INDEX channel_feeds_due ON channel_feeds(paused, last_polled_ms);";
+
+static const char MIGRATION_0121[] =
+    /* Who invited a person (OC onboarding): the member whose invitation made
+     * their account, by the sign-up page or by an address-bound invitation at
+     * a first sign-in; NULL for every other way in, and for every account
+     * before this. The inviter is told when the person joins. */
+    "ALTER TABLE users ADD COLUMN invited_by INTEGER;";
+
+static const char MIGRATION_0122[] =
+    /* A snippet edited by its uploader (REQ-226): when, on the new text's media
+     * row, 0 for one never edited. */
+    "ALTER TABLE attachment_media ADD COLUMN edited_at_ms INTEGER NOT NULL DEFAULT 0;";
+
+static const char MIGRATION_0123[] =
+    /* The other connections watching a request (REQ-310): the same span asked
+     * for again by the same person from another device is the request already
+     * waiting, and each of them is answered. The latest is on the request
+     * itself (conn_id, req_id); emptied at every start, as those are. */
+    "CREATE TABLE summary_watchers ("
+    "  id         INTEGER PRIMARY KEY,"
+    "  request_id INTEGER NOT NULL REFERENCES summary_requests(id) ON DELETE CASCADE,"
+    "  conn_id    INTEGER NOT NULL,"
+    "  req_id     INTEGER NOT NULL"
+    ");"
+    "CREATE INDEX idx_sum_watchers_request ON summary_watchers(request_id);"
+    "CREATE INDEX idx_sum_watchers_conn ON summary_watchers(conn_id);";
+
+static const char MIGRATION_0124[] =
+    /* A folder's kind (REQ-143): 0 a person's own, 1 their Starred, 2 their
+     * Recent. The reserved two are made when first wanted, once each. */
+    "ALTER TABLE file_folders ADD COLUMN kind INTEGER NOT NULL DEFAULT 0;"
+    "CREATE UNIQUE INDEX file_folders_reserved ON file_folders(user_id, kind) WHERE kind > 0;";
+
+static const char MIGRATION_0125[] =
+    /* A bookmark shown as a tab (REQ-397), and the tabs a channel hides
+     * (OCW_TAB_*): neither for any there are. */
+    "ALTER TABLE channel_bookmarks ADD COLUMN as_tab INTEGER NOT NULL DEFAULT 0;"
+    "ALTER TABLE channels ADD COLUMN hidden_tabs INTEGER NOT NULL DEFAULT 0;";
+
+static const char MIGRATION_0126[] =
+    /* The email the daemon sends (EMAIL.md, REQ-280). The outbox: a message owed,
+     * written with the reason it is, and what came of it. `fields` is the kind's,
+     * never message text; `state` 0 waiting, 1 sent, 2 refused, 3 given up. */
+    "CREATE TABLE email_outbox ("
+    "  id            INTEGER PRIMARY KEY,"
+    "  kind          TEXT NOT NULL,"
+    "  message_id    TEXT NOT NULL UNIQUE,"
+    "  user_id       INTEGER REFERENCES users(id) ON DELETE CASCADE,"
+    "  recipient     TEXT NOT NULL,"
+    "  fields        TEXT NOT NULL,"
+    "  state         INTEGER NOT NULL DEFAULT 0 CHECK (state IN (0,1,2,3)),"
+    "  attempts      INTEGER NOT NULL DEFAULT 0,"
+    "  created_at_ms INTEGER NOT NULL,"
+    "  due_at_ms     INTEGER NOT NULL,"
+    "  done_at_ms    INTEGER NOT NULL DEFAULT 0"
+    ");"
+    "CREATE INDEX email_outbox_due ON email_outbox(state, due_at_ms);"
+    /* What holds a conversation's next mention email back: when one last went to
+     * a person about it, and the newest message it counted. */
+    "CREATE TABLE email_conversations ("
+    "  user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,"
+    "  channel_id   INTEGER NOT NULL REFERENCES channels(id) ON DELETE CASCADE,"
+    "  mailed_at_ms INTEGER NOT NULL,"
+    "  message_id   INTEGER NOT NULL,"
+    "  PRIMARY KEY (user_id, channel_id)"
+    ") WITHOUT ROWID;"
+    /* With the smtp provider, which addresses agreed to mail, and which stopped it. */
+    "CREATE TABLE email_recipients ("
+    "  address         TEXT PRIMARY KEY,"
+    "  asked_at_ms     INTEGER NOT NULL DEFAULT 0,"
+    "  confirmed_at_ms INTEGER NOT NULL DEFAULT 0,"
+    "  stopped_at_ms   INTEGER NOT NULL DEFAULT 0"
+    ") WITHOUT ROWID;"
+    /* The devices an account has signed in on, by what each calls itself. */
+    "CREATE TABLE user_devices ("
+    "  user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,"
+    "  label        TEXT NOT NULL,"
+    "  last_seen_ms INTEGER NOT NULL,"
+    "  PRIMARY KEY (user_id, label)"
+    ") WITHOUT ROWID;"
+    /* Each person's email settings: NULL where they chose nothing. */
+    "ALTER TABLE users ADD COLUMN email_mentions INTEGER;"
+    "ALTER TABLE users ADD COLUMN email_delay_min INTEGER;"
+    "ALTER TABLE users ADD COLUMN email_digest INTEGER;"
+    "ALTER TABLE users ADD COLUMN email_digest_days INTEGER;"
+    "ALTER TABLE users ADD COLUMN email_digest_min INTEGER;"
+    "ALTER TABLE users ADD COLUMN email_digest_last_ms INTEGER NOT NULL DEFAULT 0;"
+    "ALTER TABLE users ADD COLUMN email_signin INTEGER;";
+
+static const char MIGRATION_0127[] =
+    /* Addresses mail comes in at (EMAIL.md §10): a channel's (kind 0), a person's
+     * (1), or the one an outside conversation is answered at (2). `nonce` makes
+     * the token under mail.key; the token itself is kept only as its hash. */
+    "CREATE TABLE mail_addresses ("
+    "  id            INTEGER PRIMARY KEY,"
+    "  kind          INTEGER NOT NULL CHECK (kind IN (0,1,2)),"
+    "  channel_id    INTEGER REFERENCES channels(id) ON DELETE CASCADE,"
+    "  user_id       INTEGER REFERENCES users(id) ON DELETE CASCADE,"
+    "  nonce         BLOB NOT NULL,"
+    "  token_hash    BLOB NOT NULL UNIQUE,"
+    "  policy        INTEGER NOT NULL DEFAULT 0 CHECK (policy IN (0,1,2,3)),"
+    "  allow         TEXT NOT NULL DEFAULT '',"
+    "  created_by    INTEGER NOT NULL,"
+    "  created_at_ms INTEGER NOT NULL,"
+    "  retired_at_ms INTEGER NOT NULL DEFAULT 0"
+    ");"
+    "CREATE INDEX mail_addresses_channel ON mail_addresses(channel_id);"
+    "CREATE INDEX mail_addresses_user ON mail_addresses(user_id);"
+    /* Conversations by email with somebody outside. */
+    "CREATE TABLE external_conversations ("
+    "  channel_id    INTEGER PRIMARY KEY REFERENCES channels(id) ON DELETE CASCADE,"
+    "  address       TEXT NOT NULL,"
+    "  started_by    INTEGER NOT NULL,"
+    "  created_at_ms INTEGER NOT NULL"
+    ");";
+
+/* What a workspace import brought (wsimport.h): each record's id where it came from, by the
+ * key its export is signed with, and its id here, so importing again adds only what is new.
+ * An anonymous poll's votes come without their voters: `carried` is how many. */
+static const char M0129_IMPORTED[] =
+    "CREATE TABLE imported ("
+    "  source TEXT NOT NULL, kind TEXT NOT NULL, source_id INTEGER NOT NULL, local_id INTEGER NOT NULL,"
+    "  PRIMARY KEY (source, kind, source_id)"
+    ") WITHOUT ROWID;"
+    "ALTER TABLE poll_options ADD COLUMN carried INTEGER NOT NULL DEFAULT 0;";
+
+/* A widget chat may have a private channel of its own (channel_id, 0 for one that is a thread
+ * in the widget channel), and its visitor may have left an email address to be answered at. */
+static const char M0130_WIDGET_LANDING[] =
+    "ALTER TABLE widget_sessions ADD COLUMN channel_id INTEGER NOT NULL DEFAULT 0;"
+    "ALTER TABLE widget_sessions ADD COLUMN email TEXT;";
+
+/* Who a widget visitor is (WEB-WIDGET.md §3c): `known` 0 nobody said, 1 a name it gave that
+ * nobody vouched for, 2 one the operator's webhook vouched for, 3 the site's signed token;
+ * and the name it gave, as it gave it. */
+static const char M0131_WIDGET_IDENTITY[] =
+    "ALTER TABLE widget_sessions ADD COLUMN known INTEGER NOT NULL DEFAULT 0;"
+    "ALTER TABLE widget_sessions ADD COLUMN name TEXT;";
+
+/* 0132: the HTTP API (docs/details/API.md). A user group set aside
+ * (usergroups.disable): NULL while it is in use; a disabled group keeps its
+ * members and its channels, is mentioned by nobody and is listed only when
+ * asked for. And what a post under an Idempotency-Key asked for, so the same
+ * key with another request is refused, not taken for a replay. And an upload
+ * an agent may still send (files.getUploadURLExternal): the address's ticket,
+ * as its SHA-256, taken once, by the token that asked, before it expires. */
+static const char M0132_API[] =
+    "ALTER TABLE user_groups ADD COLUMN disabled_at_ms INTEGER;"
+    "ALTER TABLE sent_messages ADD COLUMN request_digest BLOB;"
+    "CREATE TABLE api_uploads ("
+    "  attachment_id INTEGER PRIMARY KEY REFERENCES attachments(id),"
+    "  ticket_hash   BLOB NOT NULL UNIQUE,"
+    "  token_id      INTEGER NOT NULL,"
+    "  expires_at_ms INTEGER NOT NULL"
+    ");";
+
+/* Apps (docs/details/APPS.md): an install of an app, its
+ * bot (a `users` row of kind 'bot') and the package files it runs from; an
+ * upload waiting for an owner's or admin's approval, as a new install or an
+ * update; and on the one token store, what a token is for and when it ends. */
+static const char M0133_APPS[] =
+    "CREATE TABLE app_installs ("
+    "  id                INTEGER PRIMARY KEY,"
+    "  app_key           TEXT NOT NULL,"
+    "  bot_user_id       INTEGER NOT NULL REFERENCES users(id),"
+    "  type              TEXT NOT NULL CHECK (type IN ('external','in-workspace')),"
+    "  name              TEXT NOT NULL,"
+    "  version           TEXT NOT NULL,"
+    "  manifest          TEXT NOT NULL,"
+    "  scopes            TEXT NOT NULL DEFAULT '',"
+    "  package_digest    BLOB NOT NULL,"
+    "  signer            TEXT NOT NULL,"
+    "  icon              BLOB,"
+    "  signing_secret    BLOB NOT NULL,"
+    "  installed_by      INTEGER NOT NULL,"
+    "  installed_via     TEXT NOT NULL CHECK (installed_via IN ('upload','oauth')),"
+    "  installed_at_ms   INTEGER NOT NULL,"
+    "  updated_at_ms     INTEGER NOT NULL,"
+    "  uninstalled_at_ms INTEGER NOT NULL DEFAULT 0,"
+    "  runtime_enabled   INTEGER NOT NULL DEFAULT 1,"
+    "  quarantined_at_ms INTEGER NOT NULL DEFAULT 0,"
+    "  refresh_hash      BLOB,"
+    /* An in-workspace app's inbound webhook address: its token's hash. */
+    "  hook_hash         BLOB,"
+    /* What it hears (APPS.md §5): the events its manifest subscribes to,
+     * space-separated, how they reach it, and where, for HTTP. */
+    "  events            TEXT NOT NULL DEFAULT '',"
+    "  delivery          TEXT NOT NULL DEFAULT 'http' CHECK (delivery IN ('http','socket')),"
+    "  events_url        TEXT NOT NULL DEFAULT '',"
+    "  commands_url      TEXT NOT NULL DEFAULT '',"
+    "  interactivity_url TEXT NOT NULL DEFAULT ''"
+    ");"
+    "CREATE UNIQUE INDEX app_installs_live ON app_installs(app_key) WHERE uninstalled_at_ms=0;"
+    "CREATE INDEX app_installs_bot ON app_installs(bot_user_id);"
+    "CREATE TABLE app_files ("
+    "  install_id INTEGER NOT NULL REFERENCES app_installs(id),"
+    "  name       TEXT NOT NULL,"
+    "  data       BLOB NOT NULL,"
+    "  PRIMARY KEY (install_id, name)"
+    ");"
+    /* Events on their way to an app, as webhook_deliveries holds a webhook's:
+     * tried again on failure, and gone with its install. */
+    "CREATE TABLE app_deliveries ("
+    "  id          INTEGER PRIMARY KEY,"
+    "  install_id  INTEGER NOT NULL REFERENCES app_installs(id),"
+    "  event_id    TEXT NOT NULL,"
+    "  payload     TEXT NOT NULL,"
+    "  attempts    INTEGER NOT NULL DEFAULT 0,"
+    "  next_at_ms  INTEGER NOT NULL,"
+    "  last_reason TEXT NOT NULL DEFAULT ''"
+    ");"
+    "CREATE INDEX app_deliveries_due ON app_deliveries(next_at_ms);"
+    "CREATE INDEX app_deliveries_install ON app_deliveries(install_id);"
+    /* An install's slash commands and shortcuts, from its manifest (APPS.md
+     * §6): kind 'command' (name, its usage hint, scope 'channel' or
+     * 'workspace'), 'global' or 'message' (a shortcut: name its label). */
+    "CREATE TABLE app_commands ("
+    "  install_id  INTEGER NOT NULL REFERENCES app_installs(id),"
+    "  kind        TEXT NOT NULL CHECK (kind IN ('command','global','message')),"
+    "  name        TEXT NOT NULL,"
+    "  callback_id TEXT NOT NULL DEFAULT '',"
+    "  description TEXT NOT NULL DEFAULT '',"
+    "  usage_hint  TEXT NOT NULL DEFAULT '',"
+    "  channel     INTEGER NOT NULL DEFAULT 0"
+    ");"
+    "CREATE INDEX app_commands_name ON app_commands(name);"
+    "CREATE INDEX app_commands_install ON app_commands(install_id);"
+    /* A response_url's: its token's hash, the run it answers -- who, where,
+     * and for an interaction the message -- and how many uses and how long it
+     * has left. */
+    "CREATE TABLE app_responses ("
+    "  id          INTEGER PRIMARY KEY,"
+    "  install_id  INTEGER NOT NULL REFERENCES app_installs(id),"
+    "  token_hash  BLOB NOT NULL UNIQUE,"
+    "  user_id     INTEGER NOT NULL,"
+    "  channel_id  INTEGER NOT NULL,"
+    "  thread_root INTEGER NOT NULL DEFAULT 0,"
+    "  message_id  INTEGER NOT NULL DEFAULT 0,"
+    "  uses_left   INTEGER NOT NULL,"
+    "  expires_at_ms INTEGER NOT NULL"
+    ");"
+    "CREATE INDEX app_responses_install ON app_responses(install_id);"
+    /* A view an app shows a person (APPS.md §7.2): a modal, in a stack of
+     * at most three under root_id, or the person's Home tab, one an app; its
+     * JSON as the app sent it, the hash an update must name, its external_id. */
+    "CREATE TABLE app_views ("
+    "  id            INTEGER PRIMARY KEY,"
+    "  install_id    INTEGER NOT NULL REFERENCES app_installs(id),"
+    "  user_id       INTEGER NOT NULL,"
+    "  type          TEXT NOT NULL CHECK (type IN ('modal','home')),"
+    "  root_id       INTEGER NOT NULL DEFAULT 0,"
+    "  previous_id   INTEGER NOT NULL DEFAULT 0,"
+    "  view          TEXT NOT NULL,"
+    "  hash          TEXT NOT NULL,"
+    "  external_id   TEXT,"
+    "  updated_at_ms INTEGER NOT NULL"
+    ");"
+    "CREATE UNIQUE INDEX app_views_home ON app_views(install_id, user_id) WHERE type='home';"
+    "CREATE UNIQUE INDEX app_views_external ON app_views(install_id, external_id) WHERE external_id IS NOT NULL;"
+    "CREATE INDEX app_views_user ON app_views(user_id);"
+    /* A message's Block Kit (APPS.md §7), beside it: its body holds the text. */
+    "CREATE TABLE message_blocks ("
+    "  message_id INTEGER PRIMARY KEY REFERENCES messages(id),"
+    "  blocks     TEXT NOT NULL"
+    ");"
+    "CREATE TABLE app_pending ("
+    "  id             INTEGER PRIMARY KEY,"
+    "  app_key        TEXT NOT NULL UNIQUE,"
+    "  version        TEXT NOT NULL,"
+    "  package        BLOB NOT NULL,"
+    "  digest         BLOB NOT NULL,"
+    "  signer         TEXT NOT NULL,"
+    "  uploaded_by    INTEGER NOT NULL,"
+    "  uploaded_at_ms INTEGER NOT NULL"
+    ");"
+    /* An in-workspace app's services (APPS.md §10.4), each per install and
+     * gone with it: its key-value store and its files, under quotas; its
+     * secrets, sealed, set by owners and admins; when each schedule last
+     * ran; and each person's connection to a provider it names, the tokens
+     * sealed, with the single-use states that start one. */
+    "CREATE TABLE app_kv ("
+    "  install_id INTEGER NOT NULL REFERENCES app_installs(id),"
+    "  key        TEXT NOT NULL,"
+    "  value      TEXT NOT NULL,"
+    "  PRIMARY KEY (install_id, key)"
+    ") WITHOUT ROWID;"
+    "CREATE TABLE app_data ("
+    "  install_id    INTEGER NOT NULL REFERENCES app_installs(id),"
+    "  name          TEXT NOT NULL,"
+    "  data          BLOB NOT NULL,"
+    "  updated_at_ms INTEGER NOT NULL,"
+    "  PRIMARY KEY (install_id, name)"
+    ");"
+    "CREATE TABLE app_secrets ("
+    "  install_id INTEGER NOT NULL REFERENCES app_installs(id),"
+    "  name       TEXT NOT NULL,"
+    "  sealed     BLOB NOT NULL,"
+    "  set_by     INTEGER NOT NULL,"
+    "  set_at_ms  INTEGER NOT NULL,"
+    "  PRIMARY KEY (install_id, name)"
+    ");"
+    "CREATE TABLE app_schedules ("
+    "  install_id  INTEGER NOT NULL REFERENCES app_installs(id),"
+    "  name        TEXT NOT NULL,"
+    "  last_run_ms INTEGER NOT NULL,"
+    "  PRIMARY KEY (install_id, name)"
+    ");"
+    "CREATE TABLE app_links ("
+    "  install_id      INTEGER NOT NULL REFERENCES app_installs(id),"
+    "  user_id         INTEGER NOT NULL REFERENCES users(id),"
+    "  provider        TEXT NOT NULL,"
+    "  sealed          BLOB NOT NULL,"
+    "  connected_at_ms INTEGER NOT NULL,"
+    "  PRIMARY KEY (install_id, user_id, provider)"
+    ");"
+    "CREATE TABLE app_link_states ("
+    "  hash          BLOB PRIMARY KEY,"
+    "  install_id    INTEGER NOT NULL REFERENCES app_installs(id),"
+    "  user_id       INTEGER NOT NULL,"
+    "  provider      TEXT NOT NULL,"
+    "  expires_at_ms INTEGER NOT NULL"
+    ");"
+    "ALTER TABLE principal_tokens ADD COLUMN purpose TEXT NOT NULL DEFAULT 'api'"
+    "  CHECK (purpose IN ('api','bot','app'));"
+    "ALTER TABLE principal_tokens ADD COLUMN expires_at_ms INTEGER NOT NULL DEFAULT 0;"
+    /* An install by OAuth (APPS.md §9.2) waits as a person's AI client does,
+     * in oauth_approvals, naming the app; approved, it names the install. */
+    "ALTER TABLE oauth_approvals ADD COLUMN app_key TEXT NOT NULL DEFAULT '';"
+    "ALTER TABLE oauth_approvals ADD COLUMN install_id INTEGER NOT NULL DEFAULT 0;";
+
+/* An external app's OAuth client secret (docs/details/APPS.md §9.2): its
+ * SHA-256, minted at the app's first upload, carried to its install on
+ * approval and kept across updates; NULL for none. */
+static const char M0134_APP_CLIENT_SECRET[] =
+    "ALTER TABLE app_pending ADD COLUMN client_secret_hash BLOB;"
+    "ALTER TABLE app_installs ADD COLUMN client_secret_hash BLOB;";
+
+/* When a delivery was first tried (docs/details/WEBHOOKS.md §5): retries stop
+ * 24 hours after it. 0 until the first attempt fails. */
+static const char M0135_DELIVERY_FIRST_AT[] =
+    "ALTER TABLE webhook_deliveries ADD COLUMN first_at_ms INTEGER NOT NULL DEFAULT 0;"
+    "ALTER TABLE app_deliveries ADD COLUMN first_at_ms INTEGER NOT NULL DEFAULT 0;";
+
+/* The icon an app posted a message under (chat:write.customize,
+ * docs/details/APPS.md §7.3): an emoji's `:name:` or an https address, NULL
+ * for none. Its name is the column a webhook's is, author_name. */
+static const char M0136_AUTHOR_ICON[] =
+    "ALTER TABLE messages ADD COLUMN author_icon TEXT;";
+
+/* User tokens (docs/details/APPS.md §4, §9.2): an app acting as the person
+ * who approved it. One per person per install, kept as the SHA-256 of the
+ * whole token (`ocpu_…`) under a unique index, as every OAuth secret is; with
+ * the app's token rotation, `expires_at_ms` and the refresh token's SHA-256,
+ * else 0 and NULL. `scopes` the person approved, space-separated, from the
+ * catalog's user scopes. `last_used_at_ms` is written at most once a minute.
+ * Revoking one, uninstalling its app or deactivating its person deletes the
+ * row. An install request by OAuth keeps what it asks of the person
+ * approving, `user_scope`, and whether it asks only that (`user_only`, for an
+ * app already installed, which any member may approve). */
+static const char M0137_USER_TOKENS[] =
+    "CREATE TABLE app_user_tokens ("
+    "  id              INTEGER PRIMARY KEY,"
+    "  install_id      INTEGER NOT NULL REFERENCES app_installs(id),"
+    "  user_id         INTEGER NOT NULL REFERENCES users(id),"
+    "  token_hash      BLOB NOT NULL,"
+    "  refresh_hash    BLOB,"
+    "  scopes          TEXT NOT NULL DEFAULT '',"
+    "  created_at_ms   INTEGER NOT NULL,"
+    "  expires_at_ms   INTEGER NOT NULL DEFAULT 0,"
+    "  last_used_at_ms INTEGER NOT NULL DEFAULT 0,"
+    "  last_used_from  TEXT NOT NULL DEFAULT '',"
+    "  UNIQUE (install_id, user_id)"
+    ");"
+    "CREATE UNIQUE INDEX app_user_tokens_hash ON app_user_tokens(token_hash);"
+    "CREATE UNIQUE INDEX app_user_tokens_refresh ON app_user_tokens(refresh_hash) WHERE refresh_hash IS NOT NULL;"
+    "CREATE INDEX app_user_tokens_user ON app_user_tokens(user_id);"
+    "ALTER TABLE oauth_approvals ADD COLUMN user_scope TEXT NOT NULL DEFAULT '';"
+    "ALTER TABLE oauth_approvals ADD COLUMN user_only INTEGER NOT NULL DEFAULT 0;";
+
 const ocd_migration ocd_migrations[] = {
     { 1, MIGRATION_0001 },
     { 2, MIGRATION_0002 },
@@ -2192,6 +2946,50 @@ const ocd_migration ocd_migrations[] = {
     { 91, MIGRATION_0091 },
     { 92, MIGRATION_0092 },
     { 93, MIGRATION_0093 },
+    { 94, MIGRATION_0094 },
+    { 95, MIGRATION_0095 },
+    { 96, MIGRATION_0096 },
+    { 97, MIGRATION_0097 },
+    { 98, MIGRATION_0098 },
+    { 99, MIGRATION_0099 },
+    { 100, MIGRATION_0100 },
+    { 101, MIGRATION_0101 },
+    { 102, MIGRATION_0102 },
+    { 103, MIGRATION_0103 },
+    { 104, MIGRATION_0104 },
+    { 105, MIGRATION_0105 },
+    { 106, MIGRATION_0106 },
+    { 107, MIGRATION_0107 },
+    { 108, MIGRATION_0108 },
+    { 109, MIGRATION_0109 },
+    { 110, MIGRATION_0110 },
+    { 111, MIGRATION_0111 },
+    { 112, MIGRATION_0112 },
+    { 113, MIGRATION_0113 },
+    { 114, MIGRATION_0114 },
+    { 115, MIGRATION_0115 },
+    { 116, MIGRATION_0116 },
+    { 117, MIGRATION_0117 },
+    { 118, MIGRATION_0118 },
+    { 119, MIGRATION_0119 },
+    { 120, MIGRATION_0120 },
+    { 121, MIGRATION_0121 },
+    { 122, MIGRATION_0122 },
+    { 123, MIGRATION_0123 },
+    { 124, MIGRATION_0124 },
+    { 125, MIGRATION_0125 },
+    { 126, MIGRATION_0126 },
+    { 127, MIGRATION_0127 },
+    { 128, OCD_EXPORT_KEY_TABLE },
+    { 129, M0129_IMPORTED },
+    { 130, M0130_WIDGET_LANDING },
+    { 131, M0131_WIDGET_IDENTITY },
+    { 132, M0132_API },
+    { 133, M0133_APPS },
+    { 134, M0134_APP_CLIENT_SECRET },
+    { 135, M0135_DELIVERY_FIRST_AT },
+    { 136, M0136_AUTHOR_ICON },
+    { 137, M0137_USER_TOKENS },
 };
 const int ocd_migrations_count = (int)(sizeof ocd_migrations / sizeof ocd_migrations[0]);
 
@@ -2321,10 +3119,42 @@ int ocd_migrate(sqlite3 *db, const ocd_migration *set, int n, char **errmsg) {
             }
         }
 
+        /* A table rebuilt (OCD_MIGRATE_REBUILD): its old self is dropped while
+         * rows still refer to it, which foreign keys forbid. They are off for
+         * that migration alone -- a pragma that cannot change inside a
+         * transaction -- and checked whole before it commits. */
+        int rebuild = strncmp(set[i].sql, OCD_MIGRATE_REBUILD, sizeof OCD_MIGRATE_REBUILD - 1) == 0;
+        int fk_was = 0;
+        if (rebuild) {
+            sqlite3_stmt *fs = NULL;
+            if (sqlite3_prepare_v2(db, "PRAGMA foreign_keys;", -1, &fs, NULL) == SQLITE_OK && sqlite3_step(fs) == SQLITE_ROW)
+                fk_was = sqlite3_column_int(fs, 0);
+            sqlite3_finalize(fs);
+            if (fk_was) sqlite3_exec(db, "PRAGMA foreign_keys=OFF;", NULL, NULL, NULL);
+        }
+
         rc = sqlite3_exec(db, "BEGIN;", NULL, NULL, errmsg);
-        if (rc != SQLITE_OK) return rc;
+        if (rc != SQLITE_OK) { if (fk_was) sqlite3_exec(db, "PRAGMA foreign_keys=ON;", NULL, NULL, NULL); return rc; }
 
         rc = sqlite3_exec(db, set[i].sql, NULL, NULL, errmsg);
+        if (rc == SQLITE_OK && rebuild) {
+            /* Every row that refers to the rebuilt table still finds it. */
+            char tbl[64] = "";
+            const char *tn = set[i].sql + sizeof OCD_MIGRATE_REBUILD - 1;
+            size_t tl = strcspn(tn, "\n");
+            if (tl < sizeof tbl) { memcpy(tbl, tn, tl); tbl[tl] = '\0'; }
+            sqlite3_stmt *ck = NULL;
+            if (!tbl[0] || sqlite3_prepare_v2(db, "SELECT 1 FROM pragma_foreign_key_check WHERE \"parent\"=?1 LIMIT 1;",
+                                              -1, &ck, NULL) != SQLITE_OK) rc = SQLITE_ERROR;
+            else {
+                sqlite3_bind_text(ck, 1, tbl, -1, SQLITE_STATIC);
+                if (sqlite3_step(ck) == SQLITE_ROW) {
+                    rc = SQLITE_CONSTRAINT;
+                    if (errmsg) *errmsg = sqlite3_mprintf("migration %d left a row referring to no %s", set[i].version, tbl);
+                }
+            }
+            sqlite3_finalize(ck);
+        }
         if (rc == SQLITE_OK) {
             char *ins = sqlite3_mprintf(
                 "INSERT INTO schema_version(version) VALUES(%d);", set[i].version);
@@ -2334,10 +3164,12 @@ int ocd_migrate(sqlite3 *db, const ocd_migration *set, int n, char **errmsg) {
 
         if (rc != SQLITE_OK) {
             sqlite3_exec(db, "ROLLBACK;", NULL, NULL, NULL); /* leave db at `cur` */
+            if (fk_was) sqlite3_exec(db, "PRAGMA foreign_keys=ON;", NULL, NULL, NULL);
             return rc;
         }
 
         rc = sqlite3_exec(db, "COMMIT;", NULL, NULL, errmsg);
+        if (fk_was) sqlite3_exec(db, "PRAGMA foreign_keys=ON;", NULL, NULL, NULL);
         if (rc != SQLITE_OK) return rc;
         cur = set[i].version;
     }

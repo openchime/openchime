@@ -136,6 +136,33 @@ static void test_document(void) {
     CHECK(ocd_oauth_parse_document(doc, strlen(doc), "http://client.example/c.json", 0, &m, err, sizeof err) != 0);
 }
 
+/* The log line for a document not fetched: its URL and why, one line. */
+static void test_fetch_failure(void) {
+    char line[OCD_OAUTH_URI_MAX + 512];
+    const char *url = "https://client.example/c.json";
+    ocd_oauth_fetch_failure(url, "connection refused", 0, NULL, line, sizeof line);
+    CHECK(!strcmp(line, "oauth: client metadata document https://client.example/c.json not fetched: connection refused"));
+    ocd_oauth_fetch_failure(url, NULL, 403, NULL, line, sizeof line);
+    CHECK(!strcmp(line, "oauth: client metadata document https://client.example/c.json not fetched: HTTP 403"));
+    ocd_oauth_fetch_failure(url, "", 200, "the client's metadata document names another client_id", line, sizeof line);
+    CHECK(!strcmp(line, "oauth: client metadata document https://client.example/c.json not fetched: "
+                        "the client's metadata document names another client_id"));
+    ocd_oauth_fetch_failure(url, NULL, 0, NULL, line, sizeof line);
+    CHECK(!strcmp(line, "oauth: client metadata document https://client.example/c.json not fetched: not on a public address"));
+    /* A newline (or any control character) cannot start a line of its own. */
+    ocd_oauth_fetch_failure("https://client.example/a\nb.json", "bad\rreply", 0, NULL, line, sizeof line);
+    CHECK(!strcmp(line, "oauth: client metadata document https://client.example/a?b.json not fetched: bad?reply"));
+    CHECK(strchr(line, '\n') == NULL);
+    /* A URL past the limit is cut to it. */
+    char longurl[OCD_OAUTH_URI_MAX + 100];
+    memset(longurl, 'a', sizeof longurl - 1);
+    longurl[sizeof longurl - 1] = '\0';
+    ocd_oauth_fetch_failure(longurl, NULL, 500, NULL, line, sizeof line);
+    const char *u = line + strlen("oauth: client metadata document ");
+    const char *tail = strstr(line, " not fetched: HTTP 500");
+    CHECK(tail && (size_t)(tail - u) == OCD_OAUTH_URI_MAX);
+}
+
 #define CH "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"   /* RFC 7636 appendix B */
 #define VER "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
 
@@ -214,6 +241,7 @@ static void test_pkce_and_tokens(void) {
     CHECK(ocd_oauth_token_of("ocpt_AAAA", 9) == OCD_OAUTH_TOKEN_AGENT);
     CHECK(ocd_oauth_token_of("ocpr_AAAA", 9) == OCD_OAUTH_TOKEN_OTHER);   /* a refresh token is no bearer */
     CHECK(ocd_oauth_token_of("ocac_AAAA", 9) == OCD_OAUTH_TOKEN_OTHER);
+    CHECK(ocd_oauth_token_of("ocpu_AAAA", 9) == OCD_OAUTH_TOKEN_USER);    /* an app's, acting as a person */
     uint8_t h1[32], h2[32];
     CHECK(ocd_oauth_hash(a, strlen(a), h1) == 0 && ocd_oauth_hash(b, strlen(b), h2) == 0 && memcmp(h1, h2, 32) != 0);
 
@@ -277,15 +305,75 @@ static void test_page_and_redirect(void) {
     ocd_mcp_buf_free(&b);
 }
 
+/* An app's authorize request (APPS.md §9.2): an id and a state; an https
+ * redirect and an S256 challenge, each optional; scopes, comma- or
+ * space-separated, optional; no resource. Its page names the app and the code, and reloads itself. */
+static void test_app_authorize(void) {
+    ocd_oauth_authorize a;
+    char err[200];
+    const char *q = "client_id=standup&redirect_uri=https%3A%2F%2Fsvc.example%2Fcb&code_challenge=" CH
+                    "&code_challenge_method=S256&state=s1&scope=chat%3Awrite%2Cchannels%3Aread";
+    CHECK(ocd_oauth_parse_app_authorize(q, strlen(q), &a, err, sizeof err) == 0);
+    CHECK(strcmp(a.client_id, "standup") == 0 && strcmp(a.redirect_uri, "https://svc.example/cb") == 0);
+    CHECK(strcmp(a.resource, "chat:write channels:read") == 0);   /* contract: the scopes asked for, space-separated */
+    const char *noscope = "client_id=standup&redirect_uri=https%3A%2F%2Fsvc.example%2Fcb&code_challenge=" CH
+                          "&code_challenge_method=S256&state=s1";
+    CHECK(ocd_oauth_parse_app_authorize(noscope, strlen(noscope), &a, err, sizeof err) == 0 && a.resource[0] == '\0' &&
+          a.user_scope[0] == '\0');
+    /* What it asks of the person approving, apart from its bot's. */
+    const char *asme = "client_id=standup&redirect_uri=https%3A%2F%2Fsvc.example%2Fcb&code_challenge=" CH
+                       "&code_challenge_method=S256&state=s1&user_scope=todos%3Aread%2Creminders%3Awrite";
+    CHECK(ocd_oauth_parse_app_authorize(asme, strlen(asme), &a, err, sizeof err) == 0 && a.resource[0] == '\0' &&
+          strcmp(a.user_scope, "todos:read reminders:write") == 0);
+    /* As Bolt's installer asks: no PKCE, no redirect (the writer then needs the
+     * app's client secret, and takes the manifest's first address). */
+    const char *bolt = "client_id=standup&scope=chat%3Awrite&state=s2";
+    CHECK(ocd_oauth_parse_app_authorize(bolt, strlen(bolt), &a, err, sizeof err) == 0 && a.challenge[0] == '\0' &&
+          a.redirect_uri[0] == '\0' && strcmp(a.state, "s2") == 0 && strcmp(a.resource, "chat:write") == 0);
+    const char *bad[] = {
+        "redirect_uri=https%3A%2F%2Fsvc.example%2Fcb&code_challenge=" CH "&code_challenge_method=S256&state=s",
+        "client_id=standup&redirect_uri=http%3A%2F%2F127.0.0.1%3A9%2Fcb&code_challenge=" CH "&code_challenge_method=S256&state=s",
+        "client_id=standup&redirect_uri=https%3A%2F%2Fsvc.example%2Fcb&code_challenge=" CH "&code_challenge_method=plain&state=s",
+        "client_id=standup&redirect_uri=https%3A%2F%2Fsvc.example%2Fcb&code_challenge=" CH "&state=s",
+        "client_id=standup&redirect_uri=https%3A%2F%2Fsvc.example%2Fcb&code_challenge_method=S256&state=s",
+        "client_id=standup&redirect_uri=https%3A%2F%2Fsvc.example%2Fcb&code_challenge=" CH "&code_challenge_method=S256",
+        "request=nothandle",
+    };
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        err[0] = '\0';
+        CHECK(ocd_oauth_parse_app_authorize(bad[i], strlen(bad[i]), &a, err, sizeof err) != 0 && err[0]);
+    }
+    const char *reload = "request=ocrq_abc&code=BCDFGHJK";
+    CHECK(ocd_oauth_parse_app_authorize(reload, strlen(reload), &a, err, sizeof err) == 0 && strcmp(a.request, "ocrq_abc") == 0);
+
+    ocd_mcp_buf b = { 0 };
+    ocd_oauth_page(&b, OCD_OAUTH_PAGE_APP_PENDING, "Standup", "BCDFGHJK", OCD_APP_AUTHORIZE_PATH "?request=ocrq_1", NULL);
+    CHECK(has(&b, "Install Standup") && has(&b, "BCDF-GHJK") && has(&b, "Admin &gt; Apps") &&
+          has(&b, "content=\"3;url=/oauth/v2/authorize?request=ocrq_1\""));
+    ocd_mcp_buf_free(&b);
+    memset(&b, 0, sizeof b);
+    /* An installed app asking only to act as the person: theirs to approve, from Preferences. */
+    ocd_oauth_page(&b, OCD_OAUTH_PAGE_APP_AS_YOU, "Standup", "BCDFGHJK", OCD_APP_AUTHORIZE_PATH "?request=ocrq_1", NULL);
+    CHECK(has(&b, "Let Standup act as you") && has(&b, "BCDF-GHJK") && has(&b, "Preferences &gt; AI clients") &&
+          !has(&b, "Admin &gt;") && has(&b, "content=\"3;url=/oauth/v2/authorize?request=ocrq_1\""));
+    ocd_mcp_buf_free(&b);
+    b = (ocd_mcp_buf){ 0 };
+    ocd_oauth_page(&b, OCD_OAUTH_PAGE_APP_EXPIRED, NULL, NULL, NULL, NULL);
+    CHECK(has(&b, "expired") && has(&b, "from the app") && !has(&b, "refresh"));
+    ocd_mcp_buf_free(&b);
+}
+
 int run_oauth_tests(void) {
-    printf("test_oauth: metadata, client identification, authorize and token requests, PKCE, tokens, the page\n");
+    printf("test_oauth: metadata, client identification, a document not fetched and why, authorize and token requests, PKCE, tokens, the page\n");
     test_documents();
     test_redirects();
     test_registration();
     test_document();
+    test_fetch_failure();
     test_authorize();
     test_token_requests();
     test_pkce_and_tokens();
     test_page_and_redirect();
+    test_app_authorize();
     return failures;
 }

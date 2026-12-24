@@ -11,6 +11,7 @@
 #include "check.h"
 #include "ocd/config.h"
 #include "ocd/migrate.h"
+#include "driver.h"
 
 /* Every connection this binary opens -- a suite's own beside the daemon's --
  * is given the SQL functions the daemon registers on each of its own
@@ -50,6 +51,16 @@ static const char *volatile g_suite = "(before the first suite)";
 
 /* Checks that could not run here (tests/nightly/check.h SKIP), summed over the suites. */
 int oc_test_skips;
+/* Flows run (tests/nightly/check.h FLOW), summed over the suites. */
+int oc_flows_run;
+/* The run's mode and its trace (driver.h). */
+int oc_ui_baseline;
+FILE *oc_ui_trace;
+/* The ports given out and the programs started in this flow (testenv.h). */
+int oc_test_ports, oc_test_starts;
+/* The baseline report's lists and the frame names used (driver.h). */
+char  *oc_ui_list[3];
+size_t oc_ui_list_len[3], oc_ui_list_cap[3];
 static struct timespec g_start;
 
 static double elapsed_s(void) {
@@ -124,17 +135,15 @@ static void crash_report_install(void) {
     for (size_t i = 0; i < sizeof sigs / sizeof sigs[0]; i++) sigaction(sigs[i], &sa, NULL);
 }
 
-/* OC_TEST_ONLY: a comma-separated list of suite names to run ("media,audio"),
- * empty or unset for every suite. A name matches whole. */
-static const char *g_only;
+/* The suites a run names as its arguments, none for every suite. A name
+ * matches whole, and one that is no suite is refused before anything runs. */
+static char **g_only;
+static int g_nonly;
 
 static int suite_wanted(const char *name) {
-    if (!g_only || !*g_only) return 1;
-    for (const char *p = g_only; *p; ) {
-        size_t n = strcspn(p, ",");
-        if (n == strlen(name) && !memcmp(p, name, n)) return 1;
-        p += n + (p[n] == ',');
-    }
+    if (g_nonly == 0) return 1;
+    for (int i = 0; i < g_nonly; i++)
+        if (!strcmp(g_only[i], name)) return 1;
     return 0;
 }
 
@@ -142,28 +151,28 @@ static int suite_wanted(const char *name) {
  * passing empty. */
 static int g_ran;
 
-/* How long each suite took, printed slowest first at the end. */
-static struct { const char *name; double s; } g_times[256];
+/* How long each suite took and how many flows it ran, printed in the order
+ * they ran at the end, with the total. */
+static struct { const char *name; double s; int flows; } g_times[256];
 static int g_ntimes;
 
-static void record_time(const char *name, double s) {
+static void record_time(const char *name, double s, int flows) {
     if (g_ntimes < (int)(sizeof g_times / sizeof g_times[0])) {
         g_times[g_ntimes].name = name;
         g_times[g_ntimes].s = s;
+        g_times[g_ntimes].flows = flows;
         g_ntimes++;
     }
 }
 
-static int by_time(const void *a, const void *b) {
-    double x = *(const double *)((const char *)a + offsetof(__typeof__(g_times[0]), s));
-    double y = *(const double *)((const char *)b + offsetof(__typeof__(g_times[0]), s));
-    return x < y ? 1 : x > y ? -1 : 0;
-}
-
 static void print_times(void) {
-    qsort(g_times, (size_t)g_ntimes, sizeof g_times[0], by_time);
-    printf("\nsuite times (%.1fs in all):\n", elapsed_s());
-    for (int i = 0; i < g_ntimes; i++) printf("  %7.1fs  %s\n", g_times[i].s, g_times[i].name);
+    int flows = 0;
+    printf("\nsuites: flows and time\n");
+    for (int i = 0; i < g_ntimes; i++) {
+        printf("  %-16s %5d flows %8.1fs\n", g_times[i].name, g_times[i].flows, g_times[i].s);
+        flows += g_times[i].flows;
+    }
+    printf("  %-16s %5d flows %8.1fs\n", "total", flows, elapsed_s());
 }
 
 /* Every suite of this binary, in the order make found them (suites.inc:
@@ -188,17 +197,37 @@ static int run_here(const struct suite *su) {
     fflush(stdout);
     oc_check_last_file = NULL; oc_check_last_line = 0;
     double t0 = elapsed_s();
+    int f0 = oc_flows_run;
     int failed = su->fn();
-    record_time(su->name, elapsed_s() - t0);
+    record_time(su->name, elapsed_s() - t0, oc_flows_run - f0);
     return failed;
 }
 
 int main(int argc, char **argv) {
-    (void)argv;
-    if (argc > 1) {
-        fprintf(stderr, "usage: OC_TEST_ONLY=<suite,...> %s\n", argv[0]);
-        return 2;
+    /* `--baseline` first: the baseline frames are written, not compared (make test-baseline). */
+    if (argc > 1 && !strcmp(argv[1], "--baseline")) {
+        /* Frames are captured on the runner the proof compares on, and nowhere
+         * else: this machine's are not the runner's. */
+        const char *gha = getenv("GITHUB_ACTIONS");
+        if (!gha || strcmp(gha, "true") != 0) {
+            fprintf(stderr, "tests-nightly: a baseline is captured on GitHub's runner only, by test-baseline.yml; nothing was run\n");
+            return 2;
+        }
+        oc_ui_baseline = 1;
+        argv++;
+        argc--;
     }
+    for (int a = 1; a < argc; a++) {
+        int known = 0;
+        for (int i = 0; i < N_SUITES && !known; i++) known = !strcmp(SUITES[i].name, argv[a]);
+        if (!known) {
+            fprintf(stderr, "%s: %s is not a suite; the suites are:\n", argv[0], argv[a]);
+            for (int i = 0; i < N_SUITES; i++) fprintf(stderr, "  %s\n", SUITES[i].name);
+            return 2;
+        }
+    }
+    g_only = argv + 1;
+    g_nonly = argc - 1;
     crash_report_install();
     sqlite3_auto_extension((void (*)(void))test_sql_functions_ext);
     /* The suites run in development mode (CONFIG.md "Mode"): the daemon's
@@ -206,12 +235,26 @@ int main(int argc, char **argv) {
      * so a run may try another mode. */
     setenv("OPENCHIME_MODE", "development", 0);
     ocd_config_load(NULL, 0);   /* the writer reads its configuration */
-    g_only = getenv("OC_TEST_ONLY");
+    /* The trace, this run's alone. */
+    mkdir("build", 0755);
+    mkdir("build/ui-out", 0755);
+    oc_ui_trace = fopen(UI_TRACE_FILE, "w");
+    if (oc_ui_trace) setvbuf(oc_ui_trace, NULL, _IOLBF, 0);
+    else fprintf(stderr, "cannot write %s\n", UI_TRACE_FILE);
+    /* A baseline run's before-and-after images are this run's alone. */
+    if (ui_baseline() == 1) oc_test_rmtree(UI_CHANGED);
     int total = 0;
     for (int i = 0; i < N_SUITES; i++)
         if (suite_wanted(SUITES[i].name)) { g_ran++; total += run_here(&SUITES[i]); }
     if (g_ran == 0) { printf("\nFAILED: the selection names no suite\n"); return 1; }
     print_times();
+    /* A baseline run: the manifest of every screenshot written, then only the
+     * new ones and those that differ from what was saved before the run, for a
+     * person to look over (TESTING.md §2.2c). */
+    if (ui_baseline() == 1) {
+        ui_baseline_print_manifest();
+        ui_baseline_report();
+    }
     if (oc_test_skips) printf("\n%d check(s) could not run: see the SKIP lines above (each is a failure)\n", oc_test_skips);
     if (total == 0) { printf("\nOK: all suites passed\n"); return 0; }
     printf("\nFAILED: %d check(s) across all suites\n", total);

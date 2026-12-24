@@ -35,11 +35,14 @@ for e in $(printf '%s\n' "$files" | sed -n 's|^tests/\([^/]*\).*|\1|p' | sort -u
 done
 # §6.1, §6.2: what each suite's folder holds. test/ and nightly/: C files,
 # headers and data/. fuzzing/: C files, headers, dictionaries and crashes/.
-# A library's tests/ holds only suite folders.
+# A library's tests/ holds only suite folders. No nightly data/ holds a
+# baseline: its frames and manifest are kept in the bucket.
 while read -r f; do
     [ -n "$f" ] || continue
     d=${f%%/tests/*}; [ "$d" != "$f" ] || d=""; r=${f#"${d:+$d/}"tests/}; suite=${r%%/*}; in=${r#*/}
     case "$suite:$in" in
+        nightly:data/*.png|nightly:data/*.tree.json|nightly:data/*.manifest)
+            no "$f is a baseline file: a baseline is kept in the bucket, never in the repository (docs/STRUCTURE.md §6.1)" ;;
         test:data/*|nightly:data/*|fuzzing:crashes/*) ;;
         *:*/*) no "$f: tests/$suite/ holds no folder '${in%%/*}' (docs/STRUCTURE.md §6.1)" ;;
         test:*.c|test:*.h|nightly:*.c|nightly:*.h|fuzzing:*.c|fuzzing:*.h|fuzzing:*.dict) ;;
@@ -99,7 +102,7 @@ done
 # namespace. Only a self-contained library has a tests/ of its own, and it
 # includes no other submodule's headers but another self-contained library's.
 # Nothing outside a program's submodule but a suite includes its headers.
-kits="nnkit ttskit sttkit sumkit sdltext tuikit"
+kits="nnkit ttskit sttkit sumkit pdfkit segkit wasmkit pykit sdltext tuikit"
 programs="openchimed octui ocgui"
 ns_of() { printf '%s\n' "$files" | sed -n "s|^libs/$1/src/\([^/]*\)/.*|\1|p" | sort -u | head -1; }
 all_ns=$(printf '%s\n' "$files" | sed -n 's|^libs/[^/]*/src/\([^/]*\)/.*|\1|p' | sort -u)
@@ -262,13 +265,15 @@ for d in $(printf '%s\n' "$files" | sed -n 's|^\(libs/[^/]*/src/[^/]*\)/.*|\1|p'
     fi
 done
 
-# §9: docs/ holds Markdown only, where §9 puts it.
-while read -r f; do [ -z "$f" ] || no "$f: docs/ holds OVERVIEW, REQUIREMENTS, ARCHITECTURE, STRUCTURE and MAKE, and details/ and plans/, in Markdown named UPPERCASE.md (docs/STRUCTURE.md §9)"; done \
+# §9: docs/ holds Markdown, where §9 puts it, and in details/ a format's JSON
+# Schema.
+while read -r f; do [ -z "$f" ] || no "$f: docs/ holds OVERVIEW, REQUIREMENTS, ARCHITECTURE, STRUCTURE and MAKE, and details/ and plans/, in Markdown named UPPERCASE.md, and a format's details/<format>.schema.json (docs/STRUCTURE.md §9)"; done \
     < <(printf '%s\n' "$files" | grep '^docs/' |
-        grep -vE '^docs/(OVERVIEW|REQUIREMENTS|ARCHITECTURE|STRUCTURE|MAKE)\.md$|^docs/(details|plans)/[A-Z0-9]+(-[A-Z0-9]+)*\.md$')
+        grep -vE '^docs/(OVERVIEW|REQUIREMENTS|ARCHITECTURE|STRUCTURE|MAKE)\.md$|^docs/(details|plans)/[A-Z0-9]+(-[A-Z0-9]+)*\.md$|^docs/details/[a-z0-9]+(-[a-z0-9]+)*\.schema\.json$')
 # §9: every document is listed in OVERVIEW.md; a document cites another by
-# relative link, outside its code blocks, and cites no issue.
-docs=$(printf '%s\n' "$files" | grep -E '^docs/([^/]+/)?[^/]+\.md$')
+# relative link, outside its code blocks and the generated settings reference
+# (between the config-reference markers), and cites no issue.
+docs=$(printf '%s\n' "$files" | grep -E '^docs/([^/]+/)?[^/]+\.(md|schema\.json)$')
 doc_names=$(printf '%s\n' "$docs" | sed 's|.*/||')
 for f in $docs; do
     [ "$f" = docs/OVERVIEW.md ] || grep -qF "(./${f#docs/})" docs/OVERVIEW.md || no "$f is not listed in docs/OVERVIEW.md (docs/STRUCTURE.md §9)"
@@ -276,6 +281,9 @@ for f in $docs; do
         [ -z "$hit" ] || no "$f:${hit%%:*} names ${hit#*:} without a relative link (docs/STRUCTURE.md §9)"
     done < <(awk -v self="${f##*/}" -v names="$doc_names" '
         BEGIN { n = split(names, a, "\n"); for (i = 1; i <= n; i++) doc[a[i]] = 1 }
+        /^<!-- config-reference -->/ { gen = 1; next }
+        /^<!-- \/config-reference -->/ { gen = 0; next }
+        gen { next }
         /^[ \t]*(```+|~~~+)[^`]*$/ { fence = !fence; next }
         fence { next }
         { s = $0; gsub(/\[[^]]*\]\([^)]*\)/, "", s)
@@ -320,7 +328,7 @@ while read -r msg; do [ -z "$msg" ] || no "$msg"; done < <(
       git grep -nE '^\s*#' -- '*.sh' '*.mk' Makefile ':!external'
     } | awk '
         FNR == NR { n = $0; sub(/.*\//, "", n); have[n] = 1; next }
-        BEGIN { split("suites.inc webapp_res.c webapp_res_test.c pw_common.c callrec_font.c ca_roots.c windows.h roapi.h winstring.h propkey.h d2d1.h windows.ui.notifications.h windows.data.xml.dom.h a.b.c", x, " "); for (i in x) have[x[i]] = 1 }
+        BEGIN { split("suites.inc webapp_res.c webapp_res_test.c pw_common.c callrec_font.c ca_roots.c eff_words.c help_table.c windows.h roapi.h winstring.h propkey.h d2d1.h windows.ui.notifications.h windows.data.xml.dom.h a.b.c", x, " "); for (i in x) have[x[i]] = 1 }
         { f = $0; sub(/:.*/, "", f); r = substr($0, length(f) + 2); ln = r; sub(/:.*/, "", ln); s = substr(r, length(ln) + 2)
           while (match(s, /(^|[^A-Za-z0-9_\/.-])[a-z][a-z0-9_]*(\.[a-z0-9_]+)*\.(c|h|sh|mk)([^A-Za-z0-9_]|$)/)) {
               p = substr(s, RSTART, RLENGTH); s = substr(s, RSTART + RLENGTH)
@@ -378,18 +386,75 @@ while read -r f; do
 done < <(printf '%s\n' "$files" | grep -E '^(tests/(test|nightly)|libs/[^/]+/tests/(test|nightly))/[^/]+\.c$')
 
 # §6.3, docs/details/WRITING-TESTS.md: a test-suite test drives the code's
-# steps itself; it does not sleep, start a thread or start a process.
+# steps itself; it does not sleep, start a thread or start a process -- nor
+# does a helper header of its folder, and nor through a helper of its own
+# whose name holds "sleep".
 while read -r f; do
     [ -n "$f" ] || continue
     case "$f" in */main.c) continue ;; esac
     while read -r hit; do
+        # The clock's own suite shows settling with a second thread (WRITING-TESTS.md).
+        [ "$f" = tests/test/clock.c ] && [ "${hit#*:}" = "call pthread_create()" ] && continue
         [ -z "$hit" ] || no "$f:${hit%%:*}: a test does not ${hit#*:}: drive the code's steps (docs/details/WRITING-TESTS.md)"
-    done < <(sed -n -E 's/.*\b(sleep|usleep|nanosleep|pthread_create|ocs_thread_create|fork|system|popen)[[:space:]]*\(.*/\1/p;' "$f" \
+    done < <(sed -n -E 's/.*\b([A-Za-z0-9_]*sleep[A-Za-z0-9_]*|pthread_create|ocs_thread_create|fork|system|popen)[[:space:]]*\(.*/\1/p;' "$f" \
              | sort -u | while read -r call; do
                  n=$(grep -nE "\\b$call[[:space:]]*\\(" "$f" | head -1 | cut -d: -f1)
                  echo "$n:call $call()"
              done)
-done < <(printf '%s\n' "$files" | grep -E '^(tests/test|libs/[^/]+/tests/test)/[^/]+\.c$')
+done < <(printf '%s\n' "$files" | grep -E '^(tests/test|libs/[^/]+/tests/test)/[^/]+\.[ch]$')
+
+# docs/details/TESTING.md §2.3a, "One wait, one look": in either suite, no time
+# limit, no wait given a time, no real clock (but a runner's progress lines), and
+# no step or barrier repeated up to a count until something is so. Comments and
+# strings are passed over. Nor a check that is true whatever happened.
+waits_awk='function count(s, ch,   n, i) { n = 0; for (i = 1; i <= length(s); i++) if (substr(s, i, 1) == ch) n++; return n }
+{
+    line = $0; gsub(/"([^"\\]|\\.)*"/, "\"\"", line); gsub(/\/\*[^*]*\*\//, "", line); sub(/\/\*.*$/, "", line); sub(/\/\/.*$/, "", line)
+    L[FNR] = line; N = FNR
+}
+END {
+    act = "(^|[^A-Za-z0-9_])(ui_sync|ui_clock_advance|ui_clock_upto|ui_daemon_clock|ui_advance|flow_advance|flow_clock|both_advance|synced|shows_synced|ui_wheel|ui_wire_until|ui_wire_next|ui_wire_recv|read_frame|read_frame_raw|rt_settle|poll|recv|recvfrom|ocs_clock_advance|[a-z_]*_step|[a-z_]*_seam_pump|[a-z_]*_seam_tick)[ ]*\\("
+    for (i = 1; i <= N; i++) {
+        if (L[i] !~ /(^|[^A-Za-z0-9_])for[ ]*\(/) continue
+        h = L[i]; sub(/^.*[^A-Za-z0-9_]for[ ]*\(/, "for(", h)
+        n = split(h, p, ";"); if (n < 3) continue
+        if (p[2] !~ /[A-Za-z0-9_] *<=? *[A-Z0-9(]/) continue
+        body = ""; d = 0; seen = 0
+        for (j = i; j <= N; j++) {
+            t = (j == i) ? h : L[j]
+            body = body "\n" t
+            d += count(t, "{") - count(t, "}")
+            if (index(t, "{")) seen = 1
+            if (seen ? d <= 0 : (t ~ /;[ ]*$/)) break
+        }
+        if (body !~ act) continue
+        # Until something is so: said in the condition, or a way out of a loop
+        # whose count is only a count of tries.
+        v = p[2]; sub(/ *<.*$/, "", v); sub(/^.*[^A-Za-z0-9_]/, "", v)
+        rest = substr(body, index(body, p[3]) + length(p[3]))
+        out = body ~ /(^|[^A-Za-z0-9_])(break|return)[^A-Za-z0-9_]/
+        if (p[2] ~ /&&/ || (out && rest !~ ("(^|[^A-Za-z0-9_])" v "([^A-Za-z0-9_]|$)"))) print i ": " h
+    }
+}
+'
+limits='SO_RCVTIMEO|SO_SNDTIMEO|SO_RCVTIMEO_NEW|sqlite3_busy_timeout|pthread_cond_timedwait|setitimer|alarm|usleep|nanosleep|sleep'
+clocks='gettimeofday|clock_gettime|ocs_clock_real_ns|ocs_clock_real_ms'
+while read -r f; do
+    [ -n "$f" ] || continue
+    while IFS=: read -r n what; do
+        [ -z "$n" ] || no "$f:$n: $what (docs/details/TESTING.md §2.3a: one wait, with no limit, and one look)"
+    done < <(
+        code=$(sed -E 's/"([^"\\]|\\.)*"/""/g; s@/\*[^*]*\*/@@g; s@/\*.*$@@; s@^[[:space:]]*\*.*$@@; s@//.*$@@' "$f")
+        grep -nE "\\b($limits)\\b" <<< "$code" | sed -E "s/^([0-9]+):.*\\b($limits)\\b.*/\1:a time limit or a sleep, \2/"
+        case "$f" in */main.c) ;; *)
+            grep -nE "\\b($clocks)[[:space:]]*\\(|(^|[^A-Za-z0-9_>.])time[[:space:]]*\\((NULL|0|&)" <<< "$code" | sed -E 's/^([0-9]+):.*/\1:reads a real clock/' ;;
+        esac
+        grep -nE '\b(poll|epoll_wait)[[:space:]]*\(' <<< "$code" | grep -vE ',[[:space:]]*(-1|0)[[:space:]]*\)' | sed -E 's/^([0-9]+):.*/\1:a wait on a descriptor given a time/'
+        grep -nE '(^|[^A-Za-z0-9_])select[[:space:]]*\(' <<< "$code" | grep -vE ',[[:space:]]*NULL[[:space:]]*\)' | sed -E 's/^([0-9]+):.*/\1:a wait on a descriptor given a time/'
+        grep -nE '\|\|[[:space:]]*1[[:space:]]*\)' <<< "$code" | sed -E 's/^([0-9]+):.*/\1:a check that cannot fail/'
+        awk "$waits_awk" "$f" | sed -E 's/^([0-9]+):.*/\1:a step repeated up to a count until something is so/'
+    )
+done < <(printf '%s\n' "$files" | grep -E '^(tests/(test|nightly)|libs/[^/]+/tests/(test|nightly))/[^/]+\.[ch]$')
 
 # main() only in a program's main.c, a runner, or a tool.
 while read -r f; do [ -n "$f" ] && grep -qE '^int main\(' "$f" && no "$f defines main()"; done \

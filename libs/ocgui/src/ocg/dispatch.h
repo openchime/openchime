@@ -85,6 +85,9 @@ uint64_t ocg_dispatch_dmenu_cid(void);
 void     ocg_dispatch_dmenu_cid_set(uint64_t cid);
 uint64_t ocg_dispatch_dmenu_root(void);
 void     ocg_dispatch_dmenu_root_set(uint64_t root);
+void     ocg_dispatch_dmenu_did_set(uint64_t did);       /* a named draft's id (REQ-223), 0 the composer's */
+/* Delete a named draft (REQ-223) by its id: the server answers every device. */
+void     ocg_dispatch_named_draft_delete(uint64_t cid, uint64_t did);
 
 int ocg_dispatch_sidebar_kind(void);
 /* Whether to PAINT the shell chrome. During sign-in that is true only when a
@@ -97,6 +100,14 @@ void ocg_dispatch_main_open_conversation_at(ocg_window *hwnd, uint64_t chan, uin
 /* Follow one. Returns 0 with a toast when it cannot, rather than failing quietly:
  * a link that does nothing is indistinguishable from a broken app. */
 int ocg_dispatch_main_permalink_follow(ocg_window *hwnd, const char *text);
+/* A channel's bookmarks: open the one at `ix` (a link through the labelled-link
+ * check, a permalink in the app); ask for a new one (`ix` -1) or edit it; the
+ * chip menu, and "+N"'s list, at x, y. */
+void ocg_dispatch_bookmark_open(ocg_window *hwnd, int ix);
+void ocg_dispatch_bookmark_edit(ocg_window *hwnd, int ix);
+void ocg_dispatch_bookmark_menu(ocg_window *hwnd, int ix, float x, float y);
+/* The fixed tabs' menu, for those who may change the bookmarks: hide or show Files and Pins. */
+void ocg_dispatch_tabs_menu(ocg_window *hwnd, float x, float y);
 /* Run a command from a menu row by the menu's KIND. A context menu's numbers are
  * its own, so 21 means Edit on a message and a notification level in a dropdown;
  * the click and the automation invoke both come through here so they cannot mean
@@ -106,6 +117,9 @@ void ocg_dispatch_menu_run_kind(ocg_window *hwnd, int kind, int cmd);
  * the palette's "Go to" entries with it, so a view hidden from the rail is
  * reached exactly as it would have been. Entering a report view fetches it. */
 void ocg_dispatch_view_go(ocg_window *hwnd, int act);
+/* A to-do of my own (REQ-231): a new one (`id` 0), or one edited: its text,
+ * when it is due and when to remind me, chosen in a dialog. */
+void ocg_dispatch_todo_dialog(ocg_window *hwnd, uint64_t id);
 /* Read the window's placement into the globals. Returns 1 if it changed.
  * Separate from saving because it runs on every move and resize event
  * (SDL_EVENT_WINDOW_MOVED, on_size), mid-drag included; the save waits for
@@ -121,6 +135,11 @@ void ocg_dispatch_main_close_overlays(void);
  * question asked before every delete (feedback.h). */
 void ocg_dispatch_draft_delete_ask(ocg_window *hwnd, uint64_t cid, uint64_t root);
 void ocg_dispatch_main_select_channel(uint64_t cid);
+/* "Leave what I haven't seen unread": each tick, opening at the first unread
+ * and moving the read position to what has been on screen; and whether `cid`
+ * is still being taken there, when nothing is to be marked read at its end. */
+void ocg_dispatch_read_tick(void);
+int  ocg_dispatch_read_holding(uint64_t cid);
 void ocg_dispatch_main_call_forget(oca_client *c);
 /* Ask `uid` for an encrypted DM (New message, with its box ticked), and send
  * `text` into it once it is open. */
@@ -202,6 +221,15 @@ void ocg_dispatch_main_toast_action_perform(char *p2);
  * it was, here and on the daemon. */
 void ocg_dispatch_main_toast_action_run(int action);
 /* Open the picker for the composer (mid == 0) or for reacting to a message. */
+/* Says, once each, that the keyring refused this model's workspace's sign-in
+ * or trusted certificate (OCA_EV_KEYRING_REFUSED). Called every frame. */
+void ocg_dispatch_keyring_tick(const oca_model *m);
+/* Someone this person invited has joined: "Dana Lee joined. Say hello?", its
+ * Message opening the DM. Once for each (oca_model.invitee_joined_seq). */
+void ocg_dispatch_invitee_tick(const oca_model *m);
+/* A refused send's text back in its composer, and why said there (DLP.md). */
+void ocg_dispatch_refused_tick(const oca_model *m);
+#define OCG_FBA_SAY_HELLO 1200
 void ocg_dispatch_main_picker_open(ocg_window *hwnd, uint64_t mid);
 void ocg_dispatch_main_picker_close(ocg_window *hwnd);
 void ocg_dispatch_main_picker_choose(ocg_window *hwnd, const char *emoji);

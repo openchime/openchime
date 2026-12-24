@@ -1,7 +1,9 @@
 /* Preferences: the page and its rows, notification preferences and the
  * schedule, appearance and theme, AI connections, and the sidebar's options. */
 
+#include "ocg/feedback.h"
 #include "ocg/prefs.h"
+#include "oca/smartpunct.h"   /* oca_smart_punct_setting_on */
 #include "ocg/activity.h"
 #include "ocg/bars.h"
 #include "ocg/composer.h"
@@ -11,10 +13,22 @@
 #include "ocg/menu.h"
 #include "ocg/modal.h"
 #include "ocg/msgtext.h"
+#include "ocg/platform.h"
 #include "ocg/reactions.h"
 #include "ocg/ui.h"
 
 #define EMOTICONS_SETTING_KEY "compose.emoticons"
+/* The preferred microphone and speaker: "<hash of the id>|<name>". */
+#define PREF_MIC_SETTING_KEY "audio.pref_mic"
+#define PREF_SPK_SETTING_KEY "audio.pref_spk"
+#define SPELL_SETTING_KEY     "spell"
+#define SMART_PUNCT_SETTING_KEY "smart_punct"
+#define SHORT_LINKS_SETTING_KEY "short_links"
+#define READ_MODE_SETTING_KEY "read_mode"
+#define CONFIRM_ALL_SETTING_KEY "confirm_mark_all"
+#define STATUS_CALL_SETTING_KEY "status_in_call"
+#define AWAY_IDLE_SETTING_KEY "away_idle_min"
+#define EMOJI_TEXT_SETTING_KEY "emoji_text"
 
 #define local_utc_offset_min() ocs_utc_offset_min()
 
@@ -23,14 +37,115 @@
  * characters. */
 #define NOTIFY_LABEL_MIN OCG_UIS(96.0f)
 
+/* System's "Preferred microphone" and "Preferred speaker". */
+enum { PREF_ROW_PREF_MIC = 190, PREF_ROW_PREF_SPK = 191 };
+/* System's "Blur my background" in calls (REQ-428, CALLS.md §7.9). */
+enum { PREF_ROW_CALL_BLUR = 192 };
+static uint32_t g_pref_dev_h[2];          /* [1] microphone, [0] speaker; 0 = none */
+static char     g_pref_dev_name[2][256];
+static ocv_audio_device g_pref_devs[2][4];   /* the rows' choices, as last drawn */
+static int      g_pref_ndevs[2];
+/* Messages' Smart punctuation and Show long links shortened. */
+enum { PREF_ROW_SMART_PUNCT = 140, PREF_ROW_SHORT_LINKS };
+/* Messages' "When I open a conversation" and "Ask before marking everything read". */
+enum { PREF_ROW_READ_MODE = 150, PREF_ROW_CONFIRM_ALL };
+
+static int g_pref_read_mode;      /* 1: leave what has not been on screen unread */
+static int g_pref_confirm_all;    /* 1: Mark all read asks first */
+
+/* Notifications' "Show 'In a call' as my status". */
+enum { PREF_ROW_STATUS_CALL = 160 };
+
+static int g_pref_status_call = 1;   /* on unless turned off */
+
+/* Notifications' "Set me away when I'm idle for". */
+enum { PREF_ROW_AWAY_IDLE = 170 };
+static const unsigned AWAY_MINS[4] = { 0, 5, 10, 30 };
+static int g_pref_away_idle = 2;     /* an index into AWAY_MINS: 10 minutes */
+
+/* Notifications' email (REQ-367): the server keeps it, not the settings. What is
+ * chosen here is held until Save; until something is, the page shows what the
+ * server last said. */
+enum { PREF_ROW_EMAIL_MENTIONS = 500, PREF_ROW_EMAIL_DIGEST, PREF_ROW_EMAIL_TIME, PREF_ROW_EMAIL_SIGNIN, PREF_ROW_EMAIL_MINE, PREF_ROW_EMAIL_FROM };
+static const uint16_t EMAIL_DELAY[5] = { 0, 10, 30, 60, 240 };
+static const uint8_t  EMAIL_DAYS[4]  = { 0, 0x3E, 0x7F, 0x02 };   /* off, weekdays, every day, Mondays */
+static const uint16_t EMAIL_TIME[4]  = { 7 * 60, 8 * 60, 12 * 60, 17 * 60 };
+static ocw_email_prefs g_email_pref;
+static int g_email_chosen;
+
+static const ocw_email_prefs *email_prefs(void) {
+    static const ocw_email_prefs NONE;
+    const oca_model *m = ocg_ui_model();
+    return g_email_chosen ? &g_email_pref : m ? &m->email : &NONE;
+}
+
+static void email_choose(int row, int v) {
+    if (!g_email_chosen) { g_email_pref = *email_prefs(); g_email_chosen = 1; }
+    ocw_email_prefs *p = &g_email_pref;
+    if (row == PREF_ROW_EMAIL_MENTIONS && v >= 0 && v < 5) {
+        p->mentions = v > 0;
+        if (v) p->delay_min = EMAIL_DELAY[v];
+    } else if (row == PREF_ROW_EMAIL_DIGEST && v >= 0 && v < 4) {
+        p->digest = v > 0;
+        if (v) p->digest_days = EMAIL_DAYS[v];
+    } else if (row == PREF_ROW_EMAIL_TIME && v >= 0 && v < 4) p->digest_min = EMAIL_TIME[v];
+    else if (row == PREF_ROW_EMAIL_SIGNIN) p->new_signin = v != 0;
+}
+
+/* Appearance's "Show emoji as text". */
+enum { PREF_ROW_EMOJI_TEXT = 180 };
+
 enum { PREF_ROW_DELIVER = 90, PREF_ROW_SNDMUTE = 91,
        PREF_ROW_CLOSE = 92, PREF_ROW_MINTRAY = 93, PREF_ROW_STARTUP = 94 };
+
+/* THE SYSTEM'S OWN SOUNDS, named rather than shipped (REQ-138). The system has
+ * notification sounds a person has already chosen how to hear, and both
+ * surfaces ask for one by name -- a notification by its event, the app's own
+ * window and the call ring through the platform's player -- so nothing is
+ * bundled, and a person who quietened their system is followed. The names are
+ * the system's own events, so "a message" and "a mention" differ the way the
+ * system already tells them apart. Per event, because a cue is only useful if
+ * it distinguishes. Owned here, with the choices, since Preferences is where
+ * they are chosen; the notifications and the call ring read them. */
+static const struct { const char *label, *alias; } g_sound[OCG_SNDV_COUNT] = {
+    { "Default",  "Notification.Default"  },
+    { "Message",  "Notification.IM"       },
+    { "Mail",     "Notification.Mail"     },
+    { "Reminder", "Notification.Reminder" },
+    { "Silent",   NULL                    },
+};
+static const char *const g_sound_labels[OCG_SNDV_COUNT] = { "Default", "Message", "Mail", "Reminder", "Silent" };
+static const int g_snd_default[OCG_OCSND_COUNT] = { OCG_SNDV_IM, OCG_SNDV_REMINDER, OCG_SNDV_MAIL, OCG_SNDV_DEFAULT };
+static int g_snd_choice[OCG_OCSND_COUNT] = { OCG_SNDV_IM, OCG_SNDV_REMINDER, OCG_SNDV_MAIL, OCG_SNDV_DEFAULT };
+static ocg_rectf g_snd_play[OCG_OCSND_COUNT];   /* each sound row's Play, where drawn */
+
+int        *ocg_prefs_snd_choice(void) { return g_snd_choice; }
+const char *ocg_prefs_sound_label(int v) { return v >= 0 && v < OCG_SNDV_COUNT ? g_sound[v].label : ""; }
+const char *ocg_prefs_sound_alias(int v) { return v >= 0 && v < OCG_SNDV_COUNT ? g_sound[v].alias : NULL; }
+int ocg_prefs_snd_play_click(float x, float y) {
+    for (int i = 0; i < OCG_OCSND_COUNT; i++)
+        if (ocg_draw_in_rect(g_snd_play[i], x, y)) {
+            /* The choice as it stands, muted or not: asked for, so heard. Silent
+             * plays nothing. */
+            const char *alias = ocg_prefs_sound_alias(g_snd_choice[i]);
+            if (alias) ocg_plat_sound(alias);
+            return 1;
+        }
+    return 0;
+}
+
+int         ocg_prefs_snd_default(int event) { return event >= 0 && event < OCG_OCSND_COUNT ? g_snd_default[event] : OCG_SNDV_DEFAULT; }
+
+/* A sound per event (REQ-138), one row each, in OCG_OCSND_* order: the row
+ * less PREF_ROW_SND_FIRST is the event. */
+enum { PREF_ROW_SND_FIRST = 95, PREF_ROW_SND_MESSAGE = PREF_ROW_SND_FIRST, PREF_ROW_SND_PRIORITY,
+       PREF_ROW_SND_DM, PREF_ROW_SND_CALL };
 
 enum { PREF_ROW_THEME = 0, PREF_ROW_TIME, PREF_ROW_MEMBERS, PREF_ROW_DAYSEP,
        PREF_ROW_NOTIFY, PREF_ROW_QUICK, PREF_ROW_ACCENT, PREF_ROW_TEXTSIZE,
        PREF_ROW_DENSITY, PREF_ROW_RESET,
        PREF_ROW_EDITOR, PREF_ROW_FLASH, PREF_ROW_TOASTPOS, PREF_ROW_EMOTICONS,
-       PREF_ROW_ENTER, PREF_ROW_FONT };
+       PREF_ROW_ENTER, PREF_ROW_FONT, PREF_ROW_SPELL };
 
 /* Accessibility's rows: what each message says to a screen reader. */
 enum { PREF_ROW_SAY_SENDER = 120, PREF_ROW_SAY_TIME, PREF_ROW_SAY_REACTIONS,
@@ -42,6 +157,9 @@ enum { PREF_ROW_MOTION = 130 };
 
 /* ...and High contrast (REQ-262), beside it. */
 enum { PREF_ROW_CONTRAST = 131 };
+
+/* ...and Accessibility's reminder to describe an image before it is sent. */
+enum { PREF_ROW_ALT_REMIND = 176 };
 
 /* Each row's name in its choices' automation ids, `prefs.<name>.<value>`
  * (REQ-290). Fixed here rather than derived from the label, so rewording a row
@@ -59,13 +177,22 @@ typedef struct {
     int  richtext;
     int  enter_newline;
     int  emoticons;
+    int  spell;
+    int  smart_punct, short_links;
+    int  read_mode, confirm_all;
+    int  status_call;
+    int  away_idle;
+    int  emoji_text;
     int  flash;
     int  toastpos;
     oca_spoken_opts spoken;
     int  announce_new;
+    int  alt_remind;
     int  motion;
     int  contrast;
     oca_rail_opts rail;       /* the Navigation group (rail_opts_*) */
+    int  snd[OCG_OCSND_COUNT];   /* the sound per event (REQ-138) */
+    int  call_blur;
 } prefs_snap;
 
 static void scheme_set(int scheme);
@@ -109,7 +236,7 @@ static int g_win_h;
 
 static int g_win_max;
 
-static ocg_pref_hits g_pref_hits[32];
+static ocg_pref_hits g_pref_hits[96];   /* every chip on the busiest page, Notifications, with room */
 
 static int g_n_pref_hits;
 
@@ -132,7 +259,9 @@ static uint64_t        g_calls_seen_ms;     /* missed calls before this are seen
 
 static int g_selfview;
 
+static int             g_call_captions;     /* a transcribed call's captions shown (prefs T:) */
 static int             g_call_ns = 1;       /* noise suppression and gain (prefs z:) */
+static int             g_call_blur;         /* the camera's background blur, an OCC_BLUR_* (prefs B:) */
 
 static uint32_t        g_call_mic_h;   /* the chosen devices, by id hash (prefs o:/p:) */
 
@@ -180,6 +309,10 @@ static ocg_rectf g_nav_up[OCA_RAIL_MAX];
 
 static ocg_rectf g_nav_dn[OCA_RAIL_MAX];
 
+/* Whether each drawn Move up / Move down can move: one that cannot is drawn
+ * dimmed, and published switched off rather than left out. */
+static int g_nav_up_on[OCA_RAIL_MAX], g_nav_dn_on[OCA_RAIL_MAX];
+
 static int   g_nav_jump;   /* "Customize navigation…": scroll to the group once */
 
 static ocg_notify_hits g_notify_hits[128];
@@ -189,6 +322,7 @@ static ocg_rectf g_notify_kw_btn;
 static ocg_rectf g_notify_vip_btn;
 
 static ocg_rectf g_notify_mute_btn;
+static ocg_rectf g_notify_recap_btn;    /* the daily recap's Edit (REQ-310) */
 
 static ocg_rectf g_notify_block_btn;
 
@@ -223,13 +357,27 @@ static const pref_row_aids g_pref_row_aids[] = {
     { PREF_ROW_TIME, "time" },           { PREF_ROW_DAYSEP, "daysep" },
     { PREF_ROW_EDITOR, "editor" },       { PREF_ROW_ENTER, "enter" },
     { PREF_ROW_EMOTICONS, "emoticons" }, { PREF_ROW_DELIVER, "deliver" },
+    { PREF_ROW_PREF_MIC, "prefmic" }, { PREF_ROW_PREF_SPK, "prefspk" },
+    { PREF_ROW_SPELL, "spell" },
+    { PREF_ROW_SMART_PUNCT, "smartpunct" }, { PREF_ROW_SHORT_LINKS, "shortlinks" },
+    { PREF_ROW_READ_MODE, "readmode" },  { PREF_ROW_CONFIRM_ALL, "confirmall" },
+    { PREF_ROW_STATUS_CALL, "statuscall" },
+    { PREF_ROW_AWAY_IDLE, "awayidle" },
+    { PREF_ROW_EMAIL_MENTIONS, "email.mentions" }, { PREF_ROW_EMAIL_DIGEST, "email.digest" },
+    { PREF_ROW_EMAIL_TIME, "email.time" },         { PREF_ROW_EMAIL_SIGNIN, "email.signin" },
+    { PREF_ROW_EMAIL_MINE, "email.mine" },         { PREF_ROW_EMAIL_FROM, "email.from" },
+    { PREF_ROW_EMOJI_TEXT, "emojitext" },
     { PREF_ROW_NOTIFY, "notify" },       { PREF_ROW_SNDMUTE, "sound" },
+    { PREF_ROW_SND_MESSAGE, "snd.message" }, { PREF_ROW_SND_PRIORITY, "snd.priority" },
+    { PREF_ROW_SND_DM, "snd.dm" },           { PREF_ROW_SND_CALL, "snd.call" },
     { PREF_ROW_FLASH, "flash" },         { PREF_ROW_NOTIFY + 100, "levels" },
     { PREF_ROW_CLOSE, "close" },         { PREF_ROW_MINTRAY, "mintray" },
     { PREF_ROW_STARTUP, "startup" },     { PREF_ROW_RESET, "reset" },
+    { PREF_ROW_CALL_BLUR, "callblur" },
     { PREF_ROW_SAY_SENDER, "say.sender" },       { PREF_ROW_SAY_TIME, "say.time" },
     { PREF_ROW_SAY_REACTIONS, "say.reactions" }, { PREF_ROW_SAY_REPLIES, "say.replies" },
     { PREF_ROW_SAY_ORDER, "say.order" },         { PREF_ROW_ANNOUNCE_NEW, "announcenew" },
+    { PREF_ROW_ALT_REMIND, "altremind" },
 };
 
 void ocg_prefs_pref_choose(ocg_window *hwnd, int row, int v) {
@@ -240,6 +388,13 @@ void ocg_prefs_pref_choose(ocg_window *hwnd, int row, int v) {
      * restart to see is indistinguishable from one that did nothing. */
     case PREF_ROW_MEMBERS: g_pref_members = v; ocg_ui_show_members_set(v); ocg_composer_layout_composer(hwnd); break;
     case PREF_ROW_DAYSEP:  ocg_msgtext_pref_daysep_set(v); break;
+    case PREF_ROW_PREF_MIC: case PREF_ROW_PREF_SPK: {   /* saved at once: it is about this machine's devices */
+        int cap = row == PREF_ROW_PREF_MIC;
+        if (v <= 0) ocg_prefs_audio_pref_set(cap, 0, "");
+        else if (v - 1 < g_pref_ndevs[cap])
+            ocg_prefs_audio_pref_set(cap, ocg_ui_hash32(g_pref_devs[cap][v - 1].id), g_pref_devs[cap][v - 1].name);
+        break; }
+    case PREF_ROW_EMOJI_TEXT: ocg_msgtext_pref_emoji_text_set(v); break;
     case PREF_ROW_EDITOR:
         ocg_composer_pref_richtext_set(v ? 1 : 0);
         ocg_composer_ed_mode_changed();        /* drawn a different way, and measured against a different baseline */
@@ -248,16 +403,41 @@ void ocg_prefs_pref_choose(ocg_window *hwnd, int row, int v) {
     case PREF_ROW_ENTER:   ocg_composer_pref_enter_newline_set(v ? 1 : 0); break;
     case PREF_ROW_NOTIFY:  g_pref_notify = v; break;
     case PREF_ROW_EMOTICONS: ocg_composer_pref_emoticons_set(v ? 1 : 0); break;
+    case PREF_ROW_SPELL:   ocg_composer_pref_spell_set(v ? 1 : 0); break;
+    case PREF_ROW_SMART_PUNCT: ocg_composer_pref_smart_punct_set(v ? 1 : 0); break;
+    case PREF_ROW_SHORT_LINKS: ocg_msgtext_pref_short_links_set(v ? 1 : 0); ocg_ui_invalidate(); break;
+    case PREF_ROW_READ_MODE: g_pref_read_mode = v ? 1 : 0; break;
+    case PREF_ROW_CONFIRM_ALL: g_pref_confirm_all = v ? 1 : 0; break;
+    case PREF_ROW_STATUS_CALL: g_pref_status_call = v ? 1 : 0; break;
+    case PREF_ROW_AWAY_IDLE: if (v >= 0 && v < 4) g_pref_away_idle = v; break;
+    /* My own address acts at once, as a button does: it is made and unmade on
+     * the server, and Cancel could not put the old one back. */
+    case PREF_ROW_EMAIL_MINE: case PREF_ROW_EMAIL_FROM: {
+        const struct oca_mail_address *a = ocg_ui_model() ? &ocg_ui_model()->mail_mine : NULL;
+        if (!a || !ocg_ui_client()) break;
+        if (row == PREF_ROW_EMAIL_FROM) oca_client_mail_address(ocg_ui_client(), OCW_MAIL_ON, 0, v ? OCW_MAIL_ANYONE : OCW_MAIL_ME, NULL);
+        else if (!a->on) oca_client_mail_address(ocg_ui_client(), OCW_MAIL_ON, 0, OCW_MAIL_ME, NULL);
+        else if (v == 0) { ocg_plat_clipboard_set_text(a->address); ocg_feedback_confirm("Address copied."); }
+        else oca_client_mail_address(ocg_ui_client(), v == 1 ? OCW_MAIL_RENEW : OCW_MAIL_OFF, 0, a->policy, a->allow);
+        break; }
+    case PREF_ROW_EMAIL_MENTIONS: case PREF_ROW_EMAIL_DIGEST: case PREF_ROW_EMAIL_TIME: case PREF_ROW_EMAIL_SIGNIN:
+        email_choose(row, v); break;
     case PREF_ROW_FLASH:   g_pref_flash = v; break;
     case PREF_ROW_TOASTPOS: g_pref_toastpos = v; break;
     case PREF_ROW_SAY_SENDER: case PREF_ROW_SAY_TIME: case PREF_ROW_SAY_REACTIONS:
-    case PREF_ROW_SAY_REPLIES: case PREF_ROW_SAY_ORDER: case PREF_ROW_ANNOUNCE_NEW:
+    case PREF_ROW_SAY_REPLIES: case PREF_ROW_SAY_ORDER: case PREF_ROW_ANNOUNCE_NEW: case PREF_ROW_ALT_REMIND:
         spoken_pref_set(row, v);
         break;
     case PREF_ROW_DELIVER: g_pref_deliver = v; break;
     case PREF_ROW_SNDMUTE: g_snd_muted = v; break;
+    case PREF_ROW_SND_MESSAGE: case PREF_ROW_SND_PRIORITY: case PREF_ROW_SND_DM: case PREF_ROW_SND_CALL:
+        if (v >= 0 && v < OCG_SNDV_COUNT) ocg_prefs_snd_choice()[row - PREF_ROW_SND_FIRST] = v;
+        break;
     case PREF_ROW_CLOSE:   g_pref_close = v; break;
     case PREF_ROW_MINTRAY: g_pref_min_tray = v; break;
+    /* Applied at once, as the call view's own switch is (the call's tick tells
+     * its engine); Cancel puts it back. */
+    case PREF_ROW_CALL_BLUR: ocg_prefs_call_blur_set(v); break;
     /* Applied immediately, not on Save: it is a registry fact rather
      * than a value in the settings bucket, and a checkbox that lies
      * until you press Save is worse than no checkbox. */
@@ -347,6 +527,8 @@ void ocg_prefs_conns_refresh(void) {
     if (!ocg_ui_client() || !m) return;
     oca_client_list_connections(ocg_ui_client(), 0);
     if (ocg_ui_self_role(m) >= OCW_ROLE_ADMIN) oca_client_list_connections(ocg_ui_client(), 1);
+    oca_client_app_links(ocg_ui_client(), 0);   /* the accounts this person connected to apps */
+    oca_client_app_grants(ocg_ui_client());     /* the apps acting as this person */
 }
 
 void ocg_prefs_pref_cat_select(int i) {
@@ -381,6 +563,38 @@ void ocg_prefs_conns_press(ocg_window *hwnd, int kind, uint64_t id) {
         ocg_modal_confirm_open(hwnd, OCG_CONF_CONN_REVOKE_ALL, id, "Revoke this person's AI client?",
                      "It is refused from its next request. They are not told; the audit log records it.", "Revoke");
         break;
+    case OCG_AGB_APP_LINK_END:
+        ocg_modal_confirm_open(hwnd, OCG_CONF_APP_LINK_END, id, "End this connection?",
+                     "The app can no longer act on that account for you. You can connect it again when the app asks.", "End it");
+        break;
+    case OCG_AGB_APP_GRANT_CODE: {
+        ocg_text_field f[1];
+        memset(f, 0, sizeof f);
+        f[0].kind = OCG_FF_TEXT; f[0].label = "Code";
+        f[0].hint = "The eight letters the app's page shows.";
+        if (ocg_modal_form_dialog(hwnd, "Let an app act as you", f, 1) && f[0].value[0])
+            oca_client_app_code(ocg_ui_client(), OCW_APP_CODE_FIND, f[0].value);
+        break;
+    }
+    case OCG_AGB_APP_GRANT_ALLOW:
+    case OCG_AGB_APP_GRANT_DECLINE: {
+        oca_model *mm = (oca_model *)m;
+        if (mm->app_code_have) {
+            oca_client_app_code(ocg_ui_client(), kind == OCG_AGB_APP_GRANT_ALLOW ? OCW_APP_CODE_APPROVE : OCW_APP_CODE_DECLINE,
+                                mm->app_code);
+            oca_model_clear_app_code(mm);
+            if (kind == OCG_AGB_APP_GRANT_ALLOW) oca_client_app_grants(ocg_ui_client());
+        }
+        break;
+    }
+    case OCG_AGB_APP_GRANT_END:
+        if (id < m->n_app_grants) {
+            char title[160];
+            snprintf(title, sizeof title, "Stop %.100s acting as you?", m->app_grants[id].app_name);
+            ocg_modal_confirm_open(hwnd, OCG_CONF_APP_GRANT_END, m->app_grants[id].install_id, title,
+                         "It is refused from its next request. You can let it in again when it asks.", "Revoke");
+        }
+        break;
     }
 }
 
@@ -397,6 +611,87 @@ void ocg_prefs_conn_line(const oca_conn_view *v, int with_person, char *out, siz
              with_person ? v->user_name : "", with_person ? "" : "", made, used, ends);
 }
 
+/* The accounts this person connected to apps (APPS.md §10.4): each ended here. */
+static float draw_my_app_links(ocg_gfx *rt, const oca_model *m, float x, float right, float y) {
+    char aid[OCG_ACC_AID_MAX], nm[200], line[300];
+    ocg_draw_text(rt, "Accounts connected to apps", ocg_draw_title(), ocg_draw_rf(x, y, right, y + 26), OCG_COL_TEXT);
+    y += 34;
+    ocg_draw_text(rt, "An app you connected an account to acts on that account for you.", ocg_draw_meta(),
+                  ocg_draw_rf(x, y, right, y + 20), OCG_COL_MUTED);
+    y += 30;
+    if (!m->app_links_have || m->app_links_all || !m->n_app_links) {
+        ocg_draw_text(rt, m->app_links_have && !m->app_links_all ? "None connected." : "Loading.", ocg_draw_meta(),
+                      ocg_draw_rf(x, y, right, y + 22), OCG_COL_MUTED);
+        return y + 30;
+    }
+    for (uint16_t i = 0; i < m->n_app_links; i++) {
+        const oca_app_link_view *l = &m->app_links[i];
+        snprintf(line, sizeof line, "%s  \xC2\xB7  %s", l->app_name, l->provider);
+        ocg_draw_text(rt, line, ocg_draw_ui_b(), ocg_draw_rf(x, y, right - 90, y + 20), OCG_COL_TEXT);
+        char when[24] = "";
+        ocg_ui_rel_time(l->at_ms, when, sizeof when);
+        snprintf(line, sizeof line, "connected %s", when);
+        ocg_draw_text(rt, line, ocg_draw_meta(), ocg_draw_rf(x, y + 20, right - 90, y + 40), OCG_COL_MUTED);
+        snprintf(aid, sizeof aid, "settings.applink.%u.end", (unsigned)i);
+        snprintf(nm, sizeof nm, "End %.80s's %.60s connection", l->app_name, l->provider);
+        ocg_draw_agtbtn(rt, ocg_draw_rf(right - 80, y + 6, right, y + 32), "End", 1, OCG_AGB_APP_LINK_END, i, aid, nm);
+        y += 48;
+    }
+    return y;
+}
+
+/* The apps acting as this person by a user token (APPS.md §4): what each may
+ * do, and when it last did, each revoked here. */
+static float draw_my_app_grants(ocg_gfx *rt, const oca_model *m, float x, float right, float y) {
+    char aid[OCG_ACC_AID_MAX], nm[200], line[1200];
+    ocg_draw_text(rt, "Apps acting as you", ocg_draw_title(), ocg_draw_rf(x, y, right - 200, y + 26), OCG_COL_TEXT);
+    ocg_draw_agtbtn(rt, ocg_draw_rf(right - 190, y, right, y + 28), "Approve by code", 0, OCG_AGB_APP_GRANT_CODE, 0,
+                    "settings.appgrant.code", "Let an app act as you, by its page's code");
+    y += 34;
+    ocg_draw_text(rt, "Apps that set your reminders, to-dos, presence or profile for you.", ocg_draw_meta(),
+                  ocg_draw_rf(x, y, right, y + 20), OCG_COL_MUTED);
+    y += 30;
+    if (m->app_code_have && m->app_code_as_me) {
+        /* What the code names: an installed app asking to act as me, and in what. */
+        const oca_app_view *a = &m->app_code_app;
+        float wh = ocg_draw_text_height(a->words, ocg_draw_meta(), right - x - 24);
+        ocg_rectf card = ocg_draw_rf(x, y, right, y + 104 + wh);
+        ocg_draw_fill_round(rt, card, OCG_R_CONTROL, OCG_COL_INPUT);
+        ocg_draw_stroke_round(rt, card, OCG_R_CONTROL, OCG_COL_BORDER, 1.0f);
+        snprintf(line, sizeof line, "%s wants to act as you", a->name);
+        ocg_draw_text(rt, line, ocg_draw_ui_b(), ocg_draw_rf(x + 12, y + 10, right - 12, y + 32), OCG_COL_TEXT);
+        snprintf(line, sizeof line, "It returns to %.300s", m->app_code_redirect);
+        ocg_draw_text(rt, line, ocg_draw_meta(), ocg_draw_rf(x + 12, y + 34, right - 12, y + 54), OCG_COL_MUTED);
+        ocg_draw_text(rt, a->words, ocg_draw_meta(), ocg_draw_rf(x + 12, y + 58, right - 12, y + 58 + wh), OCG_COL_TEXT);
+        float by = y + 66 + wh;
+        snprintf(nm, sizeof nm, "Let %.100s act as you", a->name);
+        ocg_draw_agtbtn(rt, ocg_draw_rf(x + 12, by, x + 112, by + 28), "Approve", 0, OCG_AGB_APP_GRANT_ALLOW, 0,
+                        "settings.appgrant.allow", nm);
+        snprintf(nm, sizeof nm, "Decline %.100s", a->name);
+        ocg_draw_agtbtn(rt, ocg_draw_rf(x + 122, by, x + 222, by + 28), "Decline", 1, OCG_AGB_APP_GRANT_DECLINE, 0,
+                        "settings.appgrant.decline", nm);
+        y += 118 + wh;
+    }
+    if (!m->app_grants_have || !m->n_app_grants) {
+        ocg_draw_text(rt, m->app_grants_have ? "None." : "Loading.", ocg_draw_meta(), ocg_draw_rf(x, y, right, y + 22), OCG_COL_MUTED);
+        return y + 30;
+    }
+    for (uint16_t i = 0; i < m->n_app_grants; i++) {
+        const oca_app_grant_view *g = &m->app_grants[i];
+        ocg_draw_text(rt, g->app_name, ocg_draw_ui_b(), ocg_draw_rf(x, y, right - 90, y + 20), OCG_COL_TEXT);
+        char made[24] = "", used[40] = "never used";
+        ocg_ui_rel_time(g->granted_ms, made, sizeof made);
+        if (g->used_ms) { char lu[24]; ocg_ui_rel_time(g->used_ms, lu, sizeof lu); snprintf(used, sizeof used, "used %s", lu); }
+        snprintf(line, sizeof line, "%s  \xC2\xB7  approved %s  \xC2\xB7  %s", g->scopes, made, used);
+        ocg_draw_text(rt, line, ocg_draw_meta(), ocg_draw_rf(x, y + 20, right - 90, y + 40), OCG_COL_MUTED);
+        snprintf(aid, sizeof aid, "settings.appgrant.%u.revoke", (unsigned)i);
+        snprintf(nm, sizeof nm, "Stop %.100s acting as you", g->app_name);
+        ocg_draw_agtbtn(rt, ocg_draw_rf(right - 80, y + 6, right, y + 32), "Revoke", 1, OCG_AGB_APP_GRANT_END, i, aid, nm);
+        y += 48;
+    }
+    return y;
+}
+
 /* Preferences > AI clients: the person's own, Approve an AI client, and the
  * request a code named. Returns where it ended, for the card's scroller. */
 static float draw_my_connections(ocg_gfx *rt, const oca_model *m, ocg_rectf body, float y) {
@@ -407,7 +702,7 @@ static float draw_my_connections(ocg_gfx *rt, const oca_model *m, ocg_rectf body
     if (!oca_model_connections_on(m)) {
         ocg_draw_text(rt, "This workspace does not let people connect their own AI clients.", ocg_draw_meta(),
                   ocg_draw_rf(x, y, right, y + 22), OCG_COL_MUTED);
-        return y + 30;
+        return draw_my_app_grants(rt, m, x, right, draw_my_app_links(rt, m, x, right, y + 40) + 10);
     }
     ocg_draw_text(rt, "Your AI clients", ocg_draw_title(), ocg_draw_rf(x, y, right - 200, y + 26), OCG_COL_TEXT);
     ocg_draw_agtbtn(rt, ocg_draw_rf(right - 190, y, right, y + 28), "Approve an AI client", 0, OCG_AGB_CN_APPROVE, 0, "settings.conn.approve",
@@ -456,7 +751,7 @@ static float draw_my_connections(ocg_gfx *rt, const oca_model *m, ocg_rectf body
         ocg_draw_agtbtn(rt, ocg_draw_rf(right - 80, y + 6, right, y + 32), "Revoke", 1, OCG_AGB_CN_REVOKE, v->id, aid, nm);
         y += 48;
     }
-    return y;
+    return draw_my_app_grants(rt, m, x, right, draw_my_app_links(rt, m, x, right, y + 10) + 10);
 }
 
 /* What re-skinned the native children after a theme change. Nothing is left to
@@ -549,6 +844,8 @@ static void scheme_set(int scheme) {
 void ocg_prefs_save(void) {
     if (!ocg_ui_client()) return;
     ocg_ui_rail_opts_save(ocg_ui_model());              /* the Navigation group, its own key */
+    if (g_email_chosen) oca_client_set_email_prefs(ocg_ui_client(), &g_email_pref);
+    g_email_chosen = 0;
     if (!g_read) { g_save_held = 1; return; }
     char enc[448];   /* within OCW_SETTING_VALUE_MAX; the quick reactions alone may take 160 */
     /* Zoom is deliberately absent: it is per window and transient (ARCH-97), so
@@ -578,14 +875,21 @@ void ocg_prefs_save(void) {
         /* ...and when the missed calls were last seen (CALLS.md §2). */
         at = strlen(enc);
         snprintf(enc + at, sizeof enc - at, ";b:%llu;S:%d", (unsigned long long)g_calls_seen_ms, g_selfview);
+        /* ...and whether a transcribed call's captions show. */
+        at = strlen(enc);
+        snprintf(enc + at, sizeof enc - at, ";T:%d", g_call_captions);
+        /* ...and the camera's background blur: 0 off, else 2 light, 3 medium,
+         * 4 heavy. 1 is what "on" was saved as before there were strengths. */
+        at = strlen(enc);
+        snprintf(enc + at, sizeof enc - at, ";B:%d", g_call_blur ? g_call_blur + 1 : 0);
         /* ...and what Enter does in the composer. */
         at = strlen(enc);
         snprintf(enc + at, sizeof enc - at, ";N:%d", ocg_composer_pref_enter_newline());
         /* ...and what a message says to a screen reader: its parts as bits
          * (oca_spoken_bits), and whether arrivals are announced. */
         at = strlen(enc);
-        snprintf(enc + at, sizeof enc - at, ";R:%u;A:%d", oca_spoken_bits(&g_pref_spoken),
-                 g_pref_announce_new);
+        snprintf(enc + at, sizeof enc - at, ";R:%u;A:%d;D:%d", oca_spoken_bits(&g_pref_spoken),
+                 g_pref_announce_new, ocg_ui_pref_alt_remind());
         /* ...and the interface font (ARCH-97). */
         at = strlen(enc);
         snprintf(enc + at, sizeof enc - at, ";F:%d", ocg_draw_pref_font());
@@ -595,14 +899,112 @@ void ocg_prefs_save(void) {
         /* ...and High contrast: Off, On or Follow system. */
         at = strlen(enc);
         snprintf(enc + at, sizeof enc - at, ";H:%d", ocg_ui_pref_contrast());
+        /* ...and the sound for each event (REQ-138), in OCG_OCSND_* order. */
+        at = strlen(enc);
+        const int *snd = ocg_prefs_snd_choice();
+        snprintf(enc + at, sizeof enc - at, ";P:%d,%d,%d,%d", snd[0], snd[1], snd[2], snd[3]);
     }
     oca_client_set_setting(ocg_ui_client(), OCG_PREFS_SETTING_KEY, enc);
     oca_client_set_setting(ocg_ui_client(), EMOTICONS_SETTING_KEY, ocg_composer_pref_emoticons() ? "on" : "off");
+    oca_client_set_setting(ocg_ui_client(), SPELL_SETTING_KEY, ocg_composer_pref_spell() ? "on" : "off");
+    oca_client_set_setting(ocg_ui_client(), SMART_PUNCT_SETTING_KEY, ocg_composer_pref_smart_punct() ? "on" : "off");
+    oca_client_set_setting(ocg_ui_client(), SHORT_LINKS_SETTING_KEY, ocg_msgtext_pref_short_links() ? "on" : "off");
+    oca_client_set_setting(ocg_ui_client(), READ_MODE_SETTING_KEY, g_pref_read_mode ? "seen" : "all");
+    oca_client_set_setting(ocg_ui_client(), CONFIRM_ALL_SETTING_KEY, g_pref_confirm_all ? "on" : "off");
+    oca_client_set_setting(ocg_ui_client(), STATUS_CALL_SETTING_KEY, g_pref_status_call ? "on" : "off");
+    {
+        char v[8];
+        snprintf(v, sizeof v, "%u", AWAY_MINS[g_pref_away_idle]);
+        oca_client_set_setting(ocg_ui_client(), AWAY_IDLE_SETTING_KEY, v);
+    }
+    oca_client_set_setting(ocg_ui_client(), EMOJI_TEXT_SETTING_KEY, ocg_msgtext_pref_emoji_text() ? "on" : "off");
 }
 
+/* "Show emoji as text": its own setting, off unless it says on, read whether or
+ * not the rest are stored. */
+void ocg_prefs_load_emoji_text(const oca_model *m) {
+    const char *v = m ? oca_model_setting(m, EMOJI_TEXT_SETTING_KEY) : NULL;
+    ocg_msgtext_pref_emoji_text_set(v && !strcmp(v, "on"));
+}
+
+void ocg_prefs_audio_pref(int capture, uint32_t *hash, const char **name) {
+    int c = capture ? 1 : 0;
+    if (hash) *hash = g_pref_dev_h[c];
+    if (name) *name = g_pref_dev_name[c];
+}
+
+void ocg_prefs_audio_pref_set(int capture, uint32_t hash, const char *name) {
+    int c = capture ? 1 : 0;
+    g_pref_dev_h[c] = hash;
+    snprintf(g_pref_dev_name[c], sizeof g_pref_dev_name[c], "%s", hash && name ? name : "");
+    if (!ocg_ui_client()) return;
+    char v[300];
+    if (hash) snprintf(v, sizeof v, "%u|%s", hash, g_pref_dev_name[c]); else v[0] = '\0';
+    oca_client_set_setting(ocg_ui_client(), c ? PREF_MIC_SETTING_KEY : PREF_SPK_SETTING_KEY, v);
+}
+
+/* The preferred devices: their own settings, read whether or not the rest are. */
+void ocg_prefs_load_audio_prefs(const oca_model *m) {
+    for (int c = 0; c < 2; c++) {
+        const char *v = m ? oca_model_setting(m, c ? PREF_MIC_SETTING_KEY : PREF_SPK_SETTING_KEY) : NULL;
+        g_pref_dev_h[c] = 0; g_pref_dev_name[c][0] = '\0';
+        if (!v || !v[0]) continue;
+        const char *bar = strchr(v, '|');
+        g_pref_dev_h[c] = (uint32_t)strtoul(v, NULL, 10);
+        snprintf(g_pref_dev_name[c], sizeof g_pref_dev_name[c], "%s", bar ? bar + 1 : "");
+    }
+}
+
+/* The sidebar's width, its own setting, whether or not the rest are stored;
+ * none: as it is. */
+void ocg_prefs_load_sidebar(const oca_model *m) {
+    const char *sw = m ? oca_model_setting(m, OCG_SIDEBAR_SETTING_KEY) : NULL;
+    if (sw && sw[0]) ocg_ui_sidebar_pts_set((float)atof(sw));
+}
+
+/* How opening marks read, and whether Mark all read asks: each its own
+ * setting, read whether or not the rest are stored. */
+void ocg_prefs_load_read(const oca_model *m) {
+    const char *rm = m ? oca_model_setting(m, READ_MODE_SETTING_KEY) : NULL;
+    const char *ca = m ? oca_model_setting(m, CONFIRM_ALL_SETTING_KEY) : NULL;
+    g_pref_read_mode = rm && !strcmp(rm, "seen");
+    g_pref_confirm_all = ca && !strcmp(ca, "on");
+}
+int  ocg_prefs_read_mode(void) { return g_pref_read_mode; }
+int  ocg_prefs_confirm_all(void) { return g_pref_confirm_all; }
+
+/* "Show 'In a call' as my status": its own setting, on unless it says off,
+ * read whether or not the rest are stored. */
+void ocg_prefs_load_status_call(const oca_model *m) {
+    const char *v = m ? oca_model_setting(m, STATUS_CALL_SETTING_KEY) : NULL;
+    g_pref_status_call = !(v && !strcmp(v, "off"));
+}
+int  ocg_prefs_status_in_call(void) { return g_pref_status_call; }
+
+/* "Set me away when I'm idle for": its own setting, 10 minutes unless it says
+ * otherwise, read whether or not the rest are stored. */
+void ocg_prefs_load_away_idle(const oca_model *m) {
+    const char *v = m ? oca_model_setting(m, AWAY_IDLE_SETTING_KEY) : NULL;
+    g_pref_away_idle = 2;
+    for (int i = 0; v && v[0] && i < 4; i++) if ((unsigned)atoi(v) == AWAY_MINS[i]) g_pref_away_idle = i;
+}
+unsigned ocg_prefs_away_idle_min(void) { return AWAY_MINS[g_pref_away_idle]; }
+
 void ocg_prefs_load(const oca_model *m) {
+    ocg_prefs_load_audio_prefs(m);
+    ocg_prefs_load_sidebar(m);
+    ocg_prefs_load_read(m);
+    ocg_prefs_load_status_call(m);
+    ocg_prefs_load_away_idle(m);
+    ocg_prefs_load_emoji_text(m);
     const char *ev = m ? oca_model_setting(m, EMOTICONS_SETTING_KEY) : NULL;
     ocg_composer_pref_emoticons_set(oca_emoticon_setting_on(ev));
+    const char *sv = m ? oca_model_setting(m, SPELL_SETTING_KEY) : NULL;
+    ocg_composer_pref_spell_set(!(sv && !strcmp(sv, "off")));    /* on unless turned off */
+    ocg_composer_spell_load(m);
+    /* Smart punctuation and shortened links: each its own setting, off unless "on". */
+    ocg_composer_pref_smart_punct_set(oca_smart_punct_setting_on(m ? oca_model_setting(m, SMART_PUNCT_SETTING_KEY) : NULL));
+    ocg_msgtext_pref_short_links_set(oca_smart_punct_setting_on(m ? oca_model_setting(m, SHORT_LINKS_SETTING_KEY) : NULL));
     const char *v = m ? oca_model_setting(m, OCG_PREFS_SETTING_KEY) : NULL;
     if (!v || !v[0]) return;
     int t = ocg_theme_mode(), h = ocg_ui_pref_time24(), mm = g_pref_members, d = ocg_msgtext_pref_daysep();
@@ -611,7 +1013,7 @@ void ocg_prefs_load(const oca_model *m) {
     int hc = OCG_HC_SYSTEM;       /* no `H:`: follow the system */
     /* No `R:` or `A:` (an older build wrote it): read as the client always has. */
     oca_spoken_opts spk = oca_spoken_defaults();
-    int an = 1;
+    int an = 1, ar = 1;
     int font = OCG_TYPEFACE_DEFAULT;   /* no `F:`: the default font */
     /* Tolerant of missing keys and of any order, so a value written by a newer
      * build with extra fields still loads what this one understands. */
@@ -646,6 +1048,8 @@ void ocg_prefs_load(const oca_model *m) {
             else if (k == 'g') g_pref_close = (val == OCG_CLOSE_HIDES) ? OCG_CLOSE_HIDES : OCG_CLOSE_QUITS;
             else if (k == 'i') g_pref_min_tray = val ? 1 : 0;
             else if (k == 'z') g_call_ns = val ? 1 : 0;
+            else if (k == 'T') g_call_captions = val ? 1 : 0;
+            else if (k == 'B') ocg_prefs_call_blur_set(val == 1 ? OCC_BLUR_MEDIUM : val - 1);
             else if (k == 'e') g_pref_toastpos = (val < 0 || val > 2) ? OCG_TOASTPOS_BOTTOM_CENTRE : val;
             else if (k == 'o') g_call_mic_h = (uint32_t)strtoul(p + 2, NULL, 10);
             else if (k == 'p') g_call_spk_h = (uint32_t)strtoul(p + 2, NULL, 10);
@@ -657,7 +1061,15 @@ void ocg_prefs_load(const oca_model *m) {
             else if (k == 'H') hc = (val < 0 || val >= OCG_HC_PREF_COUNT) ? OCG_HC_SYSTEM : val;
             else if (k == 'R') spk = oca_spoken_from_bits((unsigned)strtoul(p + 2, NULL, 10) & 31u);
             else if (k == 'A') an = val ? 1 : 0;
+            else if (k == 'D') ar = val ? 1 : 0;
             else if (k == 'F') font = (val < 0 || val >= OCG_TYPEFACE_COUNT) ? OCG_TYPEFACE_DEFAULT : val;
+            else if (k == 'P') {
+                /* A sound outside the table is that event's own default. */
+                int v4[OCG_OCSND_COUNT];
+                if (sscanf(p + 2, "%d,%d,%d,%d", &v4[0], &v4[1], &v4[2], &v4[3]) == OCG_OCSND_COUNT)
+                    for (int i = 0; i < OCG_OCSND_COUNT; i++)
+                        ocg_prefs_snd_choice()[i] = (v4[i] >= 0 && v4[i] < OCG_SNDV_COUNT) ? v4[i] : ocg_prefs_snd_default(i);
+            }
             else if (k == 'b') {
                 /* The missed calls already seen, and the history asked for, so
                  * those missed while away are marked. */
@@ -686,6 +1098,7 @@ void ocg_prefs_load(const oca_model *m) {
     ocg_theme_set_high_contrast(ocg_ui_contrast_on());
     g_pref_spoken = spk;
     g_pref_announce_new = an;
+    ocg_ui_pref_alt_remind_set(ar);
     ocg_draw_pref_font_set(font);
     ocg_ui_show_members_set(g_pref_members);
     ocg_prefs_theme_set(t);
@@ -697,6 +1110,7 @@ void ocg_prefs_load(const oca_model *m) {
 }
 
 void ocg_prefs_snapshot(void) {
+    g_email_chosen = 0;
     g_prefs_snap.theme   = ocg_theme_mode();
     g_prefs_snap.time24  = ocg_ui_pref_time24();
     g_prefs_snap.members = g_pref_members;
@@ -711,13 +1125,24 @@ void ocg_prefs_snapshot(void) {
     g_prefs_snap.richtext = ocg_composer_pref_richtext();
     g_prefs_snap.enter_newline = ocg_composer_pref_enter_newline();
     g_prefs_snap.emoticons = ocg_composer_pref_emoticons();
+    g_prefs_snap.spell = ocg_composer_pref_spell();
+    g_prefs_snap.smart_punct = ocg_composer_pref_smart_punct();
+    g_prefs_snap.short_links = ocg_msgtext_pref_short_links();
+    g_prefs_snap.read_mode = g_pref_read_mode;
+    g_prefs_snap.confirm_all = g_pref_confirm_all;
+    g_prefs_snap.status_call = g_pref_status_call;
+    g_prefs_snap.away_idle = g_pref_away_idle;
+    g_prefs_snap.emoji_text = ocg_msgtext_pref_emoji_text();
     g_prefs_snap.spoken   = g_pref_spoken;
     g_prefs_snap.announce_new = g_pref_announce_new;
+    g_prefs_snap.alt_remind = ocg_ui_pref_alt_remind();
     g_prefs_snap.motion   = ocg_ui_pref_motion();
     g_prefs_snap.contrast = ocg_ui_pref_contrast();
     g_prefs_snap.dpi      = ocg_ui_dpi();
     snprintf(g_prefs_snap.quick, sizeof g_prefs_snap.quick, "%s", ocg_reactions_quick_names());
     g_prefs_snap.rail = (*ocg_ui_rail());
+    for (int i = 0; i < OCG_OCSND_COUNT; i++) g_prefs_snap.snd[i] = ocg_prefs_snd_choice()[i];
+    g_prefs_snap.call_blur = g_call_blur;
 }
 
 void ocg_prefs_restore(void) {
@@ -725,6 +1150,7 @@ void ocg_prefs_restore(void) {
      * palette change like any other, and restoring the old palette while every
      * raster still holds the previewed one is the same defect arriving by the
      * back door. */
+    g_email_chosen = 0;
     if (ocg_theme_mode() != g_prefs_snap.theme) ocg_prefs_theme_set(g_prefs_snap.theme);
     ocg_ui_pref_time24_set(g_prefs_snap.time24);
     g_pref_members = g_prefs_snap.members;
@@ -738,8 +1164,17 @@ void ocg_prefs_restore(void) {
     ocg_composer_pref_richtext_set(g_prefs_snap.richtext);
     ocg_composer_pref_enter_newline_set(g_prefs_snap.enter_newline);
     ocg_composer_pref_emoticons_set(g_prefs_snap.emoticons);
+    ocg_composer_pref_spell_set(g_prefs_snap.spell);
+    ocg_composer_pref_smart_punct_set(g_prefs_snap.smart_punct);
+    ocg_msgtext_pref_short_links_set(g_prefs_snap.short_links);
+    g_pref_read_mode = g_prefs_snap.read_mode;
+    g_pref_confirm_all = g_prefs_snap.confirm_all;
+    g_pref_status_call = g_prefs_snap.status_call;
+    g_pref_away_idle = g_prefs_snap.away_idle;
+    ocg_msgtext_pref_emoji_text_set(g_prefs_snap.emoji_text);
     g_pref_spoken = g_prefs_snap.spoken;
     g_pref_announce_new = g_prefs_snap.announce_new;
+    ocg_ui_pref_alt_remind_set(g_prefs_snap.alt_remind);
     ocg_ui_pref_motion_set(g_prefs_snap.motion);
     if (ocg_ui_pref_contrast() != g_prefs_snap.contrast) {
         ocg_ui_pref_contrast_set(g_prefs_snap.contrast);
@@ -749,6 +1184,8 @@ void ocg_prefs_restore(void) {
     snprintf(ocg_reactions_quick_names(), OCG_REACTIONS_QUICK_NAMES_CAP, "%s", g_prefs_snap.quick);
     ocg_reactions_quick_rebuild();
     (*ocg_ui_rail()) = g_prefs_snap.rail;
+    for (int i = 0; i < OCG_OCSND_COUNT; i++) ocg_prefs_snd_choice()[i] = g_prefs_snap.snd[i];
+    g_call_blur = g_prefs_snap.call_blur;
     /* Text size, zoom and DPI each cost a font-table rebuild, so restore them
      * through the one path that knows that — and only when they actually moved. */
     if (ocg_ui_dpi() != g_prefs_snap.dpi) ocg_prefs_dpi_set(ocg_bars_main(), g_prefs_snap.dpi);
@@ -1053,6 +1490,40 @@ void ocg_prefs_draw_notify_prefs(ocg_gfx *rt, const oca_model *m, ocg_rectf reg)
         body.top = y3 + dpblk + 10;
     }
 
+    /* The daily recap (REQ-310): the channels chosen from their menus, and
+     * when it comes; Edit sets the time and the days. Only where summaries are. */
+    g_notify_recap_btn = ocg_draw_rf(0, 0, 0, 0);
+    if (oca_model_summarize_available(m)) {
+        float y0 = body.top;
+        char line[600] = "", when[64];
+        for (uint8_t i = 0; i < m->recap_n; i++) {
+            const oca_channel *rc = oca_model_channel((oca_model *)m, m->recap_ch[i]);
+            if (!rc || !rc->name) continue;
+            size_t at = strlen(line);
+            snprintf(line + at, sizeof line - at, "%s#%s", at ? ", " : "", rc->name);
+        }
+        ocg_prefs_recap_when(m->recap_time, m->recap_days, when, sizeof when);
+        char text[700];
+        if (line[0]) snprintf(text, sizeof text, "%s \xC2\xB7 %s", line, when);
+        else snprintf(text, sizeof text, "None: add a channel from its menu, with Add to my daily recap. %s", when);
+        float er = body.right - OCG_UIS(140);
+        float th = ocg_draw_text_height(text, ocg_draw_meta_w(), er - (body.left + 20));
+        if (th < 20) th = 20;
+        ocg_draw_text(rt, "Daily recap", ocg_draw_ui_b(), ocg_draw_rf(body.left + 20, y0, er, y0 + 20), OCG_COL_TEXT);
+        ocg_rectf tr = ocg_draw_rf(body.left + 20, y0 + 18, er, y0 + 18 + th);
+        ocg_draw_text(rt, text, ocg_draw_meta_w(), tr, line[0] ? OCG_COL_MUTED : OCG_COL_FAINT);
+        ocg_draw_control("notify.recap.text", text, tr);
+        g_notify_recap_btn = ocg_draw_rf(body.right - OCG_UIS(120), y0 + 2, body.right - OCG_UIS(24), y0 + 28);
+        ocg_draw_fill_round(rt, g_notify_recap_btn, OCG_R_CONTROL, OCG_COL_INPUT);
+        ocg_draw_stroke_round(rt, g_notify_recap_btn, OCG_R_CONTROL, OCG_COL_BORDER, 1.0f);
+        ocg_draw_meta()->align = ST_ALIGN_CENTER;
+        ocg_draw_text(rt, "Edit", ocg_draw_meta(), g_notify_recap_btn, OCG_COL_TEXT);
+        ocg_draw_meta()->align = ST_ALIGN_LEFT;
+        float blk = 18 + th + 10;
+        ocg_draw_fill(rt, ocg_draw_rf(body.left + 20, y0 + blk, body.right - 20, y0 + blk + 1), OCG_COL_BORDER);
+        body.top = y0 + blk + 10;
+    }
+
     /* Read receipts (REQ-090): whether others see what I have read. Mine
      * alone -- theirs still show -- and nothing at all when the workspace has
      * them off, which this says instead of offering a switch that does nothing. */
@@ -1068,6 +1539,9 @@ void ocg_prefs_draw_notify_prefs(ocg_gfx *rt, const oca_model *m, ocg_rectf reg)
             float bw = ocg_draw_text_width(lbl, ocg_draw_meta()) + 22;
             g_receipts_hit = ocg_draw_rf(body.left + 20, y0 + 24, body.left + 20 + bw, y0 + 50);
             ocg_draw_chip_r(rt, g_receipts_hit, lbl, m->share_receipts);
+            /* As a control (REQ-290): drawn and clickable, and absent from the tree. */
+            ocg_draw_control("prefs.receipts", m->share_receipts ? "Share my read receipts, on" : "Share my read receipts, off",
+                             g_receipts_hit);
         }
         body.top = y0 + 60;
     }
@@ -1226,6 +1700,8 @@ void ocg_prefs_draw_notify_prefs(ocg_gfx *rt, const oca_model *m, ocg_rectf reg)
     g_notify_kw_btn  = hit_visible(g_notify_kw_btn,  reg);
     g_notify_vip_btn = hit_visible(g_notify_vip_btn, reg);
     g_notify_mute_btn = hit_visible(g_notify_mute_btn, reg);
+    g_notify_recap_btn = hit_visible(g_notify_recap_btn, reg);
+    if (g_notify_recap_btn.right > g_notify_recap_btn.left) ocg_draw_control("notify.recap", "Edit the daily recap", g_notify_recap_btn);
     g_notify_block_btn = hit_visible(g_notify_block_btn, reg);
     g_notify_dmpriv_btn = hit_visible(g_notify_dmpriv_btn, reg);
     for (int i = 0; i < 4; i++) g_sched_mode_hit[i] = hit_visible(g_sched_mode_hit[i], reg);
@@ -1239,13 +1715,59 @@ void ocg_prefs_draw_notify_prefs(ocg_gfx *rt, const oca_model *m, ocg_rectf reg)
     }
     for (int i = 0; i < g_n_notify_hits; i++)
         g_notify_hits[i].r = hit_visible(g_notify_hits[i].r, reg);
+
+    /* Each of them, as a control (REQ-290), where it was painted: the whole
+     * sheet -- levels, lists, who may DM, the schedule -- was drawn and
+     * clickable and absent from the tree. The receipts switch publishes itself. */
+    {
+        static const char *const MODES[4] = { "Any time", "Every day", "Weekdays", "Custom" };
+        static const char *const MAID[4]  = { "off", "everyday", "weekdays", "custom" };
+        static const char *const DAYN[7]  = { "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday" };
+        char aid[64], nm[160];
+        if (g_notify_kw_btn.right > g_notify_kw_btn.left)       ocg_draw_control("notify.keywords", "Edit my keywords", g_notify_kw_btn);
+        if (g_notify_vip_btn.right > g_notify_vip_btn.left)     ocg_draw_control("notify.priority", "Edit priority people", g_notify_vip_btn);
+        if (g_notify_mute_btn.right > g_notify_mute_btn.left)   ocg_draw_control("notify.muted", "Edit muted people", g_notify_mute_btn);
+        if (g_notify_block_btn.right > g_notify_block_btn.left) ocg_draw_control("notify.blocked", "Edit blocked people", g_notify_block_btn);
+        if (g_notify_dmpriv_btn.right > g_notify_dmpriv_btn.left)
+            ocg_draw_control("notify.dmprivacy", m && m->dm_privacy == OCW_DM_PRIVACY_NOBODY ? "Allow anyone" : "Allow nobody", g_notify_dmpriv_btn);
+        for (int i = 0; i < 4; i++) {
+            if (g_sched_mode_hit[i].right <= g_sched_mode_hit[i].left) continue;
+            snprintf(aid, sizeof aid, "notify.schedule.%s", MAID[i]);
+            snprintf(nm, sizeof nm, "Schedule: %s%s", MODES[i], m && m->dnd_mode == i ? ", selected" : "");
+            ocg_draw_control(aid, nm, g_sched_mode_hit[i]);
+        }
+        if (g_sched_default_hit.right > g_sched_default_hit.left) ocg_draw_control("notify.schedule.default", "Use the workspace default", g_sched_default_hit);
+        if (g_sched_base_hit[0].right > g_sched_base_hit[0].left) ocg_draw_control("notify.schedule.from", "Allowed from", g_sched_base_hit[0]);
+        if (g_sched_base_hit[1].right > g_sched_base_hit[1].left) ocg_draw_control("notify.schedule.to", "Allowed until", g_sched_base_hit[1]);
+        for (int d = 0; d < 7; d++) {
+            if (g_sched_day_chk[d].right > g_sched_day_chk[d].left) {
+                snprintf(aid, sizeof aid, "notify.day.%d", d);
+                snprintf(nm, sizeof nm, "%s", DAYN[d]);
+                ocg_draw_control(aid, nm, g_sched_day_chk[d]);
+            }
+            for (int k = 0; k < 2; k++) {
+                if (g_sched_day_hit[d][k].right <= g_sched_day_hit[d][k].left) continue;
+                snprintf(aid, sizeof aid, "notify.day.%d.%s", d, k ? "to" : "from");
+                snprintf(nm, sizeof nm, "%s %s", DAYN[d], k ? "until" : "from");
+                ocg_draw_control(aid, nm, g_sched_day_hit[d][k]);
+            }
+        }
+        for (int i = 0; i < g_n_notify_hits; i++) {
+            if (g_notify_hits[i].r.right <= g_notify_hits[i].r.left) continue;
+            const oca_channel *lc = (m && g_notify_hits[i].cid) ? oca_model_channel((oca_model *)m, g_notify_hits[i].cid) : NULL;
+            snprintf(aid, sizeof aid, "notify.level.%llu.%d", (unsigned long long)g_notify_hits[i].cid, (int)g_notify_hits[i].level);
+            snprintf(nm, sizeof nm, "%s%s: %s", g_notify_hits[i].cid ? "#" : "Default for all channels",
+                     g_notify_hits[i].cid ? (lc && lc->name ? lc->name : "conversation") : "", g_notify_levels[g_notify_hits[i].level]);
+            ocg_draw_control(aid, nm, g_notify_hits[i].r);
+        }
+    }
 }
 
 void ocg_prefs_nav_conversation(ocg_window *hwnd, int delta, int unread_only) {
     const oca_model *m = ocg_ui_model();
     if (!m || !m->n_channels) return;
     oca_sidebar_opts o = (*ocg_menu_sb());
-    if (ocg_ui_view() == OCG_VIEW_DMS) { o.collapsed[OCA_SB_CHANNELS] = 1; o.collapsed[OCA_SB_STARRED] = 1; }
+    if (ocg_ui_view() == OCG_VIEW_DMS) { o.collapsed[OCA_SB_CHANNELS] = 1; o.collapsed[OCA_SB_STARRED] = 1; o.collapsed[OCA_SB_PINNED] = 1; }
     snprintf(o.find, sizeof o.find, "%s", g_find_filter);
     size_t cap = m->n_channels + OCA_SB_SECTIONS + 2;
     oca_sidebar_row *rows = malloc(cap * sizeof *rows);
@@ -1281,11 +1803,18 @@ static float pref_row(ocg_gfx *rt, ocg_rectf body, float y, int row,
      * edge. A fixed inset (it was `body.right - 210`) clipped the hint mid-word the
      * moment a row had four choices instead of two — "use zoom f", "not t". The
      * chip row's width is knowable; a magic number is not. */
+    /* A label that will not fit beside its chips is not cut to "New mess...":
+     * the chips go on a line of their own under it, right-aligned as ever, and
+     * the hint under them. */
+    float chips_w = 0;
+    for (int i = 0; i < n_opts; i++) chips_w += ocg_draw_text_width(opts[i], ocg_draw_meta()) + 26 + (i ? 6 : 0);
+    int stacked = ocg_draw_text_width(label, ocg_draw_ui_b()) > (body.right - 24 - chips_w - 12) - (body.left + 24);
+    float cy = stacked ? y + 28 : y;          /* the chips' line */
     float bx = body.right - 24;
     float chips_left = body.right - 24;
     for (int i = n_opts - 1; i >= 0; i--) {
         float w = ocg_draw_text_width(opts[i], ocg_draw_meta()) + 26;
-        ocg_rectf b = ocg_draw_rf(bx - w, y + 2, bx, y + 28);
+        ocg_rectf b = ocg_draw_rf(bx - w, cy + 2, bx, cy + 28);
         int on = (i == cur);
         ocg_draw_chip_r(rt, b, opts[i], on);
         if (g_n_pref_hits < (int)(sizeof g_pref_hits / sizeof g_pref_hits[0])) {
@@ -1300,7 +1829,7 @@ static float pref_row(ocg_gfx *rt, ocg_rectf body, float y, int row,
         bx = b.left - 6;
         chips_left = b.left;
     }
-    ocg_draw_text(rt, label, ocg_draw_ui_b(), ocg_draw_rf(body.left + 24, y, chips_left - 12, y + 22), OCG_COL_TEXT);
+    ocg_draw_text(rt, label, ocg_draw_ui_b(), ocg_draw_rf(body.left + 24, y, stacked ? body.right - 24 : chips_left - 12, y + 22), OCG_COL_TEXT);
     /* The hint runs the FULL width, BELOW the chips, and wraps.
      *
      * It used to share the label's line box -- capped at the chips' left edge
@@ -1318,12 +1847,36 @@ static float pref_row(ocg_gfx *rt, ocg_rectf body, float y, int row,
         float hw = (body.right - 24) - (body.left + 24);
         hint_h = ocg_draw_text_height(hint, ocg_draw_meta_w(), hw);
         ocg_draw_text(rt, hint, ocg_draw_meta_w(),
-                  ocg_draw_rf(body.left + 24, y + 30, body.right - 24, y + 30 + hint_h),
+                  ocg_draw_rf(body.left + 24, cy + 30, body.right - 24, cy + 30 + hint_h),
                   OCG_COL_FAINT);
     }
-    float rule = y + 30 + hint_h + 8;
+    float rule = cy + 30 + hint_h + 8;
     ocg_draw_fill(rt, ocg_draw_rf(body.left + 24, rule, body.right - 24, rule + 1), OCG_COL_BORDER);
     return rule + 15;
+}
+
+/* Notifications' email rows; where the server sends none, or the workspace has a
+ * kind off, the row says so in place of its choices. */
+static float email_rows(ocg_gfx *rt, ocg_rectf body, float y) {
+    const ocw_email_prefs *p = email_prefs();
+    static const char *DELAY[5] = { "Off", "10 min", "30 min", "1 hour", "4 hours" }, *DAYS[4] = { "Off", "Weekdays", "Every day", "Mondays" };
+    static const char *T24[4] = { "07:00", "08:00", "12:00", "17:00" }, *T12[4] = { "7 AM", "8 AM", "12 PM", "5 PM" }, *ONOFF[2] = { "Off", "On" };
+    const char *label = "Email me about unread mentions and messages";
+    int cur = p->mentions ? -1 : 0;
+    if (!(p->levels & OCW_EMAIL_PROVIDER)) return pref_row(rt, body, y, PREF_ROW_EMAIL_MENTIONS, "Email", "Email isn't set up on this workspace.", NULL, 0, -1);
+    for (int i = 1; i < 5; i++) if (p->mentions && p->delay_min == EMAIL_DELAY[i]) cur = i;
+    if (p->levels & OCW_EMAIL_WS_MENTIONS)
+        y = pref_row(rt, body, y, PREF_ROW_EMAIL_MENTIONS, label, "When you haven't read a mention or direct message after this long. It says who and where, never what was written.", DELAY, 5, cur);
+    else y = pref_row(rt, body, y, PREF_ROW_EMAIL_MENTIONS, label, "Your workspace doesn't email about mentions.", NULL, 0, -1);
+    cur = p->digest ? -1 : 0;
+    for (int i = 1; i < 4; i++) if (p->digest && p->digest_days == EMAIL_DAYS[i]) cur = i;
+    if (p->levels & OCW_EMAIL_WS_DIGEST) {
+        y = pref_row(rt, body, y, PREF_ROW_EMAIL_DIGEST, "Email me a digest", "What you have unread: mentions, direct messages and starred channels. None comes when there is nothing.", DAYS, 4, cur);
+        cur = -1;
+        for (int i = 0; i < 4; i++) if (p->digest_min == EMAIL_TIME[i]) cur = i;
+        if (p->digest) y = pref_row(rt, body, y, PREF_ROW_EMAIL_TIME, "Digest time", "In your own time zone.", ocg_ui_pref_time24() ? T24 : T12, 4, cur);
+    } else y = pref_row(rt, body, y, PREF_ROW_EMAIL_DIGEST, "Email me a digest", "Your workspace doesn't send digests.", NULL, 0, -1);
+    return pref_row(rt, body, y, PREF_ROW_EMAIL_SIGNIN, "Email me about a new device", "When your account signs in on a device it hasn't used in 90 days.", ONOFF, 2, p->new_signin ? 1 : 0);
 }
 
 const char *ocg_prefs_pref_row_aid(int row) {
@@ -1344,6 +1897,7 @@ static int spoken_pref_set(int row, int v) {
     case PREF_ROW_SAY_REPLIES:   g_pref_spoken.replies = v; break;
     case PREF_ROW_SAY_ORDER:     g_pref_spoken.text_first = v; break;
     case PREF_ROW_ANNOUNCE_NEW:  g_pref_announce_new = v; break;
+    case PREF_ROW_ALT_REMIND:    ocg_ui_pref_alt_remind_set(v); break;
     default: return 0;
     }
     return 1;
@@ -1378,7 +1932,10 @@ void ocg_prefs_nav_pref_act(int j, int kind) {
 
 static float pref_nav_group(ocg_gfx *rt, ocg_rectf body, float y) {
     const oca_model *m = ocg_ui_model();
-    for (int j = 0; j < OCA_RAIL_MAX; j++) g_nav_show[j] = g_nav_up[j] = g_nav_dn[j] = ocg_draw_rf(0, 0, 0, 0);
+    for (int j = 0; j < OCA_RAIL_MAX; j++) {
+        g_nav_show[j] = g_nav_up[j] = g_nav_dn[j] = ocg_draw_rf(0, 0, 0, 0);
+        g_nav_up_on[j] = g_nav_dn_on[j] = 0;
+    }
     if (!ocg_ui_rail()->n) {                                   /* not read yet: the table's order */
         const char *names[OCG_RAIL_N_ITEMS];
         ocg_ui_rail_names(names);
@@ -1428,8 +1985,8 @@ static float pref_nav_group(ocg_gfx *rt, ocg_rectf body, float y) {
                 ocg_draw_text(rt, B[b].t, ocg_draw_meta(), B[b].r, B[b].on ? OCG_COL_TEXT : OCG_COL_FAINT);
                 ocg_draw_meta()->align = ST_ALIGN_LEFT;
             }
-            if (can_up) g_nav_up[j] = up;
-            if (can_dn) g_nav_dn[j] = dn;
+            g_nav_up[j] = up; g_nav_up_on[j] = can_up;
+            g_nav_dn[j] = dn; g_nav_dn_on[j] = can_dn;
         }
         y += rowh;
     }
@@ -1489,7 +2046,7 @@ static float pref_accent_row(ocg_gfx *rt, ocg_rectf body, float y) {
 }
 
 void ocg_prefs_draw_prefs(ocg_gfx *rt, ocg_rectf reg) {
-    g_n_pref_hits = 0;
+    g_n_pref_hits = 0; memset(g_snd_play, 0, sizeof g_snd_play);
     for (int i = 0; i < 6; i++) g_quick_tile[i] = g_quick_clear[i] = ocg_draw_rf(0, 0, 0, 0);
 
     /* The category column. Inside the frame's content rect, with its own right
@@ -1578,8 +2135,13 @@ void ocg_prefs_draw_prefs(ocg_gfx *rt, ocg_rectf reg) {
     static const char *ENTERS[2]  = { "Send the message", "Start a new line" };
 
     if (g_pref_cat == OCG_PC_APPEARANCE) {
+        /* The platform by its name, as notifications' row says it: "Windows"
+         * was said on Linux and on the web too. */
+        const char *tpn = ocg_plat_name();
         y = pref_row(rt, body, y, PREF_ROW_THEME, "Theme",
-                     "System follows the Windows theme.", THEMES, 3, ocg_theme_mode());
+                     !strcmp(tpn, "win32") ? "System follows the Windows theme."
+                     : !strcmp(tpn, "web") ? "System follows the browser's theme."
+                     : "System follows the desktop's theme.", THEMES, 3, ocg_theme_mode());
         static const char *CONTRASTS[3] = { "Off", "On", "Follow system" };
         y = pref_row(rt, body, y, PREF_ROW_CONTRAST, "High contrast",
                      "Stronger colours, in light and dark; the colour scheme does not apply. "
@@ -1608,6 +2170,8 @@ void ocg_prefs_draw_prefs(ocg_gfx *rt, ocg_rectf reg) {
         static const char *TPOS[3] = { "Bottom centre", "Bottom right", "Top right" };
         y = pref_row(rt, body, y, PREF_ROW_TOASTPOS, "Notices",
                      "Where confirmations, Undo and failures appear in the window.", TPOS, 3, g_pref_toastpos);
+        y = pref_row(rt, body, y, PREF_ROW_EMOJI_TEXT, "Show emoji as text",
+                     "Emoji by their names, :tada:, in messages and reactions.", ONOFF, 2, ocg_msgtext_pref_emoji_text());
         y = pref_nav_group(rt, body, y);
     } else if (g_pref_cat == OCG_PC_MESSAGES) {
         y = pref_row(rt, body, y, PREF_ROW_TIME, "Time format",
@@ -1632,6 +2196,24 @@ void ocg_prefs_draw_prefs(ocg_gfx *rt, ocg_rectf reg) {
                      "Typed faces such as :) and <3 become emoji when a space "
                      "follows them, and when you send. Never inside code.",
                      ONOFF, 2, ocg_composer_pref_emoticons());
+        y = pref_row(rt, body, y, PREF_ROW_SPELL, "Check spelling",
+                     "Underlines words it does not know, in English, as you "
+                     "write. Right-click one for suggestions.",
+                     ONOFF, 2, ocg_composer_pref_spell());
+        y = pref_row(rt, body, y, PREF_ROW_SMART_PUNCT, "Smart punctuation",
+                     "Quotes become curly, -- an em dash, ... an ellipsis, and -> <- => arrows, "
+                     "as you type. Ctrl+Z takes one back. Never inside code.",
+                     ONOFF, 2, ocg_composer_pref_smart_punct());
+        y = pref_row(rt, body, y, PREF_ROW_SHORT_LINKS, "Show long links shortened",
+                     "A link over 40 characters is drawn cut with \xE2\x80\xA6; it opens and copies whole.",
+                     ONOFF, 2, ocg_msgtext_pref_short_links());
+        static const char *READM[2] = { "Mark it all read", "Leave what I haven't seen unread" };
+        y = pref_row(rt, body, y, PREF_ROW_READ_MODE, "When I open a conversation",
+                     "Either everything in it is read, or only what has been on your screen; the rest stays unread.",
+                     READM, 2, g_pref_read_mode);
+        y = pref_row(rt, body, y, PREF_ROW_CONFIRM_ALL, "Ask before marking everything read",
+                     "Mark all read asks first, saying how many conversations it will clear.",
+                     ONOFF, 2, g_pref_confirm_all);
         /* The quick reactions: six slots you click, each opening the emoji
          * picker for that slot. A typed list of shortcodes asked people to
          * remember names and separators and showed them nothing until the menu
@@ -1688,22 +2270,72 @@ void ocg_prefs_draw_prefs(ocg_gfx *rt, ocg_rectf reg) {
         /* WHERE, then how much. Two questions, because they are two questions:
          * a person who wants Windows' own notifications and a person who wants
          * a preview are not answering the same thing. */
-        static const char *DELIV[3] = { "Windows", "OpenChime", "Off" };
+        /* The platform's own centre, by its name: "Windows" was offered on
+         * Linux and on the web as well. */
+        const char *pn = ocg_plat_name();
+        int win = !strcmp(pn, "win32"), web = !strcmp(pn, "web");
+        const char *DELIV[3] = { win ? "Windows" : web ? "Browser" : "System", "OpenChime", "Off" };
         y = pref_row(rt, body, y, PREF_ROW_DELIVER, "Show notifications with",
-                     "Windows' notification centre, or OpenChime's own window.",
+                     win ? "Windows' notification centre, or OpenChime's own window."
+                         : web ? "The browser's notifications, or OpenChime's own window."
+                               : "Your desktop's notifications, or OpenChime's own window.",
                      DELIV, 3, g_pref_deliver);
         static const char *NOTIF[3] = { "Off", "Count", "Preview" };
         y = pref_row(rt, body, y, PREF_ROW_NOTIFY, "Desktop notifications",
                      "When OpenChime is not in front, and outside Do Not Disturb.",
                      NOTIF, 3, g_pref_notify);
+        static const char *STCALL[2] = { "Off", "On" };
+        y = pref_row(rt, body, y, PREF_ROW_STATUS_CALL, "Show 'In a call' as my status",
+                     "While you are in a call, unless you have set a status of your own; cleared when you leave.",
+                     STCALL, 2, g_pref_status_call);
+
+        static const char *AWAYV[4] = { "Off", "5 min", "10 min", "30 min" };
+        y = pref_row(rt, body, y, PREF_ROW_AWAY_IDLE, "Away when idle",
+                     "Sets you away after that long without keyboard or mouse input, and back on your next. Never over an away you set.",
+                     AWAYV, 4, g_pref_away_idle);
         static const char *MUTEV[2] = { "On", "Muted" };
         y = pref_row(rt, body, y, PREF_ROW_SNDMUTE, "Notification sound",
                      "Muting keeps your per-event choices; it just stops playing them.",
                      MUTEV, 2, g_snd_muted);
+        {
+            static const char *const SNDROW[OCG_OCSND_COUNT][2] = {
+                { "New message",     "A message that notifies you." },
+                { "Priority person", "A mention, a keyword or a priority person." },
+                { "Direct message",  "A message in a direct conversation." },
+                { "Call",            "A call starting." },
+            };
+            static const char *const SNDAID[OCG_OCSND_COUNT] = { "message", "priority", "dm", "call" };
+            for (int i = 0; i < OCG_OCSND_COUNT; i++) {
+                /* Play, after the row's name: hear the choice before keeping it. */
+                float top = y, lw = ocg_draw_text_width(SNDROW[i][0], ocg_draw_ui_b());
+                float pw = ocg_draw_text_width("Play", ocg_draw_meta()) + 20;
+                g_snd_play[i] = ocg_draw_rf(body.left + 24 + lw + 10, top, body.left + 24 + lw + 10 + pw, top + 22);
+                y = pref_row(rt, body, y, PREF_ROW_SND_FIRST + i, SNDROW[i][0], SNDROW[i][1],
+                             g_sound_labels, OCG_SNDV_COUNT, ocg_prefs_snd_choice()[i]);
+                ocg_draw_stroke_round(rt, g_snd_play[i], OCG_R_CONTROL, OCG_COL_BORDER, 1.0f);
+                ocg_draw_meta()->align = ST_ALIGN_CENTER;
+                ocg_draw_text(rt, "Play", ocg_draw_meta(), g_snd_play[i], OCG_COL_MUTED);
+                ocg_draw_meta()->align = ST_ALIGN_LEFT;
+                char aid[40], nm[64];
+                snprintf(aid, sizeof aid, "prefs.snd.%s.play", SNDAID[i]);
+                snprintf(nm, sizeof nm, "Play the %s sound", SNDROW[i][0]);
+                ocg_draw_control(aid, nm, g_snd_play[i]);
+            }
+        }
         static const char *FLASHV[3] = { "Never", "When idle", "Always" };
         y = pref_row(rt, body, y, PREF_ROW_FLASH, "Flash the taskbar",
                      "For a mention, a keyword, a priority person or a DM.",
                      FLASHV, 3, g_pref_flash);
+        y = email_rows(rt, body, y);
+        {
+            const struct oca_mail_address *a = ocg_ui_model() ? &ocg_ui_model()->mail_mine : NULL;
+            static const char *TURN_ON[1] = { "Turn on" }, *HAVE[3] = { "Copy", "New address", "Turn off" }, *FROM[2] = { "Only me", "Anyone" };
+            if (a && a->sources) {
+                y = pref_row(rt, body, y, PREF_ROW_EMAIL_MINE, "Forward email to OpenChime", a->on ? a->address : "An address of your own: what you send to it comes to your notes to self.",
+                             a->on ? HAVE : TURN_ON, a->on ? 3 : 1, -1);
+                if (a->on) y = pref_row(rt, body, y, PREF_ROW_EMAIL_FROM, "Who may write to it", "Only you: from your account's address, when your mail server vouches for it.", FROM, 2, a->policy == OCW_MAIL_ANYONE);
+            }
+        }
         /* Levels, quiet hours and the global default live in their own sheet, and
          * this points at it rather than duplicating it: two places to set the same
          * value is how they end up disagreeing. */
@@ -1720,12 +2352,40 @@ void ocg_prefs_draw_prefs(ocg_gfx *rt, ocg_rectf reg) {
         y = pref_row(rt, body, y, PREF_ROW_MINTRAY, "Minimise to tray",
                      "Minimising hides the window instead of leaving it on the taskbar.",
                      ONOFF2, 2, g_pref_min_tray ? 1 : 0);
-        y = pref_row(rt, body, y, PREF_ROW_STARTUP, "Start with Windows",
+        y = pref_row(rt, body, y, PREF_ROW_STARTUP, !strcmp(ocg_plat_name(), "win32") ? "Start with Windows" : "Start at login",
                      "Sign in and start receiving messages when you sign in.",
                      ONOFF2, 2, startup_enabled() ? 1 : 0);
         /* Reset ends the category it belongs to. "Advanced" held this and a DPI
          * override and nothing else; the override had no business being a
          * user-facing setting, and one button is not a category. The app manages DPI from what Windows reports (ARCH-97). */
+        /* The preferred devices: None, or one of those here now. One
+         * preferred but not here is shown as itself, chosen. */
+        for (int cap = 1; cap >= 0; cap--) {
+            static char lbl[2][6][96];
+            static const char *opts[2][6];
+            int n = ocg_plat_audio_list(cap, g_pref_devs[cap], 4);
+            g_pref_ndevs[cap] = n < 0 ? 0 : n;
+            int k = 0, cur = 0;
+            snprintf(lbl[cap][k], sizeof lbl[cap][k], "None"); opts[cap][k] = lbl[cap][k]; k++;
+            for (int i = 0; i < g_pref_ndevs[cap]; i++) {
+                snprintf(lbl[cap][k], sizeof lbl[cap][k], "%s", g_pref_devs[cap][i].name);
+                opts[cap][k] = lbl[cap][k];
+                if (g_pref_dev_h[cap] && ocg_ui_hash32(g_pref_devs[cap][i].id) == g_pref_dev_h[cap]) cur = k;
+                k++;
+            }
+            if (g_pref_dev_h[cap] && cur == 0) {   /* preferred, not here */
+                snprintf(lbl[cap][k], sizeof lbl[cap][k], "%s (not here)", g_pref_dev_name[cap]);
+                opts[cap][k] = lbl[cap][k]; cur = k; k++;
+            }
+            y = pref_row(rt, body, y, cap ? PREF_ROW_PREF_MIC : PREF_ROW_PREF_SPK,
+                         cap ? "Preferred microphone" : "Preferred speaker",
+                         "Asked about before a call or voice input when it is missing or not in use. Kept for this kind of device.",
+                         opts[cap], k, cur);
+        }
+        y = pref_row(rt, body, y, PREF_ROW_CALL_BLUR, "Blur my background",
+                     "In calls, everything behind you on your camera is blurred, on this computer, before it is sent. "
+                     "Also in the call's settings.",
+                     ocg_prefs_blur_name, OCC_BLUR_COUNT, g_call_blur);
         static const char *RESET1[1] = { "Reset" };
         y = pref_row(rt, body, y, PREF_ROW_RESET, "Reset preferences",
                      "Back to the defaults; applied on Save.", RESET1, 1, -1);
@@ -1755,6 +2415,9 @@ void ocg_prefs_draw_prefs(ocg_gfx *rt, ocg_rectf reg) {
                      "A message from someone else is read out as it arrives, unless "
                      "its conversation is muted.",
                      ONOFF, 2, g_pref_announce_new);
+        y = pref_row(rt, body, y, PREF_ROW_ALT_REMIND, "Remind me to describe images",
+                     "A line under an image waiting to be sent without a description says so.",
+                     ONOFF, 2, ocg_ui_pref_alt_remind());
     }
 
     g_prefs_content_h = y - rows_top;
@@ -1802,6 +2465,11 @@ int  ocg_prefs_win_max(void) { return g_win_max; }
 void ocg_prefs_win_max_set(int v) { g_win_max = v; }
 int  ocg_prefs_selfview(void) { return g_selfview; }
 void ocg_prefs_selfview_set(int v) { g_selfview = v; }
+int  ocg_prefs_call_captions(void) { return g_call_captions; }
+void ocg_prefs_call_captions_set(int v) { g_call_captions = v; }
+int  ocg_prefs_call_blur(void) { return g_call_blur; }
+void ocg_prefs_call_blur_set(int v) { g_call_blur = v > OCC_BLUR_OFF && v < OCC_BLUR_COUNT ? v : OCC_BLUR_OFF; }
+const char *const ocg_prefs_blur_name[OCC_BLUR_COUNT] = { "Off", "Light", "Medium", "Heavy" };
 int  ocg_prefs_call_ns(void) { return g_call_ns; }
 void ocg_prefs_call_ns_set(int v) { g_call_ns = v; }
 int  ocg_prefs_call_layout(void) { return g_call_layout; }
@@ -1823,6 +2491,21 @@ void ocg_prefs_nav_jump_set(int v) { g_nav_jump = v; }
 ocg_rectf ocg_prefs_notify_kw_btn(void) { return g_notify_kw_btn; }
 ocg_rectf ocg_prefs_notify_vip_btn(void) { return g_notify_vip_btn; }
 ocg_rectf ocg_prefs_notify_mute_btn(void) { return g_notify_mute_btn; }
+ocg_rectf ocg_prefs_notify_recap_btn(void) { return g_notify_recap_btn; }
+
+void ocg_prefs_recap_when(uint16_t time_min, uint8_t days, char *out, size_t cap) {
+    static const char *const D[7] = { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
+    char ds[40] = "";
+    if ((days & 0x7F) == 0x7F) snprintf(ds, sizeof ds, "Every day");
+    else if ((days & 0x7F) == 0x3E) snprintf(ds, sizeof ds, "Weekdays");
+    else if ((days & 0x7F) == 0x41) snprintf(ds, sizeof ds, "Weekends");
+    else if (!(days & 0x7F)) snprintf(ds, sizeof ds, "No days");
+    else for (int d = 0; d < 7; d++) if (days & (1u << d)) {
+        size_t at = strlen(ds);
+        snprintf(ds + at, sizeof ds - at, "%s%s", at ? " " : "", D[d]);
+    }
+    snprintf(out, cap, "%s at %02u:%02u", ds, (unsigned)(time_min / 60), (unsigned)(time_min % 60));
+}
 ocg_rectf ocg_prefs_notify_block_btn(void) { return g_notify_block_btn; }
 ocg_rectf ocg_prefs_notify_dmpriv_btn(void) { return g_notify_dmpriv_btn; }
 ocg_rectf ocg_prefs_sched_default_hit(void) { return g_sched_default_hit; }
@@ -1833,6 +2516,8 @@ const ocg_rectf *ocg_prefs_pref_cats(void) { return g_pref_cats; }
 const ocg_rectf *ocg_prefs_nav_show(void) { return g_nav_show; }
 const ocg_rectf *ocg_prefs_nav_up(void) { return g_nav_up; }
 const ocg_rectf *ocg_prefs_nav_dn(void) { return g_nav_dn; }
+const int *ocg_prefs_nav_up_on(void) { return g_nav_up_on; }
+const int *ocg_prefs_nav_dn_on(void) { return g_nav_dn_on; }
 const ocg_rectf *ocg_prefs_sched_mode_hit(void) { return g_sched_mode_hit; }
 const ocg_rectf *ocg_prefs_sched_base_hit(void) { return g_sched_base_hit; }
 const ocg_rectf *ocg_prefs_sched_day_chk(void) { return g_sched_day_chk; }

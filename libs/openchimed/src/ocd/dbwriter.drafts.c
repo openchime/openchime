@@ -1,6 +1,7 @@
 /* The database writer (dbwriter.h): drafts (REQ-223, ARCH-101), scheduled
  * messages (REQ-224, ARCH-102) and reminders. */
 
+#include "ocd/activity.h"
 #include "ocd/dbwriter.priv.h"
 
 /* Upsert a draft, or delete it when the body is empty. Returns the row as
@@ -56,12 +57,62 @@ ocd_dbres *ocd_dbw_process_set_draft(sqlite3 *db, const ocd_job *j) {
         r->draft.thread_root = 0;
         r->draft.updated_ms = now;
         r->draft.recipients = strdup(j->recipients ? j->recipients : "");
+        r->draft.name = strdup("");
         r->draft.body = blen ? strndup((const char *)j->body, blen) : strdup("");
+        return r;
+    }
+    if (j->draft_name || j->draft_id) {
+        /* A NAMED draft (REQ-223): a row of its own, found by its id, up to
+         * OCW_MAX_NAMED_DRAFTS a conversation; the composer's is untouched. */
+        uint64_t id = j->draft_id;
+        if (!blen) {
+            sqlite3_prepare_v2(db, "DELETE FROM drafts WHERE id=? AND user_id=? AND name<>'';", -1, &st, NULL);
+            sqlite3_bind_int64(st, 1, (sqlite3_int64)id);
+            sqlite3_bind_int64(st, 2, (sqlite3_int64)j->user_id);
+            sqlite3_step(st); sqlite3_finalize(st);
+        } else if (id) {
+            sqlite3_prepare_v2(db, "UPDATE drafts SET body=?, name=?, updated_ms=? WHERE id=? AND user_id=? AND name<>'';",
+                               -1, &st, NULL);
+            sqlite3_bind_text (st, 1, (const char *)j->body, (int)blen, SQLITE_TRANSIENT);
+            sqlite3_bind_text (st, 2, j->draft_name && j->draft_name[0] ? j->draft_name : "Draft", -1, SQLITE_TRANSIENT);
+            sqlite3_bind_int64(st, 3, (sqlite3_int64)now);
+            sqlite3_bind_int64(st, 4, (sqlite3_int64)id);
+            sqlite3_bind_int64(st, 5, (sqlite3_int64)j->user_id);
+            sqlite3_step(st); sqlite3_finalize(st);
+        } else {
+            sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM drafts WHERE user_id=? AND channel_id=? AND thread_root=? AND name<>'';",
+                               -1, &st, NULL);
+            sqlite3_bind_int64(st, 1, (sqlite3_int64)j->user_id);
+            sqlite3_bind_int64(st, 2, (sqlite3_int64)j->channel_id);
+            sqlite3_bind_int64(st, 3, (sqlite3_int64)j->parent_id);
+            int have = sqlite3_step(st) == SQLITE_ROW ? sqlite3_column_int(st, 0) : 0;
+            sqlite3_finalize(st);
+            if (have >= (int)OCW_MAX_NAMED_DRAFTS) { r->type = OCD_RES_LIST_ERR; r->err_code = OCW_ERR_TOO_MANY_DRAFTS; return r; }
+            sqlite3_prepare_v2(db,
+                "INSERT INTO drafts (user_id, channel_id, thread_root, body, name, updated_ms) VALUES (?,?,?,?,?,?);",
+                -1, &st, NULL);
+            sqlite3_bind_int64(st, 1, (sqlite3_int64)j->user_id);
+            sqlite3_bind_int64(st, 2, (sqlite3_int64)j->channel_id);
+            sqlite3_bind_int64(st, 3, (sqlite3_int64)j->parent_id);
+            sqlite3_bind_text (st, 4, (const char *)j->body, (int)blen, SQLITE_TRANSIENT);
+            sqlite3_bind_text (st, 5, j->draft_name[0] ? j->draft_name : "Draft", -1, SQLITE_TRANSIENT);
+            sqlite3_bind_int64(st, 6, (sqlite3_int64)now);
+            sqlite3_step(st); sqlite3_finalize(st);
+            id = (uint64_t)sqlite3_last_insert_rowid(db);
+        }
+        r->type = OCD_RES_DRAFT;
+        r->draft.id          = id;
+        r->draft.channel_id  = j->channel_id;
+        r->draft.thread_root = j->parent_id;
+        r->draft.updated_ms  = now;
+        r->draft.recipients  = strdup("");
+        r->draft.body = blen ? strndup((const char *)j->body, blen) : strdup("");
+        r->draft.name = strdup(j->draft_name && j->draft_name[0] ? j->draft_name : "Draft");
         return r;
     }
     if (blen == 0) {
         sqlite3_prepare_v2(db,
-            "DELETE FROM drafts WHERE user_id=? AND channel_id=? AND thread_root=?;",
+            "DELETE FROM drafts WHERE user_id=? AND channel_id=? AND thread_root=? AND name='';",
             -1, &st, NULL);
         sqlite3_bind_int64(st, 1, (sqlite3_int64)j->user_id);
         sqlite3_bind_int64(st, 2, (sqlite3_int64)j->channel_id);
@@ -77,7 +128,7 @@ ocd_dbres *ocd_dbw_process_set_draft(sqlite3 *db, const ocd_job *j) {
              * UNIQUE constraint" and every upsert fails. It did — silently, from
              * the daemon's side, which is why the integration test hung waiting
              * for a reply that was never coming rather than failing. */
-            "ON CONFLICT(user_id, channel_id, thread_root) WHERE channel_id IS NOT NULL "
+            "ON CONFLICT(user_id, channel_id, thread_root) WHERE channel_id IS NOT NULL AND name = '' "
             "DO UPDATE SET body=excluded.body, updated_ms=excluded.updated_ms;", -1, &st, NULL);
         sqlite3_bind_int64(st, 1, (sqlite3_int64)j->user_id);
         sqlite3_bind_int64(st, 2, (sqlite3_int64)j->channel_id);
@@ -93,6 +144,7 @@ ocd_dbres *ocd_dbw_process_set_draft(sqlite3 *db, const ocd_job *j) {
     r->draft.updated_ms  = now;
     r->draft.recipients  = strdup("");
     r->draft.body = blen ? strndup((const char *)j->body, blen) : strdup("");
+    r->draft.name = strdup("");
     return r;
 }
 
@@ -119,7 +171,7 @@ ocd_dbres *ocd_dbw_process_list_drafts(sqlite3 *db, const ocd_job *j) {
         /* LEFT JOINs, and the test allows a NULL channel: an UNADDRESSED draft
          * (REQ-229) belongs to no conversation yet, so an inner join would hide
          * exactly the drafts the New Message pane depends on. */
-        "SELECT d.channel_id, d.thread_root, d.body, d.updated_ms, d.id, d.recipients "
+        "SELECT d.channel_id, d.thread_root, d.body, d.updated_ms, d.id, d.recipients, d.name "
         "FROM drafts d "
         "LEFT JOIN channel_members m ON m.channel_id = d.channel_id AND m.user_id = d.user_id "
         "LEFT JOIN channels c ON c.id = d.channel_id "
@@ -142,6 +194,8 @@ ocd_dbres *ocd_dbw_process_list_drafts(sqlite3 *db, const ocd_job *j) {
         r->drafts[r->n_drafts].updated_ms  = (uint64_t)sqlite3_column_int64(st, 3);
         r->drafts[r->n_drafts].id          = (uint64_t)sqlite3_column_int64(st, 4);
         r->drafts[r->n_drafts].recipients  = strdup(rc2 ? (const char *)rc2 : "");
+        {   const unsigned char *nm = sqlite3_column_text(st, 6);
+            r->drafts[r->n_drafts].name = strdup(nm ? (const char *)nm : ""); }
         r->n_drafts++;
     }
     sqlite3_finalize(st);
@@ -326,6 +380,37 @@ ocd_dbres *ocd_dbw_process_update_scheduled(sqlite3 *db, const ocd_job *j) {
  * as one OCD_RES_REMINDER_DUE each, for the owner's connections and push. Run on
  * the scheduled-message tick, so a reminder lands within that tick of its
  * time. A batch at a time; the rest on the next tick. */
+/* The earliest time `sql` (one integer column) gives, 0 for none: when the
+ * timed work it reads is next due, for the activity (activity.h). */
+static uint64_t earliest(sqlite3 *db, const char *sql) {
+    sqlite3_stmt *st = NULL;
+    uint64_t at = 0;
+    if (sqlite3_prepare_v2(db, sql, -1, &st, NULL) == SQLITE_OK && sqlite3_step(st) == SQLITE_ROW &&
+        sqlite3_column_type(st, 0) != SQLITE_NULL)
+        at = (uint64_t)sqlite3_column_int64(st, 0);
+    sqlite3_finalize(st);
+    return at;
+}
+
+/* The next reminder of any kind -- a saved item's, a to-do's, a person's or a
+ * channel's -- each as its own firing reads it. */
+static void publish_next_reminder(sqlite3 *db) {
+    if (!ocd_activity_on()) return;
+    static const char *const SQL[] = {
+        "SELECT MIN(remind_at_ms) FROM saved_items WHERE remind_at_ms IS NOT NULL AND reminded_at_ms IS NULL "
+        "AND done_at_ms IS NULL;",
+        "SELECT MIN(remind_at_ms) FROM todo_items WHERE remind_at_ms IS NOT NULL AND reminded_at_ms IS NULL "
+        "AND done_at_ms IS NULL;",
+        "SELECT MIN(next_at_ms) FROM reminders;",
+    };
+    uint64_t next = 0;
+    for (size_t k = 0; k < sizeof SQL / sizeof SQL[0]; k++) {
+        uint64_t at = earliest(db, SQL[k]);
+        if (at && (!next || at < next)) next = at;
+    }
+    ocd_activity_wake_at(OCD_WAKE_REMINDERS, next);
+}
+
 ocd_dbres *ocd_dbw_process_fire_reminders(sqlite3 *db, const ocd_job *j) {
     (void)j;
     uint64_t now = dbw_now_ms();
@@ -336,6 +421,7 @@ ocd_dbres *ocd_dbw_process_fire_reminders(sqlite3 *db, const ocd_job *j) {
             "SELECT s.user_id, s.message_id, m.channel_id, s.created_at_ms, s.remind_at_ms "
             "  FROM saved_items s JOIN messages m ON m.id = s.message_id "
             " WHERE s.remind_at_ms IS NOT NULL AND s.reminded_at_ms IS NULL AND s.remind_at_ms <= ?1 "
+            "   AND s.done_at_ms IS NULL "                 /* checked off: it does not fire */
             "   AND m.deleted_at_ms IS NULL "
             "   AND EXISTS(SELECT 1 FROM channel_members cm "
             "               WHERE cm.channel_id = m.channel_id AND cm.user_id = s.user_id) "
@@ -355,7 +441,35 @@ ocd_dbres *ocd_dbw_process_fire_reminders(sqlite3 *db, const ocd_job *j) {
         }
         sqlite3_finalize(st);
     }
+    /* And to-do items' reminders (REQ-283), not done, as one each. */
+    if (sqlite3_prepare_v2(db,
+            "SELECT user_id, id, text, remind_at_ms FROM todo_items "
+            " WHERE remind_at_ms IS NOT NULL AND reminded_at_ms IS NULL AND remind_at_ms <= ?1 AND done_at_ms IS NULL "
+            " ORDER BY remind_at_ms LIMIT 64;", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)now);
+        while (sqlite3_step(st) == SQLITE_ROW) {
+            ocd_dbres *r = calloc(1, sizeof *r);
+            if (!r) break;
+            r->type = OCD_RES_REMINDER_DUE;
+            r->todo_reminder = 1;
+            r->user_id    = (uint64_t)sqlite3_column_int64(st, 0);
+            r->message_id = (uint64_t)sqlite3_column_int64(st, 1);
+            const unsigned char *tx = sqlite3_column_text(st, 2);
+            r->todo_text  = strdup(tx ? (const char *)tx : "");
+            r->remind_at  = (uint64_t)sqlite3_column_int64(st, 3);
+            r->server_time = now;
+            *tail = r; tail = &r->next;
+        }
+        sqlite3_finalize(st);
+    }
     for (ocd_dbres *r = head; r; r = r->next) {
+        if (r->todo_reminder) {
+            if (sqlite3_prepare_v2(db, "UPDATE todo_items SET reminded_at_ms=?2 WHERE id=?1;", -1, &st, NULL) != SQLITE_OK) break;
+            sqlite3_bind_int64(st, 1, (sqlite3_int64)r->message_id);
+            sqlite3_bind_int64(st, 2, (sqlite3_int64)now);
+            sqlite3_step(st); sqlite3_finalize(st);
+            continue;
+        }
         if (sqlite3_prepare_v2(db, "UPDATE saved_items SET reminded_at_ms=?3 WHERE user_id=?1 AND message_id=?2;",
                                -1, &st, NULL) != SQLITE_OK) break;
         sqlite3_bind_int64(st, 1, (sqlite3_int64)r->user_id);
@@ -364,6 +478,10 @@ ocd_dbres *ocd_dbw_process_fire_reminders(sqlite3 *db, const ocd_job *j) {
         sqlite3_step(st); sqlite3_finalize(st);
     }
     sqlite3_exec(db, "COMMIT;", NULL, NULL, NULL);
+    /* Reminders for people and channels (REQ-283), each posted by the
+     * workspace's own sender in a transaction of its own. */
+    ocd_dbw_fire_due_reminders(db, now, &tail);
+    publish_next_reminder(db);
     if (!head) {                                /* nothing due: a benign no-op */
         head = calloc(1, sizeof *head);
         if (head) head->type = OCD_RES_REMINDER_DUE;
@@ -401,6 +519,9 @@ ocd_dbres *ocd_dbw_process_fire_scheduled(sqlite3 *db, const ocd_job *j) {
     }
     sqlite3_finalize(st);
     if (!id) {                                  /* nothing due: a benign no-op */
+        if (ocd_activity_on())
+            ocd_activity_wake_at(OCD_WAKE_SCHEDULED,
+                                 earliest(db, "SELECT MIN(send_at_ms) FROM scheduled_messages WHERE state='pending';"));
         ocd_dbres *idle = calloc(1, sizeof *idle);
         if (idle) idle->type = OCD_RES_SCHED_FIRED;
         free(body);
@@ -435,7 +556,9 @@ ocd_dbres *ocd_dbw_process_fire_scheduled(sqlite3 *db, const ocd_job *j) {
         sqlite3_step(st); sqlite3_finalize(st);
         free(body);
         ocd_dbres *failed = calloc(1, sizeof *failed);
-        if (failed) failed->type = OCD_RES_SCHED_FIRED;   /* the author sees it on next list */
+        /* the author sees it on next list; its id says one was handled, so the
+         * sweep goes straight on to the next due one instead of waiting a tick */
+        if (failed) { failed->type = OCD_RES_SCHED_FIRED; failed->sched.id = id; }
         return failed;
     }
 
@@ -475,8 +598,12 @@ ocd_dbres *ocd_dbw_process_fire_scheduled(sqlite3 *db, const ocd_job *j) {
             sqlite3_bind_int64(st, 3, (sqlite3_int64)id); }
     sqlite3_step(st); sqlite3_finalize(st);
     free(body);
-    if (sent) return sent;             /* handed back UNCHANGED — see the note above */
+    if (ok) return sent;               /* handed back UNCHANGED — see the note above */
+    /* Not delivered: marked failed above. Its id says one was handled, as for the
+     * two failures before the send, so the messages due behind it are not held
+     * back a tick each; nobody waits for the send's own error. */
+    if (sent) ocd_dbres_free(sent);
     ocd_dbres *none = calloc(1, sizeof *none);
-    if (none) none->type = OCD_RES_SCHED_FIRED;
+    if (none) { none->type = OCD_RES_SCHED_FIRED; none->sched.id = id; }
     return none;
 }

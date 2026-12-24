@@ -3,6 +3,7 @@
  */
 
 #include "ocn/tls.h"
+#include "ocs/random.h"
 #include "ocn/tls.priv.h"
 #include "ocw/protocol.h"   /* OCW_ALPN_PROTO */
 #include "ocn/sock.h"       /* POSIX/Winsock shim for the BIO callbacks */
@@ -84,6 +85,16 @@ static int sha256_der(const mbedtls_x509_crt *crt, uint8_t out[OCN_TLS_FINGERPRI
 
 /* --- Self-signed certificate generation (ARCH-10) ---------------------- */
 
+/* The certificate's randomness: the connection's own generator's, or in the
+ * harness and test builds a set seed's, so the certificate is the same on every
+ * run (ocs/random.h). */
+static int cert_random(void *drbg, unsigned char *out, size_t n) {
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+    if (ocs_random_seeded_harness(__func__, out, n)) return 0;
+#endif
+    return mbedtls_ctr_drbg_random(drbg, out, n);
+}
+
 /* Generate a P-256 self-signed cert into `s->cert`/`s->key`. When cert_path and
  * key_path are non-NULL, also persist PEM to disk so a restart reuses it. */
 static int gen_selfsigned(ocn_tls_server *s, const char *cert_path, const char *key_path) {
@@ -98,7 +109,7 @@ static int gen_selfsigned(ocn_tls_server *s, const char *cert_path, const char *
     if ((rc = mbedtls_pk_setup(&s->key, mbedtls_pk_info_from_type(MBEDTLS_PK_ECKEY))) != 0)
         goto done;
     if ((rc = mbedtls_ecp_gen_key(MBEDTLS_ECP_DP_SECP256R1, mbedtls_pk_ec(s->key),
-                                  mbedtls_ctr_drbg_random, &s->ctr_drbg)) != 0)
+                                  cert_random, &s->ctr_drbg)) != 0)
         goto done;
 
     mbedtls_x509write_crt_set_subject_key(&crt, &s->key);
@@ -114,7 +125,7 @@ static int gen_selfsigned(ocn_tls_server *s, const char *cert_path, const char *
     if ((rc = mbedtls_x509write_crt_set_basic_constraints(&crt, 0, -1)) != 0) goto done;
 
     if ((rc = mbedtls_x509write_crt_pem(&crt, cert_pem, sizeof cert_pem,
-                                        mbedtls_ctr_drbg_random, &s->ctr_drbg)) != 0)
+                                        cert_random, &s->ctr_drbg)) != 0)
         goto done;
     if ((rc = mbedtls_pk_write_key_pem(&s->key, key_pem, sizeof key_pem)) != 0)
         goto done;
@@ -559,6 +570,36 @@ int ocn_tls_client_init_ca(ocn_tls_client *c) {
     return 0;
 }
 
+int ocn_tls_client_init_anchor(ocn_tls_client *c, const char *pem, size_t len) {
+    int rc = ocn_tls_client_init_ex(c, NULL, NULL);   /* no pin, no ALPN */
+    if (rc != 0) return rc;
+    c->ca_mode = 1;
+    if (!pem || !len) return -1;
+    /* mbedTLS reads PEM only with its terminating NUL counted. */
+    unsigned char *z = malloc(len + 1);
+    if (!z) return -1;
+    memcpy(z, pem, len);
+    z[len] = '\0';
+    rc = mbedtls_x509_crt_parse(&c->ca, z, len + 1);
+    free(z);
+    if (rc != 0) return -1;
+    mbedtls_ssl_conf_ca_chain(&c->conf, &c->ca, NULL);
+    mbedtls_ssl_conf_authmode(&c->conf, MBEDTLS_SSL_VERIFY_REQUIRED);
+    return 0;
+}
+
+int ocn_tls_client_init_system(ocn_tls_client *c) {
+    int rc = ocn_tls_client_init_ex(c, NULL, NULL);   /* no pin, no ALPN */
+    if (rc != 0) return rc;
+    c->ca_mode = 1;
+    roots_set *r = roots_get();
+    if (!r) return -1;
+    c->roots = r;
+    mbedtls_ssl_conf_ca_chain(&c->conf, &r->crt, NULL);
+    mbedtls_ssl_conf_authmode(&c->conf, MBEDTLS_SSL_VERIFY_REQUIRED);
+    return 0;
+}
+
 int ocn_tls_client_init_verify(ocn_tls_client *c, const char **alpn) {
     static const char *oc1[] = { OCW_ALPN_PROTO, NULL };
     int rc = ocn_tls_client_init_ex(c, NULL, alpn ? alpn : oc1);
@@ -586,6 +627,18 @@ int ocn_tls_conn_init_plain(ocn_tls_conn *c, int fd) {
 int ocn_tls_conn_ca_trusted(const ocn_tls_conn *c) {
     if (c->plain) return 0;
     uint32_t vr = mbedtls_ssl_get_verify_result(&c->ssl);
+    /* A resumed handshake leaves the result clear without checking anything;
+     * one that offered a session from an untrusted chain is not made trusted by it. */
+    if (c->offered && !c->offered_ca) {
+        /* Unless the server showed another certificate: then the handshake was
+         * a full one, the offered session declined, and what it verified holds.
+         * A workspace that moved from its own certificate to a CA's was refused
+         * on every app that had trusted the old one. */
+        uint8_t now[OCN_TLS_FINGERPRINT_LEN];
+        if (!c->offered_have_fp || ocn_tls_peer_fingerprint(c, now) != 0 ||
+            memcmp(now, c->offered_fp, sizeof now) == 0)
+            return 0;
+    }
     return vr == 0 && c->ip_ok;
 }
 
@@ -667,18 +720,25 @@ void ocn_tls_conn_free(ocn_tls_conn *c) {
 void ocn_tls_session_init(ocn_tls_session *s) {
     mbedtls_ssl_session_init(&s->s);
     s->have = 0;
+    s->have_fp = 0;
 }
 
 void ocn_tls_session_free(ocn_tls_session *s) {
     mbedtls_ssl_session_free(&s->s);
     mbedtls_ssl_session_init(&s->s);
     s->have = 0;
+    s->ca_trusted = 0;
+    s->have_fp = 0;
 }
 
 int ocn_tls_conn_resume(ocn_tls_conn *c, ocn_tls_session *s) {
     if (c->plain) return 0;
     c->keep = s;
     if (s->have && mbedtls_ssl_set_session(&c->ssl, &s->s) != 0) ocn_tls_session_free(s);
+    c->offered = s->have;
+    c->offered_ca = s->have && s->ca_trusted;
+    c->offered_have_fp = s->have && s->have_fp;
+    if (c->offered_have_fp) memcpy(c->offered_fp, s->fp, sizeof c->offered_fp);
     return 0;
 }
 
@@ -686,8 +746,14 @@ int ocn_tls_conn_resume(ocn_tls_conn *c, ocn_tls_session *s) {
  * anywhere. The caller then goes on with what it was doing (ssl.h). */
 static void take_ticket(ocn_tls_conn *c) {
     if (!c->keep) return;
+    int ca = ocn_tls_conn_ca_trusted(c);   /* before the session it may inherit from is replaced */
+    uint8_t fp[OCN_TLS_FINGERPRINT_LEN];
+    int have_fp = ocn_tls_peer_fingerprint(c, fp) == 0;
     ocn_tls_session_free(c->keep);
     c->keep->have = mbedtls_ssl_get_session(&c->ssl, &c->keep->s) == 0;
+    c->keep->ca_trusted = c->keep->have && ca;
+    c->keep->have_fp = c->keep->have && have_fp;
+    if (c->keep->have_fp) memcpy(c->keep->fp, fp, sizeof fp);
 }
 
 int ocn_tls_conn_cert_rejected(const ocn_tls_conn *c) {

@@ -1,5 +1,8 @@
 #include "ocs/clock.h"
+#include "oct/json.h"
+#include "ocd/activity.h"
 #include "ocd/certs.h"
+#include "ocd/harness.h"
 #include "ocw/central.h"
 
 #include <pthread.h>
@@ -104,7 +107,7 @@ static int json_str(const char *js, size_t len, const char *key, char *out, size
     jsmn_parser p; jsmntok_t t[64];
     jsmn_init(&p);
     int n = jsmn_parse(&p, js, len, t, 64);
-    if (n <= 0 || t[0].type != JSMN_OBJECT) return -1;
+    if (oct_json_well_formed(t, n) != 0 || t[0].type != JSMN_OBJECT) return -1;
     size_t kl = strlen(key);
     for (int i = 1; i + 1 < n; i++) {
         if (t[i].type == JSMN_STRING && (size_t)(t[i].end - t[i].start) == kl && !memcmp(js + t[i].start, key, kl) &&
@@ -221,9 +224,9 @@ int ocd_central_issue(const char *central_url, const char *audience, const char 
 
 /* Wait `ms`, or until stopped. 1 if stopped. */
 static int wait_ms(ocd_certs *c, uint64_t ms) {
-    struct timespec dl; ocs_clock_deadline(&dl, CLOCK_MONOTONIC, ms);
+    uint64_t due = ocs_clock_mono_ms() + ms;
     pthread_mutex_lock(&c->mu);
-    while (!c->stop && pthread_cond_timedwait(&c->cv, &c->mu, &dl) == 0) {}
+    while (!c->stop && ocs_clock_wait_until(&c->cv, &c->mu, CLOCK_MONOTONIC, due) == 0) {}
     int s = c->stop;
     pthread_mutex_unlock(&c->mu);
     return s;
@@ -294,6 +297,7 @@ uint64_t ocd_certs_step(ocd_certs *c, uint64_t now) {
         }
         /* The CA's word first, where there is a CA to ask and something to ask about. */
         if (c->o.source == OCD_CERTS_ACME && c->held && now >= c->ari_next_ms) ari_check(c, now);
+        ocd_activity_wake_at(OCD_WAKE_CERTS, c->renew_ms);   /* the renewal's moment (activity.h) */
         if (c->renew_ms && now < c->renew_ms) {         /* nothing due: look again later */
             uint64_t w = c->renew_ms - now;
             if (w > c->check_ms) w = c->check_ms;
@@ -361,6 +365,12 @@ uint64_t ocd_certs_step(ocd_certs *c, uint64_t now) {
 /* The thread: a step, then a sleep until the next is due, on the worker's clock. */
 static void *worker(void *p) {
     ocd_certs *c = p;
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+    /* A step can need the listener (the CA's validation dials it), which the
+     * loop serves only once the advance that woke this thread returns: so an
+     * advance does not wait for it, and each step counts as work instead. */
+    ocs_clock_settle_exempt_harness(ocd_harness_work_begin, ocd_harness_work_end);
+#endif
     for (;;) {
         uint64_t now = c->o.now_ms ? c->o.now_ms(c->o.ctx) : now_ms();
         uint64_t due = ocd_certs_step(c, now);
@@ -397,7 +407,8 @@ ocd_certs *ocd_certs_new(const ocd_certs_opts *o) {
 ocd_certs *ocd_certs_start(const ocd_certs_opts *o) {
     ocd_certs *c = ocd_certs_new(o);
     if (!c) return NULL;
-    if (pthread_create(&c->th, NULL, worker, c) != 0) { ocd_certs_stop(c); return NULL; }
+    OCD_HARNESS_WORK_BEGIN();                /* until its first step is done (harness.h) */
+    if (pthread_create(&c->th, NULL, worker, c) != 0) { OCD_HARNESS_WORK_END(); ocd_certs_stop(c); return NULL; }
     c->threaded = 1;
     return c;
 }

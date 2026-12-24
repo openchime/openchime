@@ -4,10 +4,12 @@
 #   image         the container image's context, build/image/, from the tarball, and the image
 #   windows       the Windows clients' installer, build/dist/windows-x64/
 #   linux-client  the Linux client's .deb, .rpm and Flatpak, build/dist/linux-<arch>/
+#   api-spec      the Pulse API's description (API.md §12), build/dist/api/openapi.json
+#                 and asyncapi.json, as release PKG_VERSION
 # ARCH picks the architecture (x86_64 or aarch64), PKG_VERSION the release
 # number the packages carry, OC_BUILD_ID the build they report.
 
-DIST_PARTS := packages image windows linux-client
+DIST_PARTS := packages image windows linux-client api-spec
 PKG_ARCH   := $(if $(filter aarch64,$(ARCH)),arm64,amd64)
 RPM_ARCH   := $(if $(filter aarch64,$(ARCH)),aarch64,x86_64)
 DIST       := build/dist/linux-$(PKG_ARCH)
@@ -59,13 +61,13 @@ $(eval $(call oc_client_flavour,client,$(if $(filter aarch64,$(ARCH)),$(UBUNTU_A
 $(eval $(call oc_client_flavour,flatpak,$(FLATPAK_SYSROOT)))
 
 # --- The parts ----------------------------------------------------------------------------
-# `make dist PART=<part>` is one rule of four, the one PART names: its
+# `make dist PART=<part>` is one rule of five, the one PART names: its
 # prerequisites are that artifact's, its recipe builds and checks it.
 ifeq ($(PART),packages)
-dist: $(rel_DIR)/openchimed build/tts/manifest build/stt/manifest $(WEB_JS)
+dist: $(rel_DIR)/openchimed build/tts/manifest build/stt/manifest build/pdf/noto_sans_cjk_jp.otf $(WEB_JS)
 	rm -rf $(DIST) && mkdir -p $(DIST)
 	cp $(rel_DIR)/openchimed $(DIST)/openchimed
-	cp -r build/tts build/stt $(DIST)/
+	cp -r build/tts build/stt build/pdf $(DIST)/
 	mkdir -p $(DIST)/web && cp build/web/openchime.wasm build/web/openchime.wasm.gz $(DIST)/web/
 	tools/packaging/build_rpm.sh     $(PKG_VERSION) $(PKG_ARCH) $(DIST)/openchimed $(DIST) >/dev/null
 	tools/packaging/build_deb.sh     $(PKG_VERSION) $(PKG_ARCH) $(DIST)/openchimed $(DIST)
@@ -80,7 +82,7 @@ else ifeq ($(PART),image)
 # From the packages' tarball, which `make dist PART=packages` left in build/dist/.
 dist:
 	tools/packaging/image_context.sh $(DIST)/openchimed-$(PKG_VERSION)-linux-$(PKG_ARCH).tar.gz build/image
-	buildah build --arch $(PKG_ARCH) -f Dockerfile -t $(IMAGE) build/image
+	buildah build --format docker --arch $(PKG_ARCH) -f Dockerfile -t $(IMAGE) build/image
 	tools/dist/image.sh $(IMAGE)
 	tools/dist/db_restore.sh $(IMAGE)
 else ifeq ($(PART),windows)
@@ -96,6 +98,13 @@ dist: $(client_DIR)/openchime-gui $(flatpak_DIR)/openchime-gui
 	tools/packaging/build_client_deb.sh     $(PKG_VERSION) $(PKG_ARCH) $(client_DIR)/openchime-gui $(DIST)
 	tools/packaging/build_client_flatpak.sh $(PKG_VERSION) $(ARCH) $(flatpak_DIR)/openchime-gui $(DIST)
 	tools/dist/linux_client.sh $(DIST) $(PKG_VERSION) $(ARCH)
+else ifeq ($(PART),api-spec)
+# Written only when well-formed: build/apispec refuses a document that does not
+# parse, or whose schemas say what the validator cannot check.
+dist: build/apispec
+	rm -rf build/dist/api && mkdir -p build/dist/api
+	build/apispec openapi  $(PKG_VERSION) > build/dist/api/openapi.json
+	build/apispec asyncapi $(PKG_VERSION) > build/dist/api/asyncapi.json
 else
 dist:
 	@echo "make dist: PART is one of: $(DIST_PARTS)" >&2; exit 2

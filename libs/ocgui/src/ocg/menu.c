@@ -23,7 +23,10 @@ static int        g_port;
 
 static oca_sidebar_opts g_sb;          /* per-section sort/filter/collapse */
 
-static struct ocg_menuitem g_mi[28];
+/* More than any menu holds: the longest are a message's with OCW_MAX_ATTACH
+ * text files on it, and a channel's with every sidebar section made. */
+enum { MI_MAX = 80 };
+static struct ocg_menuitem g_mi[MI_MAX];
 
 static int   g_n_mi;
 
@@ -45,7 +48,15 @@ static ocg_rectf g_emoji[8];         /* per-glyph hit-boxes in OCG_MK_EMOJIROW *
 
 static int   g_n_menu_emoji;
 
-static ocg_mirows g_mirows[28];
+static ocg_mirows g_mirows[MI_MAX];
+
+/* A menu taller than the window stops at its edges and scrolls: how far down
+ * its rows are, the most they can be, and where they show. */
+static float g_scroll;
+
+static float g_scroll_max;
+
+static float g_view_top, g_view_bot;
 
 static int   g_n_mirows;
 
@@ -71,13 +82,35 @@ static int menu_pickable(int i) {
     return k == OCG_MK_ITEM || k == OCG_MK_SUB || k == OCG_MK_STATUSROW || k == OCG_MK_EMOJIROW;
 }
 
+/* Scroll until row `i` is in view, for the keyboard. */
+static void menu_show(int i) {
+    if (g_scroll_max <= 0) return;
+    float top = 0, view = g_view_bot - g_view_top;
+    for (int k = 0; k < i; k++) top += ocg_menu_item_h(g_mi[k].kind);
+    float bot = top + ocg_menu_item_h(g_mi[i].kind);
+    if (top < g_scroll) g_scroll = top;
+    if (bot > g_scroll + view) g_scroll = bot - view;
+}
+
+int ocg_menu_scroll_by(float dy) {
+    if (!ocg_ui_menu() || g_scroll_max <= 0) return 0;
+    g_scroll += dy;
+    if (g_scroll > g_scroll_max) g_scroll = g_scroll_max;
+    if (g_scroll < 0) g_scroll = 0;
+    ocg_menu_submenu_close();
+    g_hover = -1;
+    return 1;
+}
+
+int ocg_menu_in_view(float y) { return y >= g_view_top && y < g_view_bot; }
+
 int ocg_menu_move(int d) {
     int i = g_hover;
     for (int n = 0; n < g_n_mi; n++) {
         i = (i < 0) ? (d > 0 ? 0 : g_n_mi - 1) : i + d;
         if (i < 0) i = g_n_mi - 1;
         if (i >= g_n_mi) i = 0;
-        if (menu_pickable(i)) { g_hover = i; return 1; }
+        if (menu_pickable(i)) { g_hover = i; menu_show(i); return 1; }
     }
     return 0;
 }
@@ -104,10 +137,45 @@ void ocg_menu_show_channel_menu(ocg_window *hwnd, const oca_model *m, uint64_t c
         } else {
             OCG_MI_ITEM(31, c->muted ? "Unmute" : "Mute\xE2\x80\xA6");
         }
+        /* Your own sidebar sections: into one, or
+         * back out of the one it is in. The handler was there and nothing
+         * offered it, so a section could be made and never filled. */
+        {
+            int cur = oca_sidebar_section_of(&g_sb, cid);
+            char sl[64];
+            for (int i = 0; i < g_sb.n_custom && i < (int)OCA_SB_CUSTOM_MAX; i++) {
+                if (i == cur) continue;
+                snprintf(sl, sizeof sl, "Move to %s", g_sb.custom[i].name);
+                OCG_MI_ITEM(300 + i, sl);
+            }
+            if (cur >= 0) {
+                snprintf(sl, sizeof sl, "Remove from %s", g_sb.custom[cur].name);
+                OCG_MI_ITEM(299, sl);
+            }
+        }
+        if (c->kind != OCW_CHANNEL_KIND_DM) OCG_MI_ITEM(90, "Channel properties\xE2\x80\xA6");
+        /* A DM with an app's bot: its Home tab (APPS.md §7.2). */
+        for (size_t u = 0; c->kind == OCW_CHANNEL_KIND_DM && !c->n_peers && u < m->n_users; u++)
+            if (m->users[u].user_id == c->peer_id && m->users[u].bot) { OCG_MI_ITEM(94, "App Home"); break; }
         if (c->kind != OCW_CHANNEL_KIND_DM) OCG_MI_ITEM(50, "Colour\xE2\x80\xA6");
         OCG_MI_ITEM(2, "Mark as read");
+        OCG_MI_ITEM(93, "Open in split");   /* beside the conversation open now */
+        /* Out of my search, or back in (REQ-081). */
+        OCG_MI_ITEM(77, oca_model_search_excluded(m, cid) ? "Include in search" : "Exclude from search");
         OCG_MI_ITEM(40, "Jump to date");
+        /* Apps' global shortcuts here (APPS.md §6); asked for once. */
+        if (!c->e2e && c->joined) {
+            if (!(m->app_cmds_have && m->app_cmds_channel == cid)) oca_client_app_commands(ocg_ui_client(), cid);
+            for (size_t i = 0; m->app_cmds_have && m->app_cmds_channel == cid && i < m->n_app_cmds && i < OCW_APP_COMMANDS_MAX; i++) {
+                if (m->app_cmds[i].kind != OCW_APP_RUN_GLOBAL) continue;
+                char sl[72];
+                snprintf(sl, sizeof sl, "%.40s (%.24s)", m->app_cmds[i].name, m->app_cmds[i].app_name);
+                OCG_MI_ITEM(600 + (int)i, sl);
+            }
+        }
         if (oca_model_summarize_available(m)) OCG_MI_ITEM(23, "Summarize");   /* REQ-310 */
+        if (oca_model_summarize_available(m) && c->kind != OCW_CHANNEL_KIND_DM && c->joined)
+            OCG_MI_ITEM(92, oca_model_recap_has(m, cid) ? "Remove from my daily recap" : "Add to my daily recap");
         /* Notification levels FLATTENED out of a submenu, with the current
          * one ticked — the same reasoning as the member role: the useful part of a
          * three-way choice is seeing which one is set. */
@@ -152,6 +220,16 @@ void ocg_menu_show_channel_menu(ocg_window *hwnd, const oca_model *m, uint64_t c
             } else {
                 OCG_MI_ITEM_D(3, "Leave channel");
             }
+        } else if (!c->e2e) {
+            /* A DM or group DM: out of the sidebar until a message comes or it
+             * is opened; and, with someone else in it, everyone agreeing, a
+             * private channel. */
+            OCG_MI_SEP();
+            if ((c->n_peers || c->peer_id != m->user_id) && !c->dmc_proposer)
+                OCG_MI_ITEM(79, "Turn into a channel\xE2\x80\xA6");
+            if (oca_model_dm_room(m, c)) OCG_MI_ITEM(6, "Add people\xE2\x80\xA6");
+            OCG_MI_ITEM(78, "Close conversation");
+            if (c->n_peers > 2) OCG_MI_ITEM_D(3, "Leave conversation");      /* a group message (REQ-056) */
         }
     }
     ocg_ui_menu_set(OCG_MENU_CHANNEL); g_headerblock = 0; g_hover = -1; g_w = 244;
@@ -175,6 +253,7 @@ float ocg_menu_total_height(void) {
 
 void ocg_menu_mi_add(int kind, int cmd, const char *label, int danger) {
     if (g_n_mi >= (int)(sizeof g_mi / sizeof g_mi[0])) return;
+    if (g_n_mi == 0) g_scroll = g_scroll_max = 0;   /* a new menu starts at its top */
     struct ocg_menuitem *it = &g_mi[g_n_mi++];
     it->kind = kind; it->cmd = cmd; it->icon = -1; it->danger = danger;
     it->label[0] = 0;
@@ -210,7 +289,7 @@ void ocg_menu_fit(float maxw) {
     if (need > g_w) g_w = need;
 }
 
-void ocg_menu_draw_menu(ocg_gfx *rt) {
+void ocg_menu_draw_menu(ocg_gfx *rt, float H) {
     g_n_mirows = 0;
     if (!ocg_ui_menu()) return;
     const oca_model *m = ocg_ui_model();
@@ -218,6 +297,9 @@ void ocg_menu_draw_menu(ocg_gfx *rt) {
     float hh = g_headerblock ? 66.0f : 0.0f;
     float total = pad * 2 + hh;
     for (int i = 0; i < g_n_mi; i++) total += ocg_menu_item_h(g_mi[i].kind);
+    g_scroll_max = total > H - 16 ? total - (H - 16) : 0;
+    if (g_scroll > g_scroll_max) g_scroll = g_scroll_max;
+    if (g_scroll_max > 0) { total = H - 16; y = g_y = 8; }
     ocg_rectf panel = ocg_draw_rf(x, y, x + w, y + total);
     ocg_draw_fill_round(rt, ocg_draw_rf(panel.left + 2, panel.top + 4, panel.right + 2, panel.bottom + 4), OCG_R_OVERLAY, OCG_COL_RAIL);
     ocg_draw_fill_round(rt, panel, OCG_R_OVERLAY, OCG_COL_INPUT);
@@ -249,6 +331,14 @@ void ocg_menu_draw_menu(ocg_gfx *rt) {
         cy += hh;
         ocg_draw_fill(rt, ocg_draw_rf(x + 8, cy, panel.right - 8, cy + 1), OCG_COL_BORDER);
     }
+    g_view_top = cy; g_view_bot = panel.bottom - pad;
+    if (g_scroll_max > 0) {
+        float view = g_view_bot - g_view_top, th = view * view / (view + g_scroll_max);
+        float ty = g_view_top + (view - th) * (g_scroll / g_scroll_max);
+        ocg_draw_fill_round(rt, ocg_draw_rf(panel.right - 5, ty, panel.right - 2, ty + th), OCG_R_PILL, OCG_COL_BORDER);
+        ocg_gfx_clip_push(rt, ocg_draw_gr(ocg_draw_rf(panel.left, g_view_top, panel.right, g_view_bot)));
+        cy -= g_scroll;
+    }
     for (int i = 0; i < g_n_mi; i++) {
         float ih = ocg_menu_item_h(g_mi[i].kind);
         if (g_mi[i].kind == OCG_MK_SEP) {
@@ -266,6 +356,12 @@ void ocg_menu_draw_menu(ocg_gfx *rt) {
                 if (ocg_draw_in_rect(cell, ocg_draw_mouse_x(), ocg_draw_mouse_y()))
                     ocg_draw_fill_round(rt, cell, OCG_R_CONTROL, OCG_COL_HOVER);
                 ocg_draw_emoji_fmt(rt, g_react_emo[k], cell, ocg_draw_emoji_s());
+                {   /* Each quick reaction, as a control: pressed, it reacts at once. */
+                    char aid[24], an[64];
+                    snprintf(aid, sizeof aid, "menu.react.%d", k);
+                    snprintf(an, sizeof an, "React with %s", g_react_emo[k]);
+                    ocg_draw_control(aid, an, cell);
+                }
                 g_emoji[g_n_menu_emoji++] = cell;
                 ex = cell.right + 2;
             }
@@ -354,6 +450,7 @@ void ocg_menu_draw_menu(ocg_gfx *rt) {
         }
         cy += ih;
     }
+    if (g_scroll_max > 0) ocg_gfx_clip_pop(rt);
 }
 
 void ocg_menu_submenu_close(void) {
@@ -425,6 +522,15 @@ void ocg_menu_sub_open_from_keyboard(void) {
     g_sub_hover = 0;
 }
 
+/* The flyout of the row whose command is `cmd`, opened as hovering it opens it:
+ * the way to it for anyone not using a mouse (REQ-290). */
+void ocg_menu_sub_open_cmd(int cmd) {
+    for (int i = 0; i < g_n_mirows; i++)
+        if (g_mirows[i].cmd == cmd) { g_sub_anchor_top = g_mirows[i].top; break; }
+    g_sub_open = cmd;
+    g_sub_hover = 0;
+}
+
 /* This component's state, as the other components reach it. */
 const char **ocg_menu_react_emo(void) { return g_react_emo; }
 int   ocg_menu_n_quick(void) { return g_n_quick; }
@@ -459,3 +565,7 @@ void  ocg_menu_sub_anchor_top_set(float y) { g_sub_anchor_top = y; }
 ocg_rectf ocg_menu_sub_panel(void) { return g_sub_panel; }
 const ocg_subrows *ocg_menu_subrows(void) { return g_subrows; }
 int   ocg_menu_n_subrows(void) { return g_n_subrows; }
+
+void ocg_menu_sb_save(void) {
+    oca_client_save_sidebar(ocg_ui_client(), &g_sb);
+}

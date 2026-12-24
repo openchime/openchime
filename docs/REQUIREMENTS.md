@@ -243,6 +243,14 @@ where one exists.
   have been able to read or post in a channel that is not public. Membership
   has been stored in the `channel_members` table, with `channels.is_public`
   gating read/post on non-public channels (ARCH-50).
+
+  **Tidying up.** The daemon has recorded when each member last opened each
+  channel, so it is the same on every device. A member with joined channels
+  not opened for 30 days has been offered, at most once a session, to tidy
+  them up: a list of those channels, all ticked, left or muted together. Later
+  has hidden the offer for 30 days. Only channels the member could leave have
+  been listed: no DMs, and none they are in only through a group
+  ([SCHEMA.md](./details/SCHEMA.md) §3cl).
 - **REQ-032.** A user has been able to edit or delete only their own
   messages, with one exception: an owner, admin or moderator (REQ-371) has been
   able to delete (not edit) any message in a channel they belong to, for
@@ -294,6 +302,29 @@ where one exists.
   channel; owners and admins invite), so an upgrade has changed nothing.
   Clients have been told the three and offered only what a person may do; the
   daemon has refused the rest.
+- **REQ-396.** A channel has been made with its topic and description, both
+  optional, set in the step that makes it. In the desktop app the new channel
+  then opens with Add people showing, as Slack's does, so the people it is for
+  can be added straight away, or the step skipped
+  ([PROTOCOL.md](./details/PROTOCOL.md) §5.7).
+- **REQ-426.** A channel has been able to **start from a template**: the
+  desktop app's create-channel form has offered six built in (Project, Help
+  requests, Team, Announcements, Bug triage and Onboarding) beside Blank. A
+  template has filled the topic and description, still editable, and once the
+  channel was made has done the rest through the same requests a person would
+  use: pinned its message, and where it has them, added its bookmarks and
+  limited who may post. Templates of
+  a workspace's own have been out of scope.
+- **REQ-397.** A channel has kept its standing links as bookmarks, in order,
+  beside its tabs: up to 32 titled web addresses or permalinks to a message or
+  a file. Everyone in the channel has seen them and every change to them; its
+  managers, admins and owners have added, edited, moved and removed them, and
+  nobody has while it is archived. A web address has said where it goes before
+  it opens ([PROTOCOL.md](./details/PROTOCOL.md) §5.7b). Up to five links to
+  a message or a file have been shown as **tabs** beside the channel's own,
+  each showing it there; a web address has stayed a bookmark, which opens it in
+  fewer steps. The same people have been able to hide the Files and Pins tabs for
+  the channel.
 - **REQ-034.** Each channel has carried an optional human-set **topic/
   description** — a short line shown in the channel header — set by a channel
   member. It is metadata on the channel, distinct from the channel name
@@ -310,7 +341,10 @@ where one exists.
   while its history remained searchable and retrievable (REQ-031/080), and it has
   been restorable. Archiving (reversible) is distinct from deletion, which is not
   offered for channels holding history. Read-only has held for **every** writer,
-  the incoming webhook included; a member has kept an archived channel in their
+  the incoming webhook included: no message, reply, edit, reaction, pin or vote
+  has landed in one, and nothing has moved into or out of one. Deleting a
+  message has stayed allowed, so something that must go can still be removed; a
+  member has kept an archived channel in their
   list, and the way back (ARCH-93, [PROTOCOL.md](./details/PROTOCOL.md) §5.7a).
 - **REQ-036a.** A channel's **visibility has been changeable** by an owner/admin —
   public to private and back — without touching its membership or its history.
@@ -341,6 +375,13 @@ where one exists.
   archived and unarchived the channel (REQ-035/036); its visibility (REQ-036a)
   has stayed with owners and admins, and its topic, description, membership and
   webhooks with every member, as before (ARCH-134).
+- **REQ-398.** A channel has been able to let only its managers, admins and
+  owners post in it, as an announcements channel needs, set and lifted by the
+  same people who rename it. Anyone else's message, thread reply or message
+  moved into it has been refused; reactions and pins have not, nor has a post
+  through an incoming webhook. A person who may not post has been told so in
+  place of the composer, and nothing they typed has been sent or shown as
+  typing ([PROTOCOL.md](./details/PROTOCOL.md) §5.7a).
 - **REQ-037.** A deployment has been able to admit **guest accounts** — users
   restricted to one channel (single-channel guest) or an explicit set
   (multi-channel guest) rather than the whole tenant — created and scoped by an
@@ -411,6 +452,10 @@ where one exists.
 
 ### 1.5 Workspace Administration
 
+  **One exception, and it is opt-in:** email a workspace has had central receive
+  (REQ-410). Central has encrypted each message on receipt to the workspace's mail
+  key, kept only that, carried it to the daemon encrypted, and deleted it once the
+  daemon answered for it, or after 72 hours.
 - **REQ-042.** A workspace has had **workspace-level settings and branding** —
   the workspace display name and icon, a set of default channels new members
   auto-join, and the tenant's join/invite policy — shown wherever the workspace
@@ -444,12 +489,26 @@ where one exists.
 - **REQ-050.** Every message has belonged to exactly one channel or one
   direct-message conversation, has recorded its author, and has recorded a
   server-assigned timestamp distinct from any client-supplied send time.
+- **REQ-400.** A DM or group DM has been able to become a private channel
+  when everyone in it agrees: any of them proposes a name, the others agree or
+  decline, and one decline ends it. Its history, pins and threads have stayed
+  with it, its proposer has been its first manager, and each step has been said
+  in the conversation. An end-to-end DM has not been turned into a channel
+  ([PROTOCOL.md](./details/PROTOCOL.md) §5.12).
 - **REQ-051.** A user has been able to edit their own message after sending
   it. An edited message has carried a visible "edited" marker and has
   retained its original send timestamp and position in history. The workspace's
   configuration may limit it (`OPENCHIME_EDIT_WINDOW`: `never`, or seconds
   after sending; by default always), which the daemon enforces and clients
   are told.
+
+  **Earlier versions.** Each edit has kept the text it replaced, and anyone
+  who can read the message has been able to open them from its "edited"
+  marker: newest first, each with when it was replaced, and the words each
+  edit took out and put in. Earlier versions are part of the message, not
+  messages of their own: they are not searched, notified or counted unread,
+  and they go when the message is deleted for good
+  ([SCHEMA.md](./details/SCHEMA.md) §3cn).
 - **REQ-052.** A user has been able to delete their own message after
   sending it, within the window the workspace's configuration sets
   (`OPENCHIME_DELETE_WINDOW`, by default always); an admin's or owner's
@@ -462,6 +521,14 @@ where one exists.
   back in place (files the storage sweep has already reclaimed excepted;
   [PROTOCOL.md](./details/PROTOCOL.md) `RESTORE`, [SCHEMA.md](./details/SCHEMA.md) migration 0052, [PRIVATE-DM.md](./details/PRIVATE-DM.md) for an
   encrypted DM, ARCH-78).
+
+  **Recovering files.** After that, a deleted message's files have been kept
+  for `OPENCHIME_FILE_RECOVERY_DAYS` (30 by default; 0 reclaims them as
+  before) under Files, **Recently deleted**. Their uploader, whoever deleted
+  the message, and owners and admins have been able to restore one, which
+  posts it again as a new message in its channel by the person restoring it,
+  since the original is a tombstone. Files removed by retention or a channel
+  purge have not been kept ([SCHEMA.md](./details/SCHEMA.md) §3cq).
 
 - **REQ-053.** Full message history has had no retention cutoff or paid-tier
   history cap of the kind Slack's free tier imposes.
@@ -477,8 +544,8 @@ where one exists.
   error ([PROTOCOL.md](./details/PROTOCOL.md) §5.12, ARCH-50).
 - **REQ-056.** A **group direct message** among three or more users has been
   supported as a first-class conversation distinct from a named channel — a
-  participant-defined, unnamed DM any participant could post to but not rename or
-  govern membership on. It has ridden the same message model as a 1:1 or self-DM
+  participant-defined, unnamed DM any participant could post to, add people to and
+  leave, but not rename or take anyone else out of. It has ridden the same message model as a 1:1 or self-DM
   (REQ-050/055), extended to N participants. The decision:
   **a group DM is a DM with more than two participants** — the same `channels.kind`,
   identified by the same `dm_key` (the sorted participant ids under a unique index)
@@ -486,8 +553,12 @@ where one exists.
   read access, and no way for the two to disagree about what a DM is. Reopening the
   same set — in any order, by any participant — returns the same conversation.
   Capped at 9 people: a group DM with fifty in it is a channel, and pretending
-  otherwise gives you a conversation nobody can name, govern or leave. The
-  participant list rides `CHANNEL_INFO` and `CHANNEL_LIST`, so a client titles it by
+  otherwise gives you a conversation nobody can name or govern. One of three or
+  more, not encrypted, has been left by any of them: they drop off its people
+  everywhere, it says so, and it is the remaining people's conversation from then
+  on -- unless they have one already, which stays the one their set opens, while
+  this one keeps what was said in it. A conversation of two has been closed
+  instead, not left. The participant list rides `CHANNEL_INFO` and `CHANNEL_LIST`, so a client titles it by
   its people on first paint rather than after a roster fetch per group.
 - **REQ-057.** A user has been able to **forward (share) a message** to another
   channel or DM they can post to, carrying a reference to the original — its
@@ -623,14 +694,17 @@ where one exists.
 - **REQ-080.** Full-text search has covered the complete message history
   visible to the searching user (i.e., channels they are a member of, per
   REQ-031), with no retention cutoff, implemented via SQLite FTS5 (ARCH-15).
-  A search has been able to be **limited to one conversation** -- a channel, a
-  DM or a group DM, by its id -- under the same read rule, and a graphical
+  A search has been able to be **limited to one conversation** — a channel, a
+  DM or a group DM, by its id — under the same read rule, and a graphical
   client has offered one always-present search field that limits itself to the
   open conversation and can widen to everywhere.
 - **REQ-081.** Search has accepted **structured operators** that scope a query —
   at minimum `from:<user>`, `in:<channel>`, `has:<file|link|image|video>`, and a date
-  range (`before:`/`after:`/`on:`) — combined with free-text terms, all still
-  bounded to history the searcher may read (REQ-031).
+  range (`before:`/`after:`/`on:`, and `during:` a year, a month or a day), and
+  `has:reaction`, `has:pin`, `is:thread` and `is:saved` — combined with free-text terms, all still
+  bounded to history the searcher may read (REQ-031). A person has been able to
+  leave conversations out of their own search, on every device of theirs; naming
+  one with `in:`, or searching within it, has still searched it.
 
 ---
 
@@ -725,6 +799,9 @@ where one exists.
   a user is online while any connection is active and offline once the last
   closes, and each transition fans out tenant-wide to other authenticated
   clients while a newly authenticated client gets a snapshot of who is online.
+  The desktop client sets its own connection away after the idle time the
+  person chose (5, 10 or 30 minutes, 10 by default, or off), and online again
+  on the next input; it never turns an away they set themselves online.
 - **REQ-121.** Clients have shown a transient "user is typing" indicator
   scoped to the active channel or thread, which has expired automatically
   client-side if no further typing signal arrives within a short window
@@ -733,6 +810,13 @@ where one exists.
   typing never leaks to non-members; the server keeps no expiry timer.
   The indicator expires **client-side after ~6 seconds**, refreshed by each new
   `TYPING` signal — no "stopped typing" frame is sent.
+- **REQ-425.** A person has been able to **focus**: for 30 minutes, an hour,
+  two hours or until they end it, their notifications have paused and their
+  status has read 🎧 "Focusing", for others to see. Ending it, or its time
+  running out, has resumed notifications and put back the status they had
+  before, unless they changed it meanwhile. It has been the graphical client's,
+  over the pause (REQ-278) and the status (REQ-241), with nothing new on the
+  daemon.
 - **REQ-122.** A user's **do-not-disturb and custom status** (REQ-136/278/241)
   has been surfaced to other users alongside their presence (REQ-120) — a
   distinct indicator on the presence dot plus a status line in the roster — so a
@@ -943,6 +1027,11 @@ where one exists.
   REQ-284 answers the finer question — a badge counts what would have notified,
   with the schedule and the pause left out — and mute remains the first thing it
   asks.
+- **REQ-399.** A user has been able to **close a DM or group DM**: it leaves
+  their sidebar, on every device of theirs and nobody else's, until anyone says
+  something in it again, a thread reply included, or they open it, from the DMs
+  view say. An end-to-end DM is not closed this way, and a channel is left or
+  archived instead ([PROTOCOL.md](./details/PROTOCOL.md) §5.12).
 - **REQ-385.** A user has been able to **mute a person**: what that person
   writes, their mentions of the user, their reactions and their thread replies
   have notified the user of nothing, counted toward none of the user's unread,
@@ -1010,10 +1099,11 @@ where one exists.
   Slack's **saved custom views** are not adopted: they are a way to cope with a
   filter set larger than this one.
 - **REQ-280.** **Email notifications have been provided, in every deployment
-  model, of two kinds and no others: the mention email (REQ-365) and the
-  digest (REQ-366).** Each has been switched on or off by the person, within
-  what the workspace and the operator allow (REQ-367, ARCH-125), and both have
-  been sent through the daemon's one email path (REQ-368, ARCH-126), which
+  model, of four kinds and no others: the mention email (REQ-365), the
+  digest (REQ-366), the new-device notice (REQ-408) and the messages of a
+  conversation with somebody outside (REQ-414).** Each has been switched
+  on or off by the person, within what the workspace and the operator allow
+  (REQ-367, ARCH-125), and all have been sent through the daemon's one email path (REQ-368, ARCH-126), which
   invitation mail (`OPENCHIME_INVITE_MAIL`, ARCH-85) has used as well. Nothing
   else has been mailed: not a reaction, not a thread reply that names no one,
   not a reminder (REQ-283) and not a call (REQ-285) — those stay in the
@@ -1035,10 +1125,10 @@ where one exists.
   carries (REQ-133), and a narrower one than REQ-040/041 forbid.
 
   **The consequence for a box with no services has been stated rather than discovered.**
-  Push is an OpenChime service (REQ-133), and the relay that carries notification
-  mail is central's (REQ-368). A **self-hosted box that is not connected has had no
-  out-of-app notification path** until a provider that delivers without central
-  sits behind the same interface: a user who is not looking at a client is not
+  Push is an OpenChime service (REQ-133). A **self-hosted box that is not
+  connected has had email as its one out-of-app notification path, and only where
+  its operator has given it a mail server of their own** (`smtp`, REQ-368);
+  without one, a user who is not looking at a client is not
   reached, and their unread state is waiting when they return. That is an
   acceptable trade for an air-gappable deployment, and an operator has been told
   it up front rather than inferring it after leaving every service off.
@@ -1082,7 +1172,7 @@ where one exists.
   the workspace's default, as REQ-279's do-not-disturb default is overridden; it
   has never overridden the workspace's switch.
 - **REQ-368.** The daemon has sent email through **one provider interface**,
-  chosen by the operator, with three providers:
+  chosen by the operator, with four providers:
   - **`none`:** no email is sent, and the features that need it say so
     (REQ-367);
   - **`null`:** every message is accepted and dropped, so the rest of the path —
@@ -1090,7 +1180,13 @@ where one exists.
     mail system at all;
   - **`openchime`:** messages are relayed to OpenChime's central service, for a
     **managed or connected self-hosted** workspace with an active enrollment (ARCH-84), and
-    are the only provider on a managed box.
+    are the only provider on a managed box;
+  - **`smtp`:** messages are submitted to the operator's own mail server, over
+    TLS always, signed in to with a password or, at Google and Microsoft, with the
+    account's own OAuth sign-in. The daemon has rendered them as plain text, with
+    links to the workspace's own address, and has itself asked each address once
+    before mailing it and honoured its unsubscribe, as central does for
+    `openchime` (REQ-370).
 
   Further providers have been additions behind the same interface, not a second
   mail path (ARCH-126).
@@ -1105,12 +1201,25 @@ where one exists.
   has been the one central recorded at enrollment, after the daemon proved it
   holds the workspace's key, so a link can only ever open the workspace that
   sent it.
+  **One kind is the exception, by what it is:** a conversation with somebody outside
+  the workspace (REQ-414) has carried its messages, and only those.
 - **REQ-370.** Central has **confirmed every recipient address once** before
   sending notification email to it, and has **honoured unsubscribe** itself: an
   address that unsubscribed has not been mailed again whatever a daemon asks,
   and the person has been able to switch the feature back on from their own
   settings (REQ-367). A daemon has not been able to make central mail an address
   that never confirmed.
+- **REQ-408.** When an account has **signed in on a device it has not used in 90
+  days**, its owner has been **emailed**: which device, as it names itself, when,
+  the network address the workspace saw, and what to do if it was not them. It has
+  been **on by default**, and the person has been able to switch it off with
+  their other email settings. An account's first sign-in has sent none, and the
+  three levels have applied (REQ-367), the workspace having no switch of its own
+  for this one.
+
+  **On by default because it is the owner's only warning.** Somebody else's
+  sign-in is otherwise seen only by a person who thinks to open their list of
+  devices.
 - **REQ-281.** The decision *whether to notify a given user about a given
   message* has been made in **exactly one evaluator**, with a **documented
   precedence order**, and covered by a **truth table** rather than case-by-case
@@ -1136,8 +1245,9 @@ where one exists.
   scanner: two copies of a notify rule will disagree, and the disagreement will
   be invisible — one side silently notifying where the other would not.
 - **REQ-283.** A user has been able to set a **reminder** — on a message ("remind
-  me about this" at a chosen time) and as a **due date on a saved item**
-  (REQ-231) — and has been notified when it came due, through the same notify
+  me about this" at a chosen time), as a **due date on a saved item** and on a
+  user's own to-do item (REQ-231) — and has been notified when it came due, unless
+  the item had been checked off, through the same notify
   path as everything else (REQ-281) and rendered by the same client surfaces
   (REQ-138/139). A reminder has been **private** to the user who set it, exactly
   as a saved item is, and has survived a client restart because it lives on the
@@ -1163,6 +1273,18 @@ where one exists.
   message and in Saved (in 20 minutes, in 1 hour, tomorrow at 9:00, next Monday
   at 9:00, or a chosen time); the terminal client offers the same choices in
   its message menu, with the chosen time typed.
+
+  **For others, and repeating.** A user has also been able to set a reminder
+  for another member of the workspace, or for a channel they may post in, and
+  to have any reminder repeat: daily, on weekdays, weekly or monthly, in their
+  own time zone (a monthly one on a day the month lacks falls to its last
+  day). These are not private: when one comes due the workspace's own sender
+  posts "Reminder from @name: …" to that person directly or in that channel, as
+  the workspace's other notices are posted. A reminder whose person has left,
+  or whose channel can no longer be posted in, is removed and its creator told.
+  At most 100 a person ([SCHEMA.md](./details/SCHEMA.md) §3co). The desktop
+  client lists them at the top of Later, with New reminder, Edit and Delete,
+  and offers "Remind someone…" on a message.
 - **REQ-284.** What the **unread badge counts** has been defined
   rather than left implicit: a conversation's badge has counted the messages that
   **would have notified** the user under their settings (REQ-130/134/135/137) —
@@ -1227,6 +1349,16 @@ where one exists.
   attachable by picking it, dropping it on the window, or **pasting** it: copied
   files paste as themselves, and an image copied from any other program pastes as
   an image, with nothing written to disk on the way.
+- **REQ-395.** An image attachment can carry a description, written for a
+  reader who cannot see it, of at most 1,000 bytes. It is set before sending,
+  from the image waiting in the tray, or later by the person who uploaded it,
+  and by no one else; everyone reading the message sees the change. A screen
+  reader names the image by its description, or as an image with no
+  description when it has none, and the description shows when the pointer
+  rests on the image. While an image waits to be sent without one, the desktop
+  app says that images without a description are invisible to screen-reader
+  users, unless that reminder is turned off in Accessibility
+  ([PROTOCOL.md](./details/PROTOCOL.md) §5.14g).
 - **REQ-141.** An attachment has remained retrievable by any user authorized
   to read the message it is attached to (REQ-031), and by no one else, for
   as long as the message itself exists — **except where storage pressure forced
@@ -1248,6 +1380,14 @@ where one exists.
   that were shared with them) — building on the attachment metadata already
   stored (REQ-140, [SCHEMA.md](./details/SCHEMA.md) migration 0009). A channel with thousands of files
   has been browsable past the first page (ARCH-91, [PROTOCOL.md](./details/PROTOCOL.md) `LIST_FILES`).
+  A user has been able to keep files in **folders of their own** — at most 50,
+  of 500 files each, which nobody else sees — and to browse a folder as a
+  channel's files are. A file has been able to be in several folders. Only a
+  file the user can read has gone into one, and a file they can no longer read
+  (they left its conversation, or its message was deleted) has been neither
+  listed nor counted there. A user has been able to **star** a file, and to find
+  the 20 files they **opened last**, newest first; both lists have followed them
+  to every device.
 - **REQ-390.** The daemon has made **previews** of an uploaded JPEG, PNG or WebP,
   once, when its upload finished: an **inline** rung for the timeline and an
   **expanded** rung for the image viewer, each scaled down with its aspect kept
@@ -1259,11 +1399,24 @@ where one exists.
   asked for the rung matching the size it draws an image at ([PROTOCOL.md](./details/PROTOCOL.md)
   §5.14f), so a channel of photos has rendered without its originals being
   downloaded.
+- **REQ-415.** A **PDF** has had the same two previews, of its first page, as PNGs: a
+  message has shown that page, with the file's name and what it is. One that is
+  damaged, needs a password or has no pages has had none, and has been offered as a
+  file.
+- **REQ-416.** A PDF has been **read in the client, a page at a time**, without being
+  saved or another program opened: which page of how many, the next and the one before,
+  the first and the last, by button and by key, and the file saved from there. Each page
+  has been drawn by the daemon when it was asked for, for whoever may download the file,
+  under the bounds of REQ-391, and stored nowhere. A page, like an image, has been
+  shown as failed only when the daemon has said there is none to show, never for how
+  long it has taken, and the rest of the client has been served meanwhile.
 - **REQ-391.** Making a preview has been **bounded four ways**, none of which can be
-  turned off: only hardened decoders (libjpeg-turbo, libspng, libwebp), a cap on
+  turned off: only hardened decoders (libjpeg-turbo, libspng, libwebp, and for a PDF pdfkit, ARCH-143), a cap on
   the bytes decoded, a cap on the pixels read from the image's header **before
-  any pixel buffer is allocated** (what stops a decompression bomb), and a time
-  limit. An image refused by a bound, or one that does not decode, has simply had
+  any pixel buffer is allocated** (what stops a decompression bomb), and a cap on
+  the work a small file can ask for: a JPEG's scans, and the steps drawing a PDF's
+  page takes. None has been a time, so a file has been refused on every machine or
+  on none. An image refused by a bound, or one that does not decode, has simply had
   no preview, and its uploader has been told of no error. Previews have been made
   on the transfer workers, never on the network loop (ARCH-69, ARCH-137).
 - **REQ-392.** Previews have been **derived data**: made again from the original,
@@ -1272,7 +1425,7 @@ where one exists.
   attachment's bytes went. A client that finds a rung missing has shown the
   original instead, saying nothing of it.
 - **REQ-393.** An operator has been able to turn previews off, and to set each
-  rung's size and the decode's byte cap, pixel cap and time limit ([CONFIG.md](./details/CONFIG.md),
+  rung's size and the decode's byte cap and pixel cap ([CONFIG.md](./details/CONFIG.md),
   `OPENCHIME_IMAGE_PREVIEWS` and the `OPENCHIME_PREVIEW_*` settings). Turned off,
   no previews have been made and every image has been sent whole; previews already
   made have still been served.
@@ -1284,7 +1437,9 @@ where one exists.
 
 - **REQ-150.** A user has been able to start a server-relayed audio call, from
   Calls home or from a channel, a direct message or a group DM, and to join one
-  they were asked to (REQ-301/302), from the graphical clients: Win32, Linux and web. No
+  they were asked to (REQ-301/302), from the graphical clients, Win32, Linux
+  and web, and from the terminal client, audio only, which has named a person
+  sharing a screen rather than shown it (ARCH-75). No
   peer-to-peer or ICE negotiation path has existed (ARCH-18).
 - **REQ-151.** Audio has been encoded with Opus by the client — 16 kHz, in-band
   FEC and DTX, through the echo canceller and noise suppression — and relayed
@@ -1308,7 +1463,12 @@ where one exists.
   timeline, a **chat** of its own, and — where the daemon offers it — a
   **recording** any participant starts and stops, made by the daemon into one
   video in the call's chat. The call has ended when its last participant left,
-  or when its **starter ended it for everyone** (ARCH-73, ARCH-136).
+  or when its **starter ended it for everyone** (ARCH-73, ARCH-136). A
+  channel's managers, admins and owners have been able to **restrict who starts
+  a call from it**: everyone (the default), its managers and admins, or nobody.
+  Someone it does not allow has had no call button in its header, and the
+  channel's About page has said who can. Starting from Calls home and joining a
+  call one was asked to have been unaffected, and a DM has had no such rule.
 - **REQ-302.** An invitation has been **listed and notified** — a toast with
   Join and Decline on the desktop, a push on a phone — through the same decision
   as a mention (REQ-281, ARCH-103), so a muted conversation, the schedule and a
@@ -1325,10 +1485,19 @@ where one exists.
   Mute, push to talk, the microphone and speaker with a live level, noise
   suppression, Invite, Record, Leave and — for the starter — End. The terminal
   client has listed past calls and shown a call's page and chat.
+- **REQ-424.** A participant in a call has been able to **raise a hand,
+  react and say they will be right back** without speaking: a raised hand has
+  put their tile first among the others, in the order hands went up, until they
+  lowered it; a reaction, one of six, has shown over their tile for three
+  seconds, at most one a second; and "be right back" has shown on their tile
+  until they cleared it. These have travelled in the call's own end-to-end
+  encrypted packets, so the daemon and the relay have seen nothing of them
+  ([CALLS.md](./details/CALLS.md)).
 - **REQ-304.** A call started from a conversation has left **one message** there,
   a call event rather than a message (ARCH-90), not searched, not read aloud and
   not notifying, which says what the call is about and follows it — Join while
-  it runs, its page after. A call the user was asked to and missed has been
+  it runs, its page after. A call started from a thread has left that message
+  in the thread, as a reply, and none in the conversation's main scroll. A call the user was asked to and missed has been
   listed as **missed** in their history; missed-call lines stored before have
   still read as they did.
 - **REQ-305.** A call has held at most **ten** people (`OCD_CALL_MAX`); a join
@@ -1340,7 +1509,13 @@ where one exists.
   it — readable by the daemon from the epoch it joined at to the one it left
   at, and shown to everyone in the call — and someone joining a recorded call
   has sent nothing until they acknowledged "This call is being recorded."
-  (ARCH-136).
+  (ARCH-136). A participant has also been able to **transcribe** a call: each
+  of the others has been asked "Allow your speech to be transcribed?", and only
+  the speech of those who allowed it has gone, from their own device, to their
+  workspace's recognizer — never the call's media, and never anyone else's
+  speech — with whose speech is taken shown to everyone in the call. When it
+  stopped, its transcript has been posted in the call's chat, with notes where
+  summaries are on (ARCH-113, [CALLS.md](./details/CALLS.md) §8.5).
 
 ### 6.3 Video — camera video and screenshare in calls, and video messages
 
@@ -1369,9 +1544,28 @@ where one exists.
   message. *Camera video in calls was first excluded (ARCH-86), when screenshare
   alone was admitted for its cheaper content profile; that exclusion is
   reversed.*
+- **REQ-428.** A participant in a call has been able to **blur the background
+  of their camera**: everything behind them blurred and they themselves left
+  sharp, in what the others see and in their own self-view. It has been done on
+  their own machine, before the picture is encoded and encrypted, so the relay
+  and the others have carried and decoded an ordinary picture, and the server
+  has never seen one to blur. The person has been told from the room by a small
+  segmentation model shipped inside the client, with nothing fetched and no
+  inference library, its cost bounded by a fixed count of operations for each
+  mask and each pixel, and a new mask taken on every third frame only. It has
+  had **three strengths, Light, Medium and Heavy**, from a softened room to
+  one left as a wash of colour, each costing the same. Blur background has
+  been one choice in the desktop client, Off or a strength, in a call's settings
+  and in Preferences, kept with the person's other settings and off until
+  chosen ([CALLS.md](./details/CALLS.md) §7.9, ARCH-145). Replacing the
+  background with a picture has been out of scope.
 - **REQ-161.** A participant in a call has been able to **share a screen or
-  window** to the other participants, view-only, one sharer at a time: starting
-  a share takes over from whoever was sharing. Screenshare has ridden the
+  window** to the other participants, to watch and to draw on, never to
+  control. **Up to four have shared at
+  once**, each beside the others; a fifth has been told that four are sharing.
+  Each viewer has **chosen whose share to see**, the newest shown until they
+  chose, and the relay has sent each viewer only that one, so the load stays
+  bounded. Screenshare has ridden the
   existing server-relay media path on a stream of its own (ARCH-73/86): the relay forwards the
   encoded payload opaquely exactly as it forwards Opus, inside the call's
   end-to-end encryption, so no server-side codec has existed and no transcoding
@@ -1382,9 +1576,17 @@ where one exists.
   the viewers receive, within a ceiling of 2.5 Mbit/s; sharing has been part of
   every call, with no switch to turn it off. The sharer has seen that they are
   sharing and a way to stop, and a frame around what is shared; the viewers have
-  seen it fitted, full screen or at actual size. Remote control, recording the
-  share, the computer's sound, drawing on a share and simultaneous sharers have
-  all been out of scope of a call; a camera beside a share is REQ-160, and a
+  seen it fitted, full screen or at actual size. Remote control has been out of
+  scope: it would hand a participant the sharer's machine, which no consent in a
+  call can make safe, and it is not a screen to watch but a second desktop.
+  Recording a share separately and the computer's sound have been out of scope
+  of a call too. **Viewers have drawn on a share** with the pointer: each stroke
+  has reached everyone in the call in the drawer's colour, inside the call's
+  end-to-end encryption, and faded after three seconds, and the sharer has been
+  able to turn drawing off. The sharer has seen the strokes over what they
+  share, in a window clicks pass through and the capture leaves out; where a
+  platform cannot leave a window out of a capture, none has been shown, so a
+  mark has never entered the video. A camera beside a share is REQ-160, and a
   *recorded* screen is a video message (REQ-162). A **text-only frontend has been
   permanently exempt** (ARCH-75 — the TUI renders no graphics). [CALLS.md](./details/CALLS.md) §6
   is the design.
@@ -1419,7 +1621,11 @@ where one exists.
   card in the conversation with its poster, a play mark and its duration, opening
   a player with play and pause, seeking, volume and download. Previews name it
   ("Video message", with its length) wherever a message is summarised, the Files
-  view lists it as video, and search finds it with `has:video`. A text-only
+  view lists it as video, and search finds it with `has:video`. Where the
+  workspace offers voice input, a video message has had a **transcript**, made
+  through the workspace's own recognizer before it was sent: under the card as
+  its timed lines, over the video as **captions** while it plays (on by default,
+  turned off with CC), and searchable by its words ([VIDEO-MESSAGES.md](./details/VIDEO-MESSAGES.md) §10b). A text-only
   frontend has shown that a video message is there and offered the download
   (ARCH-75).
 - **REQ-166.** Recording has been **consented to and visible**. A
@@ -1433,6 +1639,16 @@ where one exists.
   own controls out of the picture where the system allows, recorded the computer's
   sound only when that was chosen, and ended, keeping what it had, when the window
   it recorded closed.
+- **REQ-273.** A user has been able to **record an audio clip** from the
+  composer, beside the video message, and send it into a channel, a DM or a
+  thread: the microphone alone, up to five minutes, reviewed before it is sent
+  (played, retaken, discarded), with the composer's text as its caption. It has
+  been made by the same recorder as a video message, in the same file format
+  with no picture (ARCH-110), and has played in the conversation from a compact
+  player: play and pause, a scrubber, the time and its length. The terminal
+  client has said "Audio clip, m:ss" and offered its download. This reverses an
+  earlier exclusion of clips; reading a message aloud (REQ-291–295) and speaking
+  one (REQ-296–300) are still not clips: nothing is recorded or posted.
 - **REQ-382.** A video message has been **exportable as a copy other players
   open**: H.264 video and MP3 audio in MP4, made by the workspace's own daemon on
   request, at the source's picture size, with picture and sound within a frame of
@@ -1469,7 +1685,11 @@ where one exists.
   is one whose pronouns it reads, else from a stable choice keyed on their account, and the
   user has been able to change it by name from the list the server offers, hearing any
   voice on request before choosing it. A change has
-  applied to messages rendered afterwards, not retroactively.
+  applied to messages rendered afterwards, not retroactively. A voice chosen has
+  been kept when the server stops offering it, read-aloud turned off included:
+  meanwhile the person's messages have been read in the voice the server would
+  choose for them, shown as automatic, and the chosen one has stood again once
+  offered.
 - **REQ-293.** Speech has been **synthesized on the server, once per
   message text, voice and language**, by the daemon itself from a voice model installed beside it (ARCH-111), and
   kept so every later listener and every re-listen reuses it. Identical text in the same
@@ -1499,8 +1719,8 @@ where one exists.
   from the speaker**, posted through the ordinary send path — by the daemon in free
   talk, by the user from the composer in push to talk — so authorship, permissions,
   rate limits, search, mentions, edit and delete have applied unchanged. No new
-  message type has existed, and no audio has been stored, attached or posted
-  (REQ-273).
+  message type has existed, and no audio has been stored, attached or posted;
+  an audio clip (REQ-273) is recorded and sent on purpose, not spoken here.
 - **REQ-298.** The client has decided **where an utterance ends** and
   the daemon **what was said**: the client has cut speech at pauses and sent each
   segment over the existing connection, and the daemon has recognized it itself, with
@@ -1528,6 +1748,9 @@ where one exists.
   read, from a Summarize button in its header, over one of five spans: what they
   have not read, today, since yesterday, the last seven days, and a range of days
   they pick on a calendar. Days have been the reader's own, by their time zone.
+  A **thread** has been summarizable on its own, too, from its pane: its root
+  and every reply, and nothing else of the conversation; a new reply makes
+  its summary again.
   Any span with a message in it has been summarized, however short. A summary
   has kept to one standard whatever it covers, sized to the span: about a word
   to every ten of the span's, between 100 and 600, and never longer than the
@@ -1541,7 +1764,15 @@ where one exists.
   gone on when its asker closed it, asked to be told when it is ready, left the
   app, or the daemon restarted, and they have been told in the app — a toast,
   and an entry in Activity — when it was ready, opening it as it was made; or
-  they have cancelled it.
+  they have cancelled it. A **text file or snippet** of up to 1 MB in a
+  conversation they can read has been summarized the same way, from its text,
+  through "Summarize" on its menu, its summary titled with the file's name and
+  kept for the next person who asks. A user has also been able to have a **daily recap**:
+  up to 20 channels chosen from their menus, summarized at a time and on days of
+  their choosing, by their own clock, and posted as one message into their
+  notes-to-self conversation, each channel with something new by name with its
+  summary; nothing is posted when nothing is new, and a channel they have left is
+  skipped.
 - **REQ-311.** A summary has been **made recursively, from small pieces**: a
   span whose messages fit one prompt summarized from them directly; a larger one
   cut into chunks of whole messages (a whole thread where it fits) under one
@@ -1580,7 +1811,7 @@ where one exists.
   the daemon has carried and stored its messages as ciphertext and never been able to
   read them, every message has had its own key, nothing readable of it has been kept
   once either app closed or it ended, its channel has been closed when it ended and
-  deleted a day later, and each side has been shown a safety number and warned when
+  deleted a day later, and each side has been shown its safety words and warned when
   the other device's key changed. In an encrypted DM, the server's features that read
   messages (search, mentions, keywords, previews and excerpts, link previews,
   summaries, read-aloud, voice input, forwards) have not applied, and files,
@@ -1603,7 +1834,7 @@ where one exists.
   and respond in channels under a **bot identity** distinct from human users,
   including **slash-command apps** invoked as `/command` from the composer and
   dispatched to a registered integration endpoint. Install has been role-gated to
-  owner/admin. The design is [plans/APPS.md](./plans/APPS.md): an app is a
+  owner/admin. The design is [details/APPS.md](./details/APPS.md): an app is a
   signed manifest (REQ-376, REQ-377) acting as a bot, a principal of its own
   kind beside agents, either external (code on the developer's server) or
   in-workspace (code the daemon runs, REQ-381), with scopes approved at install
@@ -1618,7 +1849,19 @@ where one exists.
   the signing scheme have been shared** by installed apps and plain outgoing
   webhooks: one set of event names and payloads, following the common
   chat-platform convention, and one `v0=` HMAC-SHA-256 signature over the
-  timestamp and body ([plans/APPS.md](./plans/APPS.md) §5, ARCH-131).
+  timestamp and body ([details/APPS.md](./details/APPS.md) §5, ARCH-131).
+- **REQ-403.** A channel has been able to **follow RSS 2.0 and Atom 1.0
+  feeds**, built into the daemon rather than as an app: its managers, admins and
+  owners have added and removed up to 10 feeds a channel, audited
+  (`channel.feed`), and every member has seen the list on the channel's About
+  tab. Each feed has been fetched every 15 minutes (`OPENCHIME_FEED_INTERVAL_MIN`,
+  5 to 1440) through the same gate as link previews -- public addresses only, a
+  5-second bound and a 2 MiB cap -- asking with the last answer's `ETag` and
+  `Last-Modified`. Each new item has been posted to the channel under the feed's
+  title: its title, its link and up to 300 characters of its summary as plain
+  text, oldest first; the first fetch has posted only the newest, and one fetch
+  at most 5, the rest counted as "and N more". A feed that has failed 10 times
+  in a row has been paused, with one notice in the channel.
 - **REQ-174.** The system has offered **workflow automation** — declarative
   triggers (a message match, a schedule, a form submission) driving actions (post
   a message, call a webhook) — so common routines could run without an external
@@ -1633,7 +1876,7 @@ where one exists.
   catalog** of the apps registered with its daemon; enrolled deployments have
   also seen the **curated catalog** central serves, each entry's signature
   verified by the daemon before it is offered, in the same package format as
-  the local one ([plans/APPS.md](./plans/APPS.md) §12).
+  the local one ([details/APPS.md](./details/APPS.md) §15).
 - **REQ-176.** The system has offered a **third-party API / SDK** — a documented
   programmatic surface for external tools to read and post on a user's or bot's
   (REQ-172) behalf — as the general-purpose complement to the single-purpose
@@ -1642,17 +1885,22 @@ where one exists.
   (likely HTTP over the ALPN-demuxed listener, ARCH-32/54), not the wire itself.
   The **MCP surface** (REQ-320–325, ARCH-120) has been the first such surface: an
   AI agent, or a person's own AI client, has read and posted through it.
-  It has been designed as a **documented HTTP API** for reading history,
+  It has been designed as a **documented HTTP API**, the OpenChime Pulse API, for reading history,
   searching and posting, kept beside the MCP surface for agents rather than in
-  place of it (ARCH-123, REQ-350–354); the proposal is
-  [plans/HTTP-API.md](./plans/HTTP-API.md).
+  place of it (ARCH-123, REQ-350–354); its reference is
+  [details/API.md](./details/API.md).
 - **REQ-376.** An app has been defined by **one manifest**, in OpenChime's own
   schema, kept in the developer's repository: its identity, scopes, commands,
   event subscriptions, endpoints or code, outbound hosts, secrets, schedules and
   providers. No console, catalog or daemon has kept a separate copy of an app's
-  definition, and one validator has checked a manifest for both the daemon and
-  the developer's tools, with the same plain-language messages
-  ([plans/APPS.md](./plans/APPS.md) §3, ARCH-130).
+  definition. What a manifest may hold has been one JSON Schema, the master
+  ([app-manifest.schema.json](./details/app-manifest.schema.json)): there may
+  have been more than one validator of a manifest, and each has accepted what
+  the schema accepts, refused what it refuses, and named the same field. The
+  daemon's has checked a manifest at upload and for the developer's tools, with
+  the same plain-language messages. A rule added since an app was installed has
+  been met at the app's next upload, and has stopped no app in place
+  ([details/APPS.md](./details/APPS.md) §3, ARCH-130).
 - **REQ-377.** **Nothing has loaded unsigned**, in any deployment model. An app
   has been installed only when its package's signature verified against a key
   the daemon trusts: the project's, the daemon's own identity key, or a
@@ -1662,7 +1910,15 @@ where one exists.
   description, approved by an owner or admin at install, and every call and
   every event has been checked against them and against the bot's channel
   memberships. An update asking for a new scope has waited for approval again
-  ([plans/APPS.md](./plans/APPS.md) §4, ARCH-131).
+  ([details/APPS.md](./details/APPS.md) §4, ARCH-131).
+- **REQ-427.** An app holding `chat:write.customize` has been able to **post
+  under another name and icon**: a name, and an emoji shortcode or an `https`
+  image address, the emoji winning, on a message or an ephemeral message; a
+  value that is not one of those has been dropped and the post has gone ahead.
+  The name and icon have been read back and delivered with the message, and a
+  workspace export has kept them. Clients have never fetched an image address:
+  they have shown the emoji in the avatar's place, or else the app's own avatar
+  ([APPS.md](./details/APPS.md) §7.1).
 - **REQ-379.** Slash commands have been **namespaced by app**, `/<app>/<command>`,
   with an unqualified alias only where exactly one app declares it, and a
   channel-scoped command has resolved only where its app is a member
@@ -1671,12 +1927,18 @@ where one exists.
   spec version), drawn by each client with its own controls, and every block
   has had a defined text form, so the terminal client has lost no app function
   (ARCH-132).
-- **REQ-381.** An app has been able to run **inside the workspace**, as code the
+- **REQ-381.** An app has been able to run **inside the workspace** (Belfry), as code the
   daemon runs in its own process, sandboxed: no ambient authority, its own
   memory, stack and CPU limits, quarantine for an app that keeps overrunning,
   and a switch per workspace and per app, within the lean memory profile
-  (REQ-210) (ARCH-133).
-- **REQ-350.** The HTTP API has been a **stable contract in the method form
+  (REQ-210). Its code has been **JavaScript, Python, or a WebAssembly module**
+  compiled from another language, chosen by its entry under the same manifest,
+  with the same methods, events, limits and switches for each. Python has had
+  the listener API JavaScript has, in one source file. A module has reached
+  nothing but the daemon's one host call. A module that would be refused, and
+  Python that does not compile, have been refused when the package was installed
+  (ARCH-133).
+- **REQ-350.** The Pulse API has been a **stable contract in the method form
   the common chat-platform convention uses**: each method served at
   `/api/<method>` (`chat.postMessage`, `conversations.history`), taking a form
   or JSON body and answering with `ok`, so an app written against that
@@ -1685,16 +1947,23 @@ where one exists.
   changed only by additions — a new method, a new field, a new optional
   parameter. A change that could break a working integration has been a new
   method beside the old one, never a silent change to it.
-- **REQ-351.** The HTTP API has been **authenticated by tokens the daemon
-  minted for a non-human principal**, and by nothing else: an **agent** or an
-  app's **bot** (REQ-172) — an account distinct from any person, created and
-  revoked by an owner/admin — its token stored only as its hash, as a session
-  token is (ARCH-58). A token has carried **scopes** from the app platform's
-  catalog, and the principal's **channel memberships have narrowed them**: it
-  has read, searched and posted only where a scope allows it and only in the
-  channels it was added to, whatever the role of the person who created it. A
-  person's session token or browser sign-in has not opened the API (ARCH-123).
-- **REQ-352.** Every HTTP API request has been checked by **the same membership
+- **REQ-351.** The Pulse API has been **authenticated by tokens the daemon
+  minted for a non-human principal**, and by nothing else but the one
+  exception below: an **agent** or an app's **bot** (REQ-172) — an account
+  distinct from any person, created and revoked by an owner/admin — its token
+  stored only as its hash, as a session token is (ARCH-58). A token has carried
+  **scopes** from the app platform's catalog, and the principal's **channel
+  memberships have narrowed them**: it has read, searched and posted only where
+  a scope allows it and only in the channels it was added to, whatever the role
+  of the person who created it. A person's session token or browser sign-in has
+  not opened the API (ARCH-123). The exception has been an app's **user
+  token**, a person's own: a member who approved an installed app for
+  themself has let it act as them, with their permissions narrowed to the
+  scopes they granted, on the methods that act for a person. It has been one
+  per person per install, stored only as its hash, refused once the person
+  revoked it, the app was uninstalled or the person was deactivated, and each
+  mint and revocation has been audited.
+- **REQ-352.** Every Pulse API request has been checked by **the same membership
   checks as the wire handlers** that do the same thing — reading history,
   searching, posting, replying in a thread — run against the agent's current
   memberships at the time of the request, so removing an agent from a channel
@@ -1702,23 +1971,53 @@ where one exists.
   the agent may read (REQ-031, REQ-081), an archived channel has refused posts
   as it does on the wire, and an encrypted DM (REQ-314), which the daemon
   cannot read, has been neither served nor posted to.
-- **REQ-353.** Every HTTP API **read and write has been audited** in the audit
+- **REQ-353.** Every Pulse API **read and write has been audited** in the audit
   log (REQ-251): when, which agent, what it did, on which channel or message,
   and the outcome — refusals included, and **never the token** nor a message
   body. API and MCP entries have shared one audit family of their own, so their
   volume has aged out by itself (REQ-251b) and has not pushed out the
   administrative record.
-- **REQ-354.** The HTTP API has been **rate-limited per token**, with reads,
+- **REQ-354.** The Pulse API has been **rate-limited per token**, with reads,
   searches and posts counted separately, answering excess requests with a
   distinct "too many requests" status and the time to wait rather than
   dropping them, and reporting on every response the limit, what remains of it
   and when it resets, so a well-behaved integration has been able to pace itself
   without ever being refused (cf. REQ-190, ARCH-71's per-token webhook limit).
-- **REQ-177.** A channel has been able to receive posts by **email-to-channel
-  ingestion** — a per-channel address that turns an inbound email into a channel
-  message — the inbound-email complement to incoming webhooks (REQ-170). Delivery
-  has required inbound email reception, a deployment capability separate from the
-  daemon's request handling (cf. the webhook CA-cert note, REQ-171).
+- **REQ-177.** A channel has been able to have an **email address**: mail sent to
+  it has been **posted into the channel as one message under the sender's name**,
+  with its subject, its text and its attachments, within REQ-413's limits. The
+  channel's managers (REQ-036b), admins and owners have turned it on, renewed it and
+  turned it off, each of them audited. It has not been offered in a DM or an
+  archived channel.
+- **REQ-409.** Each person has been able to turn on an **address of their own**:
+  mail sent to it has been posted into their notes to self (REQ-055), from which
+  they can share it. Renewing it retires the old address, and it can be turned off.
+- **REQ-410.** A workspace has received mail from one or more **sources its operator
+  turned on**: central (a managed or connected box, opt-in); a **webhook**, the raw
+  message under a shared-secret signature; and a **mailbox** the daemon watches over
+  IMAP, signing in with a password or, at Google and Microsoft, with the account's
+  OAuth sign-in. Every source has fed the same pipeline, and none is needed.
+- **REQ-411.** Every address has carried a **128-bit token**, case-insensitive,
+  the database holding only its hash. A renewed address has worked for 24 hours
+  more; an unknown, retired or turned-off one has been refused, with nothing posted.
+- **REQ-412.** A channel's address has accepted **anyone**, the workspace's
+  **members**, or a **list** of addresses and domains; a person's, **themselves**
+  (the default) or anyone. Any but "anyone" has needed the sender's address proved by
+  DMARC, and that result has been taken **only from the configured source**, never
+  from what the message says of itself.
+- **REQ-413.** A message has been at most **10 MiB with 20 attachments**, one over
+  either refused whole; its text cut at 40,000 characters, with a line that says so.
+  Addresses and the workspace have been limited by the minute. Mail a program sent has
+  never been answered, nor posted as anybody's reply.
+- **REQ-414.** A member has been able to hold a **conversation by email with somebody
+  outside the workspace**, from New message. Members write in a private channel; each
+  message there has been emailed to the person outside, and their answers, sent to the
+  conversation's own address, have been posted under their name and address with what
+  they quote removed. At most 20 such conversations and 50 emails a day per person,
+  and the workspace can turn it off.
+
+  **It is the one email that carries what somebody wrote** (REQ-369), because the
+  member wrote it to the person it goes to.
 - **REQ-320.** The daemon has served an **MCP (Model Context Protocol) endpoint**,
   `POST /mcp`, on the 2026-07-28 revision of the protocol, over the
   ALPN-demuxed HTTP listener (ARCH-32/54) — **stateless**: every request has
@@ -1748,15 +2047,42 @@ where one exists.
   air-gapped, in every deployment model (ARCH-76).
 - **REQ-375.** A **web visitor** has been a principal of its own: a `users` row
   of kind `visitor` under the `visitor:` subject namespace, someone outside the
-  workspace who writes in through the embeddable widget. Its **membership has
-  been its only authority**, and it has reached nothing but its own
-  conversation. A visitor has **not counted against the registered-user cap**
+  workspace who writes in through the embeddable widget. Its **session has
+  been its only authority**: its chat has been one thread in the channel a
+  workspace's widget lands in, or one private channel made for it (REQ-418),
+  which it has reached and nothing else, though
+  it has been a member of nothing ([WEB-WIDGET.md](./details/WEB-WIDGET.md) §3). A visitor has **not counted against the registered-user cap**
   ([AUTH.md](./details/AUTH.md) §2), which has counted people only. It has been absent from the
   directory and roster (REQ-289), and from presence and typing. Nobody has been
   able to open a DM or group DM with it, invite it to a channel or add it to a
   user group, and it has opened, joined and invited nothing itself. A refusal
   has read as one for an unknown user, so nothing has disclosed that a visitor
   is there, and a name in a message has never resolved to one.
+- **REQ-417.** A website the operator allows has **embedded a chat with one line**:
+  a bubble that has cost the page almost nothing until it was pressed, and
+  behind it a panel where a visitor has written without an account and read the
+  team's replies as they were posted ([WEB-WIDGET.md](./details/WEB-WIDGET.md) §8). It has taken the site's name
+  and colour, kept its text readable on any colour, been worked by the keyboard
+  alone and named its parts to a screen reader, and been there with what was said on the site's next
+  page. It has said when a message was not sent and when the connection was
+  lost, and has never shown as sent what did not arrive.
+- **REQ-418.** An operator has chosen **where a website's chats land and who
+  answers them**: each a thread in one channel, or each a private channel named
+  by a pattern, with a user group or named people notified of every new one. In a
+  chat's own channel a thread has been the team's, and the visitor has not been
+  sent it. **Outside the hours** the operator set, or with nobody who answers
+  online, a visitor who wrote has been told when somebody would reply, by their
+  own clock, and has been able to **leave an email address**, which the team has
+  read in the chat. A chat in which nothing was said for the days the operator
+  set has **ended**: its channel archived or its thread saying so, its visitor and
+  the address removed, and the ending audited ([WEB-WIDGET.md](./details/WEB-WIDGET.md) §3–§3b).
+- **REQ-419.** A website has been able to say **who its signed-in visitor is**,
+  with a token its own sign-in signed, checked by the daemon against keys the
+  operator gave it and nothing fetched; the same person has been the same
+  visitor in any browser, and a token that failed has been refused. A visitor
+  has been able to give a name and email, which the team has seen marked
+  **unverified** until the operator's webhook vouched for them
+  ([WEB-WIDGET.md](./details/WEB-WIDGET.md) §3c).
 - **REQ-323.** A person has been able to **connect their own AI client** to the
   workspace through the MCP surface, and that client has acted **as them, with
   exactly their access** — the channels and DMs they can read and post in, no
@@ -2120,7 +2446,10 @@ keeps to its own share of the free space and gives it back under pressure
   left alone on purpose.
 - **REQ-307.** A workspace has had **user groups**: a named set of people with an
   `@handle` — `@design`, `@oncall`. Owners and admins have created, renamed and
-  deleted them and chosen who is in them; everyone has seen them, in the
+  deleted them and chosen who is in them; where the workspace allows it
+  (`OPENCHIME_MEMBERS_CREATE_GROUPS`, on unless turned off), any member has
+  created them too, at most 10 a day, and managed those they created;
+  everyone has seen them, in the
   composer, the directory and on a person's profile. A handle has been one
   namespace with people's names and the broadcast words: no group has taken a
   name someone answers to, and nobody has renamed themselves to a group's handle.
@@ -2142,6 +2471,14 @@ keeps to its own share of the free space and gives it back under pressure
   through a group has not been able to leave it, or be removed from it, alone:
   the client has said why and offered a mute. Everyone who gained or lost a channel this way has been told
   at once.
+- **REQ-420.** A workspace has been able to turn **short codes into links**:
+  its owners and admins have kept a list of up to 50 patterns, each a
+  regular expression of a small, linear-time subset and an `https://` address
+  its matches fill in, tested as they are written. Every client has shown a
+  match outside code and existing links as a link, the first pattern in the
+  list winning and matches never overlapping, with the real address seen before
+  it opens (REQ-220). The stored body has never changed
+  ([MARKDOWN.md](./details/MARKDOWN.md) §4).
 - **REQ-222.** A URL in a message has been **unfurled** into a preview
   (its title and description) fetched from the linked page. The fetch has been
   performed **server-side by the daemon** — never by pushing
@@ -2149,6 +2486,14 @@ keeps to its own share of the free space and gives it back under pressure
   is simply on — no switch, no per-tenant disable.** The safety this feature
   needs lives in the fetch itself (the SSRF gate and its caps), not in an off
   button (ARCH-105).
+- **REQ-421.** A message has been able to carry **formulas**, inline between
+  `$$` on a line or on lines of their own between `$$` lines, never inside code.
+  The graphical clients have typeset a common subset (fractions, sub- and
+  superscripts, roots, Greek letters, operators and relations, and grouping)
+  at the message's text size, and shown anything beyond it as its source in the
+  code style; the terminal client has shown the source, and read-aloud has said
+  "formula". The stored body has never changed
+  ([MARKDOWN.md](./details/MARKDOWN.md)).
 - **REQ-223.** An unsent composer's contents (per channel/thread/DM) have been
   preserved as a **draft** across app restarts and, for a signed-in identity,
   synced across that user's devices, so a half-written message has not been lost.
@@ -2174,6 +2519,23 @@ keeps to its own share of the free space and gives it back under pressure
   make a channel look like it wants attention. The hub Slack pairs this with is **REQ-228** — the Drafts,
   scheduled & sent pane, reached from the Home sidebar rather than the rail,
   which is not where Slack puts it.
+
+  **Beside it, up to ten NAMED drafts a conversation.** Text can be set aside
+  under a name from the send button's menu, which empties the box, and loaded
+  back from the same menu, which takes it out of the list (its text is the
+  composer's again, and what was in the box is set aside as "Earlier"). Sending
+  clears the composer's draft only; named drafts stay until loaded or deleted.
+  They are listed in the Drafts pane under their names. Not in threads, New
+  message or the terminal client.
+- **REQ-422.** The graphical clients have **checked spelling** in the
+  composer, in English: a word they do not know has been underlined once the
+  caret has left it, with up to five suggestions, "Add to dictionary" and
+  "Ignore" on it, and choosing a suggestion has replaced the word, undoably.
+  Code, links, mentions, channels, emoji, times and words with digits have never
+  been flagged. A person's own dictionary has followed them to their other
+  clients of the same kind, and the check has been theirs to turn off. The word
+  list has been compiled in, so nothing has been sent anywhere to check it. The
+  terminal client has had none.
 - **REQ-224.** A user has been able to **schedule a message** for future delivery
   to a channel or DM, or as a **reply in a thread** (it fires into that thread, not
   the channel, and fails with a reason if the message it answers was deleted); the
@@ -2236,7 +2598,9 @@ keeps to its own share of the free space and gives it back under pressure
 - **REQ-226.** A user has been able to share a **snippet** — a named, multi-line
   block of text or code with optional syntax highlighting — as a first-class
   object distinct from an inline fenced code block (REQ-220), so a long paste has
-  not flooded the transcript.
+  not flooded the transcript. Its uploader has been able to edit its title,
+  language and text, while a message of theirs could be edited (REQ-051); readers
+  have been shown the new text, marked edited, and no earlier version is kept.
 - **REQ-387.** A user has been able to hide part of a message as a
   **spoiler** — inline (`>!text!<`) or as a block with an optional label — that
   a reader sees only when they choose to reveal it, in every client ([MARKDOWN.md](./details/MARKDOWN.md)
@@ -2262,7 +2626,11 @@ keeps to its own share of the free space and gives it back under pressure
   has held at most 100, and pin state has survived a reconnect (ARCH-90).
 - **REQ-231.** A user has been able to **save (bookmark)** any message they can
   read into a private, personal list for later retrieval, visible only to them.
-  Leaving a channel has removed its messages from the list (ARCH-95).
+  Leaving a channel has removed its messages from the list (ARCH-95). The list
+  has been a **to-do list**: a saved message can be checked off as done and back,
+  and a user has kept **to-do items of their own** that are not messages (a text,
+  a due time, a reminder), no more than 500 open. Open items have been shown
+  first, those due soonest at the top; done ones for 30 days.
 - **REQ-232.** Every message has had a stable **permalink** — an addressable
   reference resolving to the message in its channel/thread — that a client could
   follow to **jump to that message** in context, loading surrounding history as
@@ -2278,7 +2646,34 @@ keeps to its own share of the free space and gives it back under pressure
   state follows the account. A conversation appears exactly once — a section lifts it
   out of Channels/DMs and a star lifts it out of everything, with the star taking
   precedence. Caps refuse rather than evict: 32 stars, 8 sections, 32 conversations
-  per section.
+  per section. A workspace has also been able to **pin** up to 12 public channels,
+  in its order, to the top of everyone's sidebar (`OPENCHIME_PINNED_CHANNELS`): a
+  pinned channel is shown there alone, above Starred; a person may close the group
+  but not remove it or unpin.
+  Beside a person's own sections, the workspace has been able to give **everyone the same
+  folders**: up to 16, each of up to 64 public channels, set by whoever runs it
+  (ARCH-127), below each person's own sections and above Channels. A person has
+  been able to collapse a folder but not hide or change it; a channel they starred
+  or put in a section of their own has stayed there.
+  A person with no sections has been **offered some**, from what is posted where:
+  channels busy most days, channels where a few people announce, and channels
+  gone quiet. They have been made only when asked for, and declined for good; no
+  channel has been sorted by itself.
+- **REQ-401.** A user has been able to **save a search as a channel**: from the
+  search screen, a channel that sits in the channel list beside public and
+  private channels, with its own icon, showing what its query finds (REQ-080,
+  REQ-081), history included, and gaining each new match as it is posted. It
+  has been one of two scopes, fixed when it was made: **public**, matching
+  public channels only and open to members added as to any channel, or
+  **personal**, matching also its maker's private channels and DMs and holding
+  its maker alone. A person has held at most 20 ([SEARCH-CHANNELS.md](./details/SEARCH-CHANNELS.md)).
+- **REQ-402.** A search channel's contents have been **derived, never stored**:
+  reading it has run its query, so edits, deletes and tombstones have been
+  reflected as search reflects them. It has been **read-only** — no message has
+  been posted into it, and it has not been renamed, re-scoped or archived — and
+  its maker alone has changed its query, the change said in it to everyone in
+  it. Nothing about a conversation its members cannot read has been disclosed by
+  it, not even that one exists. Its unread badge has been off by default.
 - **REQ-235.** A user has been able to **mark a message (or a whole conversation)
   as unread**, moving their read marker back so the conversation re-surfaces as
   unread for later attention, without altering anyone else's state. This has been
@@ -2292,14 +2687,18 @@ keeps to its own share of the free space and gives it back under pressure
   between unread conversations by keyboard), so a returning user has found the
   first thing they had not seen without scrolling. This has been derived
   client-side from the per-user read cursor (REQ-090/235); no server change is
-  required.
+  required. A person has been able to choose what opening a conversation does
+  to it: mark it all read, or leave unread what has not yet been on their
+  screen, the read cursor following what they have seen.
 - **REQ-237.** A client has offered **aggregate unread views** — an "all unreads"
   surface showing unread messages across every conversation in one place, and an
   **unreads-only** sidebar mode hiding read conversations — so triaging a backlog
   has not meant opening each channel.
 - **REQ-238.** A user has been able to **mark all as read** — clearing unread
   state across the workspace, or catching up channel-by-channel — advancing every
-  read cursor to the latest message in one action (REQ-090/235).
+  read cursor to the latest message in one action (REQ-090/235). A person who
+  wants a moment's thought has been able to have it ask first, saying how many
+  conversations it will clear.
 - **REQ-389.** A user has been able to **collapse a message** — fold it away to
   one line in the transcript, and expand it again — for themselves alone. What
   they collapsed has stayed collapsed on every device they use, and has been
@@ -2313,14 +2712,20 @@ keeps to its own share of the free space and gives it back under pressure
 messages (author name, ARCH-74).*
 
 - **REQ-240.** Each user has had a **profile** — full name, display name, avatar
-  image, title/role text, pronouns, phone, timezone, and the voice their messages are
-  read aloud in (REQ-292) — set by the user and shown wherever the user appears. Avatars have been stored as image assets in
+  image, title/role text, pronouns, phone, timezone, the voice their messages are
+  read aloud in (REQ-292), and how their name is pronounced, which the profile
+  card plays in that voice where the workspace reads aloud — set by the user and
+  shown wherever the user appears. Avatars have been stored as image assets in
   object storage (ARCH-17), not SQLite.
 
   Beside these fixed fields, a workspace has had **profile fields of its own** —
   department, location, manager — defined by an owner or admin (at most 20, each
-  text or a link) and filled in by each person for themselves, shown on the
-  profile ([SCHEMA.md](./details/SCHEMA.md) §3bs).
+  text, a link, a date or a person) and filled in by each person for themselves, shown on the
+  profile ([SCHEMA.md](./details/SCHEMA.md) §3bs, §3ck). A field may sit under a
+  **section**, a heading the profile groups it under, such as Work. A date is a
+  real day, written YYYY-MM-DD and shown in the reader's own format; a person is
+  someone in the workspace, picked from a list and shown by name, opening their
+  profile, or as "Former member" once they are gone.
 
   **One screen owns it.** The fields are edited together on a single Edit
   profile card and committed by one button, rather than scattered across a
@@ -2357,7 +2762,7 @@ messages (author name, ARCH-74).*
   the one connection that asked for a card (or edited its own), so the roster is
   the one place every client learns everyone's. A **phone number does not ride the roster** — it is
   contact detail rather than a name decoration, and reaches a client through
-  `PROFILE_INFO` when a card is opened.
+  `PROFILE_INFO` when a card is opened, anyone's in the workspace.
 - **REQ-241.** A user has been able to set a transient **custom status** — a
   short text plus an emoji, with an optional expiry — shown alongside their name
   and presence (Section 4), beside names in the member pane and profile
@@ -2391,7 +2796,7 @@ messages (author name, ARCH-74).*
   sign-in, session revocation, failed authentication, denied privileged action),
   **moderation** (a moderator deleting another user's message, removing a member
   from a channel, filing and resolving a report), **integration access** (each
-  read, search and post made through the MCP surface or the HTTP API, REQ-325,
+  read, search and post made through the MCP surface or the Pulse API, REQ-325,
   REQ-353), and **compliance capture** (a capture credential's mint, grant,
   revocation and reads, REQ-341). A sign-in is recorded when a credential is proven
   — a password or an identity-provider token — and not when an
@@ -2414,13 +2819,24 @@ messages (author name, ARCH-74).*
   The *export* and *DLP* halves are their own requirements — REQ-276 and
   REQ-277 — because they are different features with different risk: one reads,
   the other writes to other people's messages. Legal hold is this requirement.
+  **The hold is one switch for the whole workspace**, `OPENCHIME_LEGAL_HOLD`,
+  the operator's, placed and lifted by a restart and audited: while it is on,
+  retention removes nothing, no file is reclaimed, and the original of every
+  message deleted or edited is kept beside it, out of every client's reach,
+  for compliance capture (REQ-345). Holding one person or one channel is not
+  offered.
 
 - **REQ-253.** A tenant has been able to **provision and deprovision
-  accounts via SCIM**, brokered as one of the **OpenChime services** (ARCH-76): the
-  project-operated service carries provisioning metadata only — which accounts to
-  create, update or disable — never message content (REQ-041). A self-hosted
-  box that is not connected manages accounts locally
-  instead (REQ-024/033).
+  accounts via SCIM 2.0**, served by the workspace's own daemon at `/scim/v2/`
+  and authenticated with a **bearer token** the operator sets, so a self-hosted
+  box uses it with or without the OpenChime services. It provisions **users
+  only**, never groups: an account is made **bound to an address** and becomes
+  the person whose provider first verifies that address at sign-in, so SCIM
+  never handles a password; it is renamed, **deactivated** (as removing a member
+  is, its sessions ended and its history kept) and brought back, and never
+  erased. **Owners and admins are out of its reach.** Every change is audited,
+  never with the token ([AUTH.md](./details/AUTH.md) §8.14). A box with no token manages accounts
+  locally instead (REQ-024/033).
 
 - **REQ-276.** A tenant has been able to **capture its history for compliance** —
   every message, thread, file, channel and user, including **edits and deletions**
@@ -2580,25 +2996,58 @@ messages (author name, ARCH-74).*
   - **The webhook sees everything before anyone else does**, including DMs. That is
     the most sensitive egress in the product and needs its own scope, its own audit
     family, and TLS with a pinned or operator-supplied trust anchor.
-  - **Edits and attachments.** An edit is a new send and goes through the same path;
-    file CONTENT scanning is a different problem (size, binary formats) and is
-    **out of scope** — recorded rather than silently omitted.
+  - **Edits and attachments.** An edit is a new send and goes through the same path.
+    A file's content is checked too, after its bytes are in and before the upload
+    is confirmed, up to a size the operator sets; nothing is made from it (a copy
+    in the object store, a preview) before its verdict, and a larger file falls
+    under the failure policy.
+  - **Every way words are stored.** Besides a message, a reply and an edit: a
+    poll, a to-do list's tasks, voice input's free talk, a scheduled message
+    (when it is scheduled or changed), an incoming webhook's post, a web widget
+    visitor's message, and a call's transcript before its lines are stored. An
+    encrypted DM cannot be read and is sent unscanned and audited, or refused,
+    as the operator chooses. A feed's items, which come from outside, are not
+    checked.
+  - **Who receives it.** A self-hosted workspace's endpoint is the operator's
+    own, signed with their secret, so its content goes to no third party. A
+    managed workspace's may be the OpenChime services': the one place a service
+    the project operates is in the message path, and only while DLP is on.
+
+  **Decided** (ARCH-141, [DLP.md](./details/DLP.md)): fail closed by default; a
+  message's budget 1 s (at most 5 s), a file's 10 s, files to 25 MB; one retry
+  inside the budget; the endpoint's API documented as a versioned contract, so
+  an operator can build their own.
 
 - **REQ-360.** A team has been able to **move its history into OpenChime, and an
-  operator to take a portable copy out** (ARCH-124). The export has been a
-  **documented, versioned folder** ([EXPORT.md](./details/EXPORT.md)): one JSON Lines
+  operator to take a portable copy out** (ARCH-124). The export has been
+  **one documented, versioned, compressed file** ([EXPORT.md](./details/EXPORT.md)): one JSON Lines
   file per kind — users, channels and DMs with their members, messages with
   their threads, reactions, pins, attachments — the attachments' bytes beside
-  them, and a manifest carrying the format version, record counts and digests.
+  them, and a manifest carrying the format version, record counts and digests. It has been
+  **signed by the workspace, and not encrypted**: anything changed in it, taken out or put in
+  since has been found before any of it was trusted, and a file signed by somebody else has
+  been told by its key's fingerprint.
   It has been written by an operator command of the daemon binary, run against
-  the workspace's own database. The import has read the same folder into a
+  the workspace's own database. The import has read the same file into a
   fresh or existing workspace, keeping **each message's original time and
   author**: a person has been **matched to an existing account by email**, and
   one with no match has been **created deactivated**, so authorship survived
-  without opening an account nobody asked for, and the import's report has
-  listed them. Sessions, credentials, encrypted DMs and drafts have never been
-  exported. Converters from other products have been left to third parties,
-  which the published format is for.
+  without opening an account nobody asked for. Invited later at that address, they have
+  had that account, with what was in it. All of an export has gone in or none of it has, and
+  the same one twice has added nothing. The import has written **a log, with a report at its
+  end**: who was matched and who was created, and whatever did not come as it was. Sessions, credentials, encrypted DMs and drafts have never been
+  exported.
+
+  **The project's own converters have moved teams from other products.**
+  Converters for Microsoft Teams, Slack, Mattermost and Zulip have been built
+  here, as a command of their own beside the export and the import, reading
+  and writing the published format. Teams has been read through an Entra app
+  registration the customer creates; the project has published none. Slack has
+  gone both ways, and the copy written for Slack has carried plain messages
+  only, with what it drops documented. Mattermost has gone both ways, and a
+  message longer than Mattermost's 4,000 characters has been cut with a marker
+  and listed in the converter's report. How Zulip's topics map has not been
+  decided.
 
   **This is migration, not compliance capture (REQ-276) or legal hold
   (REQ-252).** Capture is continuous, keeps edits and deletions, and delivers to
@@ -2758,6 +3207,11 @@ choose — which makes each one a per-frontend *obligation*.*
   there, because every rect, menu and model pointer it touches belongs to the UI
   thread. Each token ends in the same call the mouse path makes, so an invoke and
   a click cannot do different things.
+- **REQ-423.** A person has been able to **follow a second conversation
+  beside the first** in the graphical client: a split pane in the thread pane's
+  place, with its own header, transcript, scroll position and composer, which
+  marks its conversation read as the main pane does, and closes when a thread
+  opens. (ARCH-92: per-frontend.)
 - **REQ-394.** A person has been able to **arrange the graphical client's
   navigation rail**: hide the views they do not use and put the rest in the
   order they work in, with Home always first and shown. The arrangement has
@@ -2786,21 +3240,12 @@ feature.*
   Pumble's sibling product Plaky occupies), out of scope. A to-do list posted
   as a message (REQ-388) is not one: it is a message with tasks, placed and
   permissioned as its message is, not a board or a record store.
-- **REQ-273.** *(Excluded by decision)* **Clips / asynchronous voice messages** (recording a short
-  audio-only clip posted into a conversation) have not been supported. Live audio
-  is REQ-150–152 and screenshare REQ-161. **Scoped by ARCH-110:** a recorded
-  *video* message is admitted (REQ-162–166); an audio-only clip stays excluded, so
-  there is one kind of recorded message and no second class of audio playback in a
-  channel. The exclusion is narrowed, not repealed. Reading a *text* message aloud
-  (REQ-291–295) is not a clip: nothing is recorded or posted, and the message is still
-  its text. Nor is speaking one (REQ-296–300): speech is the input, the message is its
-  text, and the audio is discarded once recognized.
 - **REQ-274.** *(Excluded by decision)* **Slack-Connect-style cross-organization shared channels and
   external DMs** have not been supported. Cross-tenant messaging is precluded by
   the island model (ARCH-4/REQ-040); federation between tenants is a separate
   deployment concern (ARCH-76), not an in-product shared-channel feature.
   Reaffirmed on 2026-10-31: shared channels would reopen the island model
-  (ARCH-4, REQ-040) -- one daemon trusting another, identities from a foreign
+  (ARCH-4, REQ-040) — one daemon trusting another, identities from a foreign
   workspace, and a question of where each copy of a message is stored.
 - **REQ-275.** *(Excluded by decision)* A **first-party bot that acts or posts on
   its own** has not been provided: nothing in the product posts, invites or

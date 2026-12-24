@@ -162,7 +162,7 @@ static int run(fake_http *f, const fake_http_answer *answers, int n, made_log *m
         CHECK(f->seen >= 2);      /* ID1's report taken */
         ocd_central_invites_outcome(ci, ID2, 0, "already a member");
     }
-    for (int k = 0; f->seen < n && k < 2 * FAKE_HTTP_MAX; k++) {
+    while (f->seen < n) {
         if (due > now) { ocs_clock_advance(due - now); now = due; }
         due = ocd_central_invites_step(ci, now);
     }

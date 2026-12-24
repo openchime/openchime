@@ -32,10 +32,18 @@ typedef struct {
 } ocd_sum_window;
 int  ocd_sum_load_window(sqlite3 *db, int64_t channel, int64_t start_ms, int64_t end_ms, ocd_sum_window *w);
 void ocd_sum_window_free(ocd_sum_window *w);
+/* A thread's messages: its root and every reply (REQ-310's thread scope). */
+int  ocd_sum_load_thread(sqlite3 *db, int64_t channel, int64_t root, ocd_sum_window *w);
+/* A thread's own summary, `root`, over [start, end): as ocd_sum_find_period,
+ * which finds only spans of a conversation. */
+int ocd_sum_find_thread(sqlite3 *db, int64_t channel, int64_t root, int64_t start_ms, int64_t end_ms,
+                        const char *version, int allow_old, int64_t *id, char **body, char *got_version, size_t vcap);
 
 /* Who posted in [start, end) of `channel` and how much, as JSON members
  * appended to `out`: "posters":[{"id":<user id, 0 an integration>,"name":"..."}]
  * (most messages first), "count":<messages>. 0 or -1. */
+/* Until set back to 0: who posted, and how much, counts only thread `root`. */
+void ocd_sum_people_root(int64_t root);
 int ocd_sum_span_people(sqlite3 *db, int64_t channel, int64_t start_ms, int64_t end_ms, ocd_sum_buf *out);
 
 /* The messages `ids` as a summary's sources, a JSON member appended to `out`:

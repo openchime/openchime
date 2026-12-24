@@ -77,4 +77,13 @@ size_t ocd_stt_window(const int16_t *pcm, size_t samples, size_t max, size_t sea
 int ocd_stt_hear_windowed(const ocd_stt_engine *e, void *engine, const int16_t *pcm, size_t samples,
                          char **text, char *err, size_t errcap);
 
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+/* The harness's fixed recognizer (OPENCHIME_DEV_HARNESS_SPEECH, TESTING.md
+ * §2.2c): version "harness-1", en-US. Each utterance with any sound in it is
+ * heard as the next of `phrases` ('|' between, in turn, then again from the
+ * first; NULL or "" hears nothing), and silence as nothing. `phrases` is
+ * copied. */
+const ocd_stt_engine *ocd_stt_engine_harness(const char *phrases);
+#endif
+
 #endif

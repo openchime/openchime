@@ -45,6 +45,15 @@ static char *plain_text(sqlite3_stmt *st, int col) {
 
 static void (*g_changed)(int64_t channel, int64_t at_ms);
 
+static __thread int64_t g_load_root;   /* ocd_sum_load_thread: that thread alone */
+
+int ocd_sum_load_thread(sqlite3 *db, int64_t channel, int64_t root, ocd_sum_window *w) {
+    g_load_root = root;
+    int rc = ocd_sum_load_window(db, channel, 0, INT64_MAX, w);
+    g_load_root = 0;
+    return rc;
+}
+
 int ocd_sum_load_window(sqlite3 *db, int64_t channel, int64_t start_ms, int64_t end_ms, ocd_sum_window *w) {
     memset(w, 0, sizeof *w);
     sqlite3_stmt *st = NULL;
@@ -79,6 +88,12 @@ int ocd_sum_load_window(sqlite3 *db, int64_t channel, int64_t start_ms, int64_t 
         roots[nr++] = sqlite3_column_int64(st, 0);
     }
     sqlite3_finalize(st);
+    if (g_load_root) {   /* one thread: its root, whatever the span */
+        int keep = 0;
+        for (int r = 0; r < nr; r++) if (roots[r] == g_load_root) keep = 1;
+        nr = 0;
+        if (keep || cr) { if (!cr) { roots = malloc(sizeof *roots); cr = roots ? 1 : 0; } if (roots) roots[nr++] = g_load_root; }
+    }
 
     sqlite3_stmt *last = NULL, *rows = NULL;
     if (sqlite3_prepare_v2(db,
@@ -129,17 +144,22 @@ done:
     return rc;
 }
 
+static __thread int64_t g_people_root;   /* a thread's: its own posters alone */
+void ocd_sum_people_root(int64_t root) { g_people_root = root; }
+
 int ocd_sum_span_people(sqlite3 *db, int64_t channel, int64_t start_ms, int64_t end_ms, ocd_sum_buf *out) {
     sqlite3_stmt *st = NULL;
     if (sqlite3_prepare_v2(db,
             "SELECT CASE WHEN COALESCE(m.author_name,'')<>'' THEN 0 ELSE m.author_id END AS uid,"
             AUTHOR_NAME "AS nm, COUNT(*) AS c FROM messages m LEFT JOIN users u ON u.id=m.author_id "
             "WHERE m.channel_id=?1 AND m.created_at_ms>=?2 AND m.created_at_ms<?3 AND m.deleted_at_ms IS NULL "
+            "AND (?4 = 0 OR m.id = ?4 OR m.parent_id = ?4) "
             "AND m.kind=0 GROUP BY uid, nm ORDER BY c DESC, nm;", -1, &st, NULL) != SQLITE_OK)
         return -1;
     sqlite3_bind_int64(st, 1, channel);
     sqlite3_bind_int64(st, 2, start_ms);
     sqlite3_bind_int64(st, 3, end_ms);
+    sqlite3_bind_int64(st, 4, g_people_root);
     int64_t count = 0;
     int n = 0;
     ocd_sum_buf_puts(out, "\"posters\":[");
@@ -210,6 +230,19 @@ int ocd_sum_find_ikey(sqlite3 *db, const char *ikey, const char *version, int64_
     return found;
 }
 
+/* The root a period lookup is for: 0 for a span of the conversation, the
+ * thread's for a thread's own (ocd_sum_find_thread). Set only around one
+ * lookup, on the calling thread. */
+static __thread int64_t g_find_root;
+
+int ocd_sum_find_thread(sqlite3 *db, int64_t channel, int64_t root, int64_t start_ms, int64_t end_ms,
+                        const char *version, int allow_old, int64_t *id, char **body, char *got_version, size_t vcap) {
+    g_find_root = root;
+    int found = ocd_sum_find_period(db, channel, start_ms, end_ms, 0, version, allow_old, id, body, got_version, vcap);
+    g_find_root = 0;
+    return found;
+}
+
 int ocd_sum_find_period(sqlite3 *db, int64_t channel, int64_t start_ms, int64_t end_ms, int tz_offset_min,
                        const char *version, int allow_old, int64_t *id, char **body,
                        char *got_version, size_t vcap) {
@@ -217,7 +250,7 @@ int ocd_sum_find_period(sqlite3 *db, int64_t channel, int64_t start_ms, int64_t 
     int found = 0;
     if (sqlite3_prepare_v2(db,
             "SELECT id, body, version FROM summary_nodes WHERE channel_id=?1 AND kind=3 AND start_ms=?2 "
-            "AND end_ms=?3 AND tz_offset_min=?4 AND (version=?5 OR ?6) "
+            "AND end_ms=?3 AND tz_offset_min=?4 AND (version=?5 OR ?6) AND COALESCE(root_id,0)=?7 "
             "ORDER BY version=?5 DESC, id DESC LIMIT 1;", -1, &st, NULL) != SQLITE_OK)
         return 0;
     sqlite3_bind_int64(st, 1, channel);
@@ -226,6 +259,7 @@ int ocd_sum_find_period(sqlite3 *db, int64_t channel, int64_t start_ms, int64_t 
     sqlite3_bind_int(st, 4, tz_offset_min);
     sqlite3_bind_text(st, 5, version, -1, SQLITE_STATIC);
     sqlite3_bind_int(st, 6, allow_old ? 1 : 0);
+    sqlite3_bind_int64(st, 7, g_find_root);
     if (sqlite3_step(st) == SQLITE_ROW) {
         *id = sqlite3_column_int64(st, 0);
         *body = col_dup(st, 1);
@@ -380,4 +414,5 @@ void ocd_sum_ikey(char tag, const ocd_sum_input *in, int n, char *out, size_t ca
 
 void ocd_sum_requeue(sqlite3 *db) {
     sqlite3_exec(db, "UPDATE summary_requests SET state='queued', conn_id=0, req_id=0;", NULL, NULL, NULL);
+    sqlite3_exec(db, "DELETE FROM summary_watchers;", NULL, NULL, NULL);
 }

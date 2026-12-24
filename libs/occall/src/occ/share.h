@@ -38,6 +38,8 @@ enum {
     OCC_CALLPKT_VIDEO   = 2,   /* a fragment of a shared screen's frame */
     OCC_CALLPKT_CONTROL = 3,   /* a viewer to the sharer, or to a camera's sender */
     OCC_CALLPKT_CAMERA  = 4,   /* a fragment of a camera's frame: as a share's */
+    OCC_CALLPKT_STROKE  = 5,   /* drawing on a shared screen: occ_stroke_pkt */
+    OCC_CALLPKT_REACT   = 6,   /* a reaction: index(u8) into OCC_REACTIONS */
 };
 
 /* A control packet's kind; with OCC_CTL_CAMERA it is about the target's camera,
@@ -232,5 +234,94 @@ int    occ_cam_frame_get(const uint8_t *in, size_t n, uint32_t *aframe, const ui
  * voice playing there is nothing to keep it to, and it is shown. */
 enum { OCC_CAM_SHOW = 0, OCC_CAM_HOLD = 1, OCC_CAM_DROP = 2 };
 int  occ_cam_sync(uint32_t aframe, int voice, uint32_t played, int64_t held_ms);
+
+/* ---- drawing on a shared screen (CALLS.md §6.10) ------------------------------------
+ *
+ * A viewer draws over the share it sees; each stroke goes to everyone in the
+ * call, in batches of points as it is drawn, and fades OCC_STROKE_FADE_MS after
+ * its last point. Points are in the shared picture's own coordinates scaled to
+ * 0..65535, so a stroke lands in the same place at any size. The sharer says
+ * whether drawing is allowed (OCC_STROKE_STATE, repeated every
+ * OCC_STROKE_STATE_MS for whoever joins later); turning it off clears them all.
+ *
+ * The packet, after its type byte: sharer(u64) stroke(u32) flags(u8)
+ * colour(u8) n(u8) then n × { x(u16) y(u16) }. */
+#define OCC_STROKE_MAX_PTS   32
+#define OCC_STROKE_FADE_MS   3000
+#define OCC_STROKE_COLOURS   8
+#define OCC_STROKE_STATE_MS  2000
+#define OCC_STROKE_PKT_MAX   (1 + 8 + 4 + 3 + 4 * OCC_STROKE_MAX_PTS)
+enum {
+    OCC_STROKE_CLEAR = 1,     /* the sharer's: every stroke goes */
+    OCC_STROKE_STATE = 2,     /* the sharer's: whether drawing is allowed, in OCC_STROKE_ALLOW */
+    OCC_STROKE_ALLOW = 4,
+};
+typedef struct {
+    uint64_t sharer;          /* whose share it is drawn on */
+    uint32_t stroke;          /* the drawer's own number for the stroke */
+    uint8_t  flags;
+    uint8_t  colour;          /* 0..OCC_STROKE_COLOURS-1 */
+    uint8_t  n;
+    uint16_t x[OCC_STROKE_MAX_PTS], y[OCC_STROKE_MAX_PTS];
+} occ_stroke_pkt;
+
+/* The packet, type byte first, into `out`: its length, or 0 when it does not fit. */
+size_t occ_stroke_encode(const occ_stroke_pkt *s, uint8_t *out, size_t cap);
+/* A packet (type byte first) into `s`: 0, or -1 when it is not a well-formed one. */
+int occ_stroke_decode(const uint8_t *pt, size_t len, occ_stroke_pkt *s);
+
+/* The strokes being shown: each by its drawer and number, its points as they
+ * came, gone OCC_STROKE_FADE_MS after its last. */
+#define OCC_STROKES_MAX      64
+#define OCC_STROKE_PTS_MAX   512
+typedef struct {
+    uint64_t user;
+    uint32_t id;
+    uint8_t  colour;
+    uint16_t n;
+    uint16_t x[OCC_STROKE_PTS_MAX], y[OCC_STROKE_PTS_MAX];
+    uint64_t last_ms;         /* when its last points came */
+} occ_stroke;
+typedef struct { occ_stroke s[OCC_STROKES_MAX]; int n; } occ_strokes;
+
+/* `p`'s points onto `user`'s stroke, made if new; the oldest goes when full. */
+void  occ_strokes_add(occ_strokes *m, uint64_t user, const occ_stroke_pkt *p, uint64_t now_ms);
+/* Those whose last point is OCC_STROKE_FADE_MS old go. */
+void  occ_strokes_expire(occ_strokes *m, uint64_t now_ms);
+void  occ_strokes_clear(occ_strokes *m);
+/* How opaque `s` is drawn now: 1 at its last point, falling to 0 as it fades. */
+float occ_stroke_alpha(const occ_stroke *s, uint64_t now_ms);
+/* `s` as lines over the picture shown at (x, y), w by h, in the caller's own
+ * units: one from each point to the next, at most OCC_STROKE_PTS_MAX - 1 into
+ * `out`, all of them `*alpha` opaque. How many; 0 once it has faded. */
+typedef struct { float x0, y0, x1, y1; } occ_stroke_seg;
+int   occ_stroke_segs(const occ_stroke *s, uint64_t now_ms, float x, float y, float w, float h,
+                      occ_stroke_seg *out, int cap, float *alpha);
+
+/* ---- signals in a call (CALLS.md §5.8) ------------------------------------------
+ *
+ * STATE's flags, per sender, inside SFrame: muted, a hand raised, be right
+ * back. Sent about once a second while any is set, and at once on a change; a
+ * receiver holds them OCC_SIGNAL_HOLD_MS past the last. A reaction is its own
+ * packet, one of OCC_N_REACTIONS, shown OCC_REACT_SHOW_MS, at most one a
+ * sender each OCC_REACT_EVERY_MS. */
+enum { OCC_STATE_MUTED = 1, OCC_STATE_HAND = 2, OCC_STATE_BRB = 4 };
+#define OCC_SIGNAL_HOLD_MS  2500
+#define OCC_N_REACTIONS     6
+#define OCC_REACT_SHOW_MS   3000
+#define OCC_REACT_EVERY_MS  1000
+extern const char *const OCC_REACTIONS[OCC_N_REACTIONS];   /* 👍 ❤️ 😂 🎉 👏 😮, UTF-8 */
+
+/* The packet, type byte first: 2 bytes, or 0 for an index off the set. */
+size_t occ_react_encode(int index, uint8_t *out, size_t cap);
+/* The index, or -1 when it is not a well-formed reaction. */
+int    occ_react_decode(const uint8_t *pt, size_t len);
+/* Whether a reaction may go now, the last having gone at `*last_ms`; when it
+ * may, `*last_ms` becomes `now_ms`. */
+int    occ_react_allow(int64_t *last_ms, int64_t now_ms);
+/* `n` people's hands, each the time it went up (0: not up), as the order to
+ * list them in: `order` gets the indexes of those raised, earliest first.
+ * Returns how many. */
+int    occ_hands_order(const int64_t *raised_ms, int n, int *order);
 
 #endif

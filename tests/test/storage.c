@@ -568,7 +568,7 @@ int run_storage_tests(void) {
 
     sqlite3 *db = NULL;
     CHECK(sqlite3_open(DBPATH, &db) == SQLITE_OK);
-    sqlite3_busy_timeout(db, 5000);
+    oc_test_db_waits(db);
     /* Checked: the search index's trigger runs on this write, and a connection
      * without the daemon's SQL functions used to fail it without a word. */
     CHECK(sqlite3_exec(db, "INSERT OR IGNORE INTO messages(id, channel_id, author_id, body, created_at_ms) "

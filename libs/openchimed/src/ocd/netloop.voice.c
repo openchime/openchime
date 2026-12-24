@@ -109,6 +109,17 @@ void ocd_nl_stt_posted(int ep, conn **conns, const ocd_dbres *r) {
     stt_unlink(x);
 }
 
+void ocd_nl_stt_replaced(uint64_t conn_id, const uint8_t idem[OCD_IDEM_LEN], const char *text, size_t len) {
+    stt_pend *x = conn_id ? stt_posting(conn_id, idem) : NULL;
+    if (!x) return;
+    char *t = malloc(len + 1);
+    if (!t) return;
+    memcpy(t, text, len);
+    t[len] = '\0';
+    free(x->text);
+    x->text = t;
+}
+
 /* A free-talk post was refused by the send path (archived meanwhile, rate,
  * membership): told as a refusal of the segment. Returns 1 if it was one. */
 int ocd_nl_stt_post_failed(int ep, conn **conns, conn *c, const ocd_dbres *r) {
@@ -131,6 +142,28 @@ void ocd_nl_deliver_stt_results(int ep, conn **conns, ocd_dbwriter *dbw) {
     while (ocd_nl_stt && ocd_stt_worker_next_result(ocd_nl_stt, &res)) {
         stt_pend *x = stt_find(res.req_id);
         conn *c = x ? ocd_nl_find_by_id(conns, x->conn_id) : NULL;
+        if (x && x->mode == OCW_STT_MODE_CALL) {
+            /* A call's transcript (CALLS.md §8.5): the words are a line of it,
+             * kept though their speaker has gone since, and go back to the
+             * speaker as push to talk's do. A stopping run may be told now. */
+            uint64_t call = x->channel_id;
+            uint32_t sid = x->segment_id;
+            uint64_t speaker = x->user_id, heard = x->heard_ms;
+            size_t samples = x->samples;
+            if (!res.ok) fprintf(stderr, "stt: %s\n", res.reason);
+            stt_unlink(x);
+            if (c) {
+                if (res.ok) stt_send_text(ep, conns, c, sid, 0, res.text ? res.text : "");
+                else if (stt_refuse(c, sid, OCW_ERR_STT_UNAVAILABLE, "recognition failed") == 0) {
+                    ocd_nl_flush_out(c);
+                    ocd_nl_update_interest(ep, c);
+                }
+            }
+            if (res.ok) ocd_nl_call_tr_heard(ep, conns, call, speaker, heard, samples, res.text);
+            free(res.text);
+            ocd_nl_call_tr_settle(call);
+            continue;
+        }
         if (!x || !c) {
             if (x) stt_unlink(x);
             free(res.text);
@@ -150,7 +183,7 @@ void ocd_nl_deliver_stt_results(int ep, conn **conns, ocd_dbwriter *dbw) {
         if (text) ocd_stt_mentions(res.text, (const char *const *)x->names, x->n_names, text, cap);
         free(res.text);
         if (!text) { uint32_t sid = x->segment_id; stt_unlink(x); (void)stt_refuse(c, sid, OCW_ERR_INTERNAL, "out of memory"); continue; }
-        if (x->mode == OCW_STT_MODE_PTT || !text[0]) {
+        if (x->mode == OCW_STT_MODE_PTT || x->mode == OCW_STT_MODE_TRANSCRIPT || !text[0]) {
             stt_send_text(ep, conns, c, x->segment_id, 0, text);
             free(text);
             stt_unlink(x);
@@ -179,16 +212,39 @@ void ocd_nl_deliver_stt_results(int ep, conn **conns, ocd_dbwriter *dbw) {
         memcpy(j->idem, x->idem, OCD_IDEM_LEN);
         x->text = text;
         x->stage = STT_AT_POST;
-        ocd_dbwriter_submit(dbw, j);
+        ocd_nl_submit_content(ep, conns, dbw, j, "send", c->conn_id);
     }
 }
 
 /* A render the worker finished: record it, then start every connection that was
  * waiting for that handle. A waiter whose connection has gone, or which moved on
  * to something else, is simply dropped. */
+/* Renders waiting for memory, by handle: a listener who comes while one waits
+ * is told so too (heavy_budget.h). */
+#define TTS_QUEUED_MAX 32
+static uint8_t g_tts_queued[TTS_QUEUED_MAX][32];
+static int     g_n_tts_queued;
+
+static int tts_queued_at(const uint8_t handle[32]) {
+    for (int i = 0; i < g_n_tts_queued; i++) if (!memcmp(g_tts_queued[i], handle, 32)) return i;
+    return -1;
+}
+
 void ocd_nl_deliver_tts_results(int ep, conn **conns, ocd_dbwriter *dbw) {
     ocd_tts_result res;
     while (ocd_nl_tts && ocd_tts_worker_next_result(ocd_nl_tts, &res)) {
+        int qi = tts_queued_at(res.handle);
+        if (res.status == OCD_TTS_QUEUED) {
+            if (qi < 0 && g_n_tts_queued < TTS_QUEUED_MAX) memcpy(g_tts_queued[g_n_tts_queued++], res.handle, 32);
+            /* It waits for memory: each listener waiting for it is told, and keeps waiting. */
+            for (tts_wait *wt = ocd_nl_tts_waits; wt; wt = wt->next) {
+                if (memcmp(wt->handle, res.handle, 32) != 0) continue;
+                conn *c = ocd_nl_find_by_id(conns, wt->conn_id);
+                if (c) ocd_nl_send_heavy_queued(ep, conns, c, OCW_HEAVY_KIND_TTS, wt->message_id);
+            }
+            continue;
+        }
+        if (qi >= 0) memcpy(g_tts_queued[qi], g_tts_queued[--g_n_tts_queued], 32);   /* done waiting */
         if (res.status == OCD_TTS_OK) {
             ocd_job *sj = ocd_job_new(OCD_JOB_TTS_STORE, 0);
             if (sj) {
@@ -400,13 +456,25 @@ static void stt_append(stt_pend *x) {
 }
 
 /* A connection closed: whatever it had waiting is dropped, audio included. A
- * segment already with the worker comes back to nobody and is freed then. */
+ * segment already with the worker comes back to nobody and is freed then --
+ * but for a call's transcript, which keeps its words (CALLS.md §8.5). */
 void ocd_nl_stt_drop_conn(uint64_t conn_id) {
     for (stt_pend **pp = &ocd_nl_stt_pend; *pp;) {
         stt_pend *x = *pp;
-        if (x->conn_id == conn_id) { *pp = x->next; ocd_nl_stt_free(x); }
+        if (x->conn_id == conn_id && !(x->mode == OCW_STT_MODE_CALL && x->stage == STT_AT_WORKER)) {
+            *pp = x->next;
+            uint64_t call = x->mode == OCW_STT_MODE_CALL ? x->channel_id : 0;
+            ocd_nl_stt_free(x);
+            if (call) ocd_nl_call_tr_settle(call);
+        }
         else pp = &x->next;
     }
+}
+
+size_t ocd_nl_stt_for_call(uint64_t call_id) {
+    size_t n = 0;
+    for (stt_pend *p = ocd_nl_stt_pend; p; p = p->next) if (p->mode == OCW_STT_MODE_CALL && p->channel_id == call_id) n++;
+    return n;
 }
 
 /* Voice input (REQ-296-300, ARCH-112): one segment of speech, uploaded
@@ -420,14 +488,19 @@ int ocd_nl_frame_stt_begin(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, con
     const char *why = "";
     if (!ocd_nl_stt) { refuse = OCW_ERR_STT_UNAVAILABLE; why = "voice input is off"; }
     else if (c->stt_up.active || sb.sample_count == 0 ||
-             (sb.mode != OCW_STT_MODE_PTT && sb.mode != OCW_STT_MODE_FREE) ||
-             (sb.mode == OCW_STT_MODE_FREE && sb.channel_id == 0)) {
+             (sb.mode != OCW_STT_MODE_PTT && sb.mode != OCW_STT_MODE_FREE && sb.mode != OCW_STT_MODE_TRANSCRIPT &&
+              sb.mode != OCW_STT_MODE_CALL) ||
+             ((sb.mode == OCW_STT_MODE_FREE || sb.mode == OCW_STT_MODE_CALL) && sb.channel_id == 0)) {
         refuse = OCW_ERR_TRANSFER_PROTOCOL; why = "bad segment";
+    }
+    else if (sb.mode == OCW_STT_MODE_CALL && !ocd_nl_call_tr_may_send(c->conn_id, c->user_id, sb.channel_id)) {
+        /* Only a consenting participant's speech, while the call is transcribed. */
+        refuse = OCW_ERR_FORBIDDEN; why = "this call is not transcribing your speech";
     }
     else if (sb.sample_count > (uint32_t)OCD_STT_MAX_SECS * OCW_STT_RATE) {
         refuse = OCW_ERR_SEGMENT_TOO_LONG; why = "segment too long";
     }
-    else if (sb.channel_id && ocd_nl_pdm_find(sb.channel_id)) {
+    else if (sb.mode != OCW_STT_MODE_CALL && sb.channel_id && ocd_nl_pdm_find(sb.channel_id)) {
         refuse = OCW_ERR_FORBIDDEN; why = "voice input is not offered in an encrypted conversation";
     }
     else if (stt_waiting(c->conn_id) >= STT_WAIT_MAX || !stt_rate_ok(c)) {
@@ -497,12 +570,14 @@ int ocd_nl_frame_stt_end(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const
     memcpy(x->idem, c->stt_up.idem, OCW_IDEM_SIZE);
     x->pcm = c->stt_up.pcm;
     x->samples = c->stt_up.samples;
+    x->user_id = c->user_id;
+    x->heard_ms = ocd_nl_wall_ms();
     memset(&c->stt_up, 0, sizeof c->stt_up);
     stt_append(x);
-    if (x->channel_id == 0) {
-        /* Push to talk with no conversation yet (the New message pane):
-         * nothing to check and nobody to mention, so straight to the
-         * worker. */
+    if (x->channel_id == 0 || x->mode == OCW_STT_MODE_CALL) {
+        /* Push to talk with no conversation yet (the New message pane), or a
+         * call's transcript, checked when it began: nothing to check and
+         * nobody to mention, so straight to the worker. */
         x->stage = STT_AT_WORKER;
         int16_t *pcm = x->pcm;
         x->pcm = NULL;
@@ -559,7 +634,11 @@ int ocd_nl_frame_voice_preview_get(int ep, conn **conns, conn *c, ocd_dbwriter *
             }
         }
     }
-    const char *preview = ocd_nl_tts_engine && ocd_nl_tts_engine->preview ? ocd_nl_tts_engine->preview : "";
+    /* A person's name (REQ-240): their pronunciation, looked up by the writer,
+     * in the voice named, or the first when theirs is not one of these. */
+    if (vp.user_id && voice < 0 && ocd_nl_tts && ocd_nl_tts_engine && ocd_nl_tts_engine->voices > 0) voice = 0;
+    const char *preview = vp.user_id ? "name"
+                        : ocd_nl_tts_engine && ocd_nl_tts_engine->preview ? ocd_nl_tts_engine->preview : "";
     int refuse = voice < 0 || !preview[0] ? OCW_ERR_TTS_UNAVAILABLE
                : !audio_rate_ok(c) ? OCW_ERR_TTS_UNAVAILABLE : 0;
     if (refuse) {                              /* nothing in flight to disturb */
@@ -571,7 +650,8 @@ int ocd_nl_frame_voice_preview_get(int ep, conn **conns, conn *c, ocd_dbwriter *
     j->user_id = c->user_id;
     j->message_id = 0;
     j->tts_voice = (uint8_t)voice;
-    j->tts_text = strdup(preview);
+    j->tts_text = vp.user_id ? NULL : strdup(preview);
+    j->target_user_id = vp.user_id;
     j->tts_model_version = strdup(ocd_nl_tts_engine->version);
     tts_lookup_sent(j);
     ocd_nl_xfer_submit(dbw, &c->xfer, j);
@@ -691,6 +771,8 @@ void ocd_nl_result_tts_meta(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *
     wait->next = ocd_nl_tts_waits;
     ocd_nl_tts_waits = wait;
     x->state = XFER_AUDIO_AWAIT_RENDER;
+    /* Joining a render that waits for memory: told so now. */
+    if (tts_queued_at(r->tts_handle) >= 0) ocd_nl_send_heavy_queued(ep, conns, c, OCW_HEAVY_KIND_TTS, r->message_id);
 }
 
 void ocd_nl_result_tts_stored(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r) {

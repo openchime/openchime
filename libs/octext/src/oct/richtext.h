@@ -60,13 +60,23 @@ enum {
                                  * the closing fence, both OCT_RT_DELIM |
                                  * OCT_RT_SPOILER_BLOCK; see oct_rt_spoilers */
 
-    OCT_RT_DELIM     = 0x8000    /* the delimiter bytes of the construct above */
+    OCT_RT_DELIM     = 0x8000,   /* the delimiter bytes of the construct above */
+
+    OCT_RT_MATH      = 0x10000,  /* $$x^2$$ within a line: a formula (MARKDOWN.md §1f),
+                                 * its source between two OCT_RT_DELIM | OCT_RT_MATH
+                                 * spans; nothing inside it is other markup */
+    OCT_RT_MATHBLOCK = 0x20000,  /* lines between a line of `$$` and the next one: a
+                                 * formula shown on its own line, the two `$$` lines
+                                 * OCT_RT_DELIM | OCT_RT_MATHBLOCK */
+    OCT_RT_COLOR     = 0x40000   /* `#3366ff` or `#f80`: a hex colour, the whole of
+                                 * it, which a frontend may show a swatch of
+                                 * (oct_rt_color_value); no delimiter span */
 };
 
 typedef struct {
     size_t   start;   /* byte offset into the body */
     size_t   len;     /* bytes */
-    uint16_t style;   /* one OCT_RT_* construct, optionally | OCT_RT_DELIM */
+    uint32_t style;   /* one OCT_RT_* construct, optionally | OCT_RT_DELIM */
 } oct_rt_span;
 
 /* Per message. Generous for real use; a bound so a pathological body cannot
@@ -125,6 +135,10 @@ typedef struct {
  *     with no brackets of its own. Anything else is literal text, in which the
  *     bare address still autolinks. Because the label can say anything, a
  *     frontend shows the address before opening one (MARKDOWN.md §4).
+ *   - `#` and exactly three or six hex digits is a colour (MARKDOWN.md §1g): one
+ *     OCT_RT_COLOR span over it all, when no letter, digit, `_` or `#` is just
+ *     before or just after it. Not inside code, a link or a link's label, so
+ *     `#general` and an address's `#fragment` stay what they are.
  *
 
  * Anything unmatched or ambiguous degrades to its literal source: an unclosed
@@ -197,6 +211,10 @@ size_t oct_rt_scan_cell(const char *body, size_t off, size_t len, oct_rt_span *o
  * Unix milliseconds. Returns 1, or 0 when `span` is not a time token. */
 int oct_rt_time_value(const char *body, size_t len, const oct_rt_span *span, int64_t *ms);
 
+/* The colour an OCT_RT_COLOR span names, as 0xRRGGBB; `#abc` is 0xaabbcc.
+ * Returns 1, or 0 when `span` is no colour of `body`. */
+int oct_rt_color_value(const char *body, size_t len, const oct_rt_span *span, uint32_t *rgb);
+
 /* The token for `ms` (whole minutes; seconds are written when not zero) into
  * `out`, NUL-terminated. Returns its length, or 0 if `cap` is too small. */
 size_t oct_rt_time_token(int64_t ms, char *out, size_t cap);
@@ -210,6 +228,10 @@ typedef struct oct_rt_clock {
     int     time24;     /* 24-hour clock, else 12-hour with AM/PM */
     int     utc;
     int64_t now_ms;
+    /* The reader's offset at any moment, when set: a line with several times
+     * (an excerpt, a message's spoken name) is then right for each one across
+     * a daylight-saving change, where `tz_min` is one moment's. */
+    int   (*tz_at)(int64_t ms);
 } oct_rt_clock;
 
 enum { OCT_RT_TIME_SHORT = 0,   /* "15:00" today, else "Fri 30 Oct, 15:00", or
@@ -307,5 +329,47 @@ char *oct_rt_local_times(const char *body, size_t len, const oct_rt_clock *clock
 
 /* oct_rt_flatten_at for no reader: time tokens in UTC, spoilers hidden. */
 size_t oct_rt_flatten(const char *body, size_t len, char *out, size_t cap);
+
+/* ---- workspace linkifiers (MARKDOWN.md §4) ------------------------------
+ *
+ * A pattern (oct/re.h) and an https template, such as `ENG-(\d+)` and
+ * `https://tracker.example/ENG-{1}`. Text a pattern matches, outside code,
+ * links and other constructs, becomes a link to the template with `{1}`..`{9}`
+ * filled from its groups. Applied when a body is read (oct_rt_scan), never
+ * stored. */
+#include "oct/re.h"
+#define OCT_LINKIFY_MAX           50
+#define OCT_LINKIFY_TEMPLATE_MAX  300
+
+typedef struct {
+    oct_re *re;
+    char    tmpl[OCT_LINKIFY_TEMPLATE_MAX + 1];
+} oct_linkifier;
+
+/* Whether `pattern` and `tmpl` make a linkifier: the pattern compiles, the
+ * template starts https://, is at most OCT_LINKIFY_TEMPLATE_MAX bytes, and
+ * names only groups the pattern has. 1, or 0 with the reason in `why`. */
+int oct_linkifier_check(const char *pattern, const char *tmpl, char *why, size_t why_cap);
+
+/* The linkifiers oct_rt_scan applies, in order, until set again; the list is
+ * the caller's and must outlive its use. NULL or 0 for none. */
+void oct_rt_linkifiers_set(const oct_linkifier *list, size_t n);
+
+/* Linkified spans added to `spans` (`n` of them, sorted by start, room for
+ * `max`): each match of a linkifier, in order of the list, that overlaps no
+ * code, link, time, table or earlier match, as an OCT_RT_LABELLED span with no
+ * delimiters. The new count, kept sorted. */
+size_t oct_rt_linkify(const char *body, size_t len, oct_rt_span *spans, size_t n, size_t max);
+
+/* The address a link span opens, into `out`: a bare link's own text, a
+ * labelled link's address, or a linkified span's expanded template. 1, or 0
+ * when `span` is none of them (or `out` too small). */
+int oct_rt_target_url(const char *body, size_t len, const oct_rt_span *span, char *out, size_t cap);
+
+/* `body` with each linkified match followed by its address in angle
+ * brackets, `ENG-42 <https://t.example/ENG-42>`, for a client that shows text
+ * as written (the terminal's): heap, NUL-terminated; NULL when nothing is
+ * linkified (or out of memory), the body then shown as it is. */
+char *oct_rt_linkified_text(const char *body, size_t len);
 
 #endif /* OCT_RICHTEXT_H */

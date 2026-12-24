@@ -137,6 +137,11 @@ oca_loopback_result oca_loopback_wait(oca_loopback *lb, int timeout_ms, const at
     return OCA_LOOPBACK_TIMEOUT;
 }
 
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+int oca_loopback_harness_expire(void) { return 0; }   /* no listener here to run out */
+void oca_loopback_port_harness(unsigned port) { (void)port; }      /* the browser comes back to the page itself */
+#endif
+
 oca_loopback_result oca_loopback_serve(oca_loopback *lb, int timeout_ms, const atomic_int *cancel) {
     return oca_loopback_wait(lb, timeout_ms, cancel, NULL, 0);
 }

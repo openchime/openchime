@@ -102,10 +102,27 @@ static size_t es_der(const uint8_t rs[64], uint8_t *der, size_t cap) {
     return o + 2;
 }
 
+static ocd_idt_result verify(const char *token, size_t tlen, const char *jwks, size_t jwks_len,
+                             const char *issuer, const char *client_id, const char *nonce, int asked,
+                             uint64_t now_s, ocd_idt_claims *out);
+
 ocd_idt_result ocd_idtoken_verify(const char *token, size_t tlen, const char *jwks, size_t jwks_len,
                                 const char *issuer, const char *client_id, const char *nonce,
                                 uint64_t now_s, ocd_idt_claims *out) {
     memset(out, 0, sizeof *out);
+    if (!nonce) return OCD_IDT_FORMAT;
+    return verify(token, tlen, jwks, jwks_len, issuer, client_id, nonce, 1, now_s, out);
+}
+
+ocd_idt_result ocd_idtoken_verify_unasked(const char *token, size_t tlen, const char *jwks, size_t jwks_len,
+                                        const char *issuer, const char *audience, uint64_t now_s, ocd_idt_claims *out) {
+    memset(out, 0, sizeof *out);
+    return verify(token, tlen, jwks, jwks_len, issuer, audience, "", 0, now_s, out);
+}
+
+static ocd_idt_result verify(const char *token, size_t tlen, const char *jwks, size_t jwks_len,
+                             const char *issuer, const char *client_id, const char *nonce, int asked,
+                             uint64_t now_s, ocd_idt_claims *out) {
     if (!token || !jwks || !issuer || !client_id || !nonce) return OCD_IDT_FORMAT;
     const char *d1 = memchr(token, '.', tlen);
     const char *d2 = d1 ? memchr(d1 + 1, '.', (size_t)(token + tlen - d1 - 1)) : NULL;
@@ -168,7 +185,7 @@ ocd_idt_result ocd_idtoken_verify(const char *token, size_t tlen, const char *jw
     if (oct_json_get(&pd, 0, "azp") >= 0) {
         if (oct_json_get_str(&pd, 0, "azp", azp, sizeof azp) != 0 || strcmp(azp, client_id) != 0) goto done;
     } else if (auds > 1) goto done;   /* several audiences: the party it was for must say */
-    if (oct_json_get_str(&pd, 0, "nonce", tnonce, sizeof tnonce) != 0 || strcmp(tnonce, nonce) != 0) goto done;
+    if (asked && (oct_json_get_str(&pd, 0, "nonce", tnonce, sizeof tnonce) != 0 || strcmp(tnonce, nonce) != 0)) goto done;
     if (oct_json_get_str(&pd, 0, "sub", out->sub, sizeof out->sub) != 0 || !out->sub[0]) goto done;
     /* Optional strings: absent is empty, but present and unreadable is refused. */
     static const char *const OPT[] = { "oid", "email", "name", "hd", "tid" };

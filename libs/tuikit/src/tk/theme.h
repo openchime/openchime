@@ -57,4 +57,9 @@ typedef struct {
 /* The active theme (a default is provided; swap later for user themes). */
 const tk_theme *tk_theme_active(void);
 
+/* The 256-colour cell nearest `rgb` (0xRRGGBB), by squared distance over the 6x6x6 cube
+ * and the grey ramp (16 to 255), the lower on a tie. The first sixteen are the terminal's
+ * own to colour, so never one of those. */
+tk_attr tk_theme_nearest256(uint32_t rgb);
+
 #endif /* TK_THEME_H */

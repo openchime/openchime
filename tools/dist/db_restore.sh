@@ -56,7 +56,7 @@ unzip -q -j "$W/rclone.zip" "rclone-${RCLONE}-linux-amd64/rclone" -d "$W"
 # one accepted, so a wrong secret is refused as a real provider would.
 "$W/rclone" serve s3 --addr 127.0.0.1:19000 --auth-key ci-key,ci-secret "$W/s3" > "$W/rclone.log" 2>&1 &
 RCLONE_PID=$!
-trap 'podman rm -f oc-a oc-b oc-d >/dev/null 2>&1 || true; kill "$RCLONE_PID" 2>/dev/null || true; podman unshare rm -rf "$W" 2>/dev/null || rm -rf "$W"' EXIT
+trap 'for c in oc-a oc-b oc-d; do podman rm -f "$c" >/dev/null 2>&1 || true; done; kill "$RCLONE_PID" 2>/dev/null || true; podman unshare rm -rf "$W" 2>/dev/null || rm -rf "$W"' EXIT
 for i in $(seq 1 30); do
   curl -s -o /dev/null http://127.0.0.1:19000/ && break
   sleep 1
@@ -80,6 +80,9 @@ healthz() {
 # them is an error: each database is db/ under its own prefix.
 replicas() { find "$W/s3/$BUCKET/${1:-$PREFIX}/db" -type f -name '*.ltx' 2>/dev/null | wc -l; }
 stray() { find "$W/s3/$BUCKET" -type f ! -path "$W/s3/$BUCKET/$PREFIX/db/*" ! -path "$W/s3/$BUCKET/$IDPREFIX/db/*" | head -5; }
+# A box's own files are its account's and closed to this user (ARCH-39), so they
+# are read and changed as podman's: "no such file" must not be "not allowed".
+boxed() { if [ "$(id -u)" = 0 ]; then "$@"; else podman unshare "$@"; fi; }
 # The deployment's files, 0600 as a deployment writes them.
 creds() {
   local dir="$1" secret="$2" data="${3:-$PREFIX}"
@@ -119,8 +122,12 @@ podman stop -t 30 oc-a >/dev/null
 echo "A: exited $(podman inspect -f '{{.State.ExitCode}}' oc-a) on SIGTERM; $(replicas) LTX files in the bucket"
 echo "--- A's log"; podman logs oc-a 2>&1 | tail -20
 podman rm oc-a >/dev/null
-[ -s "$W/data-a/cert.pem" ] || { error "A left no cert.pem"; exit 1; }
+boxed test -s "$W/data-a/cert.pem" || { error "A left no cert.pem"; exit 1; }
 [ -z "$(stray)" ] || { stray; error "A wrote to the bucket outside $PREFIX/db/ and $IDPREFIX/db/"; exit 1; }
+
+# Nothing it wrote was written as root: its volume is all the account's.
+left=$(boxed find "$W/data-a" ! -user 10001)
+[ -z "$left" ] || { error "A ran as root: $left"; exit 1; }
 
 # B: the same files, onto an empty volume.
 start oc-b "$W/data-b" -v "$W/creds:/etc/openchime:ro"
@@ -130,7 +137,7 @@ grep -qxF 'entrypoint: restore=ok' "$W/b-boot.log" \
   || { tail -40 "$W/b-boot.log"; error "B did not restore the database"; exit 1; }
 grep -qxF 'entrypoint: identity-restore=ok' "$W/b-boot.log" \
   || { tail -40 "$W/b-boot.log"; error "B did not restore the identity"; exit 1; }
-cmp -s "$W/data-a/cert.pem" "$W/data-b/cert.pem" \
+boxed cmp -s "$W/data-a/cert.pem" "$W/data-b/cert.pem" \
   || { error "B presents a different certificate from A: the restored database did not carry its identity"; exit 1; }
 echo "B: restored, and presents A's certificate"
 podman rm -f oc-b >/dev/null
@@ -143,7 +150,7 @@ grep -qxF 'entrypoint: identity-restore=ok' "$W/d-boot.log" \
   || { tail -40 "$W/d-boot.log"; error "D did not restore the identity"; exit 1; }
 grep -qxF 'entrypoint: restore=empty' "$W/d-boot.log" \
   || { tail -40 "$W/d-boot.log"; error "D did not begin its data again"; exit 1; }
-cmp -s "$W/data-a/cert.pem" "$W/data-d/cert.pem" \
+boxed cmp -s "$W/data-a/cert.pem" "$W/data-d/cert.pem" \
   || { error "D presents a different certificate from A: the kept identity was not used"; exit 1; }
 echo "D: data begun again, and presents A's certificate"
 podman rm -f oc-d >/dev/null
@@ -162,7 +169,7 @@ podman run --rm --name oc-e --network host -v "$W/data-e:/data" \
 echo "--- E's log"; tail -12 "$W/e.log"
 [ "$rc" -eq 3 ] && grep -qxF 'entrypoint: restore=failed' "$W/e.log" \
   || { error "E (a restore to a time with no copy) exited ${rc}, not 3 at the restore"; exit 1; }
-[ ! -e "$W/data-e/openchime.db" ] || { error "E started a database after its asked-for restore found nothing"; exit 1; }
+! boxed test -e "$W/data-e/openchime.db" || { error "E started a database after its asked-for restore found nothing"; exit 1; }
 echo "E: a restore with nothing to restore stopped the boot"
 
 # C: the same files with a wrong secret. The boot must fail, before
@@ -179,14 +186,14 @@ echo "--- C's log"; tail -20 "$W/c.log"
 # The identity is restored first, so that is where it stops.
 [ "$rc" -eq 3 ] && grep -qxF 'entrypoint: identity-restore=failed' "$W/c.log" \
   || { error "C failed (exit ${rc}), but not at the restore"; exit 1; }
-[ ! -e "$W/data-c/openchime.db" ] && [ ! -e "$W/data-c/identity/identity.db" ] \
+! boxed test -e "$W/data-c/openchime.db" && ! boxed test -e "$W/data-c/identity/identity.db" \
   || { error "C created a database after its restore failed"; exit 1; }
 echo "C: exited ${rc} at the restore, with no database created"
 
 # F: replication asked for with no place for the identity, and with
 # no endpoint.
 for missing in replica-identity-prefix replica-endpoint; do
-  rm -rf "$W/creds-f" "$W/data-f"
+  boxed rm -rf "$W/creds-f" "$W/data-f"
   mkdir -p "$W/creds-f" "$W/data-f"
   creds "$W/creds-f" ci-secret
   rm "$W/creds-f/$missing"
@@ -198,14 +205,14 @@ for missing in replica-identity-prefix replica-endpoint; do
   echo "--- F's log, without $missing"; tail -6 "$W/f.log"
   [ "$rc" -eq 1 ] && grep -qxF 'entrypoint: replica=misconfigured' "$W/f.log" \
     || { error "F (replication without $missing) exited ${rc}, not 1 as misconfigured"; exit 1; }
-  [ ! -e "$W/data-f/openchime.db" ] || { error "F started a database without $missing"; exit 1; }
+  ! boxed test -e "$W/data-f/openchime.db" || { error "F started a database without $missing"; exit 1; }
   echo "F: replication without $missing refused"
 done
 
 # G: data a newer daemon wrote. A's volume, copied, its schema
 # version raised past the newest this daemon has.
-cp -a "$W/data-a" "$W/data-g"
-sqlite3 "$W/data-g/openchime.db" \
+boxed cp -a "$W/data-a" "$W/data-g"
+boxed sqlite3 "$W/data-g/openchime.db" \
   'INSERT INTO schema_version(version) VALUES((SELECT MAX(version) FROM schema_version) + 1000);'
 rc=0
 podman run --rm --name oc-g --network host -v "$W/data-g:/data" \

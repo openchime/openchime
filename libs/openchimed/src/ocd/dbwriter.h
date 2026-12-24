@@ -12,6 +12,23 @@
 #ifndef OCD_DBWRITER_H
 #define OCD_DBWRITER_H
 
+/* What an address for mail is of (mail_addresses.kind), and a file that came in one. */
+enum { OCD_MAIL_KIND_CHANNEL = 0, OCD_MAIL_KIND_PERSON, OCD_MAIL_KIND_REPLY };
+typedef struct ocd_mail_file { char *key, *name, *mime; uint64_t size; uint8_t sha256[32]; } ocd_mail_file;
+
+/* An outbox row's state (EMAIL.md §4). */
+enum { OCD_EMAIL_STATE_WAITING = 0, OCD_EMAIL_STATE_SENT, OCD_EMAIL_STATE_REFUSED, OCD_EMAIL_STATE_LATE };
+
+/* A member's history floor (SCHEMA.md, channel_members.history_from_id):
+ * someone added to a DM "from now" reads nothing before the message that was
+ * newest when they were added. SQL that is true when message `M` is above
+ * user `U`'s floor in its conversation; every read path that leaves out what a
+ * block withheld from the reader uses it beside that, with the same `U` and
+ * `M` (both SQL text: a parameter like "?1", a column like "m.id"). */
+#define OCD_SQL_ABOVE_FLOOR(U, M) \
+    " (" M " > (SELECT COALESCE(MAX(hf.history_from_id), 0) FROM channel_members hf" \
+    "          JOIN messages hm ON hm.channel_id = hf.channel_id WHERE hm.id = " M " AND hf.user_id = " U ")) "
+
 #include "ocd/sum_worker.h"   /* summaries: the worker's batch and answer (ARCH-116) */
 #include <stddef.h>
 #include <stdint.h>
@@ -21,6 +38,7 @@
 /* At most this many URLs of a message are unfurled and stored (ARCH-105). */
 #define OCD_UNFURL_MAX_URLS 3
 #include "ocd/totp.h"       /* the sealed length of an outgoing webhook's secret */
+#include "ocd/scim.h"       /* SCIM provisioning's requests (AUTH.md §8.14) */
 
 #define OCD_IDEM_LEN 16
 
@@ -205,7 +223,7 @@ enum { OCD_JOB_AUTH = 1, OCD_JOB_SEND = 2, OCD_JOB_BACKFILL = 3, OCD_JOB_REGISTE
         * A write, and on the writer for the same reason CLIENT_ACK is. */
        OCD_JOB_MARK_ALL_READ = 105,
        /* A channel's long-form description (REQ-034). A read, on the reader. */
-       OCD_JOB_GET_CHANNEL_DESCRIPTION = 106,
+       OCD_JOB_GET_CHANNEL_DESCRIPTION = 106, OCD_JOB_GET_CHANNEL_INFO = 332,
        /* A managed workspace's first boot: create #general with a welcome
         * topic and description (ch_name carries the workspace's name). Write,
         * setup-time only. */
@@ -320,6 +338,10 @@ enum { OCD_JOB_AUTH = 1, OCD_JOB_SEND = 2, OCD_JOB_BACKFILL = 3, OCD_JOB_REGISTE
        /* SET_USER_MUTE: mute (mute_on 1) or unmute target_user_id for user_id
         * alone. Answered OCD_RES_MUTED_USERS to every connection of user_id. */
        OCD_JOB_SET_USER_MUTE = 154,
+       /* SET_SEARCH_EXCLUDE (REQ-081): channel_id left out of user_id's search
+        * (mute_on 1) or put back. Answered OCD_RES_SEARCH_EXCLUDED to every
+        * connection of user_id. */
+       OCD_JOB_SET_SEARCH_EXCLUDE = 289,
        /* Blocks and DM privacy. SET_BLOCK blocks (block_on 1) or unblocks
         * target_user_id for user_id; SET_DM_PRIVACY sets user_id's dm_privacy
         * (OCW_DM_PRIVACY_*). Both answered OCD_RES_BLOCKS to every connection of
@@ -475,14 +497,273 @@ enum { OCD_JOB_AUTH = 1, OCD_JOB_SEND = 2, OCD_JOB_BACKFILL = 3, OCD_JOB_REGISTE
         * lapsed one is cleared, and each person it was theirs answered with an
         * OCD_RES_NOTIFY_PREFS for all their connections; none due, one with
         * user_id 0, which sends nothing. Write. */
-       OCD_JOB_EXPIRE_MUTES = 286 };
+       OCD_JOB_EXPIRE_MUTES = 286,
+       OCD_JOB_ADD_TO_DM = 287,      /* people added to a DM in place (PROTOCOL.md §5.16g) */
+       /* SET_ALT_TEXT: attachment_id, alt; its uploader alone. OCD_RES_ALT_TEXT
+        * (channel_id, message_id, attachment_id, body = the description,
+        * members) or OCD_RES_ALT_TEXT_ERR. Write. */
+       OCD_JOB_SET_ALT_TEXT = 288,
+       /* CHANNEL_VISITED: stamp channel_members.last_visit_ms; no answer. */
+       OCD_JOB_CHANNEL_VISITED = 290,
+       /* A channel's bookmarks: listed (read), set (bm_id 0 adds), removed,
+        * moved. OCD_RES_BOOKMARKS (bm_rows; ch_fanout and members after a
+        * change) or OCD_RES_BOOKMARK_ERR. */
+       OCD_JOB_LIST_BOOKMARKS = 291, OCD_JOB_SET_BOOKMARK = 292, OCD_JOB_REMOVE_BOOKMARK = 293,
+       OCD_JOB_MOVE_BOOKMARK = 294,
+       /* GET_MESSAGE_VERSIONS: an edited message's earlier versions (REQ-051). */
+       OCD_JOB_MESSAGE_VERSIONS = 295,
+       /* SET_REMINDER (REQ-283): add, change, delete or list one's reminders. */
+       OCD_JOB_SET_REMINDER = 296,
+       /* Files a delete detached (REQ-052): listed, and one posted again. */
+       OCD_JOB_LIST_DELETED_FILES = 297, OCD_JOB_RESTORE_FILE = 298,
+       /* SET_LINKIFIER (MARKDOWN.md §4): owner or admin. */
+       OCD_JOB_SET_LINKIFIER = 299,
+       /* SET_CLOSED: channel_id, conv_close; the caller's alone. OCD_RES_CONV_CLOSED
+        * (user_id, channel_id, conv_close) to all their connections, or
+        * OCD_RES_CHANNEL_ERR. Write. */
+       OCD_JOB_SET_CLOSED = 300,
+       /* A DM turned into a private channel: proposed (ch_name the name),
+        * answered (dmc_agree), withdrawn. OCD_RES_DMCONV (the state now, to
+        * its members; with the channel's state when it was converted) or
+        * OCD_RES_CHANNEL_ERR. Write. */
+       OCD_JOB_DMCONV_PROPOSE = 301, OCD_JOB_DMCONV_ANSWER = 302, OCD_JOB_DMCONV_WITHDRAW = 303,
+       /* SET_TODO (REQ-231): todo_op on todo_id (0 to add), body the text,
+        * todo_due_ms and remind_at_ms; answered OCD_RES_TODO, to the person's
+        * every connection, or LIST_ERR. */
+       OCD_JOB_SET_TODO = 304,
+       /* The daily recap (REQ-310). RECAP_SET: `recap`, the whole; answered
+        * OCD_RES_RECAP to every connection of user_id, or CHANNEL_ERR.
+        * RECAP_GET: answered OCD_RES_RECAP to conn_id. RECAP_DUE, on the
+        * scheduled tick: queues the recaps due as summary requests; answered
+        * OCD_RES_RECAP_QUEUED. */
+       OCD_JOB_RECAP_SET = 305, OCD_JOB_RECAP_GET = 306, OCD_JOB_RECAP_DUE = 307,
+       /* A person's own file folders (REQ-143). LIST: theirs, answered
+        * OCD_RES_FILE_FOLDERS to the asker; read. SET: fld_op (OCW_FOLDER_*) on
+        * fld_id with fld_name and fld_position; ITEM: fld_op (OCW_FOLDER_ITEM_*)
+        * of attachment_id in fld_id; both write, answered OCD_RES_FILE_FOLDERS
+        * with fld_push for all the person's connections, or OCD_RES_FOLDER_ERR. */
+       OCD_JOB_LIST_FILE_FOLDERS = 308, OCD_JOB_SET_FILE_FOLDER = 309, OCD_JOB_FILE_FOLDER_ITEM = 310,
+       /* SCIM provisioning (scim.h, AUTH.md §8.14): one request, its route and
+        * what its body says in `scim` (heap); answered OCD_RES_SCIM. */
+       OCD_JOB_SCIM = 311,
+       /* A call's transcript told (REQ-306, CALLS.md §8.5): its lines from
+        * tr_from (ms into the call) on, as "Name: text", answered
+        * OCD_RES_TRANSCRIPT_LINES for the summary worker's notes when
+        * tr_want_notes; else posted in the call's chat as user_id, with
+        * tr_notes (heap, may be NULL) above them, answered
+        * OCD_RES_TRANSCRIPT_POSTED. Nothing when there are no lines. Write. */
+       OCD_JOB_TRANSCRIPT_POST = 320,
+       /* The web widget (WEB-WIDGET.md). SESSION: a visitor made (wg_create,
+        * its token's hash wg_token and its site wg_origin) or found by its
+        * token's hash; answered OCD_RES_WIDGET_SESSION (author_id the visitor,
+        * 0 for an unknown token; message_id its chat's opening, 0 before it wrote;
+        * channel_id where it is, wg_private when that is its own channel;
+        * wg_ready when it can write; `members` who answers; wg_emailed once
+        * it left an address). Write. POLL: the visitor user_id's chat after
+        * message wg_after, as the widget's JSON, answered
+        * OCD_RES_WIDGET_MESSAGES. Read. OPEN: where the chat user_id is about
+        * to begin goes, its channel made when it has one of its own, answered
+        * OCD_RES_WIDGET_OPENED. Write. EMAIL: the address `body` user_id left.
+        * Write. A visitor's own posts are SEND (the chat's opening, and every
+        * message in a channel of its own) and SEND_REPLY with `widget` set,
+        * which hold it to its own chat. */
+       OCD_JOB_WIDGET_SESSION = 330, OCD_JOB_WIDGET_POLL = 331, OCD_JOB_WIDGET_OPEN = 334, OCD_JOB_WIDGET_EMAIL = 335,
+       /* Whether the operator's webhook vouched (owh_ok) for the name visitor user_id gave. */
+       OCD_JOB_WIDGET_VOUCHED = 336,
+       /* Search channels (SEARCH-CHANNELS.md). CREATE: a channel of kind
+        * 'search' named ch_name, its query `body` and its scope sc_scope,
+        * for user_id. SET_QUERY: channel_id's query, by its creator, a notice
+        * in it saying so. Both answered OCD_RES_SEARCH_CHANNEL, or
+        * OCD_RES_CHANNEL_ERR. Write. */
+       OCD_JOB_CREATE_SEARCH_CHANNEL = 340, OCD_JOB_SET_SEARCH_QUERY = 341,
+       /* A channel's feeds (REQ-403). LIST: a channel's, to a reader of it;
+        * read. SET: feed_op (OCW_FEED_*) of feed_url, or of feed_id, by a
+        * manager, an admin or an owner; write. Both answered
+        * OCD_RES_CHANNEL_FEEDS (a change with ch_fanout, for its members), or
+        * OCD_RES_FEED_ERR. DUE: at most feed_limit feeds whose time has come,
+        * marked fetched now, answered OCD_RES_FEEDS_DUE; write. STORE: a
+        * fetch's outcome (feed_outcome, OCD_FEED_*) and the items to post
+        * (feed_posts), from the feed worker; write, answered with its posts and,
+        * when the list changed, OCD_RES_CHANNEL_FEEDS. */
+       OCD_JOB_LIST_CHANNEL_FEEDS = 342, OCD_JOB_SET_CHANNEL_FEED = 343, OCD_JOB_FEEDS_DUE = 344,
+       OCD_JOB_FEED_STORE = 345,
+       /* FILE_ACCESS (REQ-143): attachment_id, for user_id, who must be able
+        * to read it; answered OCD_RES_FILE_ACCESS (channel_id, fa_kind,
+        * fa_name, fa_members) or OCD_RES_FILE_ACCESS_ERR. Read. */
+       OCD_JOB_FILE_ACCESS = 346,
+       /* EDIT_SNIPPET (REQ-226): message_id's snippet attachment_id replaced by
+        * snip_new_id; answered OCD_RES_SNIPPET_EDITED (channel_id, the
+        * message's attachments now, members) or LIST_ERR. */
+       OCD_JOB_EDIT_SNIPPET = 347,
+       /* GET_SIDEBAR_SUGGESTIONS: for user_id; answered
+        * OCD_RES_SIDEBAR_SUGGESTIONS (suggest). Read. */
+       OCD_JOB_SIDEBAR_SUGGESTIONS = 348,
+       /* Email (EMAIL.md). EMAIL_DUE, on the scheduled messages' tick, writes
+        * what is owed into the outbox: OCD_RES_EMAIL_OWED with how many.
+        * EMAIL_DONE records what became of mail_row. SET_EMAIL_PREFS
+        * (email_prefs, for user_id) is answered OCD_RES_EMAIL_PREFS for every
+        * connection of theirs, or OCD_RES_NOTIFY_ERR. EMAIL_LINK: a confirm or
+        * unsubscribe link followed, mail_what of mail_address. */
+       OCD_JOB_EMAIL_DUE = 349, OCD_JOB_EMAIL_DONE = 350, OCD_JOB_SET_EMAIL_PREFS = 351, OCD_JOB_EMAIL_LINK = 352,
+       /* Mail in (EMAIL.md §10). MAIL_ADDRESS (mail_op, channel_id or 0 for
+        * user_id's own, mail_policy, mail_allow) answers OCD_RES_MAIL_ADDRESS;
+        * MAIL_OPEN (email) the channel of the conversation with that address.
+        * MAIL_POST, from the pipeline, answers OCD_RES_MAIL_POSTED, or
+        * OCD_RES_MAIL_REFUSED, for its mail_ticket. */
+       OCD_JOB_MAIL_ADDRESS = 353, OCD_JOB_MAIL_OPEN = 354, OCD_JOB_MAIL_POST = 355,
+       /* The HTTP API (webapi.h, API.md): one call of method wa_method by the
+        * agent user_id holding token token_id (its scopes wa_scopes), with its
+        * arguments wa_args. WEBAPI reads, on a reader; WEBAPI_WRITE writes,
+        * through the wire's own job for the act. Each is answered first with
+        * OCD_RES_WEBAPI, for conn_id; a write's own results follow it. */
+       OCD_JOB_WEBAPI = 356, OCD_JOB_WEBAPI_WRITE = 357,
+       /* An upload to the address files.getUploadURLExternal gave (API.md §9):
+        * `token` the address's ticket, taken once. OCD_RES_WEBAPI_UPLOAD with
+        * the upload's attachment_id, storage_key, att_size, filename, mime,
+        * user_id (the agent) and message_id (its token), or with err_code.
+        * Write. */
+       OCD_JOB_WEBAPI_UPLOAD = 358,
+       /* Apps (apppkg.h, dbwriter.apps.c), each an owner's or admin's (user_id):
+        * APP_UPLOAD a package (app_pkg) to wait for approval, as an install
+        * or an update of the app it names; APP_APPROVE or APP_DECLINE that
+        * upload (app_pending_id); APP_UNINSTALL an install (app_install_id);
+        * APP_LIST the installs and the uploads waiting. Each answers
+        * OCD_RES_APPS, or OCD_RES_APP_ERR with err_code and app_err.
+        * APP_DELEGATE_ADD a delegate key (app_text), APP_DELEGATE_REMOVE one
+        * by fingerprint (app_text), APP_DELEGATE_LIST them: OCD_RES_APP_DELEGATES.
+        * APP_RUNTIME switches an in-workspace app's runtime (app_install_id,
+        * app_on). APP_CODE_FIND the install by OAuth an approval code names
+        * (app_text, as typed): OCD_RES_APP_CODE, its app in apps[0], app_code
+        * the code, app_redirect where it returns. APP_CODE_DECIDE approves it
+        * (app_on) or declines it: approved, an upload waiting for that app is
+        * installed (its secrets, but never its bot token, in the result);
+        * OCD_RES_APPS. APP_OAUTH_ACCESS is oauth.v2.access: oa_client_id, and
+        * oa_code, oa_verifier and oa_redirect, or oa_refresh; answered
+        * OCD_RES_APP_OAUTH with app_json, the answer whole. Write. */
+       OCD_JOB_APP_CODE_FIND = 368, OCD_JOB_APP_CODE_DECIDE = 369, OCD_JOB_APP_OAUTH_ACCESS = 370,
+       /* An app's icon stored (app_text the key, app_pkg_len the size,
+        * app_sha): an attachment of its bot's (target_user_id) and its
+        * picture; OCD_RES_APPS with the bot's roster row. Asked by the loop
+        * alone, of nobody. Write. */
+       OCD_JOB_APP_ICON = 371,
+       /* App Home opened by user_id (APPS.md §8): the app of bot
+        * target_user_id, on tab app_text ("home" or "messages"), told if it
+        * subscribed. OCD_RES_OK. Write. */
+       OCD_JOB_APP_HOME_OPENED = 372,
+       /* Socket Mode (APPS.md §5.3): up to owh_limit of install
+        * app_install_id's waiting events, leased as OUTWH_TAKE leases a
+        * webhook's -- those due, or with app_on (its first connection) every
+        * one. OCD_RES_APP_SOCK_DUE with them in owh_due (each `app`) and
+        * app_install_id. Their outcomes come back as OUTWH_DONE with
+        * owh_app. Asked by the loop alone. Write. */
+       OCD_JOB_APP_SOCK_TAKE = 373,
+       /* Apps' slash commands and shortcuts (APPS.md §6). COMMANDS_LIST: what
+        * user_id may use in channel_id, OCD_RES_APP_COMMANDS. RUN: one run by
+        * user_id in channel_id (parent_id its thread, message_id a message
+        * shortcut's message), app_on its OCW_APP_RUN_* kind, app_text the
+        * command line or the shortcut's callback_id, app_install_id the
+        * shortcut's app, app_trigger the trigger_id the loop made and wa_base
+        * the workspace's address: OCD_RES_APP_RUN, what to deliver, or an
+        * OCD_RES_EPHEMERAL telling the person why not. RESPOND: a response
+        * (app_pkg, its JSON) to a response_url's token (app_text) -- or, with
+        * none, to response app_pending_id as its run's acknowledgement, which
+        * uses none of it: OCD_RES_APP_RESPOND, where and as whom it goes, or
+        * why not. Read and write. */
+       OCD_JOB_APP_COMMANDS_LIST = 374, OCD_JOB_APP_RUN = 375, OCD_JOB_APP_RESPOND = 376,
+       /* Interactions (APPS.md §7.2). APP_ACTION: user_id acted on block
+        * app_block's element app_el of a message (app_surface 0: channel_id,
+        * message_id) or a view (1: message_id the view), choosing app_text;
+        * app_trigger its trigger_id; OCD_RES_APP_RUN as a run's, app_on
+        * OCD_APP_ON_ACTION. APP_VIEW_SUBMIT: user_id submitted view
+        * message_id with its inputs' values (app_text, as APP_VIEW_SUBMIT
+        * carries them), or closed it (app_on 1): OCD_RES_APP_RUN (app_on
+        * OCD_APP_ON_SUBMIT or _CLOSED), or OCD_RES_APP_VIEW when the app is not
+        * asked. APP_VIEW_ANSWER: the app's acknowledgement (app_pkg) of view
+        * message_id's submission by user_id: OCD_RES_APP_VIEW. APP_HOME:
+        * user_id opened bot target_user_id's Home tab: OCD_RES_APP_VIEW, and
+        * app_home_opened to the app. */
+       OCD_JOB_APP_ACTION = 377, OCD_JOB_APP_VIEW_SUBMIT = 378, OCD_JOB_APP_VIEW_ANSWER = 379, OCD_JOB_APP_HOME = 380,
+       OCD_JOB_APP_UPLOAD = 359, OCD_JOB_APP_APPROVE = 360, OCD_JOB_APP_DECLINE = 361,
+       OCD_JOB_APP_UNINSTALL = 362, OCD_JOB_APP_LIST = 363, OCD_JOB_APP_DELEGATE_ADD = 364,
+       OCD_JOB_APP_DELEGATE_REMOVE = 365, OCD_JOB_APP_DELEGATE_LIST = 366, OCD_JOB_APP_RUNTIME = 367,
+       /* An in-workspace app's services (APPS.md §10.4; dbwriter.appsvc.c), the
+        * loop's for the runtime: app_on the OCD_APPSVC_* op, app_install_id
+        * whose, app_text the key, name, prefix, provider, state or token,
+        * app_pkg a value, target_user_id the person, wa_base the workspace's
+        * address. OCD_RES_APP_SVC with the answer's JSON in app_json (rt_rows
+        * for RT_LIST). */
+       OCD_JOB_APP_SVC = 381,
+       /* An owner's or admin's (user_id): APP_SECRET_SET sets secret app_text
+        * of app_install_id to app_pkg, audited, never shown again: OCD_RES_APPS.
+        * APP_HOOK_ROTATE makes app_install_id's inbound webhook address anew:
+        * OCD_RES_APP_HOOK, the address once in app_redirect. APP_LINKS lists
+        * user_id's connections to providers, or with app_on everyone's (an
+        * admin's): OCD_RES_APP_LINKS. APP_LINK_REVOKE ends target_user_id's
+        * connection to provider app_text of app_install_id -- their own, or
+        * anyone's for an admin: OCD_RES_APP_LINKS. */
+       OCD_JOB_APP_SECRET_SET = 382, OCD_JOB_APP_HOOK_ROTATE = 383, OCD_JOB_APP_LINKS = 384,
+       OCD_JOB_APP_LINK_REVOKE = 385,
+       /* APP_CLIENT_SECRET_ROTATE: a new OAuth client secret for app_install_id's
+        * app, the old one ended at once: OCD_RES_APPS, the secret once in
+        * app_client_secret. An owner's or admin's. */
+       OCD_JOB_APP_CLIENT_SECRET_ROTATE = 386,
+       /* APP_OPTIONS: user_id typed app_text into block app_block's external
+        * select app_el, of a message or a view as APP_ACTION names one;
+        * app_request the client's number for it. OCD_RES_APP_RUN, app_on
+        * OCD_APP_ON_OPTIONS, the block_suggestion to deliver (its
+        * app_response_id the request); or OCD_RES_APP_OPTIONS with why not. */
+       OCD_JOB_APP_OPTIONS = 387,
+       /* The apps acting as user_id by a user token (APPS.md §4): APP_GRANTS
+        * lists them, APP_GRANT_REVOKE ends app_install_id's, its token
+        * stopping at once, audited. Each a person's own. OCD_RES_APP_GRANTS. */
+       OCD_JOB_APP_GRANTS = 388, OCD_JOB_APP_GRANT_REVOKE = 389 };
+/* OCD_JOB_APP_SVC's ops. */
+enum { OCD_APPSVC_KV_GET = 1, OCD_APPSVC_KV_SET, OCD_APPSVC_KV_DELETE, OCD_APPSVC_KV_LIST,
+       OCD_APPSVC_FILE_PUT, OCD_APPSVC_FILE_GET, OCD_APPSVC_FILE_DELETE, OCD_APPSVC_FILE_LIST,
+       OCD_APPSVC_SECRET_GET, OCD_APPSVC_LINK_URL, OCD_APPSVC_LINK_GET, OCD_APPSVC_LINK_STORE,
+       OCD_APPSVC_STATE_TAKE, OCD_APPSVC_HOOK_FIND, OCD_APPSVC_RT_LIST, OCD_APPSVC_SCHED_DUE,
+       OCD_APPSVC_QUARANTINE, OCD_APPSVC_STATE_PEEK };
+/* Whether calendar expression `expr` (ocw_cron_valid) names a minute, in
+ * the server's time zone, after `last_ms` and no later than `now_ms`. */
+int ocd_app_cron_due(const char *expr, uint64_t last_ms, uint64_t now_ms);
+/* The services' quotas (APPS.md §10.4). */
+#define OCD_APP_KV_KEY_MAX     256u
+#define OCD_APP_KV_VALUE_MAX   (64u << 10)
+#define OCD_APP_KV_TOTAL_MAX   (4u << 20)        /* keys and values, an install's */
+#define OCD_APP_FILE_NAME_MAX  200u
+#define OCD_APP_FILE_MAX       (4u << 20)
+#define OCD_APP_FILES_MAX      (32u << 20)       /* an install's files together */
+#define OCD_APP_SECRET_MAX     4096u
+#define OCD_APP_LINK_STATE_MS  (10u * 60u * 1000u)
+#define OCD_APP_LIST_MAX       1000              /* keys or files a list gives */
+/* Where a person connects an account, and where the provider sends them back
+ * (APPS.md §10.4); where an install's inbound webhooks arrive (§11). */
+#define OCD_APP_CONNECT_PREFIX "/apps/connect/"
+#define OCD_APP_CONNECT_RETURN "/apps/connect/return"
+#define OCD_APP_HOOK_PREFIX    "/hooks/"
+/* A feed fetch's outcome (OCD_JOB_FEED_STORE). */
+enum { OCD_FEED_FAILED = 0, OCD_FEED_OK = 1, OCD_FEED_UNCHANGED = 2 };
+/* Failed fetches in a row that pause a feed. */
+#define OCD_FEED_FAILURES_MAX 10
+
+
+/* A SCIM request as the net loop parsed it. */
+typedef struct { ocd_scim_route route; ocd_scim_user user; } ocd_scim_job;
 
 /* Outgoing webhooks (docs/details/WEBHOOKS.md). A signing secret is 20 random
  * bytes, shown and used as its 40 hex digits; it is kept sealed under the
  * factor key (libs/openchimed/src/ocd/totp.h). */
 #define OCD_OUTWH_SECRET_LEN   OCD_TOTP_SECRET_LEN
-#define OCD_OUTWH_ATTEMPTS     8                       /* the first included */
-#define OCD_OUTWH_FIRST_RETRY_MS 1000u                 /* doubling after */
+/* Retries, Slack's: almost at once, a minute later, five minutes after that,
+ * then hourly; none later than OCD_OUTWH_RETRY_FOR_MS after the first
+ * attempt (ocd_dbw_owh_retry_at). */
+#define OCD_OUTWH_RETRY_FOR_MS (24ull * 60 * 60 * 1000)
+/* The retry reason of an endpoint that answered X-Slack-No-Retry: 1: never retried. */
+#define OCD_OUTWH_NO_RETRY     "no_retry"
+/* When to try again after failed attempt number `failed` (1 the first),
+ * `now`, for a delivery first tried at `first_at`; 0 when it is not tried
+ * again. */
+uint64_t ocd_dbw_owh_retry_at(uint64_t first_at, uint32_t failed, uint64_t now);
 #define OCD_OUTWH_DISABLE_MS   (24ull * 60 * 60 * 1000) /* failing this long: disabled */
 #define OCD_OUTWH_LEASE_MS     60000u                  /* a taken delivery's hold */
 #define OCD_OUTWH_TAKE_MAX     16
@@ -504,6 +785,12 @@ typedef struct {
     char    *url, *event_id, *payload;     /* heap */
     uint8_t  sealed[OCD_TOTP_SEALED_LEN];
     size_t   sealed_len;
+    /* An app's event (APPS.md §5): webhook_id is its install, url its
+     * events address, and it is signed with app_secret, its signing secret
+     * as the app was shown it, in place of a sealed one. */
+    uint8_t  app;
+    uint8_t  inws;                         /* an in-workspace app's: to its runtime, not posted */
+    char     app_secret[65];
 } ocd_outwh_due;
 
 /* At most this many tokens an agent holds (docs/details/MCP.md §3.1). */
@@ -519,6 +806,28 @@ typedef struct {
     uint64_t last_used_at_ms;
     char    *last_used_from;/* heap */
 } ocd_token_row;
+
+/* An app, as an owner or admin is shown it (OCD_RES_APPS): an install, or an
+ * upload waiting for approval. The manifest is the JSON as given, for the
+ * client to tell in words (ocw_manifest_parse). Strings heap. */
+/* A slash command or shortcut a person may use (OCD_RES_APP_COMMANDS). */
+typedef struct {
+    uint64_t install_id, bot_user_id;
+    uint8_t  kind, alias, channel_scoped;      /* OCW_APP_RUN_* */
+    char     app_key[64], app_name[96], name[64], callback_id[64], description[256], usage_hint[256];
+} ocd_app_cmd_row;
+
+typedef struct ocd_app_row {
+    uint64_t id;                 /* the install's, or the upload's */
+    uint8_t  pending;            /* an upload waiting */
+    uint8_t  update;             /* waiting, of an app installed now */
+    uint8_t  runtime_on;         /* an in-workspace app's runtime switch */
+    char    *app_key, *name, *version, *manifest, *signer;
+    char    *installed_version;  /* an update's: the version it replaces */
+    uint64_t bot_user_id, by, at_ms, quarantined_at_ms;
+    char    *secrets_set;        /* an install's secrets with a value, space-separated */
+    uint8_t  hook_set;           /* it has an inbound webhook address */
+} ocd_app_row;
 
 /* CALL_LOG's changes. JOIN opens user_id's stay and LEAVE closes it; INVITE
  * adds call_uids, asked by user_id; DECLINE marks user_id's invitation;
@@ -635,6 +944,7 @@ typedef struct ocd_job {
      * to allocate and nothing to free. */
     uint64_t       group_uids[8];
     uint16_t       n_group_uids;
+    uint8_t        dm_history;   /* ADD_TO_DM: OCW_DM_HISTORY_* */
 
     /* CREATE_CHANNEL */
     char          *ch_name;    /* heap */
@@ -643,6 +953,10 @@ typedef struct ocd_job {
     char          *grp_handle, *grp_name, *grp_desc;   /* heap */
     uint64_t      *grp_uids;                            /* heap */
     uint16_t       n_grp_uids;
+    /* GROUP_ADD_MEMBERS from usergroups.users.update: the people taken out in
+     * the same change, before grp_uids are put in. */
+    uint64_t      *grp_rm_uids;                         /* heap */
+    uint16_t       n_grp_rm_uids;
     uint8_t        ch_is_public;
 
     /* STORE_IDENTITY (persist the TLS cert+key PEM) */
@@ -671,13 +985,15 @@ typedef struct ocd_job {
     char          *pf_phone;
     char          *pf_timezone;
     char          *pf_voice_id;   /* read-aloud's voice (REQ-292); "" keeps the current one */
+    char          *pf_pronunciation;   /* how the name is said (REQ-240); "" clears it */
 
     /* Read-aloud (ARCH-111). LOOKUP reads message_id + user_id and needs the
      * model version to find a rendering made by THIS model; STORE and TOUCH
      * carry what the render worker produced. `tts_text` on a result is the
      * speakable form the daemon will hand the worker. */
     char          *tts_model_version;
-    char          *tts_text;      /* TTS_PREVIEW: the sentence, said in tts_voice */
+    char          *tts_text;      /* TTS_PREVIEW: the sentence, said in tts_voice; NULL with
+                                   * target_user_id: that person's pronunciation (REQ-240) */
     char          *tts_voices;    /* the engine's voice ids, comma separated */
     char          *tts_lang;      /* the language it speaks; picks the voice rules */
     char          *tts_blob_key;
@@ -720,10 +1036,23 @@ typedef struct ocd_job {
     uint8_t        mcp_outcome;
     char          *mcp_action, *mcp_target, *mcp_detail;
 
+    /* OCD_JOB_SCIM's request (heap). */
+    ocd_scim_job  *scim;
+
     /* A person's AI clients (OCD_JOB_OAUTH_*). Strings heap. `via` on a SEND
      * or SEND_REPLY: the client a post came through, stored on the message. */
     char          *oa_client_id, *oa_name, *oa_uris, *oa_redirect, *oa_challenge, *oa_state, *oa_resource;
     char          *oa_request, *oa_code, *oa_verifier, *oa_refresh, *via;
+    char          *oa_client_secret;   /* APP_OAUTH_ACCESS: an external app's client secret, if it sent one */
+    char          *oa_user_scope;      /* OAUTH_BEGIN of an app: what it asks of the person approving (user_scope) */
+    /* SEND, SEND_REPLY, EDIT: the message's Block Kit JSON (heap), checked;
+     * on an EDIT, blocks_set 1 replaces them (NULL takes them away), 0 keeps. */
+    char          *blocks;
+    uint8_t        blocks_set;
+    /* SEND, SEND_REPLY: the name and icon an app posts under
+     * (chat:write.customize), heap, NULL for its own; the icon an emoji's
+     * `:name:` or an https address. */
+    char          *author_name, *author_icon;
     uint32_t       oa_lifetime;
     uint8_t        oa_approve, oa_all;
     uint64_t       oa_conn_id;
@@ -756,6 +1085,9 @@ typedef struct ocd_job {
     char          *todo_name, *todo_desc;   /* heap */
     uint16_t       todo_task;
     uint8_t        todo_done;
+    /* SET_TODO: the op (OCW_TODO_*), the item (0 to add), its due time. */
+    uint8_t        todo_op;
+    uint64_t       todo_id, todo_due_ms;
     /* SET_WEBHOOK_STATE's desired state. Its own field rather than reusing
      * one of the *_op flags above: a reader should not have to know that "save_op"
      * secretly means "disabled" for a different job type. */
@@ -806,6 +1138,8 @@ typedef struct ocd_job {
     uint64_t       sched_at_ms; /* SCHEDULE / UPDATE_SCHEDULED: when to send */
     uint8_t        act_filter;  /* LIST_ACTIVITY: OCW_ACTF_* (REQ-139) */
     char          *recipients;  /* SET_DRAFT with no channel (REQ-229); heap */
+    uint64_t       draft_id;    /* SET_DRAFT: a named draft to replace or delete, 0 a new one */
+    char          *draft_name;  /* SET_DRAFT: a named draft's name, NULL the composer's; heap */
     uint8_t        idem[OCD_IDEM_LEN];
     uint8_t       *body;      /* heap (SEND / EDIT new body) */
     size_t         body_len;
@@ -868,9 +1202,11 @@ typedef struct ocd_job {
     uint32_t       media_duration_ms;
     uint16_t       media_width, media_height;
     uint64_t       media_poster_id;
+    uint64_t       media_transcript_id;   /* a video message's transcript upload; its text in snip_text */
     /* ...or, for a snippet (REQ-226), its title, language and the first bytes
      * of its text for search. All heap. */
     char          *snip_title, *snip_lang;
+    uint64_t       snip_new_id;   /* EDIT_SNIPPET: the new text's attachment */
     char          *snip_text;
     size_t         snip_text_len;
 
@@ -883,6 +1219,17 @@ typedef struct ocd_job {
     /* Self-service profile (REQ-020). SET_DISPLAY_NAME uses pf_name;
      * The password page uses pf_new_pw. */
     char          *pf_name;        /* heap */
+    char          *pf_section;     /* SET_PROFILE_FIELD: the field's section, heap; NULL none */
+
+    /* SET_REMINDER (REQ-283): `message_id` is the reminder's id (0 adds). */
+    uint8_t        rem_op, rem_repeat;
+    uint64_t       rem_user, rem_channel, rem_message, rem_at;
+    char          *rem_text;       /* heap */
+
+    /* SET_LINKIFIER: `message_id` is its id; op, position, pattern, address. */
+    uint8_t        lk_op;
+    uint16_t       lk_position;
+    char          *lk_pattern, *lk_address;   /* heap */
     char          *pf_new_pw;      /* heap */
 
     /* UNFURL_STORE (REQ-222): the fetched preview for one URL of message_id.
@@ -902,7 +1249,9 @@ typedef struct ocd_job {
     /* LIST_FILES: the keyset cursor -- the created-at and id of the last row the
      * caller has, 0/0 for the first page (REQ-143). */
     uint64_t       files_before_ms, files_before_id;
+    uint64_t       files_uploader;      /* LIST_FILES: one person's files only, 0 anyone's */
     uint64_t       audit_max_age_ms;  /* STORAGE_MAINT: age out audit entries past this */
+    uint32_t       maint_widget_days; /* STORAGE_MAINT: end the widget chats idle this long (0 = keep) */
     uint32_t       maint_rec_days;    /* STORAGE_MAINT: delete calls' recordings this old (0 = keep) */
     uint32_t       maint_retention_days; /* STORAGE_MAINT: delete messages and calls this old (REQ-250; 0 = keep) */
     int            maint_evict;       /* also evict oldest under pressure (REQ-215) */
@@ -932,9 +1281,26 @@ typedef struct ocd_job {
     uint8_t        call_del_what;
     uint64_t       call_del_id;
     /* CALL_TRANSCRIPT: the language (heap) and the lines (heap, each text heap). */
+    /* The web widget: a visitor's own post (the visitor, set by the loop's
+     * widget path alone), and WIDGET_SESSION's and WIDGET_POLL's fields. */
+    uint64_t       widget;
+    uint8_t        wg_create;
+    uint8_t        wg_token[32];
+    char          *wg_origin;
+    uint64_t       wg_after;
+    /* WIDGET_SESSION: the site's token for who the visitor is, or the name and
+     * address it gave itself (each heap, NULL when not given). */
+    char          *wg_id_token, *wg_name, *wg_email;
+    uint8_t        sc_scope;       /* CREATE_SEARCH_CHANNEL: OCW_SEARCH_SCOPE_* */
     char          *tr_lang;
     struct ocd_transcript_line *tr_lines;
     size_t         n_tr_lines;
+    size_t         tr_checked; /* CALL_TRANSCRIPT: lines before it already passed a content check (DLP.md); the writer ignores it */
+    /* TRANSCRIPT_POST: where the told part starts, whether notes are wanted
+     * first, and the notes (heap). */
+    uint32_t       tr_from;
+    uint8_t        tr_want_notes;
+    char          *tr_notes;
     /* ALERT_* (REQ-263): heap strings; the entry acknowledged. */
     char          *alert_key, *alert_message;
     uint64_t       alert_id;
@@ -944,10 +1310,14 @@ typedef struct ocd_job {
     uint32_t       sum_req;
     uint8_t        sum_scope;
     uint64_t       sum_start, sum_end;
+    uint64_t       sum_root;       /* OCW_SUM_THREAD: the thread's root */
+    uint64_t       sum_attachment;   /* OCW_SUM_FILE: the file */
     int            sum_tz;
     int64_t        sum_row;
     uint64_t       sum_notice;
     char          *sum_version;
+    /* RECAP_SET (REQ-310): the recap, whole. */
+    ocw_recap      recap;
     struct ocd_sum_batch *sum_batch;
     /* SET_PROFILE_FIELD: OCW_PROFILE_FIELD_SET/DELETE, the kind, the position. */
     uint8_t        pfd_op, pfd_kind;
@@ -960,12 +1330,100 @@ typedef struct ocd_job {
     uint64_t       owh_channels[OCW_OUTWH_MAX_CHANNELS];
     uint8_t        owh_secret[OCD_OUTWH_SECRET_LEN];
     uint8_t        owh_verified, owh_enabled, owh_ok;
+    uint8_t        owh_app;      /* OUTWH_DONE: owh_delivery is an app's (app_deliveries) */
     uint64_t       owh_id, owh_delivery;
+    /* ATTACH_CREATE, SET_ALT_TEXT: an image's description (heap; "" for none). */
+    char          *alt;
+
+    /* CREATE_CHANNEL: the topic and description it is made with (heap; "" for none). */
+    char          *ch_topic, *ch_descr;
+
+    /* A channel's bookmarks: which, where to, and its title and address (heap). */
+    uint64_t       bm_id;
+    uint16_t       bm_position;
+    uint8_t        bm_as_tab;
+    /* EMAIL_DONE: an outbox row, its tries, its state (OCD_EMAIL_STATE_*) and when
+     * it is next due; EMAIL_LINK: what (OCD_EMAIL_LINK_*) of whom; and, on an
+     * invitation, that its mail is not to be sent (the demo's limit). */
+    uint64_t       mail_row, mail_due_ms;
+    int            mail_attempts, mail_state, mail_what;
+    char           mail_address[256];
+    uint8_t        mail_withheld;
+    uint8_t        mail_op, mail_policy;       /* MAIL_ADDRESS */
+    char          *mail_allow;
+    /* MAIL_POST: the address's hash, who wrote, the files already in the store. */
+    uint64_t       mail_ticket;
+    uint8_t        mail_hash[32];
+    char           mail_from[256], mail_name[300];
+    struct ocd_mail_file *mail_files;
+    int            n_mail_files;
+    ocw_email_prefs email_prefs;
+    char           device[96];     /* AUTH: what the device calls itself (HELLO's client_info) */
+    char          *bm_title, *bm_address;
+
+    /* LIST_FILES: a search over names and types (heap; "" or NULL for none). */
+    char          *files_name;
+    uint8_t        conv_close;   /* SET_CLOSED: 1 closes, 0 opens */
+    uint8_t        dmc_agree;   /* DMCONV_ANSWER: 1 agrees, 0 declines */
+
+    /* File folders (OCD_JOB_*_FILE_FOLDER*). fld_name heap. LIST_FILES:
+     * files_folder_id, a folder of the asker's, in place of the channel. */
+    uint8_t        fld_op;
+    uint16_t       fld_position;
+    uint64_t       fld_id;
+    char          *fld_name;
+    uint64_t       files_folder_id;
+
+    /* A channel's feeds (OCD_JOB_*FEED*). Strings and feed_posts heap. */
+    uint8_t        feed_op, feed_outcome;
+    uint16_t       feed_limit;
+    uint64_t       feed_id;
+    char          *feed_url, *feed_title, *feed_etag, *feed_lm, *feed_last_item;
+    char         **feed_posts;          /* oldest first */
+    int            feed_n_posts, feed_more;
+
+    /* OCD_JOB_WEBAPI*: the method (ocd_webapi_method_id), the arguments and
+     * the token's scopes (heap); wa_base the workspace's "https://<host>";
+     * wa_idem the Idempotency-Key sent, if any. */
+    uint16_t                 wa_method;
+    struct ocd_webapi_args  *wa_args;
+    char                    *wa_scopes, *wa_base, *wa_idem;
+    uint8_t                  wa_bot;   /* the token is an app's bot's (docs/details/APPS.md §4) */
+    uint8_t                  wa_user;  /* the token is an app's user token: it acts as its person (APPS.md §4) */
+    /* An app's response to a run by this person (APPS.md §6): an ephemeral
+     * goes to them wherever they ran it, the bot a member there or not. */
+    uint64_t                 wa_respond;
+
+    /* OCD_JOB_APP_*: a package (heap), the upload or install named, a
+     * delegate key or fingerprint (heap), a switch. */
+    uint8_t                 *app_pkg;
+    size_t                   app_pkg_len;
+    uint64_t                 app_pending_id, app_install_id;
+    char                    *app_text;
+    uint8_t                  oa_app;   /* OAUTH_BEGIN: an app's install (oauth.h, OCD_APP_AUTHORIZE_PATH) */
+    uint8_t                  app_on;
+    /* APP_ICON: the stored icon's sha256 (app_text its storage key,
+     * app_pkg_len its size, target_user_id the bot). */
+    uint8_t                  app_sha[32];
+    char                     app_trigger[48];   /* APP_RUN, APP_ACTION, APP_VIEW_SUBMIT */
+    uint16_t                 app_block;         /* APP_ACTION */
+    int16_t                  app_el;
+    uint8_t                  app_surface;
+    uint32_t                 app_request;       /* APP_OPTIONS: the client's number for it */
 } ocd_job;
+
+/* What a run delivered to an app is (ocd_job.app_on, ocd_dbres.app_on): a
+ * command or shortcut (OCW_APP_RUN_*), or an interaction. */
+enum { OCD_APP_ON_ACTION = 3, OCD_APP_ON_SUBMIT = 4, OCD_APP_ON_CLOSED = 5, OCD_APP_ON_OPTIONS = 6 };
 
 /* CALL_AUTH's question: who of call_uids may be invited to call_id (CALLS.md
  * §1) -- each an account that is on and not a visitor. */
 enum { OCD_CALL_OP_INVITE = 1 };
+
+/* Apps' slash commands and shortcuts (APPS.md §6): where a run's response_url
+ * points, under the workspace's address; how long its trigger_id is good. */
+#define OCD_APP_RESPONSE_PREFIX "/apps/response/"
+#define OCD_APP_TRIGGER_MS      3000u
 
 /* --- Results (writer -> net thread) ------------------------------------- */
 
@@ -1142,6 +1600,7 @@ enum { OCD_RES_AUTH_OK = 1, OCD_RES_AUTH_ERR = 2, OCD_RES_SEND_OK = 3,
        OCD_RES_USAGE = 128, OCD_RES_USAGE_ERR = 129,
        /* Everyone user_id has muted (mu_ids), to every connection of theirs. */
        OCD_RES_MUTED_USERS = 130,
+       OCD_RES_SEARCH_EXCLUDED = 171,   /* se_ids: what user_id leaves out of search */
        /* Whom user_id blocks (bl_ids) and their dm_privacy (bl_privacy), to every
         * connection of theirs; the workspace's blocks (blk_entries) to an admin,
         * or why not (err_code). */
@@ -1205,7 +1664,120 @@ enum { OCD_RES_AUTH_OK = 1, OCD_RES_AUTH_ERR = 2, OCD_RES_SEND_OK = 3,
         * deliveries due (owh_due); a delivery's outcome written (owh_disabled
         * when it turned its webhook off). */
        OCD_RES_OUTWH_CHECK = 165, OCD_RES_OUTWH_SECRET = 166, OCD_RES_OUTWH_LIST = 167,
-       OCD_RES_OUTWH_ERR = 168, OCD_RES_OUTWH_DUE = 169, OCD_RES_OUTWH_DONE = 170 };
+       OCD_RES_OUTWH_ERR = 168, OCD_RES_OUTWH_DUE = 169, OCD_RES_OUTWH_DONE = 170,
+       OCD_RES_ALT_TEXT = 172, OCD_RES_ALT_TEXT_ERR = 173,
+       OCD_RES_BOOKMARKS = 174, OCD_RES_BOOKMARK_ERR = 175,
+       OCD_RES_MESSAGE_VERSIONS = 176, OCD_RES_MESSAGE_VERSIONS_ERR = 177,
+       OCD_RES_REMINDERS = 178, OCD_RES_REMINDER_ERR = 179,
+       OCD_RES_DELETED_FILES = 180, OCD_RES_RESTORE_FILE_ERR = 181,
+       OCD_RES_LINKIFIERS = 182, OCD_RES_LINKIFIER_ERR = 183,
+       OCD_RES_CONV_CLOSED = 184,
+       OCD_RES_DMCONV = 185,
+       /* One to-do item changed (OCD_JOB_SET_TODO): `todo_item`, for every
+        * connection of user_id. */
+       OCD_RES_TODO_ITEM = 186,
+       /* The daily recap: `recap` for user_id (to every connection of theirs when
+        * recap_all, else to conn_id); RECAP_QUEUED: `recap_queued` requests made. */
+       OCD_RES_RECAP = 187, OCD_RES_RECAP_QUEUED = 188,
+       /* A person's file folders (folders), and a refusal (err_code). */
+       OCD_RES_FILE_FOLDERS = 189, OCD_RES_FOLDER_ERR = 190,
+       /* A SCIM answer: scim_status and the JSON in body; with scim_fanout, an
+        * account deactivated or brought back, as USER_UPDATED (user_id, role,
+        * disabled), for its connections and every roster. */
+       OCD_RES_SCIM = 191,
+       /* TRANSCRIPT_POST: the lines for notes (body, NUL-terminated; call_id,
+        * author_id the poster, tr_from); the message posted, as
+        * RECORDING_DONE's. */
+       OCD_RES_TRANSCRIPT_LINES = 200, OCD_RES_TRANSCRIPT_POSTED = 201,
+       /* WIDGET_SESSION's and WIDGET_POLL's answers: the messages one JSON
+        * object a line in `body` (message_id the last one's id, 0 for none).
+        * OPENED: the chat of author_id goes in channel_id (0: nowhere), its own
+        * when wg_private, and opens with `body` (none when it is open already,
+        * at message_id). */
+       OCD_RES_WIDGET_SESSION = 210, OCD_RES_WIDGET_MESSAGES = 211, OCD_RES_WIDGET_OPENED = 212,
+       /* A search channel made or its query changed: ch_* and sc_* for
+        * CHANNEL_INFO and SEARCH_CHANNEL_INFO, to `members`. */
+       OCD_RES_SEARCH_CHANNEL = 220,
+       /* A channel's feeds (feeds), a refusal (err_code), the feeds due (feed_due). */
+       OCD_RES_CHANNEL_FEEDS = 221, OCD_RES_FEED_ERR = 222, OCD_RES_FEEDS_DUE = 223,
+       /* FILE_ACCESS's answer, and its refusal (err_code). */
+       OCD_RES_FILE_ACCESS = 224, OCD_RES_FILE_ACCESS_ERR = 225,
+       OCD_RES_SNIPPET_EDITED = 226,
+       OCD_RES_SIDEBAR_SUGGESTIONS = 227,
+       OCD_RES_EMAIL_OWED = 228, OCD_RES_EMAIL_PREFS = 229,
+       OCD_RES_MAIL_ADDRESS = 230, OCD_RES_MAIL_POSTED = 231, OCD_RES_MAIL_REFUSED = 232,
+       /* An HTTP API call's answer: wa_status and the JSON in wa_body; wa_ok,
+        * wa_target (a conversation as "#name") and wa_detail (ids and counts,
+        * never text) for its audit row. */
+       OCD_RES_WEBAPI = 233, OCD_RES_WEBAPI_UPLOAD = 234,
+       /* Apps: the installs and uploads waiting (apps); on an approval, the
+        * install's secrets, shown once (app_bot_token, app_level_token,
+        * app_signing_secret) and app_install_id. The delegate keys
+        * (app_delegates). A refusal: err_code and the reason (app_err). */
+       OCD_RES_APPS = 235, OCD_RES_APP_DELEGATES = 236, OCD_RES_APP_ERR = 237, OCD_RES_APP_CODE = 238,
+       OCD_RES_APP_OAUTH = 239,
+       /* A message one person sees, never stored (chat.postEphemeral):
+        * user_id whom, channel_id where, author_id by, server_time,
+        * parent_id the thread or 0, message_id its id, body. */
+       OCD_RES_EPHEMERAL = 240,
+       OCD_RES_APP_SOCK_DUE = 241,
+       /* OCD_JOB_APP_COMMANDS_LIST: channel_id and app_cmds. */
+       OCD_RES_APP_COMMANDS = 242,
+       /* OCD_JOB_APP_RUN: to deliver to app_install_id, whose bot is
+        * app_bot_id and name app_name -- by socket (app_socket) as app_json,
+        * or posted to app_redirect as the form app_form signed with
+        * app_signing_secret; app_on its OCW_APP_RUN_* kind; user_id who ran
+        * it, in channel_id (parent_id its thread), app_response_id its
+        * response_url's row; app_can_post whether its bot may post there. */
+       OCD_RES_APP_RUN = 243,
+       /* OCD_JOB_APP_RESPOND: wa_status and wa_body, the response_url's
+        * answer; when it is to be shown, app_bot_id says it, as an ephemeral to
+        * user_id or (app_can_post) a post, in channel_id ("C"/"D" prefix in
+        * app_code), in the thread app_redirect (a ts, or NULL), the response's
+        * text in app_json. */
+       OCD_RES_APP_RESPOND = 244,
+       /* A view for user_id to show or change: app_on the OCW_APP_VIEW_* op,
+        * message_id the view, app_install_id, app_bot_id and app_name whose,
+        * app_json the view's JSON, app_form the errors (ERRORS). conn_id, when
+        * set, is the only connection told (APP_HOME). */
+       OCD_RES_APP_VIEW = 245,
+       /* OCD_JOB_APP_SVC: app_on the op, app_json the answer (heap), or
+        * rt_rows (RT_LIST). */
+       OCD_RES_APP_SVC = 246,
+       /* OCD_JOB_APP_HOOK_ROTATE: app_install_id's address, once, in app_redirect. */
+       OCD_RES_APP_HOOK = 247,
+       /* OCD_JOB_APP_LINKS, _LINK_REVOKE: app_links. */
+       OCD_RES_APP_LINKS = 248,
+       /* An external select's options for connection conn_id's request
+        * app_response_id: app_json the app's answer, or app_err why none. */
+       OCD_RES_APP_OPTIONS = 249,
+       /* OCD_JOB_APP_GRANTS, _GRANT_REVOKE: app_grants, user_id's. */
+       OCD_RES_APP_GRANTS = 250 };
+
+/* An in-workspace app as its runtime loads it (OCD_APPSVC_RT_LIST). Heap strings. */
+typedef struct ocd_apprt_row {
+    uint64_t install, bot_user_id, token_id;
+    uint8_t  runtime_on, quarantined;
+    char    *name, *scopes, *manifest, *entry, *source;
+    size_t   source_len;
+    char     digest[65];         /* the package's, hex: a change means load again */
+} ocd_apprt_row;
+
+/* A person's connection to a provider an app names (OCD_RES_APP_LINKS). */
+typedef struct ocd_app_link_row {
+    uint64_t install_id, user_id, at_ms;
+    char     provider[64], app_name[96], user_name[96];
+} ocd_app_link_row;
+
+/* A user token's id as OCD_RES_TOKEN_PRINCIPAL gives it (message_id), and as
+ * a job carries it on (token_id): marked so, apart from principal_tokens'. */
+#define OCD_TOKEN_ID_USER (1ull << 62)
+
+/* An app acting as a person by a user token (OCD_RES_APP_GRANTS): never the token. */
+typedef struct ocd_app_grant_row {
+    uint64_t install_id, granted_ms, used_ms;
+    char     app_name[96], scopes[1024];
+} ocd_app_grant_row;
 
 /* One AI-client connection as a list shows it: never a token. */
 typedef struct {
@@ -1268,7 +1840,7 @@ typedef struct ocd_group_row {
  * says of it, the groups it has, and its members after the change. */
 typedef struct ocd_chan_brief {
     uint64_t  channel_id, created_at;
-    uint8_t   kind, is_public, archived;
+    uint8_t   kind, is_public, archived, post_policy, call_policy, hidden_tabs;
     uint8_t   groups_changed;   /* its groups changed: tell every member */
     char     *name, *topic;     /* heap */
     uint64_t  groups[OCW_MAX_CHANNEL_GROUPS];
@@ -1308,7 +1880,15 @@ typedef struct {
     char    *body, *attach_name;   /* heap */
     uint8_t  action;               /* body is the action text (REQ-058) */
     uint64_t remind_at;            /* its reminder (REQ-283), 0 for none */
+    uint64_t done_at;              /* checked off, 0 not */
 } ocd_saved_row;
+
+/* One to-do item (REQ-231). */
+typedef struct {
+    uint64_t id, due_ms, remind_at_ms, done_at_ms, created_at_ms;
+    char    *text;                 /* heap */
+    uint8_t  deleted;
+} ocd_todo_row;
 
 /* One activity item (REQ-139). `text` is the message body for a mention or a
  * reply, and the emoji for a reaction. */
@@ -1354,6 +1934,8 @@ typedef struct {
     uint8_t  kind;       /* OCW_CHANNEL_KIND / OCW_CHANNEL_KIND_DM */
     char    *topic;      /* heap; NULL = none (REQ-034) */
     uint8_t  archived;   /* REQ-035 */
+    uint8_t  post_policy;   /* OCW_POST_* */
+    uint8_t  closed;     /* a DM put out of this person's sidebar */
     uint64_t created_at;
     /* Sidebar ordering + badging for a client that caches nothing (ARCH-88):
      * the newest top-level message's time, and how many of them sit past this
@@ -1372,6 +1954,16 @@ typedef struct {
     uint64_t groups[OCW_MAX_CHANNEL_GROUPS];   /* the channel's groups (REQ-309) */
     uint16_t n_groups;
     uint8_t  e2e;              /* an encrypted DM (PRIVATE-DM.md) */
+    uint64_t last_visit;       /* last opened, or joined when never; 0 not a member */
+    uint8_t  may_leave;        /* a direct member, not only through a group */
+    uint8_t  call_policy;      /* OCW_CALLS_* */
+    uint8_t  hidden_tabs;      /* OCW_TAB_* */
+
+    /* This user's read position in it (REQ-201): the newest message they have
+     * acked, 0 when none -- sent after the list so a client that keeps nothing
+     * between runs (ARCH-88) starts from where the person left off (ARCH-45). */
+    uint64_t read_upto;
+    uint32_t member_count;          /* its members (CHANNEL_LIST, protocol 92) */
 } ocd_channel_row;
 
 /* One row in a NOTIFY_PREFS result (REQ-130): a channel and its level. */
@@ -1383,7 +1975,7 @@ typedef struct { uint64_t channel_id; uint8_t level; uint8_t muted; uint8_t foll
 /* One row in a CLIENT_SETTINGS result: a synced key/value. */
 typedef struct { char *key; char *value; } ocd_client_setting_row;
 typedef struct { uint64_t id, channel_id, thread_root, updated_ms;
-                 char *recipients, *body; } ocd_draft_row;
+                 char *recipients, *body, *name; } ocd_draft_row;   /* name: "" the composer's */
 /* One scheduled message (REQ-224). `state` is OCW_SCHED_*; `fail_reason` is set
  * only when the sweep could not deliver it, and is what the author is shown. */
 typedef struct { uint64_t id, channel_id, thread_root, send_at_ms, created_ms;
@@ -1400,7 +1992,11 @@ enum { OCD_AUDIT_ADMIN = 1, OCD_AUDIT_ACCOUNT = 2,
        /* What reached the MCP surface (REQ-325): one row per tool call. Kept
         * 365 days whatever the other families' age, so heavy reading cannot
         * push their entries out. */
-       OCD_AUDIT_MCP = 5 };
+       OCD_AUDIT_MCP = 5,
+       /* Send-time data-loss prevention's decisions (REQ-277, DLP.md):
+        * dlp.replace, dlp.block, dlp.failure, dlp.unscanned_e2e -- who, where
+        * and what was decided, never what was written. */
+       OCD_AUDIT_DLP = 6 };
 #define OCD_AUDIT_MCP_KEEP_MS (365ull * 24 * 60 * 60 * 1000)
 
 enum { OCD_RECLAIM_NONE = 0, OCD_RECLAIM_ORPHAN = 1,
@@ -1457,10 +2053,14 @@ typedef struct {
     /* The voice this person is read aloud in (REQ-292). Everyone hears the same
      * one for the same author, so the roster carries it like a name decoration. */
     char    *voice_id;      /* heap; may be "" */
+    char    *pronunciation; /* heap; may be "": how the name is said (REQ-240) */
     uint8_t  flags;         /* OCW_USER_SYSTEM: the workspace's own sender */
     /* Out of office (REQ-122), as stored: the reader decides whether it is in force. */
     uint64_t ooo_start, ooo_end;
     char    *ooo_message;   /* heap; may be "" */
+    /* The newest of their sessions' last use: filled for LIST_USERS' answer
+     * to an owner or an admin alone, 0 in every list sent to others. */
+    uint64_t last_seen;
 } ocd_user_row;
 
 /* One message to replay on reconnect (rendered as a BROADCAST by the net thread),
@@ -1479,7 +2079,10 @@ typedef struct {
     uint32_t duration_ms;
     uint16_t width, height;
     uint64_t poster_id;
+    uint64_t transcript_id;      /* a video message's transcript upload, or 0 */
     char    *title, *language;   /* heap; a snippet's (REQ-226), else NULL */
+    char    *alt;                /* heap; an image's description, "" for none */
+    uint64_t edited_at;          /* a snippet's last edit by its uploader, 0 none */
 } ocd_attach_meta;
 
 typedef struct {
@@ -1494,11 +2097,15 @@ typedef struct {
     ocd_attach_meta attach[OCW_MAX_ATTACH];  /* linked attachments (REQ-140) */
     size_t         n_attach;
     char    *author_name;  /* heap; override display name (webhooks), else NULL */
+    char    *author_icon;  /* heap; the icon an app posted it under, else NULL */
     /* Pin state (REQ-230). A BROADCAST carries none, so without this every pin
      * vanished the moment a client reloaded — the same defect the reaction
      * replay above exists to prevent. */
     uint64_t pinned_by;    /* 0 when not pinned */
     uint64_t pinned_at;
+    /* When it was last edited (REQ-051), 0 never: a BROADCAST says nothing of
+     * it, so the replay sends a MSG_EDITED, and "(edited)" survives a reload. */
+    uint64_t edited_at;
     /* Saved-for-later state (REQ-231), for the REQUESTING user only — a pin is a
      * channel-wide fact, this is private, so it can never travel in a fan-out
      * BROADCAST. It rides the per-connection replay and the net thread turns it
@@ -1506,11 +2113,13 @@ typedef struct {
     uint8_t  saved;
     uint64_t saved_at;
     uint64_t remind_at;   /* the saved item's reminder (REQ-283), 0 for none */
+    uint64_t saved_done_at;   /* when it was checked off (REQ-231), 0 not */
     /* Folded away by the REQUESTING user, likewise private to them: the net
      * thread replays it as a COLLAPSED_UPDATED down this connection. */
     uint8_t  collapsed;
     /* The AI client it was posted through (messages.via), heap, NULL for none. */
     char    *via;
+    char    *blocks;       /* its Block Kit (message_blocks), heap, NULL for none */
     uint8_t  kind;         /* OCW_MSG_KIND_*: a call event is drawn as history (REQ-304) */
     uint64_t call_id;      /* a call message's call (CALLS.md §1), 0 for none */
     uint64_t call_line;    /* SEARCH: a transcript line's id (its hit), 0 for a message */
@@ -1582,6 +2191,15 @@ typedef struct ocd_dbres {
     size_t         body_len;
     uint64_t      *members;   /* heap; user ids to fan the broadcast out to */
     size_t         n_members;
+    uint8_t        wg_private, wg_ready, wg_emailed;   /* WIDGET_SESSION, WIDGET_OPENED */
+    uint64_t      *wg_gone;   /* heap; STORAGE_MAINT: the visitors whose chats it ended */
+    uint8_t       *wg_kept;   /* heap, beside wg_gone: 1 for a visitor kept, whose session stays */
+    size_t         n_wg_gone;
+    /* WIDGET_SESSION: what to ask the verification webhook about the name the
+     * visitor just gave (heap; NULL when there is nothing to ask); wg_signed
+     * when the site's token said who it is, err_code when that was refused. */
+    char          *wg_vouch;
+    uint8_t        wg_signed;
     /* REPLY_OK only: parallel to members, 1 where that member is in the thread
      * (ARCH-104). THREAD_REPLY's `participant` byte is the one per-recipient
      * field on a fan-out frame, and the net thread has no database to ask, so
@@ -1599,6 +2217,7 @@ typedef struct ocd_dbres {
     uint16_t       unres_total;     /* everyone it could not reach, beyond unres's eight (REQ-308) */
     size_t         n_attach;
     char          *author_name;  /* heap; SEND_OK/WEBHOOK_POSTED override name, else NULL */
+    char          *author_icon;  /* heap; SEND_OK/REPLY_OK/EPHEMERAL: the icon an app posted under, else NULL */
     /* SEND_OK, REPLY_OK, RESTORE_OK, WEBHOOK_POSTED, NOTICE: the send stored
      * a broadcast mention row, so a broadcast in the body notifies (REQ-221). */
     uint8_t        broadcast_stored;
@@ -1680,9 +2299,11 @@ typedef struct ocd_dbres {
     uint64_t       ch_created_at;
     char          *ch_topic;        /* heap; NULL = none (REQ-034) */
     uint8_t        ch_archived;     /* REQ-035 */
+    uint8_t        ch_post_policy;  /* OCW_POST_*: who may post */
     /* CHANNEL_INFO from an UPDATE_CHANNEL fans to every member, not just the
      * actor: a rename or archive changes what everyone's sidebar should say. */
     uint8_t        ch_fanout;
+    uint8_t        ch_reply_only;   /* GET_CHANNEL_INFO: to the asking connection alone */
     uint64_t       ch_peer;         /* DM (ch_kind=1): the other participant's id (0 = not a DM) */
     /* GROUP DM (REQ-056): every participant, including the actor. Empty for a
      * channel and for a 1:1 DM, whose other participant is ch_peer. Carried so a
@@ -1693,6 +2314,8 @@ typedef struct ocd_dbres {
     /* CHANNEL_INFO: the channel is an encrypted DM. SEND_OK, REPLY, EDIT_OK: the
      * message is in one (its body is ciphertext: no previews, no transcripts). */
     uint8_t        ch_e2e;
+    uint8_t        ch_call_policy;  /* OCW_CALLS_*: who may start a call from it */
+    uint8_t        ch_hidden_tabs;  /* OCW_TAB_*: the tabs hidden in it */
     /* CHANNEL_INFO answering an encrypted DM's opening (PDM_OPEN); channel_id 0
      * when it could not be made. */
     uint8_t        pdm_open;
@@ -1702,6 +2325,15 @@ typedef struct ocd_dbres {
     /* CHANNEL_INFO: who made the channel (0 unknown) and its managers
      * (REQ-036b), heap, at most OCW_MAX_CHANNEL_MANAGERS. */
     uint64_t       ch_creator;
+    /* Search channels (SEARCH-CHANNELS.md): one's query (heap), scope and
+     * creator; and a list of them (heap), each with its members (heap) when a
+     * message just posted matches it, or as a channel list names them. */
+    char          *sc_query;
+    uint8_t        sc_scope;
+    uint64_t       sc_creator;
+    struct ocd_sc_hit { uint64_t channel_id; char *query; uint8_t scope; uint64_t creator;
+                        uint64_t *members; size_t n_members; } *sc_hits;
+    size_t         n_sc_hits;
     uint64_t      *ch_managers;
     uint16_t       n_ch_managers;
 
@@ -1731,12 +2363,17 @@ typedef struct ocd_dbres {
     const char     *central_why;
     uint16_t        invite_uses;    /* INVITE_OK: how many may redeem it; 0 = no limit */
     uint8_t         disabled;       /* USER_UPDATED: the target's disabled flag */
+    uint16_t        scim_status;    /* SCIM: the HTTP status */
+    uint8_t         scim_fanout;    /* SCIM: an account's active flag changed */
     ocd_user_row    *ulist;          /* USER_LIST: heap array */
     size_t          n_ulist;
     /* Set on any result whose job created an account: `ulist` then holds that
      * one member's row, which the loop sends everyone connected as a USER_LIST
      * of one, so every roster gains them without asking (PROTOCOL.md §5.8). */
     uint8_t         joined;
+    /* With `joined`: who invited them (users.invited_by), 0 for nobody; that
+     * member's connections are told INVITEE_JOINED. */
+    uint64_t        joined_inviter;
 
     /* Reactions (REQ-070/071). REACTION_OK: emoji + op + aggregate count for the
      * fan-out (message_id/channel_id/user_id above, members for the recipients).
@@ -1782,6 +2419,15 @@ typedef struct ocd_dbres {
     uint64_t         remind_at;     /* SAVED_OK and REMINDER_DUE: the reminder, 0 for none */
     ocd_saved_row    *slist;
     size_t           n_slist;
+    /* To-do items (REQ-231): with SAVED_LIST every one open and those done in
+     * the last 30 days; OCD_RES_TODO the one that changed. Heap texts. */
+    ocd_todo_row     *todos;
+    size_t           n_todos;
+    ocd_todo_row     todo_item;
+    /* REMINDER_DUE for a to-do item: its id is message_id, its text here (heap). */
+    uint8_t          todo_reminder;
+    char            *todo_text;
+    uint64_t         saved_done_at;   /* SAVED_OK: when it was checked off, 0 not */
     ocd_activity_row *alist;
     size_t           n_alist;
     uint64_t         activity_seen;
@@ -1857,6 +2503,11 @@ typedef struct ocd_dbres {
     uint64_t           *mu_ids;        /* heap */
     uint16_t            mu_n;
     uint8_t             mu_have;
+    /* OCD_RES_SEARCH_EXCLUDED, and with the alert preferences at sign-in: the
+     * conversations user_id leaves out of their search (REQ-081). */
+    uint64_t           *se_ids;        /* heap */
+    uint16_t            se_n;
+    uint8_t             se_have;
     /* OCD_RES_BLOCKS, and with the alert preferences: whom user_id blocks and who
      * may start a DM with them. `bl_have` once read, so an empty list is sent. */
     uint64_t           *bl_ids;        /* heap */
@@ -1890,6 +2541,7 @@ typedef struct ocd_dbres {
      * the pairing a reader relies on. */
     char                   *st_emoji, *st_text, *pf_title, *pf_tz;
     char                   *pf_full_name, *pf_pronouns, *pf_phone, *pf_voice_id;
+    char                   *pf_pronunciation;
     /* Out of office (REQ-122), as stored. */
     uint64_t                pf_ooo_start, pf_ooo_end;
     char                   *pf_ooo_message;
@@ -1912,12 +2564,44 @@ typedef struct ocd_dbres {
     uint64_t                exp_attachment_id;
     char                   *exp_blob_key, *exp_src_key;
     uint64_t                exp_bytes, exp_src_size;
+    uint32_t                exp_width, exp_height;     /* the video's size, for its memory estimate */
     uint32_t                exp_duration_ms;
     uint8_t                 exp_cached;
     /* OCD_RES_TOKEN_LIST and OCD_RES_TOKEN_PRINCIPAL. */
     ocd_token_row           *ptokens;
     size_t                  n_ptokens;
     char                   *tok_scopes;
+    char                   *tok_purpose;   /* TOKEN_PRINCIPAL: "api", "bot" or "app" */
+    /* OCD_RES_APPS, OCD_RES_APP_DELEGATES, OCD_RES_APP_ERR (heap). */
+    ocd_app_row            *apps;
+    size_t                  n_apps;
+    struct ocd_apppkg_delegate *app_delegates;
+    size_t                  n_app_delegates;
+    uint64_t                app_install_id;
+    char                   *app_bot_token, *app_level_token, *app_signing_secret, *app_err;
+    char                   *app_client_secret;   /* an external app's OAuth client secret, once (APPS.md §9.2) */
+    char                   *app_code, *app_redirect, *app_json;
+    char                   *app_user_scope;   /* OCD_RES_APP_CODE: what it asks of the person alone, or NULL */
+    /* OCD_RES_APPS of an approval: the app's icon (heap), to be stored as its
+     * bot's picture (app_bot_id), by the loop, then OCD_JOB_APP_ICON. */
+    uint8_t                *app_icon;
+    size_t                  app_icon_len;
+    uint64_t                app_bot_id;
+    /* OCD_RES_APPS: install app_install_id's Socket Mode connections end
+     * (uninstalled, or its delivery no longer `socket`). */
+    uint8_t                 app_sockets_end;
+    ocd_app_cmd_row        *app_cmds;
+    size_t                  n_app_cmds;
+    char                   *app_form, *app_name;
+    uint8_t                 app_socket, app_can_post, app_on;
+    uint8_t                 app_inws;          /* APP_RUN: to an in-workspace app's runtime */
+    ocd_apprt_row          *rt_rows;           /* OCD_RES_APP_SVC of RT_LIST */
+    size_t                  n_rt_rows;
+    ocd_app_link_row       *app_links;         /* OCD_RES_APP_LINKS */
+    size_t                  n_app_links;
+    ocd_app_grant_row      *app_grants;        /* OCD_RES_APP_GRANTS */
+    size_t                  n_app_grants;
+    uint64_t                app_response_id;
     /* OCD_RES_MCP_CHANNELS and OCD_RES_MCP_MESSAGES. */
     ocd_mcp_chan            *mcp_chans;
     size_t                  n_mcp_chans;
@@ -1929,6 +2613,10 @@ typedef struct ocd_dbres {
      * token: message_id its connection, oa_name its client. */
     char                   *oa_client_id, *oa_name, *oa_uris, *oa_request, *oa_code, *oa_redirect, *oa_state;
     char                   *oa_error, *oa_access, *oa_refresh, *via;
+    /* SEND_OK, REPLY_OK, EDITED, EPHEMERAL: the message's blocks (heap), NULL
+     * none; blocks_set on an EDITED that changed them. */
+    char                   *blocks;
+    uint8_t                 blocks_set;
     uint8_t                 oa_page, oa_person;
     uint8_t                 oa_approve_echo;   /* DECIDED: approved; LIST: everyone's */
     ocd_conn_row            *oa_conns;
@@ -1995,6 +2683,7 @@ typedef struct ocd_dbres {
     uint8_t                 call_key[OCW_CALL_DEVICE_KEY_LEN];
     uint8_t                 call_codecs;
     uint64_t                call_id;         /* OCD_RES_CALL_STARTED, OCD_RES_CALL_EVENT */
+    uint32_t                tr_from;         /* OCD_RES_TRANSCRIPT_LINES: where the told part starts */
     char                   *call_subject;    /* OCD_RES_CALL_STARTED: the subject, heap */
     uint8_t                *frame;           /* OCD_RES_CALL_FRAME: the encoded answer, heap */
     size_t                  frame_len;
@@ -2026,17 +2715,28 @@ typedef struct ocd_dbres {
     uint8_t                 sum_status;
     uint64_t                sum_id;
     int64_t                 sum_start, sum_end;
+    uint64_t                sum_root;   /* OCW_SUM_THREAD: the thread's root */
     int                     sum_tz;
     char                   *sum_body, *sum_version;
     /* Every request waiting on a summary, and how many are ahead of it (0: it
      * is being made). Heap. */
     struct ocd_sum_place { uint64_t conn_id; uint32_t req_id; uint16_t position; } *sum_places;
     size_t                  n_sum_places;
+    /* With sum_notice: the other connections that asked for it, each answered
+     * as conn_id is (heap; their position unused). */
+    struct ocd_sum_place   *sum_also;
+    size_t                  n_sum_also;
     /* A finished request's notice (SUMMARY: `sum_notice` for `sum_user`, sent
      * live to conn_id if it still watches, else told as SUMMARY_READY); a
      * cancelled one's running row (`sum_row`, for the worker to stop). */
     uint64_t                sum_notice, sum_user, sum_made_at;
+    /* OCD_RES_RECAP (REQ-310): the person's recap; recap_all: told to every
+     * connection of theirs. OCD_RES_RECAP_QUEUED: how many requests it made. */
+    ocw_recap               recap;
+    uint8_t                 recap_all;
+    int                     recap_queued;
     uint8_t                 sum_scope;
+    uint64_t                sum_attachment;   /* SUMMARY_NEED of OCW_SUM_FILE: the file */
     int64_t                 sum_row;
     /* AUTH_OK: the person's notices not yet seen, oldest first. Heap. */
     struct ocd_sum_notice_row { uint64_t id, channel_id, start_ms, end_ms, made_at_ms; uint8_t scope, status; }
@@ -2046,7 +2746,8 @@ typedef struct ocd_dbres {
      * OCD_RES_PROFILE_INFO: the person's values. Heap, at most
      * OCW_MAX_PROFILE_FIELDS each. */
     struct ocd_pfd_row { uint64_t id; uint8_t kind; uint16_t position;
-                        char label[OCW_PROFILE_FIELD_LABEL_MAX + 1]; } *pfd;
+                        char label[OCW_PROFILE_FIELD_LABEL_MAX + 1];
+                        char section[OCW_PROFILE_FIELD_SECTION_MAX + 1]; } *pfd;
     size_t                  n_pfd;
     struct ocd_pfv_row { uint64_t field_id; char value[OCW_PROFILE_FIELD_VALUE_MAX + 1]; } *pfv;
     size_t                  n_pfv;
@@ -2058,8 +2759,77 @@ typedef struct ocd_dbres {
     uint8_t                 owh_disabled;
     ocd_outwh_row           *owh_rows;
     size_t                  n_owh_rows;
+    /* MESSAGE_VERSIONS (REQ-051): newest first. */
+    struct ocd_version_row { uint64_t replaced_at; uint8_t *body; size_t len; } *mv_rows;
+    size_t                  n_mv_rows;
+
+    /* REMINDERS (REQ-283): the creator's own, soonest first. */
+    struct ocd_reminder_row { uint64_t id, target_user, target_channel, message_id, next_at;
+                              uint8_t repeat; char *text; } *rem_rows;
+    size_t                  n_rem_rows;
+
+    /* DELETED_FILES (REQ-052): newest deletion first. */
+    struct ocd_deleted_file { uint64_t id, channel_id, size, deleted_at, deleted_by, uploader; char *name; } *df_rows;
+    size_t                  n_df_rows;
+
+    /* LINKIFIERS (MARKDOWN.md §4), in order: at sign-in, and on a change
+     * (`ch_fanout`, to everyone). */
+    struct ocd_linkifier_row { uint64_t id; uint16_t position; char *pattern, *address; } *lk_rows;
+    size_t                  n_lk_rows;
     ocd_outwh_due           *owh_due;
     size_t                  n_owh_due;
+    /* BOOKMARKS: a channel's, in order (heap, and each row's strings). */
+    struct ocd_bookmark_row { uint64_t id; char *title, *address; uint8_t as_tab; } *bm_rows;
+    size_t                  n_bm;
+
+    /* CONV_CLOSED: closed (1) or open again (0). CHANNEL_INFO from an OPEN_DM:
+     * the opener's conversation was closed and is open again, to tell their
+     * other connections. */
+    uint8_t                 conv_close, conv_reopened;
+
+    /* A DM's conversion: who proposed it (0 none waiting), to what name (heap),
+     * who has agreed; converted when it is a channel now. CHANNEL_LIST: the
+     * ones waiting in this person's DMs, each so (heap). */
+    struct ocd_dmconv { uint64_t channel_id, proposer; char *name; uint16_t n; uint64_t agreed[9]; }
+                            dmc, *dmc_pending;
+    size_t                  n_dmc_pending;
+    uint8_t                 dmc_converted;   /* the channel's state goes too: it was converted, or someone left it */
+
+    /* OCD_RES_FILE_FOLDERS: the person's folders, in order; names heap.
+     * fld_push: a change, for every connection of user_id's, not the asker's alone. */
+    /* OCD_RES_SIDEBAR_SUGGESTIONS: the sections their sidebar could have. */
+    ocw_sidebar_suggestions suggest;
+    uint32_t        email_owed;    /* OCD_RES_EMAIL_OWED, and whatever else wrote into the outbox */
+    ocw_email_prefs email_prefs;   /* OCD_RES_EMAIL_PREFS, and with NOTIFY_PREFS */
+    uint8_t         mail_on, mail_policy;
+    char            mail_address[300];
+    char           *mail_allow;
+    uint64_t        mail_ticket;
+    int             mail_status;
+
+    /* OCD_RES_FILE_ACCESS: the conversation a file was posted in -- its kind
+     * (OCW_CHANNEL_KIND*), its name (heap; "" for a DM) -- and its members. */
+    uint8_t                 fa_kind;
+    char                   *fa_name;
+    uint32_t                fa_members;
+    struct ocd_folder_row { uint64_t id; char *name; uint16_t position, count; uint8_t kind; } *folders;
+    size_t                  n_folders;
+    uint8_t                 fld_push;
+    uint64_t               *starred;     /* heap; the files in their Starred */
+    size_t                  n_starred;
+
+    /* OCD_RES_CHANNEL_FEEDS: a channel's feeds (strings heap); OCD_RES_FEEDS_DUE:
+     * the feeds to fetch now. */
+    struct ocd_feed_row { uint64_t id, added_by, last_ok_ms; char *url, *title; uint8_t paused; } *feeds;
+    size_t                  n_feeds;
+    struct ocd_feed_due_row { uint64_t id; char *url, *etag, *last_modified, *last_item; } *feed_due;
+    size_t                  n_feed_due;
+
+    /* OCD_RES_WEBAPI (heap strings). */
+    char                   *wa_body, *wa_target, *wa_detail;
+    size_t                  wa_len;
+    uint16_t                wa_status;
+    uint8_t                 wa_ok;
 } ocd_dbres;
 
 typedef struct ocd_dbwriter ocd_dbwriter;
@@ -2118,6 +2888,10 @@ const char *ocd_dbwriter_local_issuer_name(ocd_dbwriter *w);
 char *ocd_dbwriter_seam_mint_token(ocd_dbwriter *w, uint64_t uid, const char *nonce);
 #endif
 void         ocd_dbwriter_stop(ocd_dbwriter *w);
+/* Ask the writer to finish, from any thread, without waiting: the transaction
+ * under way commits, and nothing more is taken. ocd_dbwriter_stop asks too, then
+ * joins; this alone is for the stop watch (stopwatch.h), out of time. */
+void         ocd_dbwriter_ask_stop(ocd_dbwriter *w);
 
 /* The eventfd the net thread registers in epoll; readable when results wait. */
 int  ocd_dbwriter_eventfd(ocd_dbwriter *w);
@@ -2192,6 +2966,9 @@ uint8_t     ocd_dbwriter_auth_methods(ocd_dbwriter *w);
 /* Local accounts sign in in the browser, on the daemon's pages (AUTH.md §8.10):
  * its issuer is ready. */
 int         ocd_dbwriter_local_browser(ocd_dbwriter *w);
+/* The database's path, as the writer opened it: for a worker's own read-only
+ * connection. */
+const char *ocd_dbwriter_db_path(ocd_dbwriter *w);
 const char *ocd_dbwriter_relay_origin(ocd_dbwriter *w);
 const char *ocd_dbwriter_oidc_audience(ocd_dbwriter *w);
 
@@ -2239,6 +3016,7 @@ void   ocd_dbwriter_set_restore_window_ms(ocd_dbwriter *w, uint64_t ms);
  * one while any result waits in the queue: 0 only once every result of them
  * has been taken by the net thread, and so sent. */
 uint32_t ocd_dbwriter_outstanding(ocd_dbwriter *w, uint64_t conn);
+#define OCD_DBW_EVERY UINT64_MAX   /* the jobs of every connection, and the daemon's own */
 /* Run the timed sweeps now -- scheduled messages, reminders, expiring mutes --
  * as the net thread's tick would; counted as the daemon's own work, so a SYNC
  * after this is answered only once they are done. */
@@ -2338,9 +3116,32 @@ void       ocd_dbres_free(ocd_dbres *r);
 
 /* The daemon's transcript function (CALLS.md §1): store the transcript of call
  * `call_id`, replacing any it had -- its language (NULL for none) and `n`
- * lines, copied -- searchable by the call's people. What makes transcripts
- * calls it; nothing does yet. Returns 0 when queued for the writer. */
+ * lines, copied -- searchable by the call's people. A transcribed call's run
+ * calls it as it stops (CALLS.md §8.5). Returns 0 when queued for the writer. */
 int ocd_dbwriter_call_transcript(ocd_dbwriter *w, uint64_t call_id, const char *language,
                                 const ocd_transcript_line *lines, size_t n);
+/* The same as a job, not submitted: for the loop, which holds it for its
+ * content check (DLP.md) first. NULL when out of memory. */
+ocd_job *ocd_dbwriter_call_transcript_job(uint64_t call_id, const char *language,
+                                         const ocd_transcript_line *lines, size_t n);
+
+/* A call's transcript told from `from_ms` on (CALLS.md §8.5): its lines for
+ * notes first when `want_notes`, else posted in the call's chat as `by` with
+ * `notes` (copied; NULL for none). Any thread. 0 when queued. */
+int ocd_dbwriter_transcript_post(ocd_dbwriter *w, uint64_t call_id, uint64_t by, uint32_t from_ms, int want_notes,
+                                const char *notes);
+/* The same as a job, not submitted (ocd_dbwriter_call_transcript_job's reason). */
+ocd_job *ocd_dbwriter_transcript_post_job(uint64_t call_id, uint64_t by, uint32_t from_ms, int want_notes,
+                                         const char *notes);
+
+/* What a message's text stores beside it -- whom it mentions, and that it is an action -- for
+ * one written by an import (wsimport.h) and not by the writer. On the caller's connection,
+ * in its transaction. */
+struct sqlite3;
+void ocd_dbwriter_index_message(struct sqlite3 *db, uint64_t mid, uint64_t channel_id, const char *body, size_t len, uint64_t ts);
+
+/* The events an outgoing webhook can be sent (WEBHOOKS.md): event `i`, or
+ * NULL past the end. */
+const char *ocd_dbw_owh_event_at(size_t i);
 
 #endif /* OCD_DBWRITER_H */

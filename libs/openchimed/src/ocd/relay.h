@@ -91,6 +91,12 @@ int  ocd_relay_set_camera(ocd_relay *r, uint64_t conn_id, int on);
  * participant starts with every one. 0, or -1 if the connection is no
  * participant or `n` is too many. */
 int  ocd_relay_subscribe(ocd_relay *r, uint64_t conn_id, int all, const uint64_t *users, int n);
+/* Whose shared screen the participant on connection `conn_id` receives:
+ * `sharer`'s, or every one with 0 -- where a participant starts (REQ-161). A
+ * share's packets on OCW_CALL_STREAM_SHARE are its frames only (its viewers'
+ * control packets travel on the audio stream), so this filters nothing else.
+ * 0, or -1 if the connection is no participant. */
+int  ocd_relay_share_subscribe(ocd_relay *r, uint64_t conn_id, uint64_t sharer);
 void ocd_relay_revoke(ocd_relay *r, const uint8_t *token, size_t len);
 
 /* Call `call_id` is being recorded (1) or no longer (0): while it is, each of
@@ -123,6 +129,15 @@ void ocd_relay_set_clock(ocd_relay *r, uint64_t (*now_ms)(void));
 /* How many datagrams have been taken off the socket, relayed or dropped; the
  * loop's thread. */
 uint64_t ocd_relay_received(const ocd_relay *r);
+
+/* What has crossed the relay's UDP socket since it opened: datagrams and their
+ * bytes taken in (every one, relayed or dropped), and sent out (each copy
+ * forwarded, the keepalive answers among them). What goes by the connection
+ * is not counted. The loop's thread. */
+typedef struct {
+    uint64_t in_datagrams, in_bytes, out_datagrams, out_bytes;
+} ocd_relay_traffic;
+void ocd_relay_traffic_of(const ocd_relay *r, ocd_relay_traffic *out);
 
 /* How many participants are registered; for tests. */
 size_t ocd_relay_count(const ocd_relay *r);

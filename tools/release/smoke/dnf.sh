@@ -2,10 +2,10 @@
 # tools/release/smoke/dnf.sh
 #
 # The published dnf repository installs openchimed the way an operator does,
-# over HTTPS with the published key and .repo file, on rockylinux:9 -- the
-# oldest RHEL the glibc 2.34 floor exists to support -- in a machine that has
+# over HTTPS with the published key and .repo file, on rockylinux:10 -- the
+# oldest RHEL the glibc 2.39 floor supports (ARCH-20) -- in a machine that has
 # never seen this project. Then the Linux client, openchime, the same way, on
-# rockylinux:10, the oldest RHEL its floor supports (ARCH-20), its libraries
+# rockylinux:10 too, its libraries
 # from the distribution's own repositories. podman, not docker: the pipeline
 # is daemon-free.
 #
@@ -33,8 +33,8 @@ install_on() {
 # Only our repository: the daemon needs nothing beyond glibc and a shell,
 # which the image has, so the distribution's metadata (some 78 MB) is not
 # fetched for it (docs/details/CONTRIBUTING.md, "Billed minutes").
-install_on rockylinux:9 openchimed "--disablerepo='*' --enablerepo=openchime"
-ok "the dnf repository installs openchimed on rockylinux:9"
+install_on rockylinux:10 openchimed "--disablerepo='*' --enablerepo=openchime"
+ok "the dnf repository installs openchimed on rockylinux:10"
 # The client needs FreeType, HarfBuzz, fontconfig, PipeWire, GLib and
 # libsecret, which only the distribution's repositories have.
 install_on rockylinux:10 openchime

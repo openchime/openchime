@@ -2,6 +2,7 @@
 
 #include "ocs/clock.h"
 #include "ocd/relaykeys.h"
+#include "ocd/harness.h"
 #include "ocd/https_client.h"
 #include "oct/json.h"
 #include "ocd/jwt.h"
@@ -119,15 +120,16 @@ uint64_t ocd_relaykeys_step(ocd_relaykeys *rk, uint64_t now) {
 /* The thread: a step, then a sleep until the next fetch is due. */
 static void *worker(void *arg) {
     ocd_relaykeys *rk = arg;
+    int first = 1;
     for (;;) {
         uint64_t due = ocd_relaykeys_step(rk, now_ms());
+        if (first) { first = 0; OCD_HARNESS_WORK_END(); }   /* the start's step is done (harness.h) */
         pthread_mutex_lock(&rk->mu);
         uint64_t now = now_ms();
         if (!rk->stop && due > now) {
-            struct timespec ts;
-            ocs_clock_deadline(&ts, CLOCK_REALTIME, due - now);
+            uint64_t due_mono = ocs_clock_mono_ms() + (due - now);
             while (!rk->stop && now_ms() < due)
-                if (pthread_cond_timedwait(&rk->cv, &rk->mu, &ts) != 0) break;
+                if (ocs_clock_wait_until(&rk->cv, &rk->mu, CLOCK_REALTIME, due_mono) != 0) break;
         }
         int stop = rk->stop;
         pthread_mutex_unlock(&rk->mu);
@@ -155,7 +157,9 @@ ocd_relaykeys *ocd_relaykeys_new(const char *jwks_url, ocd_dbwriter *dbw) {
 ocd_relaykeys *ocd_relaykeys_start(const char *jwks_url, ocd_dbwriter *dbw) {
     ocd_relaykeys *rk = ocd_relaykeys_new(jwks_url, dbw);
     if (!rk) return NULL;
+    OCD_HARNESS_WORK_BEGIN();                /* until its first step is done (harness.h) */
     if (pthread_create(&rk->th, NULL, worker, rk) != 0) {
+        OCD_HARNESS_WORK_END();
         ocd_relaykeys_stop(rk);
         return NULL;
     }

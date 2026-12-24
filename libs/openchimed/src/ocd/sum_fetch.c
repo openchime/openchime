@@ -182,3 +182,32 @@ fail:
     remove_sources(srcdir, src);
     return -1;
 }
+
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+/* The harness's release (sum_fetch.h). */
+enum { HARNESS_FILES = 8 };
+static char                g_h_url[512], g_h_pack[65];
+static char                g_h_name[HARNESS_FILES][128], g_h_save[HARNESS_FILES][128], g_h_sha[HARNESS_FILES][65];
+static ocd_sum_source_file g_h_files[HARNESS_FILES];
+
+int ocd_sum_source_harness(const char *origin, const char *pins_path, ocd_sum_source *out, char *err, size_t errcap) {
+    if (!origin || !*origin || !pins_path || !*pins_path) { snprintf(err, errcap, "no harness origin and pins"); return -1; }
+    FILE *f = fopen(pins_path, "r");
+    if (!f) { snprintf(err, errcap, "%s: cannot read the pins", pins_path); return -1; }
+    int n = 0, pack = 0;
+    char line[512];
+    while (fgets(line, sizeof line, f)) {
+        unsigned long long max = 0;
+        if (n < HARNESS_FILES &&
+            sscanf(line, "file %127s %127s %64s %llu", g_h_name[n], g_h_save[n], g_h_sha[n], &max) == 4) {
+            g_h_files[n] = (ocd_sum_source_file){ g_h_name[n], g_h_save[n], g_h_sha[n], (uint64_t)max };
+            n++;
+        } else if (sscanf(line, "pack %64s", g_h_pack) == 1) pack = 1;
+    }
+    fclose(f);
+    if (!n || !pack) { snprintf(err, errcap, "%s: no file or no pack pin", pins_path); return -1; }
+    snprintf(g_h_url, sizeof g_h_url, "%s", origin);
+    *out = (ocd_sum_source){ g_h_url, g_h_files, n, g_h_pack };
+    return 0;
+}
+#endif

@@ -23,7 +23,7 @@ static size_t scan(const char *body) {
 /* Is there a span covering exactly `text` (its first occurrence in `body`) with
  * exactly `style`? Written against the text rather than an offset so a check
  * says what it means. */
-static int span_over(const char *body, const char *text, uint16_t style) {
+static int span_over(const char *body, const char *text, uint32_t style) {
     const char *p = strstr(body, text);
     size_t start, len, i, n;
     if (!p) return 0;
@@ -37,13 +37,38 @@ static int span_over(const char *body, const char *text, uint16_t style) {
 }
 
 /* How many spans carry `style` (ignoring delimiters)? */
-static int content_spans(const char *body, uint16_t style) {
+static int content_spans(const char *body, uint32_t style) {
     size_t n = scan(body), i;
     int k = 0;
     if (n > OCT_RT_MAX) n = OCT_RT_MAX;
     for (i = 0; i < n; i++)
         if (g_sp[i].style == style) k++;
     return k;
+}
+
+/* A hex colour: # and 3 or 6 hex digits, alone; not in code or a link; its value. */
+static void test_rt_color(void) {
+    CHECK(span_over("use #abc here", "#abc", OCT_RT_COLOR));
+    CHECK(span_over("brand #3366FF.", "#3366FF", OCT_RT_COLOR));
+    CHECK(span_over("*#f80*", "#f80", OCT_RT_COLOR));
+    CHECK(content_spans("not #12345", OCT_RT_COLOR) == 0);
+    CHECK(content_spans("not #3366ffaa", OCT_RT_COLOR) == 0);
+    CHECK(content_spans("not x#abc", OCT_RT_COLOR) == 0);
+    CHECK(content_spans("not #abcg", OCT_RT_COLOR) == 0);
+    CHECK(content_spans("not ##abc", OCT_RT_COLOR) == 0);
+    CHECK(content_spans("not `#abc`", OCT_RT_COLOR) == 0);
+    CHECK(content_spans("```\n#abc\n```", OCT_RT_COLOR) == 0);
+    CHECK(content_spans("see #general", OCT_RT_COLOR) == 0);
+    CHECK(content_spans("[#abc](https://example.com)", OCT_RT_COLOR) == 0);
+    CHECK(content_spans("https://example.com/#abc", OCT_RT_COLOR) == 0);
+    const char *b = "a #abc and #3366FF";
+    size_t n = scan(b);
+    uint32_t v[2] = { 0, 0 }; int k = 0;
+    for (size_t i = 0; i < n && i < OCT_RT_MAX; i++)
+        if (g_sp[i].style == OCT_RT_COLOR && k < 2) CHECK(oct_rt_color_value(b, strlen(b), &g_sp[i], &v[k++]));
+    CHECK(k == 2 && v[0] == 0xaabbccu && v[1] == 0x3366ffu);
+    oct_rt_span bad = { 0, 1, OCT_RT_BOLD };
+    CHECK(!oct_rt_color_value(b, strlen(b), &bad, &v[0]));
 }
 
 static void test_emphasis(void) {
@@ -129,6 +154,42 @@ static void test_code_suppresses(void) {
 
     /* A run of backticks is not an inline opener. */
     CHECK(content_spans("``x``", OCT_RT_CODE) == 0);
+}
+
+/* Formulas (MARKDOWN.md §1f): $$…$$ in a line, and between lines of $$. */
+static void test_math(void) {
+    CHECK(span_over("area $$\\pi r^2$$ here", "\\pi r^2", OCT_RT_MATH));
+    CHECK(span_over("area $$\\pi r^2$$ here", "$$", OCT_RT_MATH | OCT_RT_DELIM));
+    CHECK(scan("area $$\\pi r^2$$ here") == 3);
+    /* Nothing inside is other markup: no emphasis, no escape. */
+    CHECK(content_spans("$$a_i *b* c_j$$", OCT_RT_ITALIC) == 0);
+    CHECK(content_spans("$$a_i *b* c_j$$", OCT_RT_BOLD) == 0);
+    CHECK(span_over("$$a_i *b* c_j$$", "a_i *b* c_j", OCT_RT_MATH));
+    /* Not inside code, inline or fenced. */
+    CHECK(content_spans("`$$x$$`", OCT_RT_MATH) == 0);
+    CHECK(content_spans("```\n$$x$$\n```", OCT_RT_MATH) == 0);
+    CHECK(content_spans("```\n$$\nx\n$$\n```", OCT_RT_MATHBLOCK) == 0);
+    /* Unclosed, empty, or closing on another line: text, and what follows parses. */
+    CHECK(content_spans("costs $$5 and *more*", OCT_RT_MATH) == 0);
+    CHECK(content_spans("costs $$5 and *more*", OCT_RT_BOLD) == 1);
+    CHECK(content_spans("$$  $$", OCT_RT_MATH) == 0);
+    CHECK(content_spans("$$x\ny$$", OCT_RT_MATH) == 0);
+    /* Two on a line. */
+    CHECK(content_spans("$$a$$ and $$b$$", OCT_RT_MATH) == 2);
+
+    /* Display: the lines between two lines of $$, white space around them aside. */
+    const char *b = "Euler:\n$$\ne^{i\\pi} + 1 = 0\n$$\nafter *x*";
+    CHECK(span_over(b, "e^{i\\pi} + 1 = 0", OCT_RT_MATHBLOCK));
+    CHECK(span_over(b, "$$\n", OCT_RT_MATHBLOCK | OCT_RT_DELIM));
+    CHECK(content_spans(b, OCT_RT_BOLD) == 1);
+    CHECK(span_over("$$ \r\na\r\nb\r\n $$", "a\r\nb", OCT_RT_MATHBLOCK));
+    /* Without its closing line, or with nothing between: text. */
+    CHECK(content_spans("$$\nx = 1", OCT_RT_MATHBLOCK) == 0);
+    CHECK(content_spans("$$\n\n$$", OCT_RT_MATHBLOCK) == 0);
+    /* A one-line excerpt keeps the source. */
+    char out[64];
+    oct_rt_flatten("so $$x^2$$ then", strlen("so $$x^2$$ then"), out, sizeof out);
+    CHECK(strcmp(out, "so $$x^2$$ then") == 0);
 }
 
 static void test_code_block(void) {
@@ -524,32 +585,32 @@ static void test_time_text(void) {
     const int64_t at = 1793372400000LL;                 /* Friday 30 October 2026, 15:00 UTC */
     char out[96];
     /* The same day for the reader: the time alone. */
-    oct_rt_clock utc0 = { 0, 1, 0, at };
+    oct_rt_clock utc0 = { 0, 1, 0, at, NULL };
     oct_rt_time_text(at, &utc0, OCT_RT_TIME_SHORT, out, sizeof out);
     CHECK(strcmp(out, "15:00") == 0);
     /* UTC-8, same day there: 07:00. */
-    oct_rt_clock la = { -480, 1, 0, at };
+    oct_rt_clock la = { -480, 1, 0, at, NULL };
     oct_rt_time_text(at, &la, OCT_RT_TIME_SHORT, out, sizeof out);
     CHECK(strcmp(out, "07:00") == 0);
     /* UTC+5:30, and the 12-hour clock. */
-    oct_rt_clock in = { 330, 0, 0, at };
+    oct_rt_clock in = { 330, 0, 0, at, NULL };
     oct_rt_time_text(at, &in, OCT_RT_TIME_SHORT, out, sizeof out);
     CHECK(strcmp(out, "8:30 PM") == 0);
     /* UTC+14: across the date line it is Saturday there. "Now" is the same
      * instant, so it is today -- the reader's today, not UTC's. */
-    oct_rt_clock kiri = { 840, 1, 0, at };
+    oct_rt_clock kiri = { 840, 1, 0, at, NULL };
     oct_rt_time_text(at, &kiri, OCT_RT_TIME_SHORT, out, sizeof out);
     CHECK(strcmp(out, "05:00") == 0);
     oct_rt_time_text(at, &kiri, OCT_RT_TIME_FULL, out, sizeof out);
     /* contract: the form MARKDOWN.md §1c specifies */
     CHECK(strcmp(out, "Saturday 31 October 2026, 05:00 (UTC+14:00)") == 0);
     /* A day earlier than now, in the reader's zone: with the date. */
-    oct_rt_clock later = { -480, 1, 0, at + 86400000LL };
+    oct_rt_clock later = { -480, 1, 0, at + 86400000LL, NULL };
     oct_rt_time_text(at, &later, OCT_RT_TIME_SHORT, out, sizeof out);
     /* contract: the form MARKDOWN.md §1c specifies */
     CHECK(strcmp(out, "Fri 30 Oct, 07:00") == 0);
     /* Another year: with the year. */
-    oct_rt_clock nextyear = { 0, 1, 0, at + 400LL * 86400000LL };
+    oct_rt_clock nextyear = { 0, 1, 0, at + 400LL * 86400000LL, NULL };
     oct_rt_time_text(at, &nextyear, OCT_RT_TIME_SHORT, out, sizeof out);
     /* contract: the form MARKDOWN.md §1c specifies */
     CHECK(strcmp(out, "Fri 30 Oct 2026, 15:00") == 0);
@@ -564,13 +625,13 @@ static void test_time_text(void) {
     /* contract: the form MARKDOWN.md §1c specifies */
     CHECK(strcmp(out, "Friday 30 October 2026, 15:00 (UTC)") == 0);
     /* Midnight and noon on the 12-hour clock. */
-    oct_rt_clock h12 = { 0, 0, 0, at };
+    oct_rt_clock h12 = { 0, 0, 0, at, NULL };
     oct_rt_time_text(at - 15LL * 3600000LL, &h12, OCT_RT_TIME_SHORT, out, sizeof out);
     CHECK(strcmp(out, "12:00 AM") == 0);
     oct_rt_time_text(at - 3LL * 3600000LL, &h12, OCT_RT_TIME_SHORT, out, sizeof out);
     CHECK(strcmp(out, "12:00 PM") == 0);
     /* No reader -- the daemon -- says UTC. */
-    oct_rt_clock daemon = { 330, 1, 1, at };
+    oct_rt_clock daemon = { 330, 1, 1, at, NULL };
     oct_rt_time_text(at, &daemon, OCT_RT_TIME_SHORT, out, sizeof out);
     CHECK(strcmp(out, "15:00 UTC") == 0);
     oct_rt_time_text(at, &daemon, OCT_RT_TIME_FULL, out, sizeof out);
@@ -578,24 +639,35 @@ static void test_time_text(void) {
     CHECK(strcmp(out, "Friday 30 October 2026, 15:00 UTC") == 0);
 }
 
+/* New York's offset at `ms`: daylight time from 8 March to 1 November 2026. */
+static int ny_offset(int64_t ms) {
+    return ms >= 1772953200000LL && ms < 1793512800000LL ? -240 : -300;
+}
+
 /* An excerpt carries the time as text, in the reader's zone or UTC. */
 static void test_time_flatten(void) {
     const int64_t at = 1793372400000LL;
     char out[160];
     const char *b = "Standup <time:2026-10-30T15:00Z>, and `<time:2026-10-30T15:00Z>` stays";
-    oct_rt_clock in = { 330, 1, 0, at };
+    oct_rt_clock in = { 330, 1, 0, at, NULL };
     oct_rt_flatten_at(b, strlen(b), &in, out, sizeof out);
     /* contract: the form MARKDOWN.md §1c specifies */
     CHECK(strcmp(out, "Standup 20:30, and `<time:2026-10-30T15:00Z>` stays") == 0);
     /* With a table before it, both are replaced, in order. */
     const char *t = "| a |\n|---|\n| 1 |\nthen <time:2026-10-30T15:00Z>";
-    oct_rt_clock utc = { 0, 1, 1, at };
+    oct_rt_clock utc = { 0, 1, 1, at, NULL };
     oct_rt_flatten_at(t, strlen(t), &utc, out, sizeof out);
     /* contract: the excerpt wording is what MARKDOWN.md §1a and §1b specify */
     CHECK(strcmp(out, "Table: 1 row \xC3\x97 1 column\nthen 15:00 UTC") == 0);
     /* An invalid token is text, as written. */
     oct_rt_flatten_at("<time:2026-13-01T00:00Z>", 24, &in, out, sizeof out);
     CHECK(strcmp(out, "<time:2026-13-01T00:00Z>") == 0);
+    /* A clock with an offset per moment: each token at its own date's, as New
+     * York keeps four hours behind in July and five in January. */
+    const char *two = "<time:2026-01-15T15:00Z> and <time:2026-07-15T15:00Z>";
+    oct_rt_clock ny = { -300, 1, 0, at, ny_offset };
+    oct_rt_flatten_at(two, strlen(two), &ny, out, sizeof out);
+    CHECK(strcmp(out, "Thu 15 Jan, 10:00 and Wed 15 Jul, 11:00") == 0);
 }
 
 /* Every token is the reader's, however many there are and however many other
@@ -603,7 +675,7 @@ static void test_time_flatten(void) {
  * are 800 spans, far past what fits in OCT_RT_MAX. */
 static void test_time_every_token(void) {
     const int64_t at = 1793372400000LL;                 /* Friday 30 October 2026, 15:00 UTC */
-    oct_rt_clock utc0 = { 0, 1, 0, at };
+    oct_rt_clock utc0 = { 0, 1, 0, at, NULL };
     enum { N = 200 };
     static char body[N * 32], want[N * 16], out[N * 16];
     size_t bl = 0, wl = 0;
@@ -626,7 +698,7 @@ static void test_time_every_token(void) {
  * reader's 12-hour clock with its spoiler hidden. */
 static void test_time_in_tables(void) {
     const int64_t at = 1793372400000LL;                 /* Friday 30 October 2026, 15:00 UTC */
-    oct_rt_clock utc0 = { 0, 1, 0, at };
+    oct_rt_clock utc0 = { 0, 1, 0, at, NULL };
     const char *t = "| When <time:2026-10-30T15:00Z> | Note |\n"
                     "|:---|---:|\n"
                     "| <time:2026-10-30T15:00Z> and <time:2026-10-30T16:30Z> | a<br>b |\n"
@@ -652,7 +724,7 @@ static void test_time_in_tables(void) {
     CHECK(oct_rt_local_times(none, strlen(none), &utc0) == NULL);
 
     /* A /me line's text on a 12-hour clock, its spoiler hidden. */
-    oct_rt_clock twelve = { 0, 0, 0, at };
+    oct_rt_clock twelve = { 0, 0, 0, at, NULL };
     char out[160];
     const char *me = "leaves at <time:2026-10-30T15:00Z> for >!the airport!<";
     oct_rt_flatten_at(me, strlen(me), &twelve, out, sizeof out);
@@ -881,7 +953,7 @@ static void test_spoiler_cell_excerpt(void) {
     CHECK(strstr(out, "Table: 1 row") == out && !strstr(out, "SECRET"));
     oct_rt_flatten(b, strlen(b), out, sizeof out);
     CHECK(!strstr(out, "SECRET"));
-    oct_rt_clock k = { 0, 1, 1, 0 };
+    oct_rt_clock k = { 0, 1, 1, 0, NULL };
     oct_rt_flatten_at(b, strlen(b), &k, out, sizeof out);
     CHECK(!strstr(out, "SECRET"));
     /* A first cell with no leading pipe starts where its table does. */
@@ -1041,7 +1113,7 @@ static void test_spoiler_excerpt(void) {
     {
         char ex[128];
         const char *tb = "at <time:2026-10-30T15:00Z> >!then <time:2026-10-30T16:00Z>!<";
-        oct_rt_clock k = { 0, 1, 1, 0 };
+        oct_rt_clock k = { 0, 1, 1, 0, NULL };
         oct_rt_flatten_at(tb, strlen(tb), &k, ex, sizeof ex);
         CHECK(strstr(ex, "[spoiler]") != NULL && strstr(ex, "16:00") == NULL && strstr(ex, "<time:") == NULL);
     }
@@ -1113,13 +1185,80 @@ static void test_spoiler_hidden_text(void) {
     CHECK(oct_rt_open_spoiler("no markup at all", 16) == (size_t)-1);
 }
 
+/* Workspace linkifiers (MARKDOWN.md §4): a match becomes a link with its
+ * template's address, never inside code or another link, the first linkifier
+ * in the list winning where two match the same text, matches never
+ * overlapping; and a pattern or template that cannot work is refused. */
+static int linked(const char *body, const char *text, char *url, size_t cap) {
+    oct_rt_span sp[OCT_RT_MAX];
+    size_t n = oct_rt_scan(body, strlen(body), sp, OCT_RT_MAX);
+    for (size_t i = 0; i < n && i < OCT_RT_MAX; i++)
+        if (sp[i].style == OCT_RT_LABELLED && sp[i].len == strlen(text) && !memcmp(body + sp[i].start, text, sp[i].len))
+            return oct_rt_target_url(body, strlen(body), &sp[i], url, cap);
+    return 0;
+}
+static void test_linkifiers(void) {
+    static oct_linkifier L[3];
+    memset(L, 0, sizeof L);
+    L[0].re = oct_re_compile("ENG-(\\d+)", NULL, 0);
+    snprintf(L[0].tmpl, sizeof L[0].tmpl, "https://tracker.example/ENG-{1}");
+    L[1].re = oct_re_compile("([A-Z]+)-(\\d+)", NULL, 0);
+    snprintf(L[1].tmpl, sizeof L[1].tmpl, "https://other.example/{1}/{2}");
+    L[2].re = oct_re_compile("case (\\w+ \\w+)", NULL, 0);
+    snprintf(L[2].tmpl, sizeof L[2].tmpl, "https://cases.example/?q={1}");
+    CHECK(L[0].re && L[1].re && L[2].re);
+    oct_rt_linkifiers_set(L, 3);
+    char url[256];
+    CHECK(linked("fixed in ENG-42 today", "ENG-42", url, sizeof url) && !strcmp(url, "https://tracker.example/ENG-42"));
+    /* The first in the list wins; the second takes what the first does not. */
+    CHECK(linked("OPS-7 and ENG-9", "OPS-7", url, sizeof url) && !strcmp(url, "https://other.example/OPS/7"));
+    CHECK(linked("OPS-7 and ENG-9", "ENG-9", url, sizeof url) && !strcmp(url, "https://tracker.example/ENG-9"));
+    /* What the reader wrote is escaped into the address. */
+    CHECK(linked("see case foo bar", "case foo bar", url, sizeof url) && !strcmp(url, "https://cases.example/?q=foo%20bar"));
+    /* Not in code, a code block or another link. */
+    CHECK(!linked("`ENG-42`", "ENG-42", url, sizeof url));
+    CHECK(!linked("```\nENG-42\n```", "ENG-42", url, sizeof url));
+    CHECK(!linked("https://x.example/ENG-42", "ENG-42", url, sizeof url));
+    CHECK(linked("[ENG-42](https://y.example)", "ENG-42", url, sizeof url) && !strcmp(url, "https://y.example"));   /* its own */
+    /* A labelled link's address is still its own. */
+    {
+        const char *b = "[the doc](https://docs.example/a)";
+        oct_rt_span sp[OCT_RT_MAX];
+        size_t n = oct_rt_scan(b, strlen(b), sp, OCT_RT_MAX), got = 0;
+        for (size_t i = 0; i < n; i++)
+            if (sp[i].style == OCT_RT_LABELLED && oct_rt_target_url(b, strlen(b), &sp[i], url, sizeof url))
+                got = !strcmp(url, "https://docs.example/a");
+        CHECK(got);
+    }
+    /* As the terminal shows it: each match followed by where it goes. */
+    {
+        char *t = oct_rt_linkified_text("ENG-42 and `ENG-7`", strlen("ENG-42 and `ENG-7`"));
+        CHECK(t && !strcmp(t, "ENG-42 <https://tracker.example/ENG-42> and `ENG-7`"));
+        free(t);
+        CHECK(oct_rt_linkified_text("nothing here", 12) == NULL);
+    }
+    /* None set: plain text. */
+    oct_rt_linkifiers_set(NULL, 0);
+    CHECK(!linked("fixed in ENG-42 today", "ENG-42", url, sizeof url));
+    for (int i = 0; i < 3; i++) oct_re_free(L[i].re);
+    /* Checked before they are kept. */
+    char why[128];
+    CHECK(oct_linkifier_check("ENG-(\\d+)", "https://t.example/{1}", why, sizeof why) == 1);
+    CHECK(oct_linkifier_check("ENG-(\\d+)", "http://t.example/{1}", why, sizeof why) == 0);
+    CHECK(oct_linkifier_check("ENG-(\\d+)", "https://t.example/{2}", why, sizeof why) == 0);
+    CHECK(oct_linkifier_check("ENG-(\\d+", "https://t.example/{1}", why, sizeof why) == 0 && strstr(why, "pattern"));
+    CHECK(oct_linkifier_check("ENG", "https://t.example/{x}", why, sizeof why) == 0);
+}
+
 int run_richtext_tests(void) {
     failures = 0;
+    test_linkifiers();
     test_emphasis();
     test_not_markup();
     test_escapes();
     test_code_suppresses();
     test_code_block();
+    test_math();
     test_blocks();
     test_nesting();
     test_offsets_are_source_bytes();
@@ -1142,8 +1281,9 @@ int run_richtext_tests(void) {
     test_spoiler_cell_excerpt();
     test_spoiler_hidden_text();
     test_lexer();
+    test_rt_color();
     printf("test_richtext: emphasis, literal delimiters, escapes, code, fenced blocks, labelled links, "
            "quotes and lists, nesting, byte offsets, autolinking, truncation, tables and their cells and excerpts, "
-           "time tokens in every zone and however many, spoilers, the snippet lexer in eight languages\n");
+           "time tokens in every zone and however many, spoilers, formulas, the snippet lexer in eight languages\n");
     return failures;
 }

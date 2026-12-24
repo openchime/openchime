@@ -116,11 +116,19 @@ static size_t speak(const char *body, size_t len, oct_speak_name_fn resolve, voi
         while (sp_at < nsp && spans[sp_at].start < i) sp_at++;
         for (size_t k = sp_at; k < nsp && spans[k].start == i && !handled; k++) {
             const oct_rt_span *s = &spans[k];
-            uint16_t st = s->style;
+            uint32_t st = s->style;
             if (st & OCT_RT_DELIM) {
                 /* A delimiter, a list marker or an escape: not said. The quote
                  * marker introduces a quote once. */
                 if ((st & OCT_RT_QUOTE) && !in_quote) { full_stop(&b); puts_(&b, "Quote: "); in_quote = 1; }
+                i = s->start + s->len;
+                handled = 1;
+            } else if (st & (OCT_RT_MATH | OCT_RT_MATHBLOCK)) {
+                /* A formula (MARKDOWN.md §1f) is the word: its source read out
+                 * is a run of backslashes and braces. One on its own line is
+                 * its own sentence. */
+                if (st & OCT_RT_MATHBLOCK) { full_stop(&b); puts_(&b, "Formula."); space(&b); }
+                else { space(&b); puts_(&b, "formula"); }
                 i = s->start + s->len;
                 handled = 1;
             } else if (st & OCT_RT_CODEBLOCK) {

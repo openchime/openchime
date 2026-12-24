@@ -102,9 +102,9 @@ static void test_embedded_schema(void) {
     char *err = NULL;
     CHECK(ocd_migrate_default(db, &err) == SQLITE_OK);
     CHECK(err == NULL);
-    CHECK(ocd_schema_version(db) == 93);   /* + reactions/threads/FTS/cursors/identity/attachments/webhooks/notify/client_settings/enrollment/mute/drafts/scheduled/snooze/schedule/keywords/threads/upload-idempotency/forwards/video-media/read-aloud/call-events/identities/invite-address/channel-description/credential-version/user-groups/tls-certificate/local-issuer/alerts/delete-holds/second-step/credential-resets/passkeys/actions/summaries/summary-queue/summary-notices/mentions-indexed/invite-uses/argon2id/encrypted-dms/polls/system-user/own-quiet-hours/read-receipts/invite-created/collapsed/user-kind/unspoiled-search/reply-also-channel/follow-threads/reminders/active-days/muted-people/snippets/blocks/profile-fields/out-of-office/channel-managers/emoji-aliases/audit-channel/todo-lists/exported-video/calls/image-previews/rendered-audio-uses/principal-tokens/mcp-connections/outgoing-webhooks/timed-mute */
+    CHECK(ocd_schema_version(db) == 137);   /* + reactions/threads/FTS/cursors/identity/attachments/webhooks/notify/client_settings/enrollment/mute/drafts/scheduled/snooze/schedule/keywords/threads/upload-idempotency/forwards/video-media/read-aloud/call-events/identities/invite-address/channel-description/credential-version/user-groups/tls-certificate/local-issuer/alerts/delete-holds/second-step/credential-resets/passkeys/actions/summaries/summary-queue/summary-notices/mentions-indexed/invite-uses/argon2id/encrypted-dms/polls/system-user/own-quiet-hours/read-receipts/invite-created/collapsed/user-kind/unspoiled-search/reply-also-channel/follow-threads/reminders/active-days/muted-people/snippets/blocks/profile-fields/out-of-office/channel-managers/emoji-aliases/audit-channel/todo-lists/exported-video/calls/image-previews/rendered-audio-uses/principal-tokens/mcp-connections/outgoing-webhooks/timed-mute/search-excluded/held-originals/history-floor/alt-text/profile-kinds/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/todo-items/file-summaries/timed-mute/call-policy/file-folders/scim-external-id/video-transcripts/widget-sessions/pronunciation/named-drafts/search-channels/channel-feeds/invited-by/snippet-edits/summary-watchers/reserved-folders/link-tabs/email/mail-in/group-disabled/apps/app-client-secret/delivery-first-at/author-icon/user-tokens */
 
-    const char *tables[] = { "drafts", "scheduled_messages", "users", "channels", "channel_members",
+    const char *tables[] = { "held_originals", "drafts", "scheduled_messages", "users", "channels", "channel_members",
                              "messages", "sent_messages",
                              "sessions", "local_credentials", "invites", "reactions",
                              "messages_fts", "delivery_cursors",
@@ -119,7 +119,7 @@ static void test_embedded_schema(void) {
                              "todo_lists", "todo_tasks",
                              "calls", "call_participants", "call_invitees", "call_events",
                              "call_recordings", "call_transcripts", "call_transcript_lines",
-                             "call_transcripts_fts", "attachment_previews", "principal_tokens",
+                             "call_transcripts_fts", "attachment_previews", "principal_tokens", "app_installs", "app_files", "app_pending",
                              "oauth_clients", "oauth_approvals", "mcp_connections", "mcp_access_tokens",
                              "outgoing_webhooks", "outgoing_webhook_channels", "webhook_deliveries" };
 
@@ -417,6 +417,234 @@ static void test_also_channel(void) {
  * delivery is due by its index. */
 /* A mute for a set time (0093), from 0092: the column is added, an existing
  * mute reads as one with no end, and a timed one keeps its instant. */
+/* When each member last opened each channel (0099): every member already in
+ * one reads 0, which a list reads as the join time. */
+static void test_channel_visits_0099(void) {
+    sqlite3 *db = open_mem();
+    char *err = NULL;
+    CHECK(ocd_migrate(db, ocd_migrations, 98, &err) == SQLITE_OK);
+    CHECK(sqlite3_exec(db,
+        "INSERT INTO users(id,subject,created_at_ms) VALUES(1,'iss|a',0);"
+        "INSERT INTO channels(id,kind,name,is_public,created_at_ms) VALUES(7,'channel','general',1,1);"
+        "INSERT INTO channel_members(channel_id,user_id,joined_at_ms) VALUES(7,1,55);",
+        NULL, NULL, NULL) == SQLITE_OK);
+    CHECK(ocd_migrate(db, ocd_migrations, 99, &err) == SQLITE_OK);
+    CHECK(ocd_schema_version(db) == 99);
+    CHECK(scalar(db, "SELECT last_visit_ms FROM channel_members WHERE channel_id=7 AND user_id=1;") == 0);
+    CHECK(scalar(db, "SELECT joined_at_ms FROM channel_members WHERE channel_id=7 AND user_id=1;") == 55);
+    sqlite3_close(db);
+}
+
+/* An edited message's earlier versions (0101): an empty table, a message's
+ * kept in order. */
+static void test_message_versions_0101(void) {
+    sqlite3 *db = open_mem();
+    char *err = NULL;
+    CHECK(ocd_migrate(db, ocd_migrations, 101, &err) == SQLITE_OK);
+    CHECK(ocd_schema_version(db) == 101);
+    CHECK(scalar(db, "SELECT COUNT(*) FROM message_versions;") == 0);
+    CHECK(sqlite3_exec(db,
+        "INSERT INTO users(id,subject,created_at_ms) VALUES(1,'iss|a',0);"
+        "INSERT INTO channels(id,kind,name,is_public,created_at_ms) VALUES(7,'channel','general',1,1);"
+        "INSERT INTO messages(id,channel_id,author_id,body,created_at_ms) VALUES(5,7,1,'now',1);"
+        "INSERT INTO message_versions(message_id,body,replaced_at_ms) VALUES(5,'first',2),(5,'second',3);",
+        NULL, NULL, NULL) == SQLITE_OK);
+    CHECK(scalar(db, "SELECT replaced_at_ms FROM message_versions WHERE message_id=5 ORDER BY id DESC LIMIT 1;") == 3);
+    sqlite3_close(db);
+}
+
+/* Reminders (0102): the five repeats, and no other. */
+static void test_reminders_0102(void) {
+    sqlite3 *db = open_mem();
+    char *err = NULL;
+    CHECK(ocd_migrate(db, ocd_migrations, 102, &err) == SQLITE_OK);
+    CHECK(ocd_schema_version(db) == 102);
+    CHECK(sqlite3_exec(db, "INSERT INTO users(id,subject,created_at_ms) VALUES(1,'iss|a',0);"
+                           "INSERT INTO reminders(creator_id,target_user_id,text,next_at_ms,repeat,created_at_ms) "
+                           "VALUES(1,1,'a',5,'weekdays',0),(1,1,'b',6,'monthly',0);", NULL, NULL, NULL) == SQLITE_OK);
+    CHECK(sqlite3_exec(db, "INSERT INTO reminders(creator_id,target_user_id,text,next_at_ms,repeat,created_at_ms) "
+                           "VALUES(1,1,'c',7,'hourly',0);", NULL, NULL, NULL) != SQLITE_OK);
+    CHECK(scalar(db, "SELECT COUNT(*) FROM reminders;") == 2);
+    sqlite3_close(db);
+}
+
+/* A thread's summary (0103): a queued request names its thread, 0 for a span. */
+static void test_summary_root_0103(void) {
+    sqlite3 *db = open_mem();
+    char *err = NULL;
+    CHECK(ocd_migrate(db, ocd_migrations, 102, &err) == SQLITE_OK);
+    CHECK(sqlite3_exec(db, "INSERT INTO summary_requests(user_id,channel_id,start_ms,end_ms,created_at_ms) VALUES(1,2,0,5,0);",
+                       NULL, NULL, NULL) == SQLITE_OK);
+    CHECK(ocd_migrate(db, ocd_migrations, 103, &err) == SQLITE_OK);
+    CHECK(scalar(db, "SELECT root_id FROM summary_requests;") == 0);
+    sqlite3_close(db);
+}
+
+/* Recently deleted files (0104): every file from before reads as never detached. */
+static void test_file_recovery_0104(void) {
+    sqlite3 *db = open_mem();
+    char *err = NULL;
+    CHECK(ocd_migrate(db, ocd_migrations, 103, &err) == SQLITE_OK);
+    CHECK(sqlite3_exec(db, "INSERT INTO users(id,subject,created_at_ms) VALUES(1,'iss|a',0);"
+                           "INSERT INTO channels(id,kind,name,is_public,created_at_ms) VALUES(7,'channel','general',1,1);"
+                           "INSERT INTO attachments(id,channel_id,uploader_id,storage_key,filename,mime,size,created_at_ms) "
+                           "VALUES(3,7,1,'k','a.txt','text/plain',1,0);", NULL, NULL, NULL) == SQLITE_OK);
+    CHECK(ocd_migrate(db, ocd_migrations, 104, &err) == SQLITE_OK);
+    CHECK(scalar(db, "SELECT detached_at_ms + detached_by FROM attachments WHERE id=3;") == 0);
+    sqlite3_close(db);
+}
+
+/* To-do (0109), from 0108: a saved item kept, not done; the to-do table, empty,
+ * taking an item. */
+static void test_todo_items_0109(void) {
+    sqlite3 *db = open_mem();
+    char *err = NULL;
+    CHECK(ocd_migrate(db, ocd_migrations, 108, &err) == SQLITE_OK);
+    CHECK(sqlite3_exec(db,
+        "INSERT INTO users(id,subject,created_at_ms) VALUES(1,'iss|a',0);"
+        "INSERT INTO channels(id,kind,name,is_public,created_at_ms) VALUES(7,'channel','general',1,1);"
+        "INSERT INTO messages(id,channel_id,author_id,body,created_at_ms) VALUES(5,7,1,'hi',1);"
+        "INSERT INTO saved_items(user_id,message_id,created_at_ms) VALUES(1,5,2);",
+        NULL, NULL, NULL) == SQLITE_OK);
+    CHECK(ocd_migrate(db, ocd_migrations, 109, &err) == SQLITE_OK);
+    CHECK(scalar(db, "SELECT COUNT(*) FROM saved_items WHERE done_at_ms IS NULL;") == 1);
+    CHECK(scalar(db, "SELECT COUNT(*) FROM todo_items;") == 0);
+    CHECK(sqlite3_exec(db, "INSERT INTO todo_items(user_id,text,created_at_ms) VALUES(1,'Send the report',3);",
+                       NULL, NULL, NULL) == SQLITE_OK);
+    CHECK(scalar(db, "SELECT COUNT(*) FROM todo_items WHERE done_at_ms IS NULL AND due_ms IS NULL;") == 1);
+    sqlite3_close(db);
+}
+
+/* A text file's summary (0110), from 0109: a request names no file until one is given. */
+static void test_file_summaries_0110(void) {
+    sqlite3 *db = open_mem();
+    char *err = NULL;
+    CHECK(ocd_migrate(db, ocd_migrations, 109, &err) == SQLITE_OK);
+    CHECK(sqlite3_exec(db, "INSERT INTO summary_requests(user_id,channel_id,start_ms,end_ms,created_at_ms) VALUES(1,7,0,1,1);",
+                       NULL, NULL, NULL) == SQLITE_OK);
+    CHECK(ocd_migrate(db, ocd_migrations, 110, &err) == SQLITE_OK);
+    CHECK(scalar(db, "SELECT attachment_id FROM summary_requests;") == 0);
+    sqlite3_close(db);
+}
+
+/* Who may start calls (0112), from 0111: every channel there was lets everyone. */
+static void test_call_policy_0112(void) {
+    sqlite3 *db = open_mem();
+    char *err = NULL;
+    CHECK(ocd_migrate(db, ocd_migrations, 111, &err) == SQLITE_OK);
+    CHECK(sqlite3_exec(db, "INSERT INTO channels(id,kind,name,is_public,created_at_ms) VALUES(7,'channel','general',1,1);",
+                       NULL, NULL, NULL) == SQLITE_OK);
+    CHECK(ocd_migrate(db, ocd_migrations, 112, &err) == SQLITE_OK);
+    CHECK(ocd_schema_version(db) == 112);
+    CHECK(scalar(db, "SELECT call_policy FROM channels WHERE id=7;") == 0);
+    sqlite3_close(db);
+}
+
+/* File folders (0113), from 0112: the two tables are made; a folder's files
+ * go with it, and with their attachment. */
+static void test_file_folders_0113(void) {
+    sqlite3 *db = open_mem();
+    char *err = NULL;
+    CHECK(ocd_migrate(db, ocd_migrations, 112, &err) == SQLITE_OK);
+    CHECK(ocd_migrate(db, ocd_migrations, 113, &err) == SQLITE_OK);
+    CHECK(ocd_schema_version(db) == 113);
+    CHECK(sqlite3_exec(db,
+        "PRAGMA foreign_keys=ON;"
+        "INSERT INTO users(id,subject,created_at_ms) VALUES(1,'iss|a',0);"
+        "INSERT INTO channels(id,kind,name,is_public,created_at_ms) VALUES(7,'channel','general',1,1);"
+        "INSERT INTO attachments(id,channel_id,uploader_id,storage_key,filename,mime,size,created_at_ms) VALUES(3,7,1,'k3','a','text/plain',1,1);"
+        "INSERT INTO attachments(id,channel_id,uploader_id,storage_key,filename,mime,size,created_at_ms) VALUES(4,7,1,'k4','b','text/plain',1,1);"
+        "INSERT INTO file_folders(id,user_id,name,position) VALUES(10,1,'Contracts',0);"
+        "INSERT INTO file_folders(id,user_id,name,position) VALUES(11,1,'Design',1);"
+        "INSERT INTO file_folder_items(folder_id,attachment_id,added_at_ms) VALUES(10,3,1),(10,4,1),(11,3,1);",
+        NULL, NULL, NULL) == SQLITE_OK);
+    CHECK(sqlite3_exec(db, "DELETE FROM file_folders WHERE id=10;", NULL, NULL, NULL) == SQLITE_OK);
+    CHECK(scalar(db, "SELECT COUNT(*) FROM file_folder_items;") == 1);
+    CHECK(sqlite3_exec(db, "DELETE FROM attachments WHERE id=3;", NULL, NULL, NULL) == SQLITE_OK);
+    CHECK(scalar(db, "SELECT COUNT(*) FROM file_folder_items;") == 0);
+    sqlite3_close(db);
+}
+
+/* Starred and recent files (0124): a folder made before is a person's own; each
+ * person has at most one Starred and one Recent, and any number of their own. */
+static void test_reserved_folders_0124(void) {
+    sqlite3 *db = open_mem();
+    char *err = NULL;
+    CHECK(ocd_migrate(db, ocd_migrations, 123, &err) == SQLITE_OK);
+    CHECK(sqlite3_exec(db, "INSERT INTO users(id,subject,created_at_ms) VALUES(1,'iss|a',0),(2,'iss|b',0);"
+                           "INSERT INTO file_folders(id,user_id,name,position) VALUES(10,1,'Contracts',0);", NULL, NULL, NULL) == SQLITE_OK);
+    CHECK(ocd_migrate(db, ocd_migrations, 124, &err) == SQLITE_OK);
+    CHECK(ocd_schema_version(db) == 124);
+    CHECK(scalar(db, "SELECT kind FROM file_folders WHERE id=10;") == 0);
+    CHECK(sqlite3_exec(db, "INSERT INTO file_folders(user_id,name,kind) VALUES(1,'Starred',1),(1,'Recent',2),(2,'Starred',1),(1,'Design',0);",
+                       NULL, NULL, NULL) == SQLITE_OK);
+    CHECK(sqlite3_exec(db, "INSERT INTO file_folders(user_id,name,kind) VALUES(1,'Starred',1);", NULL, NULL, NULL) != SQLITE_OK);
+    CHECK(scalar(db, "SELECT COUNT(*) FROM file_folders;") == 5);
+    sqlite3_close(db);
+}
+
+/* 0119 rebuilds `channels` to admit search channels: on a database with rows
+ * in it, foreign keys on as the writer has them, every row and every
+ * reference survives, the search index still follows messages, a search
+ * channel may be made, and foreign keys are on again afterwards. */
+static void test_search_channels_0119(void) {
+    sqlite3 *db = open_mem();
+    char *err = NULL;
+    CHECK(sqlite3_exec(db, "PRAGMA foreign_keys=ON;", NULL, NULL, NULL) == SQLITE_OK);
+    CHECK(ocd_migrate(db, ocd_migrations, 118, &err) == SQLITE_OK);
+    CHECK(sqlite3_exec(db,
+        "INSERT INTO users(id,subject,created_at_ms) VALUES(1,'iss|a',0);"
+        "INSERT INTO channels(id,kind,name,is_public,created_at_ms,topic,created_by,post_policy,call_policy) VALUES(7,'channel','general',1,1,'all',1,1,2);"
+        "INSERT INTO channels(id,kind,dm_key,created_at_ms) VALUES(8,'dm','1:2',2);"
+        "INSERT INTO channel_members(channel_id,user_id,joined_at_ms) VALUES(7,1,3);"
+        "INSERT INTO messages(id,channel_id,author_id,body,created_at_ms) VALUES(11,7,1,'release notes ready',4);",
+        NULL, NULL, &err) == SQLITE_OK);
+    CHECK(ocd_migrate(db, ocd_migrations, 119, &err) == SQLITE_OK);
+    CHECK(ocd_schema_version(db) == 119);
+    CHECK(scalar(db, "SELECT COUNT(*) FROM channels;") == 2);
+    CHECK(scalar(db, "SELECT COUNT(*) FROM channels WHERE id=7 AND name='general' AND topic='all' AND created_by=1;") == 1);
+    CHECK(scalar(db, "SELECT COUNT(*) FROM channels WHERE id=7 AND post_policy=1 AND call_policy=2;") == 1);   /* kept through the rebuild */
+    CHECK(scalar(db, "SELECT COUNT(*) FROM channel_members WHERE channel_id=7;") == 1);
+    CHECK(scalar(db, "SELECT COUNT(*) FROM messages_fts WHERE messages_fts MATCH 'release';") == 1);
+    CHECK(sqlite3_exec(db, "INSERT INTO messages(id,channel_id,author_id,body,created_at_ms) VALUES(12,7,1,'second release',5);",
+                       NULL, NULL, NULL) == SQLITE_OK);
+    CHECK(scalar(db, "SELECT COUNT(*) FROM messages_fts WHERE messages_fts MATCH 'release';") == 2);
+    CHECK(sqlite3_exec(db, "INSERT INTO channels(id,kind,name,created_at_ms) VALUES(9,'search','releases',6);"
+                           "INSERT INTO search_channels(channel_id,query,scope,created_by,created_at_ms) VALUES(9,'release',0,1,6);",
+                       NULL, NULL, NULL) == SQLITE_OK);
+    CHECK(sqlite3_exec(db, "INSERT INTO channels(id,kind,name,created_at_ms) VALUES(10,'other','x',6);", NULL, NULL, NULL) != SQLITE_OK);
+    CHECK(scalar(db, "PRAGMA foreign_keys;") == 1);
+    CHECK(sqlite3_exec(db, "INSERT INTO channel_members(channel_id,user_id,joined_at_ms) VALUES(99,1,3);", NULL, NULL, NULL) != SQLITE_OK);
+    sqlite3_close(db);
+}
+
+/* Who else watches a summary (0123): with its request, and gone with it. */
+static void test_summary_watchers_0123(void) {
+    sqlite3 *db = open_mem();
+    char *err = NULL;
+    CHECK(ocd_migrate(db, ocd_migrations, 122, &err) == SQLITE_OK && !table_exists(db, "summary_watchers"));
+    CHECK(sqlite3_exec(db, "INSERT INTO summary_requests(id,conn_id,req_id,user_id,channel_id,start_ms,end_ms,created_at_ms) VALUES(4,9,1,1,7,0,1,1);",
+                       NULL, NULL, NULL) == SQLITE_OK);
+    CHECK(ocd_migrate(db, ocd_migrations, 123, &err) == SQLITE_OK);
+    CHECK(scalar(db, "SELECT conn_id FROM summary_requests WHERE id=4;") == 9);      /* a request waiting stays as it was */
+    CHECK(sqlite3_exec(db, "PRAGMA foreign_keys=ON; INSERT INTO summary_watchers(request_id,conn_id,req_id) VALUES(4,8,2);"
+                           "DELETE FROM summary_requests WHERE id=4;", NULL, NULL, NULL) == SQLITE_OK);
+    CHECK(scalar(db, "SELECT COUNT(*) FROM summary_watchers;") == 0);
+    sqlite3_close(db);
+}
+
+/* A snippet's edit (0122), from 0121: a media row never edited. */
+static void test_snippet_edits_0122(void) {
+    sqlite3 *db = open_mem();
+    char *err = NULL;
+    CHECK(ocd_migrate(db, ocd_migrations, 121, &err) == SQLITE_OK);
+    CHECK(sqlite3_exec(db, "INSERT INTO attachment_media(attachment_id,kind,duration_ms,width,height,created_at_ms) VALUES(5,2,0,0,0,1);",
+                       NULL, NULL, NULL) == SQLITE_OK);
+    CHECK(ocd_migrate(db, ocd_migrations, 122, &err) == SQLITE_OK);
+    CHECK(scalar(db, "SELECT edited_at_ms FROM attachment_media WHERE attachment_id=5;") == 0);
+    sqlite3_close(db);
+}
+
 static void test_timed_mute_0093(void) {
     sqlite3 *db = open_mem();
     char *err = NULL;
@@ -432,6 +660,165 @@ static void test_timed_mute_0093(void) {
     CHECK(sqlite3_exec(db, "UPDATE notification_prefs SET muted_until_ms=1234 WHERE channel_id=7;",
                        NULL, NULL, NULL) == SQLITE_OK);
     CHECK(scalar(db, "SELECT muted_until_ms FROM notification_prefs WHERE channel_id=7;") == 1234);
+    sqlite3_close(db);
+}
+
+/* Search exclusions (0094), from 0093: the table, one row a person and conversation. */
+static void test_search_excluded_0094(void) {
+    sqlite3 *db = open_mem();
+    char *err = NULL;
+    CHECK(ocd_migrate(db, ocd_migrations, 93, &err) == SQLITE_OK);
+    CHECK(!table_exists(db, "search_excluded"));
+    CHECK(ocd_migrate(db, ocd_migrations, 94, &err) == SQLITE_OK);
+    CHECK(ocd_schema_version(db) == 94 && table_exists(db, "search_excluded"));
+    CHECK(sqlite3_exec(db, "INSERT INTO users(id,subject,created_at_ms) VALUES(1,'iss|a',0);"
+                           "INSERT INTO channels(id,kind,name,is_public,created_at_ms) VALUES(7,'channel','alerts',1,1);"
+                           "INSERT INTO search_excluded(user_id,channel_id,created_at_ms) VALUES(1,7,5);", NULL, NULL, NULL) == SQLITE_OK);
+    CHECK(sqlite3_exec(db, "INSERT INTO search_excluded(user_id,channel_id,created_at_ms) VALUES(1,7,6);", NULL, NULL, NULL) != SQLITE_OK);
+    sqlite3_close(db);
+}
+
+/* An image's description (0097), from 0096: the column, empty for what is there. */
+static void test_alt_text_0097(void) {
+    sqlite3 *db = open_mem();
+    char *err = NULL;
+    CHECK(ocd_migrate(db, ocd_migrations, 96, &err) == SQLITE_OK);
+    CHECK(ocd_migrate(db, ocd_migrations, 97, &err) == SQLITE_OK);
+    CHECK(ocd_schema_version(db) == 97);
+    CHECK(scalar(db, "SELECT COUNT(*) FROM pragma_table_info('attachments') WHERE name='alt_text';") == 1);
+    sqlite3_close(db);
+}
+
+/* Profile fields' kinds and sections (0098), from 0097: the table is made
+ * again, its rows, ids and values kept, a section of "" for each; a date and a
+ * person may be stored, nothing else. */
+static void test_profile_kinds_0098(void) {
+    sqlite3 *db = open_mem();
+    char *err = NULL;
+    CHECK(ocd_migrate(db, ocd_migrations, 97, &err) == SQLITE_OK);
+    CHECK(sqlite3_exec(db,
+        "INSERT INTO users(id,subject,created_at_ms) VALUES(1,'iss|a',0);"
+        "INSERT INTO profile_fields(id,label,kind,position,created_at_ms) VALUES(5,'Department','text',1,0),(6,'Home','link',2,0);"
+        "INSERT INTO profile_field_values(user_id,field_id,value) VALUES(1,5,'Sales'),(1,6,'https://x.example');",
+        NULL, NULL, NULL) == SQLITE_OK);
+    CHECK(ocd_migrate(db, ocd_migrations, 98, &err) == SQLITE_OK);
+    CHECK(ocd_schema_version(db) == 98);
+    CHECK(scalar(db, "SELECT COUNT(*) FROM profile_fields WHERE section='' AND ((id=5 AND kind='text') OR (id=6 AND kind='link'));") == 2);
+    CHECK(scalar(db, "SELECT COUNT(*) FROM profile_field_values v JOIN profile_fields f ON f.id=v.field_id;") == 2);
+    CHECK(sqlite3_exec(db, "INSERT INTO profile_fields(label,kind,position,created_at_ms,section) VALUES('Start','date',3,0,'Work'),"
+                           "('Manager','person',4,0,'Work');", NULL, NULL, NULL) == SQLITE_OK);
+    CHECK(sqlite3_exec(db, "INSERT INTO profile_fields(label,kind,position,created_at_ms) VALUES('Odd','image',5,0);",
+                       NULL, NULL, NULL) != SQLITE_OK);
+    sqlite3_close(db);
+}
+
+/* Named drafts (0118), from 0117: the composer's draft keeps its row with no
+ * name, still one a conversation; named ones are rows beside it. */
+static void test_named_drafts_0118(void) {
+    sqlite3 *db = open_mem();
+    char *err = NULL;
+    CHECK(ocd_migrate(db, ocd_migrations, 117, &err) == SQLITE_OK);
+    CHECK(sqlite3_exec(db,
+        "INSERT INTO users(id,subject,created_at_ms) VALUES(1,'iss|a',0);"
+        "INSERT INTO channels(id,kind,name,is_public,created_at_ms) VALUES(7,'channel','general',1,1);"
+        "INSERT INTO drafts(user_id,channel_id,thread_root,body,updated_ms) VALUES(1,7,0,'in the box',1);",
+        NULL, NULL, NULL) == SQLITE_OK);
+    CHECK(ocd_migrate(db, ocd_migrations, 118, &err) == SQLITE_OK);
+    CHECK(ocd_schema_version(db) == 118);
+    CHECK(scalar(db, "SELECT COUNT(*) FROM drafts WHERE channel_id=7 AND name='';") == 1);
+    /* Named ones beside it... */
+    CHECK(sqlite3_exec(db,
+        "INSERT INTO drafts(user_id,channel_id,thread_root,body,name,updated_ms) VALUES(1,7,0,'a','plan',2);"
+        "INSERT INTO drafts(user_id,channel_id,thread_root,body,name,updated_ms) VALUES(1,7,0,'b','plan 2',3);",
+        NULL, NULL, NULL) == SQLITE_OK);
+    /* ...and still one composer's draft a conversation. */
+    CHECK(sqlite3_exec(db, "INSERT INTO drafts(user_id,channel_id,thread_root,body,updated_ms) VALUES(1,7,0,'again',4);",
+                       NULL, NULL, NULL) != SQLITE_OK);
+    sqlite3_close(db);
+}
+
+/* A channel's bookmarks (0100), from 0099: the table, empty. */
+static void test_bookmarks_0100(void) {
+    sqlite3 *db = open_mem();
+    char *err = NULL;
+    CHECK(ocd_migrate(db, ocd_migrations, 99, &err) == SQLITE_OK);
+    CHECK(ocd_migrate(db, ocd_migrations, 100, &err) == SQLITE_OK);
+    CHECK(ocd_schema_version(db) == 100);
+    CHECK(scalar(db, "SELECT COUNT(*) FROM channel_bookmarks;") == 0);
+    CHECK(scalar(db, "SELECT COUNT(*) FROM pragma_table_info('channel_bookmarks') WHERE name='message_id';") == 0);
+    sqlite3_close(db);
+}
+
+/* Links as tabs (0125): a bookmark there before is no tab, and a channel hides none. */
+static void test_link_tabs_0125(void) {
+    sqlite3 *db = open_mem();
+    char *err = NULL;
+    CHECK(ocd_migrate(db, ocd_migrations, 124, &err) == SQLITE_OK);
+    CHECK(sqlite3_exec(db, "INSERT INTO channels(id,kind,name,is_public,created_at_ms) VALUES(70,'channel','older',1,1);"
+                           "INSERT INTO channel_bookmarks(channel_id,title,address,position,created_by,created_at_ms) VALUES(70,'Doc','https://example.com',0,1,1);",
+                       NULL, NULL, NULL) == SQLITE_OK);
+    CHECK(ocd_migrate(db, ocd_migrations, 125, &err) == SQLITE_OK);
+    CHECK(scalar(db, "SELECT as_tab FROM channel_bookmarks WHERE channel_id=70;") == 0);
+    CHECK(scalar(db, "SELECT hidden_tabs FROM channels WHERE id=70;") == 0);
+    sqlite3_close(db);
+}
+
+/* Who may post (0105), from 0104: everyone, for every channel there is. */
+static void test_post_policy_0105(void) {
+    sqlite3 *db = open_mem();
+    char *err = NULL;
+    CHECK(ocd_migrate(db, ocd_migrations, 104, &err) == SQLITE_OK);
+    CHECK(sqlite3_exec(db, "INSERT INTO channels(kind,name,is_public,created_at_ms) VALUES('channel','older',1,1);", NULL, NULL, NULL) == SQLITE_OK);
+    CHECK(ocd_migrate(db, ocd_migrations, 105, &err) == SQLITE_OK);
+    CHECK(scalar(db, "SELECT post_policy FROM channels WHERE name='older';") == 0);
+    sqlite3_close(db);
+}
+
+/* A DM closed (0107), from 0106: every membership open. */
+static void test_closed_0107(void) {
+    sqlite3 *db = open_mem();
+    char *err = NULL;
+    CHECK(ocd_migrate(db, ocd_migrations, 106, &err) == SQLITE_OK);
+    CHECK(ocd_migrate(db, ocd_migrations, 107, &err) == SQLITE_OK);
+    CHECK(scalar(db, "SELECT COUNT(*) FROM pragma_table_info('channel_members') WHERE name='closed' AND dflt_value='0';") == 1);
+    sqlite3_close(db);
+}
+
+/* A DM's conversion (0108), from 0107: its two tables, empty. */
+static void test_dm_conversions_0108(void) {
+    sqlite3 *db = open_mem();
+    char *err = NULL;
+    CHECK(ocd_migrate(db, ocd_migrations, 107, &err) == SQLITE_OK);
+    CHECK(ocd_migrate(db, ocd_migrations, 108, &err) == SQLITE_OK);
+    CHECK(scalar(db, "SELECT COUNT(*) FROM dm_conversions;") == 0 && scalar(db, "SELECT COUNT(*) FROM dm_conversion_votes;") == 0);
+    sqlite3_close(db);
+}
+
+/* The daily recap (0111), from 0110: its tables empty, the person's defaults
+ * 08:00 Monday to Friday, and a summary request is no recap's. */
+static void test_recap_0111(void) {
+    sqlite3 *db = open_mem();
+    char *err = NULL;
+    CHECK(ocd_migrate(db, ocd_migrations, 110, &err) == SQLITE_OK);
+    CHECK(sqlite3_exec(db, "INSERT INTO users(id,subject,created_at_ms) VALUES(1,'iss|a',0);", NULL, NULL, NULL) == SQLITE_OK);
+    CHECK(ocd_migrate(db, ocd_migrations, 111, &err) == SQLITE_OK);
+    CHECK(scalar(db, "SELECT COUNT(*) FROM recap_channels;") == 0 && scalar(db, "SELECT COUNT(*) FROM recap_runs;") == 0);
+    CHECK(scalar(db, "SELECT recap_time_min FROM users WHERE id=1;") == 480 && scalar(db, "SELECT recap_days FROM users WHERE id=1;") == 62);
+    sqlite3_close(db);
+}
+
+/* How a name is said (0117), from 0116: the column is added, empty for anyone
+ * already there, and holds what is written. */
+static void test_pronunciation_0117(void) {
+    sqlite3 *db = open_mem();
+    char *err = NULL;
+    CHECK(ocd_migrate(db, ocd_migrations, 116, &err) == SQLITE_OK);
+    CHECK(sqlite3_exec(db, "INSERT INTO users(id,subject,created_at_ms) VALUES(1,'iss|a',0);", NULL, NULL, NULL) == SQLITE_OK);
+    CHECK(ocd_migrate(db, ocd_migrations, 117, &err) == SQLITE_OK);
+    CHECK(ocd_schema_version(db) == 117);
+    CHECK(scalar(db, "SELECT COUNT(*) FROM users WHERE id=1 AND pronunciation IS NULL;") == 1);
+    CHECK(sqlite3_exec(db, "UPDATE users SET pronunciation='DAH-na' WHERE id=1;", NULL, NULL, NULL) == SQLITE_OK);
+    CHECK(scalar(db, "SELECT COUNT(*) FROM users WHERE pronunciation='DAH-na';") == 1);
     sqlite3_close(db);
 }
 
@@ -683,6 +1070,30 @@ int run_migrate_tests(void) {
     test_connections_0091();
     test_outgoing_webhooks_0092();
     test_timed_mute_0093();
+    test_search_excluded_0094();
+    test_alt_text_0097();
+    test_profile_kinds_0098();
+    test_channel_visits_0099();
+    test_bookmarks_0100();
+    test_link_tabs_0125();
+    test_message_versions_0101();
+    test_reminders_0102();
+    test_summary_root_0103();
+    test_file_recovery_0104();
+    test_post_policy_0105();
+    test_closed_0107();
+    test_dm_conversions_0108();
+    test_todo_items_0109();
+    test_file_summaries_0110();
+    test_recap_0111();
+    test_call_policy_0112();
+    test_file_folders_0113();
+    test_reserved_folders_0124();
+    test_pronunciation_0117();
+    test_named_drafts_0118();
+    test_search_channels_0119();
+    test_snippet_edits_0122();
+    test_summary_watchers_0123();
     test_sql_functions();
     test_newer_database_refused();
     return failures;

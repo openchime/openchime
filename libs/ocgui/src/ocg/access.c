@@ -2,10 +2,13 @@
  * every frame (ARCH-99, REQ-269): each surface's items, their names, roles and
  * actions, and the focus. */
 
+#include "ocg/apps.h"
+#include "ocg/split.h"
 #include "ocg/access.h"
 #include "ocg/activity.h"
 #include "ocg/admin.h"
 #include "ocg/bars.h"
+#include "ocg/platform.h"
 #include "ocg/calls.h"
 #include "ocg/composer.h"
 #include "ocg/draw.h"
@@ -19,6 +22,7 @@
 #include "ocg/menu.h"
 #include "ocg/modal.h"
 #include "ocg/msgtext.h"
+#include "oca/complete.h"
 #include "ocg/notify.h"
 #include "ocg/prefs.h"
 #include "ocg/reactions.h"
@@ -95,6 +99,36 @@ static void acc_push(ocg_acc_item *items, int *n, ocg_acc_kind kind, const char 
     it->layer = g_acc_layer;
 }
 
+/* The upload tray, the conversation's or New message's. */
+static int acc_tray(ocg_acc_item *items, int n) {
+    /* Each chip in the upload tray, as the button its × is, named for the
+     * file and for what pressing it would do — and, while it moves, how far
+     * it has got, which is the part a screen reader cannot otherwise see. */
+    for (int i = 0; i < ocg_composer_n_ftray(); i++) {
+        const ocg_ftray_chip *c = &ocg_composer_ftray()[i];
+        if (!ocg_composer_ftray_here(c) || c->x.right <= c->x.left) continue;
+        char aid[32], nm[200];
+        snprintf(aid, sizeof aid, "composer.file.%d", i);
+        float frac = 0;
+        int st = c->tag ? ocg_composer_ftray_state(ocg_ui_model(), c, &frac) : -1;
+        if (!c->tag)       snprintf(nm, sizeof nm, "Remove %s%s", c->name, c->failed ? " (not sent)" : "");
+        else if (st == 1)  snprintf(nm, sizeof nm, "Cancel sending %s, %d%%", c->name, (int)(frac * 100.0f + 0.5f));
+        else               snprintf(nm, sizeof nm, "Cancel sending %s, waiting", c->name);
+        acc_push(items, &n, OCG_ACC_BUTTON, aid, nm, c->x, OCG_ATOK(OCG_AT_FTRAY, i));
+        /* An image waiting for Send: its description, added or edited. */
+        if (c->a.right > c->a.left) {
+            snprintf(aid, sizeof aid, "tray.%d.alt", i);
+            snprintf(nm, sizeof nm, "%s %s", c->alt[0] ? "Edit the description of" : "Add a description to", c->name);
+            acc_push(items, &n, OCG_ACC_BUTTON, aid, nm, c->a, OCG_ATOK(OCG_AT_FTRAY_ALT, i));
+        }
+    }
+    {
+        const char *note = ocg_composer_ftray_reminder();
+        if (note) acc_push(items, &n, OCG_ACC_TEXT, "tray.reminder", note, ocg_composer_ftray_reminder_rect(), 0);
+    }
+    return n;
+}
+
 /* The stable name for a rail destination. Derived from the view rather than from
  * the label, because the label is prose and prose gets rewritten. */
 static const char *view_aid(int act) {
@@ -144,8 +178,18 @@ void ocg_access_a11y_publish_scene(const oca_model *m) {
      * their rows (and the pause flyout's) are the tree while they are open. */
     if (ocg_ui_menu()) {
         for (int i = 0; i < ocg_menu_n_mirows() && n < OCG_ACC_MAX; i++) {
-            if (ocg_menu_mirows()[i].kind == OCG_MK_SUB) continue;   /* the flyout speaks below */
             char aid[OCG_ACC_AID_MAX];
+            if (ocg_menu_mirows()[i].kind == OCG_MK_SUB) {
+                /* The row that opens a flyout, as a button that opens it: left
+                 * out, the flyout opened only under a mouse, and pausing
+                 * notifications was out of reach of a screen reader. */
+                snprintf(aid, sizeof aid, "menu.sub.%d", -ocg_menu_mirows()[i].cmd);
+                acc_push(items, &n, OCG_ACC_BUTTON, aid,
+                         ocg_menu_mirows()[i].label ? ocg_menu_mirows()[i].label : "More",
+                         ocg_draw_rf(ocg_menu_x(), ocg_menu_mirows()[i].top, ocg_menu_x() + ocg_menu_w(), ocg_menu_mirows()[i].bot),
+                         OCG_ATOK(OCG_AT_MENUSUB, (uint64_t)(-ocg_menu_mirows()[i].cmd)));
+                continue;
+            }
             snprintf(aid, sizeof aid, "menu.%d", ocg_menu_mirows()[i].cmd);
             acc_push(items, &n, OCG_ACC_BUTTON, aid,
                      (ocg_menu_mirows()[i].label && ocg_menu_mirows()[i].label[0])
@@ -161,9 +205,9 @@ void ocg_access_a11y_publish_scene(const oca_model *m) {
                         ocg_menu_sub_panel().right, ocg_menu_subrows()[i].bot),
                      OCG_ATOK(OCG_AT_MENU, ocg_menu_subrows()[i].cmd));
         }
-        acc_keep(items, n);
-        ocg_a11y_publish(items, n, NULL, 0, 0);
-        return;
+        /* And what the menu says besides its rows -- the workspace menu's name,
+         * address and mode -- drawn over the rest: it was left out. */
+        goto drawn_words;
     }
 
     /* Conversations. Headers are skipped: "Channels" is a label, not a place you
@@ -191,6 +235,10 @@ void ocg_access_a11y_publish_scene(const oca_model *m) {
             snprintf(it->name, sizeof it->name, "%s, unread", ocg_shortcuts_rows()[i].label);
         else
             snprintf(it->name, sizeof it->name, "%s", ocg_shortcuts_rows()[i].label);
+        if (ocg_sidebar_sel_has(ocg_shortcuts_rows()[i].cid)) {   /* one of several chosen */
+            size_t at = strlen(it->name);
+            snprintf(it->name + at, sizeof it->name - at, ", selected");
+        }
     }
 
     /* Messages, in the order they are drawn. The name is what a person would say
@@ -222,6 +270,69 @@ void ocg_access_a11y_publish_scene(const oca_model *m) {
         /* Read the way the person chose (Preferences > Accessibility). */
         char said[1024] = "";   /* an action is read as "<name> <text>" (REQ-058) */
         if (!msg->deleted) oca_model_msg_preview(m, msg, said, sizeof said);
+        if (!msg->deleted && ocg_msgtext_pref_emoji_text()) {   /* as it is shown: emoji by their names */
+            char named[sizeof said];
+            oca_emoji_text(said, strlen(said), named, sizeof named);
+            memcpy(said, named, sizeof said);
+        }
+        if (ocg_msgtext_muted_fold(m, msg)) snprintf(said, sizeof said, "Message from a muted person");
+        oca_spoken_msg(ocg_prefs_pref_spoken(), who, when, said, msg->reactions, msg->n_reactions,
+                      msg->reply_count, msg->deleted, it->name, sizeof it->name);
+    }
+
+    /* The thread pane's messages, its root and replies, read the same way. The
+     * pointer had them (right-click, the menu); the tree did not, so a screen
+     * reader heard the names over the replies and none of what they said. */
+    for (int i = 0; m && m->thread_open && i < ocg_msgtext_n_thrrows() && n < OCG_ACC_MAX; i++) {
+        const ocg_msgrow *row = &ocg_msgtext_thrrows()[i];
+        const oca_msg *msg = NULL;
+        for (size_t k = 0; k < m->n_thread_msgs && !msg; k++) if (m->thread_msgs[k].message_id == row->mid) msg = &m->thread_msgs[k];
+        if (!msg || row->bot <= row->top) continue;
+        ocg_acc_item *it = &items[n++];
+        memset(it, 0, sizeof *it);
+        it->kind = OCG_ACC_MESSAGE;
+        it->id   = row->mid;
+        snprintf(it->aid, sizeof it->aid, "reply.%llu", (unsigned long long)row->mid);
+        it->l = OCG_PX(row->left); it->r = OCG_PX(row->right);
+        it->t = OCG_PXY(row->top);  it->b = OCG_PXY(row->bot);
+        const char *who = msg->author_name[0] ? msg->author_name : oca_model_user_name(m, msg->author_id);
+        char when[24]; ocg_ui_rel_time(msg->server_time, when, sizeof when);
+        char said[1024] = "";
+        if (!msg->deleted) oca_model_msg_preview(m, msg, said, sizeof said);
+        if (!msg->deleted && ocg_msgtext_pref_emoji_text()) {   /* as it is shown: emoji by their names */
+            char named[sizeof said];
+            oca_emoji_text(said, strlen(said), named, sizeof named);
+            memcpy(said, named, sizeof said);
+        }
+        if (ocg_msgtext_muted_fold(m, msg)) snprintf(said, sizeof said, "Message from a muted person");
+        oca_spoken_msg(ocg_prefs_pref_spoken(), who, when, said, msg->reactions, msg->n_reactions,
+                      msg->reply_count, msg->deleted, it->name, sizeof it->name);
+    }
+
+    /* The split pane's messages (split.h), read the same way: it draws them in
+     * the thread pane's list, which a split and a thread never share. */
+    const oca_channel *spc = m && !m->thread_open && ocg_split_channel() ? oca_model_channel((oca_model *)m, ocg_split_channel()) : NULL;
+    for (int i = 0; spc && i < ocg_msgtext_n_thrrows() && n < OCG_ACC_MAX; i++) {
+        const ocg_msgrow *row = &ocg_msgtext_thrrows()[i];
+        const oca_msg *msg = ocg_ui_find_msg(spc, row->mid);
+        if (!msg || row->bot <= row->top) continue;
+        ocg_acc_item *it = &items[n++];
+        memset(it, 0, sizeof *it);
+        it->kind = OCG_ACC_MESSAGE;
+        it->id   = row->mid;
+        snprintf(it->aid, sizeof it->aid, "split.message.%llu", (unsigned long long)row->mid);
+        it->l = OCG_PX(row->left); it->r = OCG_PX(row->right);
+        it->t = OCG_PXY(row->top);  it->b = OCG_PXY(row->bot);
+        const char *who = msg->author_name[0] ? msg->author_name : oca_model_user_name(m, msg->author_id);
+        char when[24]; ocg_ui_rel_time(msg->server_time, when, sizeof when);
+        char said[1024] = "";
+        if (!msg->deleted) oca_model_msg_preview(m, msg, said, sizeof said);
+        if (!msg->deleted && ocg_msgtext_pref_emoji_text()) {   /* as it is shown: emoji by their names */
+            char named[sizeof said];
+            oca_emoji_text(said, strlen(said), named, sizeof named);
+            memcpy(said, named, sizeof said);
+        }
+        if (ocg_msgtext_muted_fold(m, msg)) snprintf(said, sizeof said, "Message from a muted person");
         oca_spoken_msg(ocg_prefs_pref_spoken(), who, when, said, msg->reactions, msg->n_reactions,
                       msg->reply_count, msg->deleted, it->name, sizeof it->name);
     }
@@ -308,13 +419,18 @@ void ocg_access_a11y_publish_scene(const oca_model *m) {
     /* Admin's tabs, and Alerts' Acknowledge buttons, named for what they act on. */
     if (ocg_ui_view() == OCG_VIEW_ADMIN) {
         static const char *const TABAID[OCG_ADM_COUNT] = { "storage", "audit", "invites", "groups", "alerts", "emoji", "usage", "blocks",
-                                                       "profile-fields", "agents", "connections", "webhooks" };
+                                                       "profile-fields", "agents", "connections", "webhooks", "members", "linkifiers", "email", "apps" };
+        /* Named by their labels, as drawn. */
+        static const char *const TABNM[OCG_ADM_COUNT] = { "Storage", "Audit log", "Invites", "Groups", "Alerts", "Custom emoji", "Usage",
+                                                      "Blocks", "Profile fields", "Agents", "AI clients", "Webhooks", "Members", "Linkifiers", "Email", "Apps" };
         int admin = ocg_ui_self_role(m) >= OCW_ROLE_ADMIN;
         for (int t = 0; t < OCG_ADM_COUNT && n < OCG_ACC_MAX; t++) {
-            if (!admin && t != OCG_ADM_EMOJI) continue;
+            if (!admin && t != OCG_ADM_EMOJI && !(t == OCG_ADM_GROUPS && ocg_ui_groups_may_create(m))) continue;
             char aid[OCG_ACC_AID_MAX];
             snprintf(aid, sizeof aid, "admin.tab.%s", TABAID[t]);
-            acc_push(items, &n, OCG_ACC_BUTTON, aid, TABAID[t], ocg_admin_adm_tabs()[t], OCG_ATOK(OCG_AT_ADMTAB, (uint64_t)t));
+            char tnm[48];
+            snprintf(tnm, sizeof tnm, "%s%s", TABNM[t], ocg_emoji_adm_tab() == t ? ", selected" : "");
+            acc_push(items, &n, OCG_ACC_BUTTON, aid, tnm, ocg_admin_adm_tabs()[t], OCG_ATOK(OCG_AT_ADMTAB, (uint64_t)t));
         }
         if (ocg_emoji_adm_tab() == OCG_ADM_ALERTS)
             for (int i = 0; i < ocg_admin_n_alertrows() && n < OCG_ACC_MAX; i++) {
@@ -332,10 +448,17 @@ void ocg_access_a11y_publish_scene(const oca_model *m) {
             for (int i = 0; i < ocg_draw_n_agtbtns() && n < OCG_ACC_MAX; i++)
                 acc_push(items, &n, OCG_ACC_BUTTON, ocg_draw_agtbtns()[i].aid, ocg_draw_agtbtns()[i].name, ocg_draw_agtbtns()[i].r,
                          OCG_ATOK(OCG_AT_AGENTBTN, (uint64_t)i));
+        if (ocg_emoji_adm_tab() == OCG_ADM_APPS)
+            for (int i = 0; i < ocg_apps_n_btns() && n < OCG_ACC_MAX; i++)
+                acc_push(items, &n, OCG_ACC_BUTTON, ocg_apps_btns()[i].aid, ocg_apps_btns()[i].name, ocg_apps_btns()[i].r,
+                         OCG_ATOK(OCG_AT_APPBTN, (uint64_t)i));
         if (ocg_emoji_adm_tab() == OCG_ADM_WEBHOOKS)
             for (int i = 0; i < ocg_admin_n_whbtns() && n < OCG_ACC_MAX; i++)
                 acc_push(items, &n, OCG_ACC_BUTTON, ocg_admin_whbtns()[i].aid, ocg_admin_whbtns()[i].name, ocg_admin_whbtns()[i].r,
                          OCG_ATOK(OCG_AT_WEBHOOKBTN, (uint64_t)i));
+        if (ocg_emoji_adm_tab() == OCG_ADM_MEMBERS && ocg_field_efind() && ocg_field_efind()->visible && n < OCG_ACC_MAX)
+            acc_push(items, &n, OCG_ACC_BUTTON, "admin.members.search", "Find members by name or email",
+                     ocg_emoji_search_box(), OCG_ATOK(OCG_AT_EMOJIFIND, 0));
         if (ocg_emoji_adm_tab() == OCG_ADM_EMOJI) {
             if (ocg_field_efind() && ocg_field_efind()->visible && n < OCG_ACC_MAX)
                 acc_push(items, &n, OCG_ACC_BUTTON, "admin.emoji.search", "Search custom emoji",
@@ -369,8 +492,9 @@ void ocg_access_a11y_publish_scene(const oca_model *m) {
     /* A cut message's "Show more" or "Show message" (CLIENT.md "Long messages"). */
     for (int i = 0; i < ocg_msgtext_n_morehits() && n < OCG_ACC_MAX; i++) {
         char aid[OCG_ACC_AID_MAX];
-        snprintf(aid, sizeof aid, "message.%llu.expand", (unsigned long long)ocg_msgtext_morehits()[i].mid);
-        acc_push(items, &n, OCG_ACC_BUTTON, aid, ocg_msgtext_morehits()[i].kind == 2 ? "Show more" : "Show message",
+        int ed = ocg_msgtext_morehits()[i].kind == OCG_MORE_EDITED;
+        snprintf(aid, sizeof aid, ed ? "message.%llu.versions" : "message.%llu.expand", (unsigned long long)ocg_msgtext_morehits()[i].mid);
+        acc_push(items, &n, OCG_ACC_BUTTON, aid, ed ? "Edited: earlier versions" : ocg_msgtext_morehits()[i].kind == 2 ? "Show more" : "Show message",
                  ocg_msgtext_morehits()[i].r, OCG_ATOK(OCG_AT_MORE, (uint64_t)i));
     }
     /* The thread pane's Jump to date, while that pane is up. */
@@ -379,8 +503,16 @@ void ocg_access_a11y_publish_scene(const oca_model *m) {
         if (tm && tm->thread_open && !ocg_ui_modal_open() && ocg_thread_thr_date_btn().right > ocg_thread_thr_date_btn().left && n < OCG_ACC_MAX)
             acc_push(items, &n, OCG_ACC_BUTTON, "thread.jumpdate", "Jump to date in this thread",
                      ocg_thread_thr_date_btn(), OCG_ATOK(OCG_AT_THRDATE, 0));
+        if (tm && tm->thread_open && !ocg_ui_modal_open() && ocg_thread_thr_call_btn().right > ocg_thread_thr_call_btn().left && n < OCG_ACC_MAX)
+            acc_push(items, &n, OCG_ACC_BUTTON, "thread.call", "Start a call from this thread",
+                     ocg_thread_thr_call_btn(), OCG_ATOK(OCG_AT_MENU, OCG_CC_THREAD));
     }
 
+    /* The banner's button (Retry now): a control, as the toasts' are, so a
+     * screen reader reaches what the pointer does. It was drawn text alone. */
+    if (ocg_header_banner_on() && ocg_header_retry_btn().right > ocg_header_retry_btn().left && n < OCG_ACC_MAX)
+        acc_push(items, &n, OCG_ACC_BUTTON, "banner.action", ocg_header_banner_label(), ocg_header_retry_btn(),
+                 OCG_ATOK(OCG_AT_BANNER, 0));
     /* The notices: each toast's action and close, named by what they act on, so
      * a screen reader and the keyboard reach what the pointer does (REQ-290). */
     for (int i = 0; i < ocg_toasts_n_toast_hit() && n < OCG_ACC_MAX; i++) {
@@ -419,10 +551,19 @@ void ocg_access_a11y_publish_scene(const oca_model *m) {
     /* The two icon-only membership buttons, named as their tooltips are. */
     if (ocg_header_addppl_btn().right > ocg_header_addppl_btn().left && n < OCG_ACC_MAX)
         acc_push(items, &n, OCG_ACC_BUTTON, "header.addpeople", "Add people", ocg_header_addppl_btn(), OCG_ATOK(OCG_AT_ADDPPL, 0));
+    /* The sidebar's edge: dragged, it resizes; pressed, it goes back to 250. */
+    {
+        ocg_rectf strip = { 0, 0, 0, 0 };
+        if (ocg_ui_sidebar_strip(&strip.left, &strip.top, &strip.right, &strip.bottom) && n < OCG_ACC_MAX)
+            acc_push(items, &n, OCG_ACC_BUTTON, "sidebar.resize", "Sidebar width, drag to resize; double-click to reset",
+                     strip, OCG_ATOK(OCG_AT_MENU, OCG_CMD_SIDEBAR_RESET));
+    }
     if (ocg_header_hist_back_btn().right > ocg_header_hist_back_btn().left && n < OCG_ACC_MAX)
         acc_push(items, &n, OCG_ACC_BUTTON, "header.back", "Back", ocg_header_hist_back_btn(), OCG_ATOK(OCG_AT_HIST, 0));
     if (ocg_header_hist_fwd_btn().right > ocg_header_hist_fwd_btn().left && n < OCG_ACC_MAX)
         acc_push(items, &n, OCG_ACC_BUTTON, "header.forward", "Forward", ocg_header_hist_fwd_btn(), OCG_ATOK(OCG_AT_HIST, 1));
+    if (ocg_header_hist_list_btn().right > ocg_header_hist_list_btn().left && n < OCG_ACC_MAX)
+        acc_push(items, &n, OCG_ACC_BUTTON, "header.history", "Recent places", ocg_header_hist_list_btn(), OCG_ATOK(OCG_AT_HIST, 2));
     /* The search results' filters panel, each control by its operator. */
     {
         const oca_model *am = ocg_ui_model();
@@ -490,12 +631,34 @@ void ocg_access_a11y_publish_scene(const oca_model *m) {
     /* The composer's controls. Send carries the state a test needs to assert on
      * in its NAME, since an element that is present but refuses is the case a
      * locator alone cannot distinguish. */
+    /* The recording and sharing bars are windows of their own, published to
+     * the system on their own (a11y.*.c); the harness reads only this tree, so
+     * there they are listed here too: their buttons by their invoke, their line. */
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+    if (ocg_plat_harness_active())
+        for (int b = 0; b < 2; b++) {
+            const ocg_acc_item *bi = NULL; const char *bl = NULL;
+            int nb = ocg_bars_published(b, &bi, &bl);
+            for (int k = 0; k < nb && n < OCG_ACC_MAX; k++) {
+                items[n] = bi[k];
+                items[n].l = 1; items[n].t = 1; items[n].r = 2; items[n].b = 2;   /* another window's: pressed by its invoke */
+                n++;
+            }
+            if (nb && bl && bl[0]) acc_push(items, &n, OCG_ACC_LISTITEM, b ? "sharebar.line" : "recbar.line", bl, ocg_draw_rf(1, 1, 2, 2), 0);
+        }
+    if (ocg_plat_harness_active() && ocg_bars_shareover_strokes() >= 0) {
+        char ov[32];                         /* what viewers draw, over the share: a window of its own too */
+        snprintf(ov, sizeof ov, "%d drawn", ocg_bars_shareover_strokes());
+        acc_push(items, &n, OCG_ACC_LISTITEM, "shareover", ov, ocg_draw_rf(1, 1, 2, 2), 0);
+    }
+#endif
     /* The video overlay's buttons, named for what they do (REQ-290). */
     if (OCG_VM_UP()) {
+        /* In OCG_VMC_* order, one for each: a command added there is added here. */
         static const char *VMID[] = { "", "composer.video", "rec.record", "rec.stop", "rec.discard",
                                       "rec.retake", "rec.send", "rec.privacy", "player.play",
-                                      "player.mute", "player.download", "vm.close", "rec.camera", "rec.mic",
-                                      "rec.quality", "rec.source", "rec.corner", "rec.computersound" };
+                                      "player.mute", "player.download", "player.export", "vm.close", "rec.camera", "rec.mic",
+                                      "rec.quality", "rec.source", "rec.corner", "rec.computersound", "composer.audio", "player.captions" };
         for (int i = 0; i < ocg_composer_n_vm_btns(); i++) {
             int cmd = ocg_composer_vm_btns()[i].cmd;
             const char *aid = (cmd > 0 && cmd < (int)(sizeof VMID / sizeof VMID[0])) ? VMID[cmd] : "vm.button";
@@ -513,7 +676,7 @@ void ocg_access_a11y_publish_scene(const oca_model *m) {
         char aid[OCG_ACC_AID_MAX], nm[OCG_ACC_NAME_MAX];
         int slot = h->ch - OCG_ED_TAB_BASE;
         snprintf(aid, sizeof aid, "composer.table.%d", slot);
-        snprintf(nm, sizeof nm, "Table: %u row%s Ã %u column%s", (unsigned)t->rows, t->rows == 1 ? "" : "s",
+        snprintf(nm, sizeof nm, "Table: %u row%s \xC3\x97 %u column%s", (unsigned)t->rows, t->rows == 1 ? "" : "s",
                  (unsigned)t->cols, t->cols == 1 ? "" : "s");
         acc_push(items, &n, OCG_ACC_BUTTON, aid, nm, h->vis, OCG_ATOK(OCG_AT_CTABLE, (uint64_t)slot * 2));
         snprintf(aid, sizeof aid, "composer.table.%d.edit", slot);
@@ -530,25 +693,13 @@ void ocg_access_a11y_publish_scene(const oca_model *m) {
                 acc_push(items, &n, OCG_ACC_BUTTON, PID[k], PNM[k], ocg_composer_pch_btn()[k], OCG_ATOK(OCG_AT_PASTECHOICE, (uint64_t)k));
     }
     if (ocg_ui_main_is_conversation()) {
-        /* Each chip in the upload tray, as the button its × is, named for the
-         * file and for what pressing it would do — and, while it moves, how far
-         * it has got, which is the part a screen reader cannot otherwise see. */
-        for (int i = 0; i < ocg_composer_n_ftray(); i++) {
-            const ocg_ftray_chip *c = &ocg_composer_ftray()[i];
-            if (!ocg_composer_ftray_here(c) || c->x.right <= c->x.left) continue;
-            char aid[32], nm[200];
-            snprintf(aid, sizeof aid, "composer.file.%d", i);
-            float frac = 0;
-            int st = c->tag ? ocg_composer_ftray_state(ocg_ui_model(), c, &frac) : -1;
-            if (!c->tag)       snprintf(nm, sizeof nm, "Remove %s%s", c->name, c->failed ? " (not sent)" : "");
-            else if (st == 1)  snprintf(nm, sizeof nm, "Cancel sending %s, %d%%", c->name, (int)(frac * 100.0f + 0.5f));
-            else               snprintf(nm, sizeof nm, "Cancel sending %s, waiting", c->name);
-            acc_push(items, &n, OCG_ACC_BUTTON, aid, nm, c->x, OCG_ATOK(OCG_AT_FTRAY, i));
-        }
+        n = acc_tray(items, n);
         acc_push(items, &n, OCG_ACC_BUTTON, "composer.attach", "Attach a file",
                  ocg_composer_attach_btn(), OCG_ATOK(OCG_AT_MENU, 7));
         acc_push(items, &n, OCG_ACC_BUTTON, "composer.video", "Record a video message",
                  ocg_composer_video_btn(), OCG_ATOK(OCG_AT_VIDEO, OCG_VMC_OPEN));
+        acc_push(items, &n, OCG_ACC_BUTTON, "composer.audio", "Record an audio clip",
+                 ocg_composer_audio_btn(), OCG_ATOK(OCG_AT_VIDEO, OCG_VMC_OPEN_AUDIO));
 
         acc_push(items, &n, OCG_ACC_BUTTON, "composer.emoji", "Emoji", ocg_composer_emoji_btn(),
                  OCG_ATOK(OCG_AT_EMOJI, 0));
@@ -578,7 +729,7 @@ void ocg_access_a11y_publish_scene(const oca_model *m) {
         acc_push(items, &n, OCG_ACC_BUTTON, "composer.send",
                  ocg_composer_ed_len() ? "Send" : "Send, nothing to send", ocg_composer_send_btn(), OCG_ATOK(OCG_AT_SEND, 0));
         acc_push(items, &n, OCG_ACC_BUTTON, "composer.schedule",
-                 ocg_composer_ready() ? "Send later" : "Send later, nothing to schedule",
+                 ocg_composer_ready() ? "Send later" : ocg_composer_named_here() ? "Send later, named drafts" : "Send later, nothing to schedule",
                  ocg_composer_sched_btn(), OCG_ATOK(OCG_AT_SCHEDMENU, 0));
         static const char *FMT_AID[OCG_FMT_COUNT] = {
             "bold", "italic", "strike", "code", "quote", "bullets", "numbers", "table"
@@ -644,6 +795,8 @@ void ocg_access_a11y_publish_scene(const oca_model *m) {
         acc_push(items, &n, OCG_ACC_COMPOSER, "members.add.people", nm, ocg_composer_tgt_box(), OCG_ATOK(OCG_AT_GRPTO, 0));
         acc_push(items, &n, OCG_ACC_BUTTON, "members.add.commit",
                  ocg_composer_n_tgt_chip() ? "Add" : "Add, nobody chosen yet", ocg_composer_mem_pick_add(), OCG_ATOK(OCG_AT_GRPADD, 0));
+        acc_push(items, &n, OCG_ACC_BUTTON, "members.add.cancel", ocg_members_add_skips() ? "Skip" : "Cancel",
+                 ocg_composer_mem_pick_cancel(), 0);
         g_acc_layer = 1;
         for (int i = 0; i < ocg_composer_n_tgt() && n < OCG_ACC_MAX; i++) {
             char aid[OCG_ACC_AID_MAX];
@@ -685,8 +838,9 @@ void ocg_access_a11y_publish_scene(const oca_model *m) {
         g_acc_layer = 0;
         acc_push(items, &n, OCG_ACC_COMPOSER, "newmsg.message", "Message", ocg_composer_nm_ed(),
                  OCG_ATOK(OCG_AT_NMBODY, 0));
+        n = acc_tray(items, n);
         acc_push(items, &n, OCG_ACC_BUTTON, "newmsg.send",
-                 (ocg_composer_n_tgt_chip() && ocg_composer_ed_len()) ? "Send" :
+                 ocg_composer_nm_ready() ? "Send" :
                  !ocg_composer_n_tgt_chip() ? "Send, nobody chosen yet" : "Send, nothing to send",
                  ocg_composer_nm_send(), OCG_ATOK(OCG_AT_SEND, 0));
         acc_push(items, &n, OCG_ACC_BUTTON, "newmsg.schedule",
@@ -716,6 +870,14 @@ void ocg_access_a11y_publish_scene(const oca_model *m) {
             snprintf(aid, sizeof aid, "activity.filter.%s", AF_AID[i]);
             acc_push(items, &n, OCG_ACC_TAB, aid, AF_AID[i], ocg_activity_act_filters()[i],
                      OCG_ATOK(OCG_AT_ACTFILTER, i));
+        }
+        static const char *FROM_AID[OCA_ACT_FROM_COUNT] = { "anyone", "people", "agents" };
+        for (int i = 0; i < OCA_ACT_FROM_COUNT && n < OCG_ACC_MAX; i++) {
+            char aid[OCG_ACC_AID_MAX], nm[48];
+            snprintf(aid, sizeof aid, "activity.from.%s", FROM_AID[i]);
+            snprintf(nm, sizeof nm, "From: %s%s", FROM_AID[i], ocg_activity_act_from() == i ? ", selected" : "");
+            acc_push(items, &n, OCG_ACC_TAB, aid, nm, ocg_activity_act_from_r()[i],
+                     OCG_ATOK(OCG_AT_ACTFILTER, OCG_ACTIVITY_FROM_TOKEN + i));
         }
     }
     /* The hovered message's quick reactions, while the strip is up. A POPUP over
@@ -823,16 +985,28 @@ void ocg_access_a11y_publish_scene(const oca_model *m) {
                 const oca_channel *c = ocg_activity_listrows()[i].cid ? oca_model_channel((oca_model *)m, ocg_activity_listrows()[i].cid) : NULL;
                 if (c) ocg_ui_channel_label(m, c, where, sizeof where);
                 snprintf(aid, sizeof aid, "drafts.row.%d", i);
-                snprintf(nm, sizeof nm, "Draft %s %s", ocg_activity_listrows()[i].root ? "reply in" : "in",
-                         where[0] ? where : "a new message");
+                /* A named draft (REQ-223) is called by its name. */
+                const char *dname = NULL;
+                for (size_t k = 0; ocg_activity_listrows()[i].did && k < m->n_drafts; k++)
+                    if (m->drafts[k].name && m->drafts[k].id == ocg_activity_listrows()[i].did) dname = m->drafts[k].name;
+                char kind[OCW_DRAFT_NAME_MAX + 24];
+                if (dname) snprintf(kind, sizeof kind, "named draft %s", dname); else snprintf(kind, sizeof kind, "draft");
+                snprintf(nm, sizeof nm, "%s%s %s %s", dname ? "Named draft " : "Draft", dname ? dname : "",
+                         ocg_activity_listrows()[i].root ? "reply in" : "in", where[0] ? where : "a new message");
                 acc_push(items, &n, OCG_ACC_LISTITEM, aid, nm, ocg_activity_listrows()[i].row, OCG_ATOK(OCG_AT_DRAFTROW, (uint64_t)i));
                 snprintf(aid, sizeof aid, "drafts.delete.%d", i);
-                snprintf(nm, sizeof nm, "Delete draft %s %s", ocg_activity_listrows()[i].root ? "reply in" : "in",
+                snprintf(nm, sizeof nm, "Delete %s %s %s", kind, ocg_activity_listrows()[i].root ? "reply in" : "in",
                          where[0] ? where : "a new message");
                 acc_push(items, &n, OCG_ACC_BUTTON, aid, nm, ocg_activity_listrows()[i].act, OCG_ATOK(OCG_AT_DRAFTDEL, (uint64_t)i));
             }
     }
     if (ocg_ui_view() == OCG_VIEW_THREADS && m) {
+        /* Each card's menu (Turn off replies, Mark as read), where it is drawn. */
+        for (int i = 0; i < (int)m->n_threads && i < 32 && n < OCG_ACC_MAX; i++) {
+            char aid[OCG_ACC_AID_MAX];
+            snprintf(aid, sizeof aid, "thread.card.%llu.menu", (unsigned long long)m->threads[i].root_id);
+            acc_push(items, &n, OCG_ACC_BUTTON, aid, "More actions for this thread", ocg_thread_follow_hit()[i], 0);
+        }
         acc_push(items, &n, OCG_ACC_BUTTON, "threads.unreadonly",
                  ocg_thread_threads_unread() ? "Unreads only" : "All threads", ocg_thread_threads_unread_btn(),
                  OCG_ATOK(OCG_AT_THREADFILTER, 0));
@@ -840,7 +1014,22 @@ void ocg_access_a11y_publish_scene(const oca_model *m) {
             char aid[OCG_ACC_AID_MAX], nm[OCG_ACC_NAME_MAX];
             snprintf(aid, sizeof aid, "thread.card.%llu",
                      (unsigned long long)ocg_activity_listrows()[i].mid);
-            snprintf(nm, sizeof nm, "thread %llu", (unsigned long long)ocg_activity_listrows()[i].mid);
+            {   /* Read as the card shows it: where, who began it, what it says, how many
+                 * replies and how many new -- not the number it has in the database. */
+                const oca_thread_view *tv = NULL;
+                for (size_t k = 0; k < m->n_threads && !tv; k++)
+                    if (m->threads[k].root_id == ocg_activity_listrows()[i].mid) tv = &m->threads[k];
+                if (tv) {
+                    const oca_channel *tc = oca_model_channel((oca_model *)m, tv->channel_id);
+                    const char *who = oca_model_user_name(m, tv->root_author);
+                    char place[96];
+                    if (tc && tc->kind != OCW_CHANNEL_KIND_DM && tc->name) snprintf(place, sizeof place, "#%s", tc->name);
+                    else snprintf(place, sizeof place, "a direct message");
+                    int o2 = snprintf(nm, sizeof nm, "%s, %s: %s, %u %s", place, who && who[0] ? who : "someone",
+                                      tv->preview ? tv->preview : "", (unsigned)tv->reply_count, tv->reply_count == 1 ? "reply" : "replies");
+                    if (tv->unread && o2 > 0 && (size_t)o2 < sizeof nm) snprintf(nm + o2, sizeof nm - (size_t)o2, ", %u new", (unsigned)tv->unread);
+                } else snprintf(nm, sizeof nm, "Thread");
+            }
             acc_push(items, &n, OCG_ACC_LISTITEM, aid, nm, ocg_activity_listrows()[i].row,
                      OCG_ATOK(OCG_AT_THREAD, ocg_activity_listrows()[i].mid));
         }
@@ -950,11 +1139,17 @@ modal_items:
             if (b.bottom > ocg_wsmgr_list().bottom) b.bottom = ocg_wsmgr_list().bottom;
             char aid[OCG_ACC_AID_MAX], nm[OCG_ACC_NAME_MAX];
             const char *verb = act == OCG_WSM_FORGET ? "Remove" : act == OCG_WSM_SIGNOUT ? "Sign out of" :
-                               "Open";
+                               act == OCG_WSM_PICK ? "Pick to remove" : "Open";
             snprintf(aid, sizeof aid, "wsmgr.%s.%s",
-                     act == OCG_WSM_FORGET ? "remove" : act == OCG_WSM_SIGNOUT ? "signout" : "go",
+                     act == OCG_WSM_FORGET ? "remove" : act == OCG_WSM_SIGNOUT ? "signout" : act == OCG_WSM_PICK ? "pick" : "go",
                      ocg_workspaces_sw()[row].ws);
-            snprintf(nm, sizeof nm, "%s %s", verb, ocg_workspaces_sw()[row].label);
+            /* A pick says whether it is picked, and what the check found so far. */
+            if (act == OCG_WSM_PICK) {
+                int st = ocg_workspaces_wsp_state(ocg_workspaces_sw()[row].ws);
+                snprintf(nm, sizeof nm, "%s %s, %s, %s", verb, ocg_workspaces_sw()[row].label,
+                         st == OCG_WSP_ANSWERED ? "answered" : st == OCG_WSP_GONE ? "not reachable" : "checking",
+                         ocg_workspaces_wsp_picked(ocg_workspaces_sw()[row].ws) ? "picked" : "not picked");
+            } else snprintf(nm, sizeof nm, "%s %s", verb, ocg_workspaces_sw()[row].label);
             acc_push(items, &n, OCG_ACC_BUTTON, aid, nm, b, OCG_ATOK(OCG_AT_WSMGR, i));
         }
         /* The status dialog publishes its content. */
@@ -1130,9 +1325,11 @@ modal_items:
                     char aid[OCG_ACC_AID_MAX], label[96];
                     snprintf(aid, sizeof aid, "prefs.nav.%s.%s", ocg_ui_rail()->v[j].name, K[k]);
                     const char *vl = ocg_prefs_nav_label(ocg_ui_rail()->v[j].name);
+                    /* A move that cannot happen is listed switched off: no invoke token (a11y.h). */
+                    int on = k == 0 || (k == 1 ? ocg_prefs_nav_up_on()[j] : ocg_prefs_nav_dn_on()[j]);
                     if (k == 0) snprintf(label, sizeof label, "Show %s on the rail, %s", vl, ocg_ui_rail()->v[j].shown ? "on" : "off");
-                    else        snprintf(label, sizeof label, "Move %s %s", vl, k == 1 ? "up" : "down");
-                    acc_push(items, &n, OCG_ACC_BUTTON, aid, label, *R[k], OCG_ATOK(OCG_AT_NAVPREF, (uint64_t)(j * 4 + k)));
+                    else        snprintf(label, sizeof label, "Move %s %s%s", vl, k == 1 ? "up" : "down", on ? "" : ", unavailable");
+                    acc_push(items, &n, OCG_ACC_BUTTON, aid, label, *R[k], on ? OCG_ATOK(OCG_AT_NAVPREF, (uint64_t)(j * 4 + k)) : 0);
                 }
             }
             for (int i = 0; i < OCG_QUICK_SLOTS && n < OCG_ACC_MAX; i++) {
@@ -1150,6 +1347,15 @@ modal_items:
                 }
             }
         }
+        /* The action drawn inside a field's row (Edit profile's voice Play):
+         * its label, or its busy label while it waits. */
+        if (ocg_ui_form_open() && ocg_modal_form_has_action() && ocg_modal_form_action_field() >= 0 &&
+            ocg_modal_form_action_btn().right > ocg_modal_form_action_btn().left && n < OCG_ACC_MAX) {
+            char aid[OCG_ACC_AID_MAX];
+            snprintf(aid, sizeof aid, "form.%d.action", ocg_modal_form_action_field());
+            acc_push(items, &n, OCG_ACC_BUTTON, aid, ocg_modal_form_action_text(),
+                     ocg_modal_form_action_btn(), OCG_ATOK(OCG_AT_FORMSIDE, 2));
+        }
         if (ocg_ui_form_open() && ocg_modal_form_side()->on) {
             if (ocg_modal_form_side()->up_btn.right > ocg_modal_form_side()->up_btn.left && n < OCG_ACC_MAX)
                 acc_push(items, &n, OCG_ACC_BUTTON, "form.avatar.upload", "Upload photo",
@@ -1160,6 +1366,37 @@ modal_items:
         }
     }
 
+    /* Controls a painter drew with no item of their own, by their ids; then
+     * the words on screen no item names -- a heading, a label, a note, an
+     * inline error (draw.h). While a dialog or a menu owns the tree, only what
+     * was drawn over the rest; and never a text an item already carries. */
+drawn_words:
+    g_acc_surface = ocg_draw_rf(0, 0, 0, 0);   /* the whole window */
+    {
+        int overlay = ocg_ui_modal_open() || ocg_ui_menu();
+        for (int i = 0; i < ocg_draw_controls_n() && n < OCG_ACC_MAX; i++) {
+            const char *aid = NULL;
+            const ocg_draw_drawn *c = ocg_draw_control_at(i, &aid);
+            if (overlay && c->layer < 1) continue;
+            /* Invoked, pressed where it is drawn, as the pointer presses it:
+             * with no token, a screen reader's press did nothing. */
+            acc_push(items, &n, OCG_ACC_BUTTON, aid, c->text, c->r, OCG_ATOK(OCG_AT_DRAWN, (uint64_t)i));
+        }
+        int before = n;
+        for (int i = 0; i < ocg_draw_drawn_n() && n < OCG_ACC_MAX; i++) {
+            const ocg_draw_drawn *d = ocg_draw_drawn_at(i);
+            if (overlay && d->layer < 1) continue;
+            int cx = OCG_PX((d->r.left + d->r.right) / 2), cy = OCG_PXY((d->r.top + d->r.bottom) / 2);
+            int covered = 0;
+            for (int k = 0; k < before && !covered; k++) {
+                const ocg_acc_item *it = &items[k];
+                /* Carried already: drawn inside an item whose name says it. A
+                 * word beside a control (a field's suffix) is its own. */
+                covered = cx >= it->l && cx <= it->r && cy >= it->t && cy <= it->b && strstr(it->name, d->text) != NULL;
+            }
+            if (!covered) acc_push(items, &n, OCG_ACC_TEXT, "", d->text, d->r, 0);
+        }
+    }
     acc_keep(items, n);
     ocg_a11y_publish(items, n, ctext, caret, anchor);
 }

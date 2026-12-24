@@ -48,6 +48,10 @@ typedef struct { ocg_rectf actor, action, row; uint64_t actor_id; char action_na
 typedef struct { ocg_rectf r; int kind; uint64_t id; char aid[OCG_ACC_AID_MAX]; char name[96]; } ocg_whbtns;
 
 const ocg_rectf *ocg_admin_adm_tabs(void);              /* OCG_ADM_COUNT of them */
+/* The Members tab: its headers, rows, select-all and bulk buttons. 1 when the
+ * click was one of them. And its tick: the bulk action's next change. */
+int  ocg_admin_members_click(float x, float y);
+void ocg_admin_members_tick(void);
 const ocg_whbtns *ocg_admin_whbtns(void);               /* ocg_admin_n_whbtns() of them */
 int      ocg_admin_n_whbtns(void);
 const ocg_sess_rows *ocg_admin_sess_rows(void);         /* ocg_admin_n_sess_rows() of them */
@@ -108,12 +112,19 @@ void ocg_admin_webhooks_press(ocg_window *hwnd, int kind, uint64_t id);
 void ocg_admin_select(int t);
 /* The picker's Manage link: Admin > Custom emoji, which a member is shown too. */
 void ocg_admin_emoji_manage_open(ocg_window *hwnd);
+/* A custom emoji asked for by name: "Added :name:." once the list holds it, or the
+ * refusal, said from the tick. */
+void ocg_admin_emoji_add_wait(const char *name);
+void ocg_admin_emoji_add_tick(const oca_model *m);
 /* Which tab entering Admin opens: Alerts while any is unacknowledged -- the badge
  * that brought the person here is about them -- else the tab last shown. */
 int ocg_admin_entry_tab(const oca_model *m);
 /* A click in Admin > Groups. 1 if it was one. */
 int ocg_admin_groups_click(ocg_window *hwnd, const oca_model *m, int x, int y);
 int ocg_admin_pfields_click(ocg_window *hwnd, const oca_model *m, int x, int y);
+/* Admin, Linkifiers (MARKDOWN.md §4). */
+void ocg_admin_draw_linkifiers(ocg_gfx *rt, const oca_model *m, ocg_rectf body);
+int  ocg_admin_linkifiers_click(ocg_window *hwnd, const oca_model *m, int x, int y);
 /* Rename `name` (REQ-072): the old name keeps showing the image. */
 void ocg_admin_emoji_rename_ask(ocg_window *hwnd, const char *name);
 /* Ask before deleting `name`: the messages that used it keep the shortcode. */

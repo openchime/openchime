@@ -51,6 +51,16 @@ typedef struct {
 /* The pinned release and the summary.bin it converts to. */
 extern const ocd_sum_source ocd_sum_source_pinned;
 
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+/* The harness's release (OPENCHIME_DEV_HARNESS_SUMMARY_ORIGIN and _PINS, TESTING.md
+ * §2.2c): the files at `origin` (ending in '/'), checked against the pins in
+ * the file at `pins_path` -- a line `file <name> <saved as> <sha256> <max
+ * bytes>` a file, and `pack <sha256>` for summary.bin -- in place of the
+ * release's. 0 with `out` filled (its strings static, until the next call), or
+ * -1 with a reason. */
+int ocd_sum_source_harness(const char *origin, const char *pins_path, ocd_sum_source *out, char *err, size_t errcap);
+#endif
+
 /* Make sure summary.bin is in `dir` (created if need be): its path into `out`.
  * When it is not there, the source's files are fetched into `dir`/source and
  * each checked, converted (summary_pack.h), the result checked, the sources

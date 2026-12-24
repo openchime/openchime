@@ -364,7 +364,7 @@ static void test_messaging_frames(void) {
         CHECK(out.server_time == 1751200500000ull);
     }
     {
-        ocw_broadcast in = { 1001, 7, 42, 1751200500000ull, 0, ocw_slice_str("hello channel"), 0, {{0}}, {0}, 0, 0, 0, {0} };
+        ocw_broadcast in = { 1001, 7, 42, 1751200500000ull, 0, ocw_slice_str("hello channel"), 0, {{0}}, {0}, 0, 0, 0, {0}, {0} };
         ROUNDTRIP(ocw_encode_broadcast(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_BROADCAST, h, p);
         ocw_broadcast out;
         CHECK(ocw_decode_broadcast(&p, &out) == OCW_OK);
@@ -375,7 +375,7 @@ static void test_messaging_frames(void) {
     {
         /* A call's message names its call (CALLS.md §1). */
         ocw_broadcast in = { 1002, 7, 42, 1751200500000ull, OCW_MSG_KIND_CALL,
-                            ocw_slice_str("alice started a call: standup"), 0, {{0}}, {0}, 0, 0, 55, {0} };
+                            ocw_slice_str("alice started a call: standup"), 0, {{0}}, {0}, 0, 0, 55, {0}, {0} };
         ROUNDTRIP(ocw_encode_broadcast(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_BROADCAST, h, p);
         ocw_broadcast out;
         CHECK(ocw_decode_broadcast(&p, &out) == OCW_OK);
@@ -432,7 +432,7 @@ static void test_broadcast_stored_frames(void) {
     for (uint8_t stored = 0; stored <= 1; stored++) {
         {
             ocw_broadcast in = { 1001, 7, 42, 1751200500000ull, 0, ocw_slice_str("@channel standup"),
-                                0, {{0}}, {0}, stored, 0, 0, {0} };
+                                0, {{0}}, {0}, stored, 0, 0, {0}, {0} };
             ROUNDTRIP(ocw_encode_broadcast(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_BROADCAST, h, p);
             ocw_broadcast out;
             CHECK(ocw_decode_broadcast(&p, &out) == OCW_OK);
@@ -441,7 +441,7 @@ static void test_broadcast_stored_frames(void) {
         }
         {   /* The tail behind it: a name, so a zero attachment count first. */
             ocw_broadcast in = { 1002, 7, 42, 1751200500000ull, 0, ocw_slice_str("@here"),
-                                0, {{0}}, ocw_slice_str("CI"), stored, 0, 0, {0} };
+                                0, {{0}}, ocw_slice_str("CI"), stored, 0, 0, {0}, {0} };
             ROUNDTRIP(ocw_encode_broadcast(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_BROADCAST, h, p);
             ocw_broadcast out;
             CHECK(ocw_decode_broadcast(&p, &out) == OCW_OK);
@@ -449,14 +449,14 @@ static void test_broadcast_stored_frames(void) {
             CHECK(slice_eq_str(out.author_name, "CI"));
         }
         {
-            ocw_broadcast in = { 1003, 7, 42, 1000, 0, ocw_slice_str("@everyone back"), 0, {{0}}, {0}, stored, 0, 0, {0} };
+            ocw_broadcast in = { 1003, 7, 42, 1000, 0, ocw_slice_str("@everyone back"), 0, {{0}}, {0}, stored, 0, 0, {0}, {0} };
             ROUNDTRIP(ocw_encode_msg_restored(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_MSG_RESTORED, h, p);
             ocw_broadcast out;
             CHECK(ocw_decode_broadcast(&p, &out) == OCW_OK);
             CHECK(out.broadcast_stored == stored && slice_eq_str(out.body, "@everyone back"));
         }
         {   /* Not tied to the body: an edit may have taken the broadcast out. */
-            ocw_broadcast in = { 1005, 7, 42, 1000, 0, ocw_slice_str("standup moved"), 0, {{0}}, {0}, stored, 0, 0, {0} };
+            ocw_broadcast in = { 1005, 7, 42, 1000, 0, ocw_slice_str("standup moved"), 0, {{0}}, {0}, stored, 0, 0, {0}, {0} };
             ROUNDTRIP(ocw_encode_broadcast(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_BROADCAST, h, p);
             ocw_broadcast out;
             CHECK(ocw_decode_broadcast(&p, &out) == OCW_OK);
@@ -479,7 +479,7 @@ static void test_broadcast_stored_frames(void) {
     /* A byte that is not a flag. BROADCAST's sits after four u64s and `kind`;
      * THREAD_REPLY's after five u64s, `reply_count` and `participant`. */
     {
-        ocw_broadcast in = { 1, 7, 42, 1, 0, ocw_slice_str("@here"), 0, {{0}}, {0}, 1, 0, 0, {0} };
+        ocw_broadcast in = { 1, 7, 42, 1, 0, ocw_slice_str("@here"), 0, {{0}}, {0}, 1, 0, 0, {0}, {0} };
         ocw_wbuf w; ocw_wbuf_init(&w, frame, sizeof frame);
         CHECK(ocw_encode_broadcast(&w, OCW_PROTOCOL_VERSION, &in) == OCW_OK);
         CHECK(frame[OCW_HEADER_SIZE + 33] == 1);
@@ -719,6 +719,11 @@ static void test_failed_frame_rolls_back(void) {
  * daemon's answer when none is set, which must round-trip as empty and not as
  * a decode error. */
 static void test_channel_description_frames(void) {
+    {
+        ocw_get_channel_info gi = { 4343 }, go = { 0 };
+        ROUNDTRIP(ocw_encode_get_channel_info(&w, OCW_PROTOCOL_VERSION, &gi), OCW_MSG_GET_CHANNEL_INFO, h, p);
+        CHECK(ocw_decode_get_channel_info(&p, &go) == OCW_OK && go.channel_id == 4343);
+    }
     {
         ocw_get_channel_description in = { 4242 };
         ROUNDTRIP(ocw_encode_get_channel_description(&w, OCW_PROTOCOL_VERSION, &in),
@@ -1151,12 +1156,13 @@ static void test_action_frames(void) {
     }
     {
         ocw_saved_msg in = { 1001, 7, 42, 5, 6, ocw_slice_str("is away"), ocw_slice_str("a.txt"), 1,
-                            1746230400000ull };
+                            1746230400000ull, 1746240000000ull };
         ROUNDTRIP(ocw_encode_saved_msg(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_SAVED_MSG, h, p);
         ocw_saved_msg out;
         CHECK(ocw_decode_saved_msg(&p, &out) == OCW_OK);
         CHECK(out.action == 1 && slice_eq_str(out.body, "is away") && slice_eq_str(out.attach_name, "a.txt"));
         CHECK(out.remind_at_ms == 1746230400000ull);   /* its reminder (REQ-283) */
+        CHECK(out.done_at_ms == 1746240000000ull);     /* checked off (REQ-231) */
     }
     {   /* A reminder asked for, and told to every device (REQ-283). */
         ocw_save_item in = { 1001, OCW_SAVE_ADD, 1746230400000ull };
@@ -1166,11 +1172,37 @@ static void test_action_frames(void) {
               out.op == OCW_SAVE_ADD && out.remind_at_ms == 1746230400000ull);
     }
     {
-        ocw_saved_updated in = { 1001, OCW_SAVE_ADD, 6, 1746230400000ull };
+        ocw_saved_updated in = { 1001, OCW_SAVE_DONE, 6, 1746230400000ull, 1746240000000ull };
         ROUNDTRIP(ocw_encode_saved_updated(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_SAVED_UPDATED, h, p);
         ocw_saved_updated out;
-        CHECK(ocw_decode_saved_updated(&p, &out) == OCW_OK && out.message_id == 1001 &&
-              out.saved_at == 6 && out.remind_at_ms == 1746230400000ull);
+        CHECK(ocw_decode_saved_updated(&p, &out) == OCW_OK && out.message_id == 1001 && out.op == OCW_SAVE_DONE &&
+              out.saved_at == 6 && out.remind_at_ms == 1746230400000ull && out.done_at_ms == 1746240000000ull);
+    }
+    {   /* To-do items (REQ-231): SET_TODO, TODO_ITEM, TODOS; text past its cap refused. */
+        ocw_set_todo in = { OCW_TODO_ADD, 0, ocw_slice_str("Send the report"), 1746300000000ull, 1746290000000ull };
+        ROUNDTRIP(ocw_encode_set_todo(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_SET_TODO, h, p);
+        ocw_set_todo out;
+        CHECK(ocw_decode_set_todo(&p, &out) == OCW_OK && out.op == OCW_TODO_ADD && out.id == 0 &&
+              slice_eq_str(out.text, "Send the report") && out.due_ms == 1746300000000ull && out.remind_at_ms == 1746290000000ull);
+    }
+    {
+        ocw_todo_item ti = { 77, ocw_slice_str("Send the report"), 1746300000000ull, 0, 1746310000000ull, 5, 0 };
+        ROUNDTRIP(ocw_encode_todo_item(&w, OCW_PROTOCOL_VERSION, &ti), OCW_MSG_TODO_ITEM, h, p);
+        ocw_todo_item to;
+        CHECK(ocw_decode_todo_item(&p, &to) == OCW_OK && to.id == 77 && slice_eq_str(to.text, "Send the report") &&
+              to.due_ms == 1746300000000ull && to.done_at_ms == 1746310000000ull && to.created_at_ms == 5 && !to.deleted);
+    }
+    {
+        ROUNDTRIP(ocw_encode_todos(&w, OCW_PROTOCOL_VERSION, 12), OCW_MSG_TODOS, h, p);
+        uint32_t cnt = 0;
+        CHECK(ocw_decode_todos(&p, &cnt) == OCW_OK && cnt == 12);
+    }
+    {
+        static char longtext[OCW_TODO_TEXT_MAX + 2];
+        memset(longtext, 'x', OCW_TODO_TEXT_MAX + 1); longtext[OCW_TODO_TEXT_MAX + 1] = 0;
+        ocw_set_todo big = { OCW_TODO_ADD, 0, ocw_slice_str(longtext), 0, 0 };
+        static uint8_t bb[1024]; ocw_wbuf bw; ocw_wbuf_init(&bw, bb, sizeof bb);
+        CHECK(ocw_encode_set_todo(&bw, OCW_PROTOCOL_VERSION, &big) != OCW_OK);
     }
     {
         ocw_activity_entry in = { 1, 1001, 7, 42, 5, ocw_slice_str("waves at @dana"), 1 };
@@ -1193,7 +1225,8 @@ static void test_action_frames(void) {
             { .channel_id = 1, .name = ocw_slice_str("general"), .kind = OCW_CHANNEL_KIND,
               .preview = ocw_slice_str("is away"), .preview_author = 42, .preview_action = 1 },
             { .channel_id = 2, .name = ocw_slice_str("random"), .kind = OCW_CHANNEL_KIND,
-              .preview = ocw_slice_str("/me"), .preview_author = 43, .preview_action = 0 },
+              .preview = ocw_slice_str("/me"), .preview_author = 43, .preview_action = 0,
+              .last_visit = 1767225600000ull, .may_leave = 1 },
         };
         ocw_channel_list in = { 2, ents };
         ROUNDTRIP(ocw_encode_channel_list(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_CHANNEL_LIST, h, p);
@@ -1201,6 +1234,12 @@ static void test_action_frames(void) {
         CHECK(ocw_decode_channel_list(&p, out, 2, &n) == OCW_OK);
         CHECK(n == 2 && out[0].preview_action == 1 && out[0].preview_author == 42);
         CHECK(out[1].preview_action == 0 && slice_eq_str(out[1].preview, "/me"));
+        CHECK(out[1].last_visit == 1767225600000ull && out[1].may_leave == 1 && out[0].last_visit == 0 && out[0].may_leave == 0);
+    }
+    {   /* CHANNEL_VISITED: the channel, and nothing after it. */
+        ocw_channel_ref vin = { 77 }, vout = { 0 };
+        ROUNDTRIP(ocw_encode_channel_visited(&w, OCW_PROTOCOL_VERSION, &vin), OCW_MSG_CHANNEL_VISITED, h, p);
+        CHECK(ocw_decode_channel_visited(&p, &vout) == OCW_OK && vout.channel_id == 77);
     }
     {
         ocw_search_result_entry ents[1] = { { 1001, 7, 42, 5, ocw_slice_str("is away"), 1, 0, 0, 0 } };
@@ -1253,23 +1292,31 @@ static void test_reaction_frames(void) {
 
 static void test_channel_frames(void) {
     {
-        ocw_create_channel in = { ocw_slice_str("engineering"), 0 };
+        ocw_create_channel in = { ocw_slice_str("engineering"), 0, ocw_slice_str("Builds and releases"), ocw_slice_str("Where we ship from.") };
         ROUNDTRIP(ocw_encode_create_channel(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_CREATE_CHANNEL, h, p);
         ocw_create_channel out;
         CHECK(ocw_decode_create_channel(&p, &out) == OCW_OK);
         CHECK(slice_eq_str(out.name, "engineering") && out.is_public == 0);
+        CHECK(slice_eq_str(out.topic, "Builds and releases") && slice_eq_str(out.description, "Where we ship from."));
+    }
+    {   /* without them: both empty (63) */
+        ocw_create_channel in = { ocw_slice_str("ops"), 1, {0}, {0} };
+        ROUNDTRIP(ocw_encode_create_channel(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_CREATE_CHANNEL, h, p);
+        ocw_create_channel out;
+        CHECK(ocw_decode_create_channel(&p, &out) == OCW_OK && out.topic.len == 0 && out.description.len == 0);
     }
     {
         ocw_channel_info in = { .channel_id = 5, .kind = OCW_CHANNEL_KIND,
                                .name = ocw_slice_str("engineering"),
                                .is_public = 0, .joined = 1,
-                               .created_at = 1751200500000ull, .peer_id = 0 };
+                               .created_at = 1751200500000ull, .peer_id = 0, .post_policy = OCW_POST_MANAGERS };
         ROUNDTRIP(ocw_encode_channel_info(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_CHANNEL_INFO, h, p);
         ocw_channel_info out;
         CHECK(ocw_decode_channel_info(&p, &out) == OCW_OK);
         CHECK(out.channel_id == 5 && out.kind == OCW_CHANNEL_KIND);
         CHECK(slice_eq_str(out.name, "engineering"));
         CHECK(out.is_public == 0 && out.joined == 1 && out.created_at == 1751200500000ull);
+        CHECK(out.post_policy == OCW_POST_MANAGERS);   /* 71 */
     }
     {
         ocw_wbuf w; ocw_wbuf_init(&w, frame, sizeof frame);
@@ -1282,17 +1329,35 @@ static void test_channel_frames(void) {
     {
         ocw_channel_list_entry ents[2] = {
             { .channel_id = 1, .name = ocw_slice_str("general"),
-              .is_public = 1, .joined = 1, .kind = OCW_CHANNEL_KIND },
+              .is_public = 1, .joined = 1, .kind = OCW_CHANNEL_KIND, .call_policy = OCW_CALLS_NOBODY, .hidden_tabs = OCW_TAB_PINS },
             { .channel_id = 9, .name = ocw_slice_str(""),
               .is_public = 0, .joined = 1, .kind = OCW_CHANNEL_KIND_DM },
         };
+        ents[0].post_policy = OCW_POST_MANAGERS;
+        ents[0].member_count = 40;
+        ents[1].closed = 1;
         ocw_channel_list in = { 2, ents };
         ROUNDTRIP(ocw_encode_channel_list(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_CHANNEL_LIST, h, p);
         ocw_channel_list_entry out[2]; uint16_t n = 0;
         CHECK(ocw_decode_channel_list(&p, out, 2, &n) == OCW_OK);
         CHECK(n == 2);
+        CHECK(out[0].call_policy == OCW_CALLS_NOBODY && out[1].call_policy == OCW_CALLS_EVERYONE);
+        CHECK(out[0].hidden_tabs == OCW_TAB_PINS && out[1].hidden_tabs == 0);
+        CHECK(out[0].member_count == 40 && out[1].member_count == 0);   /* since 92 */
         CHECK(out[0].channel_id == 1 && slice_eq_str(out[0].name, "general") && out[0].kind == OCW_CHANNEL_KIND);
         CHECK(out[1].channel_id == 9 && out[1].joined == 1 && out[1].kind == OCW_CHANNEL_KIND_DM);
+        CHECK(out[0].post_policy == OCW_POST_MANAGERS && out[1].post_policy == OCW_POST_EVERYONE);   /* 56, both strides */
+        CHECK(out[0].closed == 0 && out[1].closed == 1);   /* 56, both strides */
+    }
+    {   /* A DM closed, and the word of it (73). */
+        ocw_set_closed a = { 9, 1 }, b;
+        ROUNDTRIP(ocw_encode_set_closed(&w, OCW_PROTOCOL_VERSION, &a), OCW_MSG_SET_CLOSED, h, p);
+        CHECK(ocw_decode_set_closed(&p, &b) == OCW_OK && b.channel_id == 9 && b.closed == 1);
+    }
+    {
+        ocw_set_closed a = { 9, 0 }, b;
+        ROUNDTRIP(ocw_encode_conversation_closed(&w, OCW_PROTOCOL_VERSION, &a), OCW_MSG_CONVERSATION_CLOSED, h, p);
+        CHECK(ocw_decode_set_closed(&p, &b) == OCW_OK && b.channel_id == 9 && b.closed == 0);
     }
     {
         ocw_open_dm in = { 42 };
@@ -1366,13 +1431,13 @@ static void test_admin_frames(void) {
               ocw_slice_str("Principal Engineer"), ocw_slice_str("America/New_York"),
               ocw_slice_str("\xf0\x9f\x8c\xb4"), ocw_slice_str("On holiday"),
               ocw_slice_str("Alice Liddell"), ocw_slice_str("she/her"), ocw_slice_str("expr-voice-2-f"), 0,
-              1000, 2000, ocw_slice_str("Back on the 3rd") },
+              1000, 2000, ocw_slice_str("Back on the 3rd"), 0, ocw_slice_str("AL-iss LID-ell") },
             /* Every string empty, which is the common case and the one where an
              * off-by-one in the stride is easiest to miss. */
             { 2, OCW_ROLE_MEMBER, 0, ocw_slice_str(""), ocw_slice_str("Bob"), 0,
               ocw_slice_str(""), ocw_slice_str(""), ocw_slice_str(""), ocw_slice_str(""),
               ocw_slice_str(""), ocw_slice_str(""), ocw_slice_str(""), OCW_USER_SYSTEM,
-              0, 0, ocw_slice_str("") },
+              0, 0, ocw_slice_str(""), 1751200500000ull, ocw_slice_str("") },
         };
         ocw_user_list in = { 2, ents };
         ROUNDTRIP(ocw_encode_user_list(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_USER_LIST, h, p);
@@ -1383,6 +1448,7 @@ static void test_admin_frames(void) {
         CHECK(slice_eq_str(out[0].pronouns, "she/her"));
         CHECK(slice_eq_str(out[0].title, "Principal Engineer"));
         CHECK(out[1].user_id == 2 && slice_eq_str(out[1].display_name, "Bob"));
+        CHECK(out[0].last_seen == 0 && out[1].last_seen == 1751200500000ull);   /* 69, on the second entry: the stride */
         CHECK(slice_eq_str(out[0].voice_id, "expr-voice-2-f"));
         CHECK(out[1].full_name.len == 0 && out[1].pronouns.len == 0 && out[1].voice_id.len == 0);
         /* The workspace's own sender is marked, on the entry after the first. */
@@ -1390,6 +1456,8 @@ static void test_admin_frames(void) {
         /* Out of office, appended in protocol 41, read back on both entries. */
         CHECK(out[0].ooo_start == 1000 && out[0].ooo_end == 2000 && slice_eq_str(out[0].ooo_message, "Back on the 3rd"));
         CHECK(out[1].ooo_start == 0 && out[1].ooo_end == 0 && out[1].ooo_message.len == 0);
+        /* How the name is said, appended in protocol 86. */
+        CHECK(slice_eq_str(out[0].pronunciation, "AL-iss LID-ell") && out[1].pronunciation.len == 0);
     }
     {
         /* READ_RECEIPTS (REQ-090): set, ask, and nothing past ask. */
@@ -1413,7 +1481,8 @@ static void test_admin_frames(void) {
          * presence first and this frame could not be delivered at all. */
         ocw_set_profile in = { ocw_slice_str("Alice Liddell"), ocw_slice_str("Principal Engineer"),
                               ocw_slice_str("she/her"), ocw_slice_str("+1 555 0100"),
-                              ocw_slice_str("America/New_York"), ocw_slice_str("expr-voice-3-m") };
+                              ocw_slice_str("America/New_York"), ocw_slice_str("expr-voice-3-m"),
+                              ocw_slice_str("AL-iss LID-ell") };
         ROUNDTRIP(ocw_encode_set_profile(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_SET_PROFILE, h, p);
         CHECK(h.msg_type != OCW_MSG_SET_PRESENCE);
         ocw_set_profile out;
@@ -1424,17 +1493,18 @@ static void test_admin_frames(void) {
         CHECK(slice_eq_str(out.phone, "+1 555 0100"));
         CHECK(slice_eq_str(out.timezone, "America/New_York"));
         CHECK(slice_eq_str(out.voice_id, "expr-voice-3-m"));
+        CHECK(slice_eq_str(out.pronunciation, "AL-iss LID-ell"));
     }
     {
         /* Every field empty: clearing the profile is a thing a user does, and
          * an all-empty frame must survive the round trip rather than truncate. */
         ocw_set_profile in = { ocw_slice_str(""), ocw_slice_str(""), ocw_slice_str(""),
-                              ocw_slice_str(""), ocw_slice_str(""), ocw_slice_str("") };
+                              ocw_slice_str(""), ocw_slice_str(""), ocw_slice_str(""), ocw_slice_str("") };
         ROUNDTRIP(ocw_encode_set_profile(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_SET_PROFILE, h, p);
         ocw_set_profile out;
         CHECK(ocw_decode_set_profile(&p, &out) == OCW_OK);
         CHECK(out.full_name.len == 0 && out.title.len == 0 && out.pronouns.len == 0);
-        CHECK(out.phone.len == 0 && out.timezone.len == 0 && out.voice_id.len == 0);
+        CHECK(out.phone.len == 0 && out.timezone.len == 0 && out.voice_id.len == 0 && out.pronunciation.len == 0);
     }
     {
         /* PROFILE_INFO carries phone, which USER_LIST deliberately does not. */
@@ -1452,6 +1522,7 @@ static void test_admin_frames(void) {
         in.voice_id = ocw_slice_str("expr-voice-5-f");
         in.ooo_start = 1700000000000ull; in.ooo_end = 1700600000000ull;
         in.ooo_message = ocw_slice_str("Back Monday");
+        in.pronunciation = ocw_slice_str("AL-iss");
         ROUNDTRIP(ocw_encode_profile_info(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_PROFILE_INFO, h, p);
         ocw_profile_info out;
         CHECK(ocw_decode_profile_info(&p, &out) == OCW_OK);
@@ -1462,6 +1533,7 @@ static void test_admin_frames(void) {
         CHECK(slice_eq_str(out.pronouns, "she/her"));
         CHECK(slice_eq_str(out.phone, "+1 555 0100"));
         CHECK(slice_eq_str(out.voice_id, "expr-voice-5-f"));
+        CHECK(slice_eq_str(out.pronunciation, "AL-iss"));
     }
     {
         ocw_set_role in = { 7, OCW_ROLE_ADMIN };
@@ -1588,8 +1660,44 @@ static void test_admin_frames(void) {
         CHECK(slice_eq_str(out.title, "deploy.sh") && slice_eq_str(out.language, "shell") &&
               slice_eq_str(out.text, "echo hi\n"));
     }
+    {   /* An audio clip (REQ-273): its duration alone, marked and on a message. */
+        ocw_attach_media_set in; memset(&in, 0, sizeof in);
+        in.attachment_id = 83; in.media_kind = OCW_MEDIA_AUDIO_CLIP; in.duration_ms = 42000;
+        ROUNDTRIP(ocw_encode_attach_media_set(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_ATTACH_MEDIA_SET, h, p);
+        ocw_attach_media_set out;
+        CHECK(ocw_decode_attach_media_set(&p, &out) == OCW_OK && out.attachment_id == 83 &&
+              out.media_kind == OCW_MEDIA_AUDIO_CLIP && out.duration_ms == 42000 && out.poster_id == 0 && out.width == 0);
+    }
+    {
+        ocw_broadcast in = { 5, 3, 42, 999, 0, ocw_slice_str(""), 0, {{0}}, {0}, 0, 0, 0, {0}, {0} };
+        in.n_attach = 2;
+        in.attach[0].id = 83; in.attach[0].filename = ocw_slice_str("audio-clip.m4a");
+        in.attach[0].mime = ocw_slice_str("audio/mp4"); in.attach[0].size = 9000;
+        in.attach[0].media_kind = OCW_MEDIA_AUDIO_CLIP; in.attach[0].duration_ms = 42000;
+        in.attach[1].id = 84; in.attach[1].filename = ocw_slice_str("a.txt");
+        in.attach[1].mime = ocw_slice_str("text/plain"); in.attach[1].size = 1;
+        ROUNDTRIP(ocw_encode_broadcast(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_BROADCAST, h, p);
+        ocw_broadcast out;
+        CHECK(ocw_decode_broadcast(&p, &out) == OCW_OK && out.n_attach == 2 &&
+              out.attach[0].media_kind == OCW_MEDIA_AUDIO_CLIP && out.attach[0].duration_ms == 42000 &&
+              out.attach[0].poster_id == 0 && out.attach[1].id == 84 && out.attach[1].media_kind == OCW_MEDIA_NONE);
+    }
+    {   /* As much text as the index takes goes, and round-trips; a byte more is refused. */
+        static char big[OCW_SNIPPET_INDEX_MAX + 1];
+        memset(big, 'a', sizeof big);
+        ocw_attach_media_set in; memset(&in, 0, sizeof in);
+        in.attachment_id = 82; in.media_kind = OCW_MEDIA_SNIPPET;
+        in.title = ocw_slice_str("big.txt"); in.language = ocw_slice_str("");
+        in.text = (ocw_slice){ (const uint8_t *)big, OCW_SNIPPET_INDEX_MAX };
+        ROUNDTRIP(ocw_encode_attach_media_set(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_ATTACH_MEDIA_SET, h, p);
+        ocw_attach_media_set out;
+        CHECK(ocw_decode_attach_media_set(&p, &out) == OCW_OK && out.text.len == OCW_SNIPPET_INDEX_MAX);
+        in.text.len = OCW_SNIPPET_INDEX_MAX + 1;
+        ocw_wbuf_init(&w, frame, sizeof frame);
+        CHECK(ocw_encode_attach_media_set(&w, OCW_PROTOCOL_VERSION, &in) != OCW_OK);
+    }
     {   /* ...and carried on a message with them, beside an ordinary file. */
-        ocw_broadcast in = { 5, 3, 42, 999, 0, ocw_slice_str(""), 0, {{0}}, {0}, 0, 0, 0, {0} };
+        ocw_broadcast in = { 5, 3, 42, 999, 0, ocw_slice_str(""), 0, {{0}}, {0}, 0, 0, 0, {0}, {0} };
         in.n_attach = 2;
         in.attach[0].id = 81; in.attach[0].filename = ocw_slice_str("deploy.sh.txt");
         in.attach[0].mime = ocw_slice_str("text/plain"); in.attach[0].size = 8;
@@ -1669,7 +1777,7 @@ static void test_admin_frames(void) {
 /* A test harness's barrier (54): the token crosses both ways intact, and a
  * frame cut short is refused. */
 static void test_sync_frames(void) {
-    CHECK(OCW_PROTOCOL_VERSION == 54);
+    CHECK(OCW_PROTOCOL_VERSION >= 54);
     {
         ocw_sync in = { 0xA1B2C3D4E5F60718ull };
         ROUNDTRIP(ocw_encode_sync(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_SYNC, h, p);
@@ -1691,6 +1799,105 @@ static void test_sync_frames(void) {
         CHECK(ocw_parse_frame(fr, w2.len, &h2, &p2) == OCW_OK);
         p2.len -= 1;
         CHECK(ocw_decode_sync(&p2, &out) == OCW_E_MALFORMED);
+    }
+}
+
+/* A test harness's clock (55): the token and the advance cross intact, the
+ * answer carries the token back, and a frame cut short is refused. */
+/* Several addresses at once (Invite people): split, repeats dropped, a named
+ * one read, a bad piece named, more than the most said. */
+static void test_invite_addresses(void) {
+    char out[50][256], bad[64];
+    int n = ocw_invite_addresses("a@example.test, b@example.test; A@example.test\nDana Lee <d@example.test>", out, 50, bad, sizeof bad);
+    CHECK(n == 3 && !strcmp(out[0], "a@example.test") && !strcmp(out[1], "b@example.test") && !strcmp(out[2], "d@example.test"));
+    CHECK(ocw_invite_addresses(" ,; \n", out, 50, bad, sizeof bad) == 0);
+    CHECK(ocw_invite_addresses("a@example.test, not-an-address", out, 50, bad, sizeof bad) == -1 && !strcmp(bad, "not-an-address"));
+    char many[51 * 24] = "";
+    for (int i = 0; i < 51; i++) { char one[32]; snprintf(one, sizeof one, "p%d@example.test,", i); strcat(many, one); }
+    CHECK(ocw_invite_addresses(many, out, 50, bad, sizeof bad) == 51);
+    CHECK(ocw_invite_addresses("one@example.test", out, 50, bad, sizeof bad) == 1 && !strcmp(out[0], "one@example.test"));
+}
+
+/* Search exclusions (56): one set and the list, and a list too long refused. */
+static void test_search_exclude_frames(void) {
+    ocw_wbuf w; ocw_header h; ocw_rbuf p;
+    static uint8_t buf[OCW_MAX_FRAME_SIZE];
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_set_search_exclude in = { 77, 1 }, out = { 0, 0 };
+    CHECK(ocw_encode_set_search_exclude(&w, OCW_PROTOCOL_VERSION, &in) == OCW_OK);
+    CHECK(ocw_parse_frame(buf, w.len, &h, &p) == OCW_OK && h.msg_type == OCW_MSG_SET_SEARCH_EXCLUDE);
+    CHECK(ocw_decode_set_search_exclude(&p, &out) == OCW_OK && out.channel_id == 77 && out.on == 1);
+    static const uint64_t ids[3] = { 3, 9, 12 };
+    ocw_search_excluded se = { 3, ids };
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    CHECK(ocw_encode_search_excluded(&w, OCW_PROTOCOL_VERSION, &se) == OCW_OK);
+    CHECK(ocw_parse_frame(buf, w.len, &h, &p) == OCW_OK && h.msg_type == OCW_MSG_SEARCH_EXCLUDED);
+    uint64_t got[OCW_MAX_SEARCH_EXCLUDED]; uint16_t n = 0;
+    CHECK(ocw_decode_search_excluded(&p, got, &n) == OCW_OK && n == 3 && got[0] == 3 && got[2] == 12);
+    ocw_search_excluded big = { (uint16_t)(OCW_MAX_SEARCH_EXCLUDED + 1), ids };
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    CHECK(ocw_encode_search_excluded(&w, OCW_PROTOCOL_VERSION, &big) == OCW_E_OVERFLOW);
+}
+
+static void test_clock_advance_frames(void) {
+    CHECK(OCW_PROTOCOL_VERSION >= 55);
+    CHECK(OCW_PROTOCOL_VERSION >= 59);   /* ADD_TO_DM since 59 */
+    {
+        ocw_add_to_dm in = { 77, OCW_DM_HISTORY_FROM_NOW, 2, { 5, 6 } };
+        ROUNDTRIP(ocw_encode_add_to_dm(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_ADD_TO_DM, h, p);
+        ocw_add_to_dm out;
+        CHECK(ocw_decode_add_to_dm(&p, &out) == OCW_OK);
+        CHECK(out.channel_id == 77 && out.history == OCW_DM_HISTORY_FROM_NOW && out.count == 2 && out.user_ids[1] == 6);
+    }
+    CHECK(OCW_PROTOCOL_VERSION >= 61);   /* profile fields' sections since 61 */
+    CHECK(OCW_PROTOCOL_VERSION >= 62);
+    CHECK(OCW_PROTOCOL_VERSION >= 63);
+    CHECK(OCW_PROTOCOL_VERSION >= 64);
+    CHECK(OCW_PROTOCOL_VERSION >= 65);
+    CHECK(OCW_PROTOCOL_VERSION >= 66);
+    CHECK(OCW_PROTOCOL_VERSION >= 67);
+    CHECK(OCW_PROTOCOL_VERSION >= 68);
+    CHECK(OCW_PROTOCOL_VERSION >= 69);
+    CHECK(OCW_PROTOCOL_VERSION >= 70);
+    CHECK(OCW_PROTOCOL_VERSION >= 71);
+    CHECK(OCW_PROTOCOL_VERSION >= 72);
+    CHECK(OCW_PROTOCOL_VERSION >= 73);
+    CHECK(OCW_PROTOCOL_VERSION >= 74);
+    CHECK(OCW_PROTOCOL_VERSION >= 75);
+    CHECK(OCW_PROTOCOL_VERSION >= 76);
+    CHECK(OCW_PROTOCOL_VERSION >= 77);
+    CHECK(OCW_PROTOCOL_VERSION >= 78);
+    CHECK(OCW_PROTOCOL_VERSION >= 79);
+    CHECK(OCW_PROTOCOL_VERSION >= 80);
+    CHECK(OCW_PROTOCOL_VERSION >= 81);
+    CHECK(OCW_PROTOCOL_VERSION >= 82);
+    CHECK(OCW_PROTOCOL_VERSION >= 83);
+    CHECK(OCW_PROTOCOL_VERSION >= 84);
+    CHECK(OCW_PROTOCOL_VERSION >= 89);
+    CHECK(OCW_PROTOCOL_VERSION >= 90);   /* channel feeds since 90 */
+    CHECK(OCW_PROTOCOL_VERSION >= 91);   /* FILE_ACCESS since 91 */
+    CHECK(OCW_PROTOCOL_VERSION >= 94);   /* EDIT_SNIPPET since 94 */
+    {
+        ocw_clock_advance_harness in = { 0x1122334455667788ull, 86400000ull };
+        ROUNDTRIP(ocw_encode_clock_advance_harness(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_CLOCK_ADVANCE, h, p);
+        ocw_clock_advance_harness out = { 0, 0 };
+        CHECK(ocw_decode_clock_advance_harness(&p, &out) == OCW_OK && out.token == in.token && out.ms == 86400000ull);
+    }
+    {
+        ocw_sync in = { 9 };
+        ROUNDTRIP(ocw_encode_clock_advance_done_harness(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_CLOCK_ADVANCE_DONE, h, p);
+        ocw_sync out = { 0 };
+        CHECK(ocw_decode_sync(&p, &out) == OCW_OK && out.token == 9);
+    }
+    {
+        ocw_clock_advance_harness in = { 7, 1000 };
+        uint8_t fr[64];
+        ocw_wbuf w2; ocw_wbuf_init(&w2, fr, sizeof fr);
+        CHECK(ocw_encode_clock_advance_harness(&w2, OCW_PROTOCOL_VERSION, &in) == OCW_OK);
+        ocw_header h2; ocw_rbuf p2; ocw_clock_advance_harness out;
+        CHECK(ocw_parse_frame(fr, w2.len, &h2, &p2) == OCW_OK);
+        p2.len -= 1;
+        CHECK(ocw_decode_clock_advance_harness(&p2, &out) == OCW_E_MALFORMED);
     }
 }
 
@@ -1992,8 +2199,23 @@ static void test_notify_frames(void) {
  * body at the cap has to survive intact — a draft silently truncated on the
  * wire is worse than one refused. */
 static void test_draft_frames(void) {
+    CHECK(OCW_PROTOCOL_VERSION >= 88);   /* named drafts since 88 */
+    {   /* a named draft (REQ-223): its id and its name cross */
+        ocw_set_draft in = { 7, 0, ocw_slice_str(""), ocw_slice_str("later"), 42, ocw_slice_str("plan") };
+        ROUNDTRIP(ocw_encode_set_draft(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_SET_DRAFT, h, p);
+        ocw_set_draft out;
+        CHECK(ocw_decode_set_draft(&p, &out) == OCW_OK);
+        CHECK(out.draft_id == 42 && out.name.len == 4 && !memcmp(out.name.ptr, "plan", 4));
+    }
     {
-        ocw_set_draft in = { 7, 0, ocw_slice_str(""), ocw_slice_str("half a thought") };
+        ocw_draft din = { 42, 7, 0, 5, ocw_slice_str(""), ocw_slice_str("later"), ocw_slice_str("plan") };
+        ROUNDTRIP(ocw_encode_draft(&w, OCW_PROTOCOL_VERSION, &din), OCW_MSG_DRAFT, h, p);
+        ocw_draft dout;
+        CHECK(ocw_decode_draft(&p, &dout) == OCW_OK);
+        CHECK(dout.id == 42 && dout.name.len == 4 && !memcmp(dout.name.ptr, "plan", 4));
+    }
+    {
+        ocw_set_draft in = { 7, 0, ocw_slice_str(""), ocw_slice_str("half a thought"), 0, ocw_slice_str("") };
         ROUNDTRIP(ocw_encode_set_draft(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_SET_DRAFT, h, p);
         ocw_set_draft out;
         CHECK(ocw_decode_set_draft(&p, &out) == OCW_OK);
@@ -2001,14 +2223,14 @@ static void test_draft_frames(void) {
         CHECK(out.body.len == 14 && memcmp(out.body.ptr, "half a thought", 14) == 0);
     }
     {   /* the delete form */
-        ocw_set_draft in = { 7, 0, ocw_slice_str(""), ocw_slice_str("") };
+        ocw_set_draft in = { 7, 0, ocw_slice_str(""), ocw_slice_str(""), 0, ocw_slice_str("") };
         ROUNDTRIP(ocw_encode_set_draft(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_SET_DRAFT, h, p);
         ocw_set_draft out;
         CHECK(ocw_decode_set_draft(&p, &out) == OCW_OK);
         CHECK(out.channel_id == 7 && out.body.len == 0);
     }
     {   /* thread_root carried, though no client writes one yet (ARCH-101) */
-        ocw_set_draft in = { 7, 4242, ocw_slice_str(""), ocw_slice_str("x") };
+        ocw_set_draft in = { 7, 4242, ocw_slice_str(""), ocw_slice_str("x"), 0, ocw_slice_str("") };
         ROUNDTRIP(ocw_encode_set_draft(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_SET_DRAFT, h, p);
         ocw_set_draft out;
         CHECK(ocw_decode_set_draft(&p, &out) == OCW_OK);
@@ -2022,7 +2244,7 @@ static void test_draft_frames(void) {
         static char big[OCW_DRAFT_BODY_MAX];
         memset(big, 'x', sizeof big);
         ocw_slice bs = { (const uint8_t *)big, sizeof big };
-        ocw_draft in = { 5, 9, 0, 1234567890123ULL, ocw_slice_str(""), bs };
+        ocw_draft in = { 5, 9, 0, 1234567890123ULL, ocw_slice_str(""), bs, ocw_slice_str("") };
         ROUNDTRIP(ocw_encode_draft(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_DRAFT, h, p);
         ocw_draft out;
         CHECK(ocw_decode_draft(&p, &out) == OCW_OK);
@@ -2032,7 +2254,7 @@ static void test_draft_frames(void) {
     }
     {   /* UNADDRESSED (REQ-229): no channel, a recipient list instead, and an
          * id that is the only thing telling two of them apart. */
-        ocw_set_draft in = { 0, 0, ocw_slice_str("2,3"), ocw_slice_str("to nobody yet") };
+        ocw_set_draft in = { 0, 0, ocw_slice_str("2,3"), ocw_slice_str("to nobody yet"), 0, ocw_slice_str("") };
         ROUNDTRIP(ocw_encode_set_draft(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_SET_DRAFT, h, p);
         ocw_set_draft out;
         CHECK(ocw_decode_set_draft(&p, &out) == OCW_OK);
@@ -2158,11 +2380,11 @@ static void test_call_frames(void) {
         /* A start: the conversation it is started from, the subject, the
          * starter's key and codecs, and who is asked. */
         uint64_t inv[3] = { 20, 30, 40 };
-        ocw_call_start in = { 7, ocw_slice_str("Q3 pricing review"), {0}, OCW_CALL_CODEC_VP9, 3, inv };
+        ocw_call_start in = { 7, ocw_slice_str("Q3 pricing review"), {0}, OCW_CALL_CODEC_VP9, 3, inv, 555 };
         memset(in.device_key, 0x5C, OCW_CALL_DEVICE_KEY_LEN);
         ROUNDTRIP(ocw_encode_call_start(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_CALL_START, h, p);
         ocw_call_start out; uint64_t got[4];
-        CHECK(ocw_decode_call_start(&p, &out, got, 4) == OCW_OK && out.from_channel == 7);
+        CHECK(ocw_decode_call_start(&p, &out, got, 4) == OCW_OK && out.from_channel == 7 && out.from_thread == 555);
         CHECK(out.subject.len == 17 && memcmp(out.subject.ptr, "Q3 pricing review", 17) == 0);
         CHECK(out.device_key[0] == 0x5C && out.device_key[31] == 0x5C);
         CHECK(out.n_invite == 3 && got[0] == 20 && got[2] == 40 && out.codecs == OCW_CALL_CODEC_VP9);
@@ -2231,7 +2453,8 @@ static void test_call_frames(void) {
     }
     {
         uint64_t parts[2] = { 10, 20 }, inv[1] = { 30 };
-        ocw_call_state in = { 99, ocw_slice_str("standup"), 10, 1751200500000ull, 7, 8, OCW_CALL_STATE_RECORDING, 1, 2, parts, 1, inv, 20, 10 };
+        ocw_call_state in = { 99, ocw_slice_str("standup"), 10, 1751200500000ull, 7, 8, OCW_CALL_STATE_RECORDING, 1, 2, parts, 1, inv, 20, 10,
+                              2, { 10, 20, 0, 0 } };
         ROUNDTRIP(ocw_encode_call_state(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_CALL_STATE, h, p);
         ocw_call_state out; uint64_t gp[4], gi[4];
         CHECK(ocw_decode_call_state(&p, &out, gp, 4, gi, 4) == OCW_OK);
@@ -2240,6 +2463,13 @@ static void test_call_frames(void) {
         CHECK(out.subject.len == 7 && memcmp(out.subject.ptr, "standup", 7) == 0);
         CHECK(out.n_parts == 2 && gp[1] == 20 && out.n_invited == 1 && gi[0] == 30);
         CHECK(out.sharer == 20 && out.rec_by == 10);
+        /* Everyone sharing (protocol 83), in the order they began. */
+        CHECK(out.n_sharers == 2 && out.sharers[0] == 10 && out.sharers[1] == 20);
+    }
+    {
+        ocw_call_share_sub in = { 99, 20 };
+        ROUNDTRIP(ocw_encode_call_share_sub(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_CALL_SHARE_SUB, h, p);
+        ocw_call_share_sub out; CHECK(ocw_decode_call_share_sub(&p, &out) == OCW_OK && out.call_id == 99 && out.sharer == 20);
     }
     {
         uint8_t s1[OCW_CALL_SEALED_LEN], s2[OCW_CALL_SEALED_LEN];
@@ -2258,6 +2488,48 @@ static void test_call_frames(void) {
         ocw_call_key_for out;
         CHECK(ocw_decode_call_key_for(&p, &out) == OCW_OK && out.sender == 10 && out.epoch == 6);
         CHECK(out.call_id == 99 && out.sealed.len == OCW_CALL_SEALED_LEN && out.sealed.ptr[5] == 9);
+    }
+    {
+        ocw_call_transcribe in = { 9, OCW_TRANSCRIBE_ALLOW };
+        ROUNDTRIP(ocw_encode_call_transcribe(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_CALL_TRANSCRIBE, h, p);
+        ocw_call_transcribe out;
+        CHECK(ocw_decode_call_transcribe(&p, &out) == OCW_OK && out.call_id == 9 && out.action == OCW_TRANSCRIBE_ALLOW);
+    }
+    {
+        uint64_t who[3] = { 4, 5, 6 }, got[3];
+        ocw_call_transcription in = { 9, 1, 4, 3, who };
+        ROUNDTRIP(ocw_encode_call_transcription(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_CALL_TRANSCRIPTION, h, p);
+        ocw_call_transcription out;
+        CHECK(ocw_decode_call_transcription(&p, &out, got, 3) == OCW_OK && out.call_id == 9 && out.on == 1 && out.by == 4 &&
+              out.count == 3 && got[0] == 4 && got[2] == 6);
+    }
+    {
+        /* More consenting than the reader holds is malformed. */
+        uint64_t who[3] = { 4, 5, 6 }, got[2];
+        ocw_call_transcription in = { 9, 1, 4, 3, who };
+        ROUNDTRIP(ocw_encode_call_transcription(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_CALL_TRANSCRIPTION, h, p);
+        ocw_call_transcription out;
+        CHECK(ocw_decode_call_transcription(&p, &out, got, 2) != OCW_OK);
+    }
+    {
+        ocw_create_search_channel in = { ocw_slice_str("releases"), ocw_slice_str("release OR ship"), OCW_SEARCH_SCOPE_PERSONAL };
+        ROUNDTRIP(ocw_encode_create_search_channel(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_CREATE_SEARCH_CHANNEL, h, p);
+        ocw_create_search_channel out;
+        CHECK(ocw_decode_create_search_channel(&p, &out) == OCW_OK && slice_eq_str(out.name, "releases") &&
+              slice_eq_str(out.query, "release OR ship") && out.scope == OCW_SEARCH_SCOPE_PERSONAL);
+    }
+    {
+        ocw_set_search_query in = { 41, ocw_slice_str("invoice") };
+        ROUNDTRIP(ocw_encode_set_search_query(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_SET_SEARCH_QUERY, h, p);
+        ocw_set_search_query out;
+        CHECK(ocw_decode_set_search_query(&p, &out) == OCW_OK && out.channel_id == 41 && slice_eq_str(out.query, "invoice"));
+    }
+    {
+        ocw_search_channel_info in = { 41, ocw_slice_str("invoice"), OCW_SEARCH_SCOPE_PUBLIC, 6 };
+        ROUNDTRIP(ocw_encode_search_channel_info(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_SEARCH_CHANNEL_INFO, h, p);
+        ocw_search_channel_info out;
+        CHECK(ocw_decode_search_channel_info(&p, &out) == OCW_OK && out.channel_id == 41 && slice_eq_str(out.query, "invoice") &&
+              out.scope == OCW_SEARCH_SCOPE_PUBLIC && out.creator_id == 6);
     }
     {
         ocw_call_share in = { 7, 1 };
@@ -2482,7 +2754,7 @@ static void test_group_frames(void) {
         CHECK(ocw_decode_restore(&p, &out) == OCW_OK && out.channel_id == 7 && out.message_id == 42);
     }
     {
-        ocw_broadcast in = { 42, 7, 3, 1000, 0, ocw_slice_str("back again"), 0, {{0}}, {0}, 0, 0, 0, {0} };
+        ocw_broadcast in = { 42, 7, 3, 1000, 0, ocw_slice_str("back again"), 0, {{0}}, {0}, 0, 0, 0, {0}, {0} };
         ROUNDTRIP(ocw_encode_msg_restored(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_MSG_RESTORED, h, p);
         ocw_broadcast out;
         CHECK(ocw_decode_broadcast(&p, &out) == OCW_OK && out.message_id == 42 && out.channel_id == 7 &&
@@ -2588,12 +2860,92 @@ static void test_attachment_frames(void) {
         in.filename = ocw_slice_str("report.pdf"); in.mime = ocw_slice_str("application/pdf");
         in.total_size = 1048576;
         in.media_kind = OCW_MEDIA_SNIPPET;   /* as of 44: a snippet says so */
+        in.alt = ocw_slice_str("");          /* as of 60: an image's description */
         ROUNDTRIP(ocw_encode_upload_begin(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_UPLOAD_BEGIN, h, p);
         ocw_upload_begin out;
         CHECK(ocw_decode_upload_begin(&p, &out) == OCW_OK);
         CHECK(out.channel_id == 5 && memcmp(out.idem, idem, OCW_IDEM_SIZE) == 0);
         CHECK(slice_eq_str(out.filename, "report.pdf") && slice_eq_str(out.mime, "application/pdf"));
         CHECK(out.total_size == 1048576 && out.media_kind == OCW_MEDIA_SNIPPET);
+    }
+    {   /* An image's description: at upload, changed, told (60). */
+        ocw_upload_begin in; memset(&in, 0, sizeof in);
+        in.channel_id = 5; in.filename = ocw_slice_str("cat.png"); in.mime = ocw_slice_str("image/png");
+        in.total_size = 10; in.alt = ocw_slice_str("A cat asleep on a keyboard");
+        ROUNDTRIP(ocw_encode_upload_begin(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_UPLOAD_BEGIN, h, p);
+        ocw_upload_begin out;
+        CHECK(ocw_decode_upload_begin(&p, &out) == OCW_OK && slice_eq_str(out.alt, "A cat asleep on a keyboard"));
+    }
+    {
+        ocw_set_alt_text sa = { 41, ocw_slice_str("A cat") }, sb;
+        ROUNDTRIP(ocw_encode_set_alt_text(&w, OCW_PROTOCOL_VERSION, &sa), OCW_MSG_SET_ALT_TEXT, h, p);
+        CHECK(ocw_decode_set_alt_text(&p, &sb) == OCW_OK && sb.attachment_id == 41 && slice_eq_str(sb.alt, "A cat"));
+    }
+    {
+        ocw_alt_text ta = { 7, 8, 41, ocw_slice_str("A cat") }, tb;
+        ROUNDTRIP(ocw_encode_alt_text(&w, OCW_PROTOCOL_VERSION, &ta), OCW_MSG_ALT_TEXT, h, p);
+        CHECK(ocw_decode_alt_text(&p, &tb) == OCW_OK && tb.channel_id == 7 && tb.message_id == 8 && tb.attachment_id == 41 &&
+              slice_eq_str(tb.alt, "A cat"));
+    }
+    {   /* A channel's bookmarks (64). */
+        ocw_list_bookmarks la = { 7 }, lb;
+        ROUNDTRIP(ocw_encode_list_bookmarks(&w, OCW_PROTOCOL_VERSION, &la), OCW_MSG_LIST_BOOKMARKS, h, p);
+        CHECK(ocw_decode_list_bookmarks(&p, &lb) == OCW_OK && lb.channel_id == 7);
+    }
+    {
+        static ocw_bookmarks ba, bb;
+        memset(&ba, 0, sizeof ba);
+        ba.channel_id = 7; ba.n = 2;
+        ba.items[0].id = 1; ba.items[0].title = ocw_slice_str("Design doc"); ba.items[0].address = ocw_slice_str("https://example.com/design");
+        ba.items[1].id = 2; ba.items[1].title = ocw_slice_str("The plan"); ba.items[1].address = ocw_slice_str("openchime://ws/c/7/m/42"); ba.items[1].as_tab = 1;
+        ROUNDTRIP(ocw_encode_bookmarks(&w, OCW_PROTOCOL_VERSION, &ba), OCW_MSG_BOOKMARKS, h, p);
+        CHECK(ocw_decode_bookmarks(&p, &bb) == OCW_OK && bb.channel_id == 7 && bb.n == 2 && bb.items[1].id == 2 &&
+              slice_eq_str(bb.items[0].title, "Design doc") && slice_eq_str(bb.items[1].address, "openchime://ws/c/7/m/42") &&
+              !bb.items[0].as_tab && bb.items[1].as_tab == 1);
+        /* Cut short: refused, not read past its end. */
+        ocw_wbuf w2; uint8_t b2[512]; ocw_wbuf_init(&w2, b2, sizeof b2);
+        CHECK(ocw_encode_bookmarks(&w2, OCW_PROTOCOL_VERSION, &ba) == OCW_OK);
+        ocw_rbuf r2; ocw_rbuf_init(&r2, b2 + OCW_HEADER_SIZE, w2.len - OCW_HEADER_SIZE - 5);
+        CHECK(ocw_decode_bookmarks(&r2, &bb) != OCW_OK);
+    }
+    {
+        ocw_set_bookmark sa = { 7, 0, ocw_slice_str("Dashboard"), ocw_slice_str("https://example.com/d"), 1 }, sb;
+        ROUNDTRIP(ocw_encode_set_bookmark(&w, OCW_PROTOCOL_VERSION, &sa), OCW_MSG_SET_BOOKMARK, h, p);
+        CHECK(ocw_decode_set_bookmark(&p, &sb) == OCW_OK && sb.channel_id == 7 && sb.bookmark_id == 0 &&
+              slice_eq_str(sb.title, "Dashboard") && slice_eq_str(sb.address, "https://example.com/d") && sb.as_tab == 1);
+    }
+    {
+        ocw_remove_bookmark ra = { 7, 3 }, rb;
+        ROUNDTRIP(ocw_encode_remove_bookmark(&w, OCW_PROTOCOL_VERSION, &ra), OCW_MSG_REMOVE_BOOKMARK, h, p);
+        CHECK(ocw_decode_remove_bookmark(&p, &rb) == OCW_OK && rb.channel_id == 7 && rb.bookmark_id == 3);
+    }
+    {
+        ocw_move_bookmark ma = { 7, 3, 0 }, mb;
+        ROUNDTRIP(ocw_encode_move_bookmark(&w, OCW_PROTOCOL_VERSION, &ma), OCW_MSG_MOVE_BOOKMARK, h, p);
+        CHECK(ocw_decode_move_bookmark(&p, &mb) == OCW_OK && mb.bookmark_id == 3 && mb.position == 0);
+    }
+    {   /* A DM turned into a private channel (74). */
+        ocw_propose_dm_conversion a = { 9, ocw_slice_str("design-crew") }, b;
+        ROUNDTRIP(ocw_encode_propose_dm_conversion(&w, OCW_PROTOCOL_VERSION, &a), OCW_MSG_PROPOSE_DM_CONVERSION, h, p);
+        CHECK(ocw_decode_propose_dm_conversion(&p, &b) == OCW_OK && b.channel_id == 9 && slice_eq_str(b.name, "design-crew"));
+    }
+    {
+        ocw_answer_dm_conversion a = { 9, 1 }, b;
+        ROUNDTRIP(ocw_encode_answer_dm_conversion(&w, OCW_PROTOCOL_VERSION, &a), OCW_MSG_ANSWER_DM_CONVERSION, h, p);
+        CHECK(ocw_decode_answer_dm_conversion(&p, &b) == OCW_OK && b.channel_id == 9 && b.agree == 1);
+    }
+    {
+        uint64_t cid = 0;
+        ROUNDTRIP(ocw_encode_withdraw_dm_conversion(&w, OCW_PROTOCOL_VERSION, 9), OCW_MSG_WITHDRAW_DM_CONVERSION, h, p);
+        CHECK(ocw_decode_withdraw_dm_conversion(&p, &cid) == OCW_OK && cid == 9);
+    }
+    {
+        static ocw_dm_conversion a, b;
+        memset(&a, 0, sizeof a);
+        a.channel_id = 9; a.proposed_by = 2; a.name = ocw_slice_str("design-crew"); a.count = 2; a.agreed[0] = 2; a.agreed[1] = 4;
+        ROUNDTRIP(ocw_encode_dm_conversion(&w, OCW_PROTOCOL_VERSION, &a), OCW_MSG_DM_CONVERSION, h, p);
+        CHECK(ocw_decode_dm_conversion(&p, &b) == OCW_OK && b.channel_id == 9 && b.proposed_by == 2 && b.count == 2 &&
+              b.agreed[1] == 4 && slice_eq_str(b.name, "design-crew"));
     }
     {
         ocw_upload_ready in = { 99, OCW_ATTACH_CHUNK_SIZE, 262144 };
@@ -2690,22 +3042,24 @@ static void test_attachment_frames(void) {
     }
     /* BROADCAST carrying attachment metadata AND a display-name override. */
     {
-        ocw_broadcast in = { 5, 3, 42, 999, 0, ocw_slice_str("here"), 0, {{0}}, {0}, 0, 0, 0, {0} };
+        ocw_broadcast in = { 5, 3, 42, 999, 0, ocw_slice_str("here"), 0, {{0}}, {0}, 0, 0, 0, {0}, {0} };
         in.n_attach = 1;
         in.attach[0].id = 77; in.attach[0].filename = ocw_slice_str("a.png");
         in.attach[0].mime = ocw_slice_str("image/png"); in.attach[0].size = 4096;
+        in.attach[0].alt = ocw_slice_str("A green build badge");   /* 60: an image's description */
         in.author_name = ocw_slice_str("GitHub CI");
         ROUNDTRIP(ocw_encode_broadcast(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_BROADCAST, h, p);
         ocw_broadcast out;
         CHECK(ocw_decode_broadcast(&p, &out) == OCW_OK);
         CHECK(out.n_attach == 1 && out.attach[0].id == 77 && out.attach[0].size == 4096);
         CHECK(slice_eq_str(out.attach[0].filename, "a.png"));
+        CHECK(slice_eq_str(out.attach[0].alt, "A green build badge"));
         CHECK(slice_eq_str(out.author_name, "GitHub CI"));
     }
     /* Author name with NO attachments: a zero attachment count precedes the name
      * (REQ-170 display-name override, ARCH-71). */
     {
-        ocw_broadcast in = { 6, 3, 42, 999, 0, ocw_slice_str("hi"), 0, {{0}}, {0}, 0, 0, 0, {0} };
+        ocw_broadcast in = { 6, 3, 42, 999, 0, ocw_slice_str("hi"), 0, {{0}}, {0}, 0, 0, 0, {0}, {0} };
         in.author_name = ocw_slice_str("Zapier");
         ROUNDTRIP(ocw_encode_broadcast(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_BROADCAST, h, p);
         ocw_broadcast out;
@@ -2715,7 +3069,7 @@ static void test_attachment_frames(void) {
     }
     /* No attachments and no name -> byte-identical to the original layout. */
     {
-        ocw_broadcast in = { 7, 3, 42, 999, 0, ocw_slice_str("plain"), 0, {{0}}, {0}, 0, 0, 0, {0} };
+        ocw_broadcast in = { 7, 3, 42, 999, 0, ocw_slice_str("plain"), 0, {{0}}, {0}, 0, 0, 0, {0}, {0} };
         ROUNDTRIP(ocw_encode_broadcast(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_BROADCAST, h, p);
         ocw_broadcast out;
         CHECK(ocw_decode_broadcast(&p, &out) == OCW_OK);
@@ -2726,19 +3080,124 @@ static void test_attachment_frames(void) {
 /* The files list and its paging cursor (REQ-143): the request carries where the
  * caller left off, the terminator says whether more remain. */
 static void test_file_frames(void) {
+    {   /* Someone your invitation brought in has joined (protocol 93). */
+        ocw_invitee_joined in = { 1234 };
+        ROUNDTRIP(ocw_encode_invitee_joined(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_INVITEE_JOINED, h, p);
+        ocw_invitee_joined out;
+        CHECK(ocw_decode_invitee_joined(&p, &out) == OCW_OK && out.user_id == 1234);
+    }
+    CHECK(OCW_PROTOCOL_VERSION >= 85);   /* LIST_FILES' uploader_id since 85 */
+    {   /* A channel's feeds (REQ-403). */
+        ocw_list_channel_feeds in = { 7 };
+        ROUNDTRIP(ocw_encode_list_channel_feeds(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_LIST_CHANNEL_FEEDS, h, p);
+        ocw_list_channel_feeds out;
+        CHECK(ocw_decode_list_channel_feeds(&p, &out) == OCW_OK && out.channel_id == 7);
+    }
     {
-        ocw_list_files in = { 7, 1751200500000ull, 42 };
+        ocw_set_channel_feed in = { OCW_FEED_ADD, 7, 0, ocw_slice_str("https://news.example.test/rss.xml") };
+        ROUNDTRIP(ocw_encode_set_channel_feed(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_SET_CHANNEL_FEED, h, p);
+        ocw_set_channel_feed out;
+        CHECK(ocw_decode_set_channel_feed(&p, &out) == OCW_OK && out.op == OCW_FEED_ADD && out.channel_id == 7 &&
+              slice_eq_str(out.url, "https://news.example.test/rss.xml"));
+    }
+    {
+        ocw_channel_feed_entry e[2] = {
+            { 3, ocw_slice_str("https://a.example.test/feed"), ocw_slice_str("A news"), 11, 0, 1751200500000ull },
+            { 4, ocw_slice_str("https://b.example.test/atom"), ocw_slice_str(""), 12, 1, 0 },
+        };
+        ocw_channel_feeds in = { 7, 2, e };
+        ROUNDTRIP(ocw_encode_channel_feeds(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_CHANNEL_FEEDS, h, p);
+        ocw_channel_feed_entry out[4]; uint16_t n = 0; uint64_t ch = 0;
+        CHECK(ocw_decode_channel_feeds(&p, &ch, out, 4, &n) == OCW_OK && ch == 7 && n == 2 &&
+              out[0].feed_id == 3 && slice_eq_str(out[0].title, "A news") && out[0].last_ok_ms == 1751200500000ull &&
+              out[1].paused == 1 && out[1].added_by == 12 && out[1].title.len == 0);
+    }
+    {   /* The sidebar's suggestions: asked for, and answered. */
+        ROUNDTRIP(ocw_encode_get_sidebar_suggestions(&w, OCW_PROTOCOL_VERSION), OCW_MSG_GET_SIDEBAR_SUGGESTIONS, h, p);
+    }
+    {
+        static ocw_sidebar_suggestions in = { 2, { { OCW_SUGGEST_OFTEN, 2, { 5, 9 } }, { OCW_SUGGEST_QUIET, 3, { 6, 7, 1ull << 40 } } } }, out;
+        ROUNDTRIP(ocw_encode_sidebar_suggestions(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_SIDEBAR_SUGGESTIONS, h, p);
+        CHECK(ocw_decode_sidebar_suggestions(&p, &out) == OCW_OK && out.n == 2 && out.items[0].kind == OCW_SUGGEST_OFTEN &&
+              out.items[0].n == 2 && out.items[0].ids[1] == 9 && out.items[1].kind == OCW_SUGGEST_QUIET && out.items[1].n == 3 &&
+              out.items[1].ids[2] == 1ull << 40);
+        in.items[1].n = OCW_MAX_SUGGEST_CHANNELS + 1;
+        uint8_t big[1024]; ocw_wbuf bw; ocw_wbuf_init(&bw, big, sizeof big);
+        CHECK(ocw_encode_sidebar_suggestions(&bw, OCW_PROTOCOL_VERSION, &in) == OCW_E_TOO_LARGE);
+    }
+    {   /* A caption: a transcribed call's line, live. */
+        ocw_call_caption in = { 9, 42, 61000, ocw_slice_str("we ship on friday") }, out;
+        ROUNDTRIP(ocw_encode_call_caption(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_CALL_CAPTION, h, p);
+        CHECK(ocw_decode_call_caption(&p, &out) == OCW_OK && out.call_id == 9 && out.speaker == 42 && out.at_ms == 61000 &&
+              slice_eq_str(out.text, "we ship on friday"));
+    }
+    {   /* Who can see a file (REQ-143). */
+        ocw_file_access in = { 41 };
+        ROUNDTRIP(ocw_encode_file_access(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_FILE_ACCESS, h, p);
+        ocw_file_access out;
+        CHECK(ocw_decode_file_access(&p, &out) == OCW_OK && out.attachment_id == 41);
+    }
+    {
+        ocw_file_access_info in = { 41, 7, OCW_CHANNEL_KIND, ocw_slice_str("design"), 12 };
+        ROUNDTRIP(ocw_encode_file_access_info(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_FILE_ACCESS_INFO, h, p);
+        ocw_file_access_info out;
+        CHECK(ocw_decode_file_access_info(&p, &out) == OCW_OK && out.attachment_id == 41 && out.channel_id == 7 &&
+              out.kind == OCW_CHANNEL_KIND && slice_eq_str(out.name, "design") && out.members == 12);
+    }
+    {
+        ocw_list_files in = { 7, 1751200500000ull, 42, ocw_slice_str("Report"), 9, 11 };
         ROUNDTRIP(ocw_encode_list_files(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_LIST_FILES, h, p);
         ocw_list_files out;
         CHECK(ocw_decode_list_files(&p, &out) == OCW_OK);
-        CHECK(out.channel_id == 7 && out.before_ms == 1751200500000ull && out.before_id == 42);
+        CHECK(out.channel_id == 7 && out.before_ms == 1751200500000ull && out.before_id == 42 && out.folder_id == 9 &&
+              out.uploader_id == 11);
+        CHECK(slice_eq_str(out.name, "Report"));   /* 66: a search by name */
+    }
+    {   /* A person's own folders (REQ-143). */
+        ROUNDTRIP(ocw_encode_list_file_folders(&w, OCW_PROTOCOL_VERSION), OCW_MSG_LIST_FILE_FOLDERS, h, p);
+    }
+    {
+        ocw_set_file_folder in = { OCW_FOLDER_MOVE, 5, ocw_slice_str("Contracts"), 3 };
+        ROUNDTRIP(ocw_encode_set_file_folder(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_SET_FILE_FOLDER, h, p);
+        ocw_set_file_folder out;
+        CHECK(ocw_decode_set_file_folder(&p, &out) == OCW_OK && out.op == OCW_FOLDER_MOVE && out.folder_id == 5 &&
+              slice_eq_str(out.name, "Contracts") && out.position == 3);
+    }
+    {
+        ocw_file_folder_item in = { OCW_FOLDER_ITEM_ADD, 5, 77 };
+        ROUNDTRIP(ocw_encode_file_folder_item(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_FILE_FOLDER_ITEM, h, p);
+        ocw_file_folder_item out;
+        CHECK(ocw_decode_file_folder_item(&p, &out) == OCW_OK && out.op == OCW_FOLDER_ITEM_ADD && out.folder_id == 5 &&
+              out.attachment_id == 77);
+    }
+    {
+        ocw_file_folder_entry e[2] = { { 5, ocw_slice_str("Starred"), 0, 12, OCW_FOLDER_KIND_STARRED }, { 8, ocw_slice_str("Design"), 1, 0, OCW_FOLDER_KIND_OWN } };
+        const uint64_t star[2] = { 77, 1u << 31 };
+        ocw_file_folders in = { 2, e, 2, star };
+        ROUNDTRIP(ocw_encode_file_folders(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_FILE_FOLDERS, h, p);
+        ocw_file_folder_entry out[4]; uint16_t n = 0;
+        uint64_t got[4]; uint16_t ns = 0;
+        CHECK(ocw_decode_file_folders_starred(&p, out, 4, &n, got, 4, &ns) == OCW_OK && n == 2 && out[0].folder_id == 5 && out[0].count == 12 &&
+              out[0].kind == OCW_FOLDER_KIND_STARRED && slice_eq_str(out[1].name, "Design") && out[1].position == 1 && out[1].kind == OCW_FOLDER_KIND_OWN &&
+              ns == 2 && got[0] == 77 && got[1] == 1u << 31);
+    }
+    {   /* More than the cap is refused on both sides. */
+        static ocw_file_folder_entry e[OCW_MAX_FOLDER_ROWS + 1];
+        for (unsigned i = 0; i <= OCW_MAX_FOLDER_ROWS; i++) { e[i].folder_id = i + 1; e[i].name = ocw_slice_str("f"); }
+        ocw_file_folders in = { (uint16_t)(OCW_MAX_FOLDER_ROWS + 1), e, 0, NULL };
+        uint8_t big[4096]; ocw_wbuf bw; ocw_wbuf_init(&bw, big, sizeof big);
+        CHECK(ocw_encode_file_folders(&bw, OCW_PROTOCOL_VERSION, &in) == OCW_E_TOO_LARGE);
+        static const uint64_t many[OCW_MAX_FOLDER_FILES + 1] = { 1 };
+        ocw_file_folders stars = { 1, e, (uint16_t)(OCW_MAX_FOLDER_FILES + 1), many };
+        CHECK(ocw_encode_file_folders(&bw, OCW_PROTOCOL_VERSION, &stars) == OCW_E_TOO_LARGE);
     }
     {   /* The first page asks with no cursor. */
-        ocw_list_files in = { 0, 0, 0 };
+        ocw_list_files in = { 0, 0, 0, {0}, 0, 0 };
         ROUNDTRIP(ocw_encode_list_files(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_LIST_FILES, h, p);
         ocw_list_files out;
         CHECK(ocw_decode_list_files(&p, &out) == OCW_OK);
-        CHECK(out.channel_id == 0 && out.before_ms == 0 && out.before_id == 0);
+        CHECK(out.channel_id == 0 && out.before_ms == 0 && out.before_id == 0 && out.name.len == 0 && out.folder_id == 0 &&
+              out.uploader_id == 0);
     }
     {
         ocw_file_entry in = { 11, 7, 22, 33, 4096, 1751200500000ull, 1,
@@ -2945,7 +3404,7 @@ static void test_usage_frames(void) {
     ocw_usage_day days[3] = { { 20403, 4, 17 }, { 20404, 0, 0 }, { 20405, 6, 41 } };
     ocw_usage_week weeks[2] = { { 202645, 7 }, { 202646, 6 } };
     ocw_usage_channel ch[2] = { { 11, 30, 0, ocw_slice_str("general") }, { 12, 9, 1, ocw_slice_str("") } };
-    ocw_usage in = { 3, 3, days, 2, weeks, 2, ch };
+    ocw_usage in = { 3, 3, days, 2, weeks, 2, ch, 4096, 165, { 0, 2, 1, 0, 3 } };
     ocw_wbuf_init(&w, buf, sizeof buf);
     CHECK(ocw_encode_usage(&w, OCW_PROTOCOL_VERSION, &in) == OCW_OK);
     CHECK(ocw_parse_frame(buf, w.len, &h, &r) == OCW_OK && h.msg_type == OCW_MSG_USAGE);
@@ -2960,20 +3419,104 @@ static void test_usage_frames(void) {
     CHECK(out.channel[0].channel_id == 11 && out.channel[0].messages == 30 && !out.channel[0].is_private &&
           slice_eq_str(out.channel[0].name, "general"));
     CHECK(out.channel[1].is_private && out.channel[1].name.len == 0);
+    CHECK(out.heavy_budget_mb == 4096 && out.heavy_held_mb == 165 && out.heavy_waiting[0] == 0 &&
+          out.heavy_waiting[1] == 2 && out.heavy_waiting[2] == 1 && out.heavy_waiting[4] == 3);
 
     /* More rows than the caps: refused at both ends. */
     static ocw_usage_day many[OCW_USAGE_MAX_DAYS + 1];
-    ocw_usage big = { 91, OCW_USAGE_MAX_DAYS + 1, many, 0, NULL, 0, NULL };
+    ocw_usage big = { 91, OCW_USAGE_MAX_DAYS + 1, many, 0, NULL, 0, NULL, 0, 0, { 0 } };
     ocw_wbuf_init(&w, buf, sizeof buf);
     CHECK(ocw_encode_usage(&w, OCW_PROTOCOL_VERSION, &big) != OCW_OK);
-    /* An empty USAGE is 8 bytes of payload (days, then three counts); one whose
-     * day count is forged to 65535 is refused before a row is read. */
-    ocw_usage none = { 1, 0, NULL, 0, NULL, 0, NULL };
+    /* An empty USAGE is 26 bytes of payload (days, three counts, then the heavy
+     * work's 18); one whose day count is forged to 65535 is refused before a row
+     * is read. */
+    ocw_usage none = { 1, 0, NULL, 0, NULL, 0, NULL, 0, 0, { 0 } };
     ocw_wbuf_init(&w, buf, sizeof buf);
     CHECK(ocw_encode_usage(&w, OCW_PROTOCOL_VERSION, &none) == OCW_OK);
-    buf[w.len - 6] = 0xFF; buf[w.len - 5] = 0xFF;
+    buf[w.len - 24] = 0xFF; buf[w.len - 23] = 0xFF;
     CHECK(ocw_parse_frame(buf, w.len, &h, &r) == OCW_OK);
     CHECK(ocw_decode_usage(&r, &out, od, ow, oc) == OCW_E_MALFORMED);
+}
+
+/* HEAVY_QUEUED: a render or an export waiting for memory, round trip. */
+static void test_heavy_queued(void) {
+    uint8_t buf[64];
+    ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_heavy_queued in = { OCW_HEAVY_KIND_EXPORT, 0x1122334455667788ull }, out = { 0, 0 };
+    CHECK(ocw_encode_heavy_queued(&w, OCW_PROTOCOL_VERSION, &in) == OCW_OK);
+    ocw_header h; ocw_rbuf r;
+    CHECK(ocw_parse_frame(buf, w.len, &h, &r) == OCW_OK && h.msg_type == OCW_MSG_HEAVY_QUEUED);
+    CHECK(ocw_decode_heavy_queued(&r, &out) == OCW_OK && out.kind == OCW_HEAVY_KIND_EXPORT && out.id == 0x1122334455667788ull);
+}
+
+/* MAIL_ADDRESS, MAIL_ADDRESS_INFO and OPEN_EMAIL_CONVERSATION there and back; an
+ * operation that is none, and a list too long, refused. */
+static void test_mail_frames(void) {
+    static uint8_t b[OCW_MAIL_ALLOW_MAX + 200];
+    static char list[OCW_MAIL_ALLOW_MAX + 2];
+    ocw_wbuf w; ocw_header h; ocw_rbuf r;
+    ocw_mail_address a = { OCW_MAIL_ON, 7, OCW_MAIL_LIST, ocw_slice_str("@x.example") }, a2;
+    ocw_wbuf_init(&w, b, sizeof b);
+    CHECK(ocw_encode_mail_address(&w, OCW_PROTOCOL_VERSION, &a) == OCW_OK && ocw_parse_frame(b, w.len, &h, &r) == OCW_OK && h.msg_type == OCW_MSG_MAIL_ADDRESS);
+    CHECK(ocw_decode_mail_address(&r, &a2) == OCW_OK && a2.op == a.op && a2.channel_id == 7 && a2.policy == a.policy && a2.allow.len == 10);
+    memset(list, 'a', OCW_MAIL_ALLOW_MAX + 1);
+    for (int k = 0; k < 2; k++) {
+        a = (ocw_mail_address){ k ? 9 : OCW_MAIL_ON, 7, 0, ocw_slice_str(k ? "" : list) };
+        ocw_wbuf_init(&w, b, sizeof b);
+        CHECK(ocw_encode_mail_address(&w, OCW_PROTOCOL_VERSION, &a) == OCW_OK && ocw_parse_frame(b, w.len, &h, &r) == OCW_OK && ocw_decode_mail_address(&r, &a2) != OCW_OK);
+    }
+    ocw_mail_address_info i = { 7, 1, 1, 2, ocw_slice_str("a+b@x.example"), ocw_slice_str("c") }, i2;
+    ocw_wbuf_init(&w, b, sizeof b);
+    CHECK(ocw_encode_mail_address_info(&w, OCW_PROTOCOL_VERSION, &i) == OCW_OK && ocw_parse_frame(b, w.len, &h, &r) == OCW_OK && h.msg_type == OCW_MSG_MAIL_ADDRESS_INFO);
+    CHECK(ocw_decode_mail_address_info(&r, &i2) == OCW_OK && i2.channel_id == 7 && i2.sources && i2.on && i2.policy == 2 && i2.address.len == 13 && i2.allow.len == 1);
+    ocw_slice s;
+    ocw_wbuf_init(&w, b, sizeof b);
+    CHECK(ocw_encode_open_email_conversation(&w, OCW_PROTOCOL_VERSION, ocw_slice_str("a@b.example")) == OCW_OK && ocw_parse_frame(b, w.len, &h, &r) == OCW_OK);
+    CHECK(h.msg_type == OCW_MSG_OPEN_EMAIL_CONVERSATION && ocw_decode_open_email_conversation(&r, &s) == OCW_OK && s.len == 11);
+}
+
+/* SET_EMAIL_PREFS and EMAIL_PREFS: the same fields both ways, and one cut short refused. */
+static void test_email_prefs(void) {
+    ocw_email_prefs in = { 7, 1, 240, 1, 0x3E, 1439, 1 }, out;
+    uint8_t b[64];
+    for (int k = 0; k < 2; k++) {
+        ocw_wbuf w; ocw_header h; ocw_rbuf r;
+        memset(&out, 0, sizeof out);
+        ocw_wbuf_init(&w, b, sizeof b);
+        CHECK((k ? ocw_encode_email_prefs(&w, OCW_PROTOCOL_VERSION, &in) : ocw_encode_set_email_prefs(&w, OCW_PROTOCOL_VERSION, &in)) == OCW_OK);
+        CHECK(ocw_parse_frame(b, w.len, &h, &r) == OCW_OK && h.msg_type == (k ? OCW_MSG_EMAIL_PREFS : OCW_MSG_SET_EMAIL_PREFS));
+        ocw_rbuf cut = r;
+        CHECK(ocw_decode_email_prefs(&r, &out) == OCW_OK && in.levels == out.levels && in.mentions == out.mentions && in.delay_min == out.delay_min && in.digest == out.digest &&
+              in.digest_days == out.digest_days && in.digest_min == out.digest_min && in.new_signin == out.new_signin);
+        cut.len--;
+        CHECK(ocw_decode_email_prefs(&cut, &out) != OCW_OK);
+    }
+}
+
+/* RECAP_SET and RECAP: a daily recap round trips both ways, a negative offset
+ * included; too many channels, a time past the day or a day bit past Saturday
+ * refused. */
+static void test_recap_frames(void) {
+    uint8_t buf[512];
+    ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_recap in; memset(&in, 0, sizeof in);
+    in.time_min = 450; in.days = 0x3E; in.tz_offset_min = -300; in.count = 2; in.channels[0] = 11; in.channels[1] = 0x1122334455ull;
+    ocw_header h; ocw_rbuf r; ocw_recap out;
+    CHECK(ocw_encode_recap(&w, OCW_PROTOCOL_VERSION, OCW_MSG_RECAP_SET, &in) == OCW_OK);
+    CHECK(ocw_parse_frame(buf, w.len, &h, &r) == OCW_OK && h.msg_type == OCW_MSG_RECAP_SET);
+    CHECK(ocw_decode_recap(&r, &out) == OCW_OK && out.time_min == 450 && out.days == 0x3E && out.tz_offset_min == -300 &&
+          out.count == 2 && out.channels[0] == 11 && out.channels[1] == 0x1122334455ull);
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    CHECK(ocw_encode_recap(&w, OCW_PROTOCOL_VERSION, OCW_MSG_RECAP, &in) == OCW_OK);
+    CHECK(ocw_parse_frame(buf, w.len, &h, &r) == OCW_OK && h.msg_type == OCW_MSG_RECAP);
+    ocw_recap bad = in;
+    bad.count = OCW_RECAP_MAX + 1;
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    CHECK(ocw_encode_recap(&w, OCW_PROTOCOL_VERSION, OCW_MSG_RECAP, &bad) != OCW_OK);
+    bad = in; bad.time_min = 1440;
+    CHECK(ocw_encode_recap(&w, OCW_PROTOCOL_VERSION, OCW_MSG_RECAP, &bad) != OCW_OK);
+    bad = in; bad.days = 0x80;
+    CHECK(ocw_encode_recap(&w, OCW_PROTOCOL_VERSION, OCW_MSG_RECAP, &bad) != OCW_OK);
 }
 
 /* SET_USER_MUTE and MUTED_USERS: one person muted or not, and the whole list
@@ -3027,6 +3570,27 @@ static void test_user_mute_frames(void) {
  * authentication, and the download of one message's speech. */
 /* Image previews (ARCH-137): the four frames, each field through and back; a
  * frame a byte short is refused. */
+/* PREVIEW_PAGE and PREVIEW_PAGE_INFO there and back, and one cut short refused. */
+static void test_page_frames(void) {
+    uint8_t frame[256];
+    {
+        ocw_preview_page in = { 81, 7 };
+        ROUNDTRIP(ocw_encode_preview_page(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_PREVIEW_PAGE, h, p);
+        ocw_preview_page out;
+        CHECK(ocw_decode_preview_page(&p, &out) == OCW_OK && out.attachment_id == 81 && out.page == 7);
+    }
+    {
+        ocw_preview_page_info in = { 81, 7, 12, 1236, 1600, ocw_slice_str("image/png"), 54321 };
+        ROUNDTRIP(ocw_encode_preview_page_info(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_PREVIEW_PAGE_INFO, h, p);
+        ocw_rbuf cut = p;
+        ocw_preview_page_info out;
+        CHECK(ocw_decode_preview_page_info(&p, &out) == OCW_OK && out.attachment_id == 81 && out.page == 7 && out.pages == 12 &&
+              out.width == 1236 && out.height == 1600 && slice_eq_str(out.mime, "image/png") && out.total_size == 54321);
+        cut.len -= 1;
+        CHECK(ocw_decode_preview_page_info(&cut, &out) == OCW_E_MALFORMED);
+    }
+}
+
 static void test_preview_frames(void) {
     static uint8_t frame[2048];
     {
@@ -3068,11 +3632,33 @@ static void test_preview_frames(void) {
     }
 }
 
-/* The scope catalog (docs/plans/APPS.md §4): every scope has a name and words
+/* The scope catalog (docs/details/API.md §2): every scope has a name and words
  * for the owner choosing it; a list is taken in the catalog's order, each once,
  * and refused for a name outside it or a separator that is not one space. */
 static void test_scope_catalog(void) {
-    CHECK(ocw_scope_count() == 14);
+    CHECK(ocw_scope_count() == 42 && ocw_scope_count() <= OCW_SCOPES_MAX);
+    /* An app's bot's: opening DMs, joining channels, posting where it is not. */
+    for (size_t i = 28; i < 32; i++) CHECK(ocw_scope_at(i) && ocw_scope_at(i)->desc && ocw_scope_at(i)->desc[0]);
+    CHECK(strcmp(ocw_scope_at(28)->name, "im:write") == 0 && strcmp(ocw_scope_at(31)->name, "chat:write.public") == 0);
+    /* A bot's DMs listed and read, after them. */
+    CHECK(strcmp(ocw_scope_at(32)->name, "im:read") == 0 && strcmp(ocw_scope_at(33)->name, "mpim:read") == 0 &&
+          strcmp(ocw_scope_at(34)->name, "mpim:history") == 0 && ocw_scope_at(34)->desc[0]);
+    /* The scopes tokens already hold keep their names, places and words. */
+    static const char *const BEFORE[] = { "chat:write", "channels:read", "channels:history", "groups:read",
+        "groups:history", "im:history", "users:read", "users:read.email", "reactions:read", "reactions:write",
+        "app_mentions:read", "commands", "links:read", "links:write" };
+    for (size_t i = 0; i < sizeof BEFORE / sizeof BEFORE[0]; i++)
+        CHECK(ocw_scope_at(i) && strcmp(ocw_scope_at(i)->name, BEFORE[i]) == 0);
+    CHECK(strcmp(ocw_scope_at(0)->desc, "Post and edit its own messages in channels it is in") == 0);
+    CHECK(strcmp(ocw_scope_at(4)->desc, "Read messages in private channels it is in") == 0);
+    /* The HTTP API's own. */
+    CHECK(ocw_scope_find("channels:manage", 15) && ocw_scope_find("files:write", 11) && ocw_scope_find("emoji:read", 10));
+    /* What a token holds, checked by whole name. */
+    CHECK(ocw_scopes_has("chat:write files:read", "files:read"));
+    CHECK(ocw_scopes_has("chat:write files:read", "chat:write"));
+    CHECK(!ocw_scopes_has("chat:write files:read", "files:write"));
+    CHECK(!ocw_scopes_has("chat:writer", "chat:write"));
+    CHECK(!ocw_scopes_has("", "chat:write") && !ocw_scopes_has(NULL, "chat:write") && !ocw_scopes_has("chat:write", ""));
     for (size_t i = 0; i < ocw_scope_count(); i++) {
         const ocw_scope *sc = ocw_scope_at(i);
         CHECK(sc && sc->name && sc->name[0] && sc->desc && sc->desc[0]);
@@ -3227,17 +3813,19 @@ static void test_connection_frames(void) {
         CHECK(ocw_parse_frame(frame, w.len, &h, &p) == OCW_OK && ocw_decode_connection_decide(&p, &out) == OCW_E_MALFORMED);
     }
     {
-        ocw_broadcast in = { 9, 7, 42, 1000, 0, ocw_slice_str("drafted for you"), 0, {{0}}, {0}, 0, 0, 0, ocw_slice_str("Desk AI") };
+        ocw_broadcast in = { 9, 7, 42, 1000, 0, ocw_slice_str("drafted for you"), 0, {{0}}, {0}, 0, 0, 0, ocw_slice_str("Desk AI"), {0} };
         ROUNDTRIP(ocw_encode_broadcast(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_BROADCAST, h, p);
         ocw_broadcast out;
         CHECK(ocw_decode_broadcast(&p, &out) == OCW_OK && slice_eq_str(out.via, "Desk AI") && slice_eq_str(out.body, "drafted for you"));
     }
     {
         ocw_thread_reply in = { .message_id = 10, .channel_id = 7, .parent_id = 9, .author_id = 42, .server_time = 1,
-                               .reply_count = 1, .body = ocw_slice_str("ok"), .via = ocw_slice_str("Desk AI") };
+                               .reply_count = 1, .body = ocw_slice_str("ok"), .via = ocw_slice_str("Desk AI"),
+                               .kind = OCW_MSG_KIND_CALL, .call_id = 77 };
         ROUNDTRIP(ocw_encode_thread_reply(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_THREAD_REPLY, h, p);
         ocw_thread_reply out = {0};
         CHECK(ocw_decode_thread_reply(&p, &out) == OCW_OK && slice_eq_str(out.via, "Desk AI") && slice_eq_str(out.body, "ok"));
+        CHECK(out.kind == OCW_MSG_KIND_CALL && out.call_id == 77);   /* 58: a call's card in a thread */
     }
 }
 
@@ -3277,6 +3865,361 @@ static void test_release_notes_frames(void) {
         ocw_release_notes in = { ocw_slice_str("b"), 200, { (const uint8_t *)big, sizeof big } };
         ocw_wbuf w; ocw_wbuf_init(&w, frame, sizeof frame);
         CHECK(ocw_encode_release_notes(&w, OCW_PROTOCOL_VERSION, &in) != OCW_OK);
+    }
+}
+
+/* The app frames carry what they were given, and refuse a package piece that
+ * runs past its total or a total over the cap, either way. */
+static void test_app_frames(void) {
+    static uint8_t frame[OCW_MAX_FRAME_SIZE];
+    static uint8_t piece[OCW_APP_PIECE];
+    memset(piece, 0xA5, sizeof piece);
+    {
+        ocw_app_upload in = { 70000, 10000, { piece, OCW_APP_PIECE } };
+        ROUNDTRIP(ocw_encode_app_upload(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_APP_UPLOAD, h, p);
+        ocw_app_upload out;
+        CHECK(ocw_decode_app_upload(&p, &out) == OCW_OK && out.total == 70000 && out.offset == 10000 &&
+              out.data.len == OCW_APP_PIECE && out.data.ptr[OCW_APP_PIECE - 1] == 0xA5);
+    }
+    {
+        ocw_wbuf w; ocw_wbuf_init(&w, frame, sizeof frame);
+        ocw_app_upload past = { 100, 90, { piece, 20 } }, big = { OCW_APP_PACKAGE_MAX + 1, 0, { piece, 1 } };
+        CHECK(ocw_encode_app_upload(&w, OCW_PROTOCOL_VERSION, &past) != OCW_OK);
+        CHECK(ocw_encode_app_upload(&w, OCW_PROTOCOL_VERSION, &big) != OCW_OK);
+        /* Written by hand, as a peer could: refused on decode. */
+        uint8_t raw[32] = { 0, 0, 0, 100, 0, 0, 0, 90, 0, 0, 0, 20 };
+        ocw_rbuf r = { raw, 12 + 20, 0, 0 };
+        ocw_app_upload out;
+        CHECK(ocw_decode_app_upload(&r, &out) == OCW_E_MALFORMED);
+    }
+    {
+        ocw_app_info in = { 7, 1, 1, 0, ocw_slice_str("standup"), ocw_slice_str("Standup"), ocw_slice_str("1.1.0"),
+                            ocw_slice_str("1.0.0"), ocw_slice_str("{\"schema\":1}"), ocw_slice_str("ab:cd"), 40, 3, 1000, 0,
+                            ocw_slice_str("API_KEY OTHER"), 1 };
+        ROUNDTRIP(ocw_encode_app_info(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_APP_INFO, h, p);
+        ocw_app_info out;
+        CHECK(ocw_decode_app_info(&p, &out) == OCW_OK && out.id == 7 && out.pending && out.update && !out.runtime_on &&
+              out.app_key.len == 7 && out.installed_version.len == 5 && out.manifest.len == 12 && out.bot_user_id == 40 &&
+              out.by == 3 && out.at_ms == 1000 && out.secrets_set.len == 13 && out.hook_set == 1);
+    }
+    {
+        ocw_apps_end in = { 3 };
+        ROUNDTRIP(ocw_encode_apps_end(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_APPS_END, h, p);
+        ocw_apps_end out;
+        CHECK(ocw_decode_apps_end(&p, &out) == OCW_OK && out.count == 3);
+    }
+    {
+        ROUNDTRIP(ocw_encode_list_apps(&w, OCW_PROTOCOL_VERSION), OCW_MSG_LIST_APPS, h, p);
+        CHECK(p.len == 0);
+    }
+    {
+        ocw_decide_app in = { 9, 1 };
+        ROUNDTRIP(ocw_encode_decide_app(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_DECIDE_APP, h, p);
+        ocw_decide_app out;
+        CHECK(ocw_decode_decide_app(&p, &out) == OCW_OK && out.pending_id == 9 && out.approve == 1);
+    }
+    {
+        ocw_uninstall_app in = { 11 };
+        ROUNDTRIP(ocw_encode_uninstall_app(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_UNINSTALL_APP, h, p);
+        ocw_uninstall_app out;
+        CHECK(ocw_decode_uninstall_app(&p, &out) == OCW_OK && out.install_id == 11);
+    }
+    {
+        ocw_app_secrets in = { 11, ocw_slice_str("ocpt_bot"), ocw_slice_str(""), ocw_slice_str("00ff"), ocw_slice_str("c1c1") };
+        ROUNDTRIP(ocw_encode_app_secrets(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_APP_SECRETS, h, p);
+        ocw_app_secrets out;
+        CHECK(ocw_decode_app_secrets(&p, &out) == OCW_OK && out.install_id == 11 && out.bot_token.len == 8 &&
+              out.app_level_token.len == 0 && out.signing_secret.len == 4 && out.client_secret.len == 4);
+    }
+    {
+        ocw_set_app_runtime in = { 11, 1 };
+        ROUNDTRIP(ocw_encode_set_app_runtime(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_SET_APP_RUNTIME, h, p);
+        ocw_set_app_runtime out;
+        CHECK(ocw_decode_set_app_runtime(&p, &out) == OCW_OK && out.install_id == 11 && out.on == 1);
+    }
+    {
+        ocw_app_delegate in = { OCW_APP_DELEGATE_ADD, ocw_slice_str("-----BEGIN PUBLIC KEY-----") };
+        ROUNDTRIP(ocw_encode_app_delegate(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_APP_DELEGATE, h, p);
+        ocw_app_delegate out;
+        CHECK(ocw_decode_app_delegate(&p, &out) == OCW_OK && out.op == OCW_APP_DELEGATE_ADD && out.text.len == 26);
+    }
+    {
+        ocw_app_delegate_entry e[2] = { { ocw_slice_str("aa:bb"), 5, 1 }, { ocw_slice_str("cc:dd"), 6, 0 } };
+        ocw_app_delegates in = { 2, e };
+        ROUNDTRIP(ocw_encode_app_delegates(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_APP_DELEGATES, h, p);
+        ocw_app_delegate_entry out[2];
+        uint16_t n = 0;
+        CHECK(ocw_decode_app_delegates(&p, out, 2, &n) == OCW_OK && n == 2 && out[0].trusted && !out[1].trusted &&
+              out[1].added_ms == 6 && out[1].fingerprint.len == 5);
+    }
+    {
+        ocw_app_refused in = { ocw_slice_str("it is not signed") };
+        ROUNDTRIP(ocw_encode_app_refused(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_APP_REFUSED, h, p);
+        ocw_app_refused out;
+        CHECK(ocw_decode_app_refused(&p, &out) == OCW_OK && out.reason.len == 16);
+    }
+    {
+        ocw_app_commands_get in = { 42 };
+        ROUNDTRIP(ocw_encode_app_commands_get(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_APP_COMMANDS_GET, h, p);
+        ocw_app_commands_get out;
+        CHECK(ocw_decode_app_commands_get(&p, &out) == OCW_OK && out.channel_id == 42);
+    }
+    {
+        ocw_app_command_entry e[2] = {
+            { 5, 9, OCW_APP_RUN_COMMAND, 1, 0, ocw_slice_str("standup"), ocw_slice_str("Standup"), ocw_slice_str("standup"),
+              ocw_slice_str(""), ocw_slice_str("Post an update"), ocw_slice_str("[today]") },
+            { 5, 9, OCW_APP_RUN_GLOBAL, 0, 1, ocw_slice_str("standup"), ocw_slice_str("Standup"), ocw_slice_str("New update"),
+              ocw_slice_str("new_update"), ocw_slice_str(""), ocw_slice_str("") },
+        };
+        ocw_app_commands in = { 42, 2, e };
+        ROUNDTRIP(ocw_encode_app_commands(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_APP_COMMANDS, h, p);
+        ocw_app_command_entry out[2];
+        uint64_t ch = 0; uint16_t n = 0;
+        CHECK(ocw_decode_app_commands(&p, &ch, out, 2, &n) == OCW_OK && ch == 42 && n == 2 && out[0].alias &&
+              out[0].install_id == 5 && out[0].bot_user_id == 9 && out[0].usage_hint.len == 7 && out[1].kind == OCW_APP_RUN_GLOBAL &&
+              out[1].channel_scoped && out[1].callback_id.len == 10 && out[1].description.len == 0);
+        CHECK(ocw_parse_frame(frame, w.len, &h, &p) == OCW_OK);
+        memset(out, 0, sizeof out);
+        CHECK(ocw_decode_app_commands(&p, &ch, out, 1, &n) == OCW_OK && n == 2 && out[0].alias && out[1].install_id == 0);   /* what fits */
+    }
+    {
+        ocw_app_run in = { 42, 7, 0, 0, OCW_APP_RUN_COMMAND, ocw_slice_str("/standup today") };
+        ROUNDTRIP(ocw_encode_app_run(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_APP_RUN, h, p);
+        ocw_app_run out;
+        CHECK(ocw_decode_app_run(&p, &out) == OCW_OK && out.channel_id == 42 && out.thread_root == 7 &&
+              out.kind == OCW_APP_RUN_COMMAND && out.text.len == 14);
+        frame[OCW_HEADER_SIZE + 32] = 9;                              /* no such kind */
+        CHECK(ocw_parse_frame(frame, w.len, &h, &p) == OCW_OK);
+        CHECK(ocw_decode_app_run(&p, &out) == OCW_E_MALFORMED);
+    }
+    {   /* interactions and views */
+        ocw_app_action in = { OCW_APP_SURFACE_VIEW, 0, 0, 9, 3, -1, ocw_slice_str("w\nc") };
+        ROUNDTRIP(ocw_encode_app_action(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_APP_ACTION, h, p);
+        ocw_app_action out;
+        CHECK(ocw_decode_app_action(&p, &out) == OCW_OK && out.surface == OCW_APP_SURFACE_VIEW && out.view_id == 9 &&
+              out.block == 3 && out.el == -1 && out.value.len == 3);
+    }
+    {   /* an external select's options: asked for, answered */
+        ocw_app_options_get in = { 77, OCW_APP_SURFACE_MESSAGE, 4, 12, 0, 1, 0, ocw_slice_str("ap") };
+        ROUNDTRIP(ocw_encode_app_options_get(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_APP_OPTIONS_GET, h, p);
+        ocw_app_options_get out;
+        CHECK(ocw_decode_app_options_get(&p, &out) == OCW_OK && out.request == 77 && out.surface == OCW_APP_SURFACE_MESSAGE &&
+              out.channel_id == 4 && out.message_id == 12 && out.block == 1 && out.el == 0 && out.query.len == 2 &&
+              !memcmp(out.query.ptr, "ap", 2));
+    }
+    {
+        ocw_app_options ain = { 77, ocw_slice_str("{\"options\":[]}"), ocw_slice_str("") };
+        ROUNDTRIP(ocw_encode_app_options(&w, OCW_PROTOCOL_VERSION, &ain), OCW_MSG_APP_OPTIONS, h, p);
+        ocw_app_options aout;
+        CHECK(ocw_decode_app_options(&p, &aout) == OCW_OK && aout.request == 77 && aout.options.len == 14 && aout.error.len == 0);
+    }
+    {
+        ocw_app_options ain = { 78, ocw_slice_str(""), ocw_slice_str("Shop did not answer in time.") };
+        ROUNDTRIP(ocw_encode_app_options(&w, OCW_PROTOCOL_VERSION, &ain), OCW_MSG_APP_OPTIONS, h, p);
+        ocw_app_options aout;
+        CHECK(ocw_decode_app_options(&p, &aout) == OCW_OK && aout.request == 78 && aout.options.len == 0 && aout.error.len == 28);
+    }
+    {
+        ocw_app_view vin = { OCW_APP_VIEW_ERRORS, 9, 2, 5, ocw_slice_str("Standup"), ocw_slice_str(""), ocw_slice_str("{\"b\":\"x\"}") };
+        ROUNDTRIP(ocw_encode_app_view(&w, OCW_PROTOCOL_VERSION, &vin), OCW_MSG_APP_VIEW, h, p);
+        ocw_app_view vout;
+        CHECK(ocw_decode_app_view(&p, &vout) == OCW_OK && vout.op == OCW_APP_VIEW_ERRORS && vout.view_id == 9 && vout.install_id == 2 &&
+              vout.bot_user_id == 5 && vout.app_name.len == 7 && vout.errors.len == 9);
+        /* An op past the last is no view. */
+        vin.op = OCW_APP_VIEW_HOME + 1;
+        ocw_wbuf_init(&w, frame, sizeof frame);
+        CHECK(ocw_encode_app_view(&w, OCW_PROTOCOL_VERSION, &vin) == OCW_OK && ocw_parse_frame(frame, w.len, &h, &p) == OCW_OK &&
+              ocw_decode_app_view(&p, &vout) == OCW_E_MALFORMED);
+    }
+    {
+        ocw_app_view_submit sin = { 9, 0, ocw_slice_str("0\x1f" "0\x1f" "hi") };
+        ROUNDTRIP(ocw_encode_app_view_submit(&w, OCW_PROTOCOL_VERSION, &sin), OCW_MSG_APP_VIEW_SUBMIT, h, p);
+        ocw_app_view_submit sout;
+        CHECK(ocw_decode_app_view_submit(&p, &sout) == OCW_OK && sout.view_id == 9 && !sout.closed && sout.values.len == 6);
+    }
+    {
+        ocw_app_home_get hin = { 5 };
+        ROUNDTRIP(ocw_encode_app_home_get(&w, OCW_PROTOCOL_VERSION, &hin), OCW_MSG_APP_HOME_GET, h, p);
+        ocw_app_home_get hout;
+        CHECK(ocw_decode_app_home_get(&p, &hout) == OCW_OK && hout.bot_user_id == 5);
+    }
+    {
+        /* An app's secret, set and removed; one too long is not sent, nor a nameless one taken. */
+        ocw_set_app_secret sin = { 4, ocw_slice_str("API_KEY"), ocw_slice_str("s3cret") };
+        ROUNDTRIP(ocw_encode_set_app_secret(&w, OCW_PROTOCOL_VERSION, &sin), OCW_MSG_SET_APP_SECRET, h, p);
+        ocw_set_app_secret sout;
+        CHECK(ocw_decode_set_app_secret(&p, &sout) == OCW_OK && sout.install_id == 4 && sout.name.len == 7 && sout.value.len == 6);
+        static char big[OCW_APP_SECRET_VALUE_MAX + 2];
+        memset(big, 'x', sizeof big - 1);
+        ocw_set_app_secret huge = { 4, ocw_slice_str("API_KEY"), ocw_slice_str(big) };
+        ocw_wbuf_init(&w, frame, sizeof frame);
+        CHECK(ocw_encode_set_app_secret(&w, OCW_PROTOCOL_VERSION, &huge) == OCW_E_TOO_LARGE);
+        ocw_set_app_secret noname = { 4, ocw_slice_str(""), ocw_slice_str("") };
+        ocw_wbuf_init(&w, frame, sizeof frame);
+        CHECK(ocw_encode_set_app_secret(&w, OCW_PROTOCOL_VERSION, &noname) == OCW_OK && ocw_parse_frame(frame, w.len, &h, &p) == OCW_OK &&
+              ocw_decode_set_app_secret(&p, &sout) == OCW_E_MALFORMED);
+    }
+    {
+        ocw_rotate_app_hook rin = { 4 };
+        ROUNDTRIP(ocw_encode_rotate_app_hook(&w, OCW_PROTOCOL_VERSION, &rin), OCW_MSG_ROTATE_APP_HOOK, h, p);
+        ocw_rotate_app_hook rout;
+        CHECK(ocw_decode_rotate_app_hook(&p, &rout) == OCW_OK && rout.install_id == 4);
+    }
+    {
+        ocw_rotate_app_client_secret cin = { 6 };
+        ROUNDTRIP(ocw_encode_rotate_app_client_secret(&w, OCW_PROTOCOL_VERSION, &cin), OCW_MSG_ROTATE_APP_CLIENT_SECRET, h, p);
+        ocw_rotate_app_client_secret cout;
+        CHECK(ocw_decode_rotate_app_client_secret(&p, &cout) == OCW_OK && cout.install_id == 6);
+    }
+    {
+        ocw_app_hook hkin = { 4, ocw_slice_str("https://chat.example/hooks/ab") };
+        ROUNDTRIP(ocw_encode_app_hook(&w, OCW_PROTOCOL_VERSION, &hkin), OCW_MSG_APP_HOOK, h, p);
+        ocw_app_hook hkout;
+        CHECK(ocw_decode_app_hook(&p, &hkout) == OCW_OK && hkout.install_id == 4 && hkout.url.len == 29);
+    }
+    {
+        ocw_app_links_get gin = { 1 };
+        ROUNDTRIP(ocw_encode_app_links_get(&w, OCW_PROTOCOL_VERSION, &gin), OCW_MSG_APP_LINKS_GET, h, p);
+        ocw_app_links_get gout;
+        CHECK(ocw_decode_app_links_get(&p, &gout) == OCW_OK && gout.all == 1);
+    }
+    {
+        ocw_app_link_entry le[2] = { { 4, 9, 1000, ocw_slice_str("github"), ocw_slice_str("Deploys"), ocw_slice_str("Ada") },
+                                     { 4, 10, 2000, ocw_slice_str("jira"), ocw_slice_str("Deploys"), ocw_slice_str("Bo") } };
+        ocw_app_links lin = { 1, 2, le };
+        ROUNDTRIP(ocw_encode_app_links(&w, OCW_PROTOCOL_VERSION, &lin), OCW_MSG_APP_LINKS, h, p);
+        ocw_app_link_entry lout[2];
+        uint8_t all = 0;
+        uint16_t ln = 0;
+        CHECK(ocw_decode_app_links(&p, &all, lout, 2, &ln) == OCW_OK && all == 1 && ln == 2 && lout[1].user_id == 10 &&
+              lout[1].provider.len == 4 && lout[0].user_name.len == 3);
+    }
+    {
+        ocw_app_link_revoke vin = { 4, 9, ocw_slice_str("github") };
+        ROUNDTRIP(ocw_encode_app_link_revoke(&w, OCW_PROTOCOL_VERSION, &vin), OCW_MSG_APP_LINK_REVOKE, h, p);
+        ocw_app_link_revoke vout;
+        CHECK(ocw_decode_app_link_revoke(&p, &vout) == OCW_OK && vout.install_id == 4 && vout.user_id == 9 && vout.provider.len == 6);
+    }
+    {   /* The apps acting as me (APPS.md §4): asked for, listed, one ended. */
+        ROUNDTRIP(ocw_encode_app_grants_get(&w, OCW_PROTOCOL_VERSION), OCW_MSG_APP_GRANTS_GET, h, p);
+        CHECK(ocw_decode_app_grants_get(&p) == OCW_OK);
+    }
+    {
+        ocw_app_grant_entry ge[2] = { { 4, 1000, 0, ocw_slice_str("Standup"), ocw_slice_str("reminders:write todos:read") },
+                                      { 6, 2000, 3000, ocw_slice_str("Ops"), ocw_slice_str("users:write") } };
+        ocw_app_grants gin = { 2, ge };
+        ROUNDTRIP(ocw_encode_app_grants(&w, OCW_PROTOCOL_VERSION, &gin), OCW_MSG_APP_GRANTS, h, p);
+        ocw_app_grant_entry gout[2];
+        uint16_t gn = 0;
+        CHECK(ocw_decode_app_grants(&p, gout, 2, &gn) == OCW_OK && gn == 2 && gout[0].install_id == 4 && gout[1].used_ms == 3000 &&
+              gout[0].scopes.len == 26 && gout[1].app_name.len == 3);
+    }
+    {   /* More than the reader holds: what it holds, never a count past it. */
+        ocw_app_grant_entry ge[2] = { { 4, 1000, 0, ocw_slice_str("Standup"), ocw_slice_str("todos:read") },
+                                      { 6, 2000, 3000, ocw_slice_str("Ops"), ocw_slice_str("users:write") } };
+        ocw_app_grants gin = { 2, ge };
+        ocw_app_grant_entry gout[1];
+        uint16_t gn = 0;
+        ROUNDTRIP(ocw_encode_app_grants(&w, OCW_PROTOCOL_VERSION, &gin), OCW_MSG_APP_GRANTS, h, p);
+        CHECK(ocw_decode_app_grants(&p, gout, 1, &gn) == OCW_OK && gn == 1 && gout[0].install_id == 4);
+    }
+    {
+        ocw_app_grant_revoke rin = { 4 };
+        ROUNDTRIP(ocw_encode_app_grant_revoke(&w, OCW_PROTOCOL_VERSION, &rin), OCW_MSG_APP_GRANT_REVOKE, h, p);
+        ocw_app_grant_revoke rout;
+        CHECK(ocw_decode_app_grant_revoke(&p, &rout) == OCW_OK && rout.install_id == 4);
+    }
+    {
+        ocw_app_grant_revoke rout, zero = { 0 };
+        ROUNDTRIP(ocw_encode_app_grant_revoke(&w, OCW_PROTOCOL_VERSION, &zero), OCW_MSG_APP_GRANT_REVOKE, h, p);
+        CHECK(ocw_decode_app_grant_revoke(&p, &rout) == OCW_E_MALFORMED);   /* no install is install 0 */
+    }
+    {
+        ocw_message_blocks in = { 42, 77, ocw_slice_str("[{\"type\":\"divider\"}]") };
+        ROUNDTRIP(ocw_encode_message_blocks(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_MESSAGE_BLOCKS, h, p);
+        ocw_message_blocks out;
+        CHECK(ocw_decode_message_blocks(&p, &out) == OCW_OK && out.channel_id == 42 && out.message_id == 77 && out.blocks.len == 20);
+        ocw_message_blocks none = { 42, 77, ocw_slice_str("") };
+        ocw_wbuf_init(&w, frame, sizeof frame);
+        CHECK(ocw_encode_message_blocks(&w, OCW_PROTOCOL_VERSION, &none) == OCW_OK &&
+              ocw_parse_frame(frame, w.len, &h, &p) == OCW_OK && ocw_decode_message_blocks(&p, &out) == OCW_OK && out.blocks.len == 0);
+    }
+    {
+        ocw_app_code in = { OCW_APP_CODE_APPROVE, ocw_slice_str("BCDF-GHJK") };
+        ROUNDTRIP(ocw_encode_app_code(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_APP_CODE, h, p);
+        ocw_app_code out;
+        CHECK(ocw_decode_app_code(&p, &out) == OCW_OK && out.op == OCW_APP_CODE_APPROVE && out.code.len == 9);
+        uint8_t raw[8] = { 3, 0, 0 };
+        ocw_rbuf r = { raw, 3, 0, 0 };
+        CHECK(ocw_decode_app_code(&r, &out) == OCW_E_MALFORMED);
+    }
+    {
+        ocw_app_code_info in = { ocw_slice_str("BCDFGHJK"), ocw_slice_str("https://svc.example/cb"),
+                                 { 5, 1, 0, 0, ocw_slice_str("standup"), ocw_slice_str("Standup"), ocw_slice_str("1.0.0"),
+                                   ocw_slice_str(""), ocw_slice_str("{\"schema\":1}"), ocw_slice_str(""), 0, 0, 0, 0, ocw_slice_str(""), 0 },
+                                 ocw_slice_str("todos:read") };
+        ROUNDTRIP(ocw_encode_app_code_info(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_APP_CODE_INFO, h, p);
+        ocw_app_code_info out;
+        CHECK(ocw_decode_app_code_info(&p, &out) == OCW_OK && out.code.len == 8 && out.redirect.len == 22 && out.app.id == 5 &&
+              out.app.pending && out.app.app_key.len == 7 && out.app.manifest.len == 12 && out.user_scope.len == 10);
+    }
+    {   /* A message one person sees: its body and blocks together within a body's cap. */
+        ocw_ephemeral in = { 99, 7, 13, 1700000000000ull, 41, ocw_slice_str("only you"), ocw_slice_str("[{\"type\":\"divider\"}]"), {0}, {0} };
+        ROUNDTRIP(ocw_encode_ephemeral(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_EPHEMERAL, h, p);
+        ocw_ephemeral out;
+        CHECK(ocw_decode_ephemeral(&p, &out) == OCW_OK && out.ephemeral_id == 99 && out.channel_id == 7 && out.author_id == 13 &&
+              out.server_time == 1700000000000ull && out.thread_root == 41 && out.body.len == 8 && out.blocks.len == 20);
+        static uint8_t big[OCW_MAX_BODY_SIZE];
+        memset(big, 'a', sizeof big);
+        ocw_ephemeral over = { 1, 1, 1, 1, 0, { big, sizeof big }, ocw_slice_str("x"), {0}, {0} };
+        ocw_wbuf_init(&w, frame, sizeof frame);
+        CHECK(ocw_encode_ephemeral(&w, OCW_PROTOCOL_VERSION, &over) == OCW_E_TOO_LARGE);
+    }
+}
+
+/* An app's post under another name and icon (version 104): BROADCAST's
+ * icon beside its name, THREAD_REPLY's and EPHEMERAL's name and icon; an
+ * icon longer than any a post takes is malformed. */
+static void test_author_face_frames(void) {
+    static uint8_t frame[4096];
+    CHECK(OCW_PROTOCOL_VERSION >= 104);
+    {
+        ocw_broadcast in = { 9, 7, 42, 1000, 0, ocw_slice_str("status"), 0, {{0}}, ocw_slice_str("Ops Bot"), 0, 0, 0, {0},
+                             ocw_slice_str(":fire:") };
+        ROUNDTRIP(ocw_encode_broadcast(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_BROADCAST, h, p);
+        ocw_broadcast out;
+        CHECK(ocw_decode_broadcast(&p, &out) == OCW_OK && slice_eq_str(out.author_name, "Ops Bot") &&
+              slice_eq_str(out.author_icon, ":fire:") && slice_eq_str(out.body, "status"));
+    }
+    {   /* None: both empty. */
+        ocw_broadcast in = { 9, 7, 42, 1000, 0, ocw_slice_str("plain"), 0, {{0}}, {0}, 0, 0, 0, {0}, {0} };
+        ROUNDTRIP(ocw_encode_broadcast(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_BROADCAST, h, p);
+        ocw_broadcast out;
+        CHECK(ocw_decode_broadcast(&p, &out) == OCW_OK && out.author_name.len == 0 && out.author_icon.len == 0);
+    }
+    {
+        ocw_thread_reply in = { .message_id = 11, .channel_id = 7, .parent_id = 9, .author_id = 42, .server_time = 1001,
+                                .reply_count = 1, .body = ocw_slice_str("reply"), .author_name = ocw_slice_str("Ops Bot"),
+                                .author_icon = ocw_slice_str("https://img.example/i.png") };
+        ROUNDTRIP(ocw_encode_thread_reply(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_THREAD_REPLY, h, p);
+        ocw_thread_reply out;
+        CHECK(ocw_decode_thread_reply(&p, &out) == OCW_OK && slice_eq_str(out.author_name, "Ops Bot") &&
+              slice_eq_str(out.author_icon, "https://img.example/i.png") && slice_eq_str(out.body, "reply") && out.parent_id == 9);
+    }
+    {
+        ocw_ephemeral in = { 99, 7, 13, 5, 0, ocw_slice_str("only you"), ocw_slice_str(""), ocw_slice_str("Ops Bot"), ocw_slice_str(":fire:") };
+        ROUNDTRIP(ocw_encode_ephemeral(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_EPHEMERAL, h, p);
+        ocw_ephemeral out;
+        CHECK(ocw_decode_ephemeral(&p, &out) == OCW_OK && slice_eq_str(out.author_name, "Ops Bot") &&
+              slice_eq_str(out.author_icon, ":fire:") && slice_eq_str(out.body, "only you"));
+    }
+    {   /* An icon past the cap: refused by the decoder. */
+        static uint8_t big[OCW_AUTHOR_ICON_MAX + 1];
+        memset(big, 'a', sizeof big);
+        ocw_ephemeral in = { 1, 1, 1, 1, 0, ocw_slice_str("x"), ocw_slice_str(""), ocw_slice_str(""), { big, sizeof big } };
+        ROUNDTRIP(ocw_encode_ephemeral(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_EPHEMERAL, h, p);
+        ocw_ephemeral out;
+        CHECK(ocw_decode_ephemeral(&p, &out) == OCW_E_MALFORMED);
     }
 }
 
@@ -3451,10 +4394,10 @@ static void test_tts_frames(void) {
         CHECK(ocw_decode_capabilities(&pr, &out) != OCW_OK);
     }
     {
-        ocw_voice_preview_get in = { ocw_slice_str("expr-voice-5-f") };
+        ocw_voice_preview_get in = { ocw_slice_str("expr-voice-5-f"), 77 };
         ROUNDTRIP(ocw_encode_voice_preview_get(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_VOICE_PREVIEW_GET, h, p);
         ocw_voice_preview_get out;
-        CHECK(ocw_decode_voice_preview_get(&p, &out) == OCW_OK && slice_eq_str(out.voice_id, "expr-voice-5-f"));
+        CHECK(ocw_decode_voice_preview_get(&p, &out) == OCW_OK && slice_eq_str(out.voice_id, "expr-voice-5-f") && out.user_id == 77);
     }
     {
         ocw_stt_info in = { ocw_slice_str("en-US/recognizer/1"), ocw_slice_str("en-US"), 30000 };
@@ -3632,24 +4575,123 @@ static void test_block_frames(void) {
 }
 
 /* A workspace's own profile fields, and the values PROFILE_INFO carries. */
+/* An edited message's earlier versions (REQ-051), both ways; more than the
+ * most is refused. */
+static void test_message_version_frames(void) {
+    {
+        ocw_get_message_versions in = { 7, 42 }, out = { 0, 0 };
+        ROUNDTRIP(ocw_encode_get_message_versions(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_GET_MESSAGE_VERSIONS, h, p);
+        CHECK(ocw_decode_get_message_versions(&p, &out) == OCW_OK && out.channel_id == 7 && out.message_id == 42);
+    }
+    {
+        ocw_message_version v[2] = { { 3000, ocw_slice_str("at two") }, { 2000, ocw_slice_str("at one") } };
+        ocw_message_versions in = { 7, 42, 2, v };
+        ROUNDTRIP(ocw_encode_message_versions(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_MESSAGE_VERSIONS, h, p);
+        ocw_message_version ov[OCW_MAX_MESSAGE_VERSIONS];
+        ocw_message_versions out;
+        CHECK(ocw_decode_message_versions(&p, &out, ov, OCW_MAX_MESSAGE_VERSIONS) == OCW_OK);
+        CHECK(out.count == 2 && out.message_id == 42 && ov[0].replaced_at == 3000 && slice_eq_str(ov[1].body, "at one"));
+    }
+    {
+        ocw_message_versions too = { 7, 42, OCW_MAX_MESSAGE_VERSIONS + 1, NULL };
+        ocw_wbuf w; ocw_wbuf_init(&w, frame, sizeof frame);
+        CHECK(ocw_encode_message_versions(&w, OCW_PROTOCOL_VERSION, &too) == OCW_E_OVERFLOW);
+    }
+}
+
+/* Reminders (REQ-283), both ways; more than the most is refused. */
+static void test_reminder_frames(void) {
+    {
+        ocw_set_reminder in = { 4, OCW_REMINDER_SET, 0, 7, 99, 1767225600000ull, OCW_REPEAT_WEEKDAYS, ocw_slice_str("standup") };
+        ROUNDTRIP(ocw_encode_set_reminder(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_SET_REMINDER, h, p);
+        ocw_set_reminder out;
+        CHECK(ocw_decode_set_reminder(&p, &out) == OCW_OK && out.reminder_id == 4 && out.target_channel_id == 7 &&
+              out.message_id == 99 && out.at_ms == 1767225600000ull && out.repeat == OCW_REPEAT_WEEKDAYS &&
+              slice_eq_str(out.text, "standup"));
+    }
+    {
+        ocw_reminder_entry e[2] = { { 1, 3, 0, 0, 5000, OCW_REPEAT_NONE, ocw_slice_str("call") },
+                                   { 2, 0, 7, 0, 6000, OCW_REPEAT_MONTHLY, ocw_slice_str("invoices") } };
+        ocw_reminders in = { 2, e };
+        ROUNDTRIP(ocw_encode_reminders(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_REMINDERS, h, p);
+        ocw_reminder_entry out[OCW_MAX_REMINDERS]; uint16_t n = 0;
+        CHECK(ocw_decode_reminders(&p, out, OCW_MAX_REMINDERS, &n) == OCW_OK && n == 2 && out[1].target_channel_id == 7 &&
+              out[1].repeat == OCW_REPEAT_MONTHLY && slice_eq_str(out[0].text, "call"));
+    }
+    {
+        ocw_reminders too = { OCW_MAX_REMINDERS + 1, NULL };
+        ocw_wbuf w; ocw_wbuf_init(&w, frame, sizeof frame);
+        CHECK(ocw_encode_reminders(&w, OCW_PROTOCOL_VERSION, &too) == OCW_E_OVERFLOW);
+    }
+}
+
+/* SUMMARIZE (REQ-310) both ways, a thread's root after the span. */
+static void test_summarize_frames(void) {
+    ocw_summarize in = { 7, 3, OCW_SUM_THREAD, 0, 0, 4242, 0 }, out;
+    ROUNDTRIP(ocw_encode_summarize(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_SUMMARIZE, h, p);
+    CHECK(ocw_decode_summarize(&p, &out) == OCW_OK && out.req_id == 7 && out.channel_id == 3 &&
+          out.scope == OCW_SUM_THREAD && out.thread_root == 4242);
+}
+
+/* Recently deleted files (REQ-052), both ways. */
+static void test_deleted_file_frames(void) {
+    {
+        ROUNDTRIP(ocw_encode_list_deleted_files(&w, OCW_PROTOCOL_VERSION), OCW_MSG_LIST_DELETED_FILES, h, p);
+        CHECK(ocw_decode_list_deleted_files(&p) == OCW_OK);
+    }
+    {
+        ocw_deleted_file f[1] = { { 921, 1, ocw_slice_str("plan.pdf"), 2048, 5000, 3, 4 } };
+        ocw_deleted_files in = { 1, f };
+        ROUNDTRIP(ocw_encode_deleted_files(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_DELETED_FILES, h, p);
+        ocw_deleted_file out[OCW_MAX_DELETED_FILES]; uint16_t n = 0;
+        CHECK(ocw_decode_deleted_files(&p, out, OCW_MAX_DELETED_FILES, &n) == OCW_OK && n == 1 &&
+              out[0].attachment_id == 921 && slice_eq_str(out[0].filename, "plan.pdf") && out[0].size == 2048 &&
+              out[0].deleted_by == 3 && out[0].uploader_id == 4);
+    }
+    {
+        ocw_restore_file in = { 921 }, out = { 0 };
+        ROUNDTRIP(ocw_encode_restore_file(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_RESTORE_FILE, h, p);
+        CHECK(ocw_decode_restore_file(&p, &out) == OCW_OK && out.attachment_id == 921);
+    }
+}
+
+/* Workspace linkifiers (MARKDOWN.md §4), both ways. */
+static void test_linkifier_frames(void) {
+    {
+        ocw_set_linkifier in = { 5, 0, 2, ocw_slice_str("ENG-(\\d+)"), ocw_slice_str("https://t.example/{1}") }, out;
+        ROUNDTRIP(ocw_encode_set_linkifier(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_SET_LINKIFIER, h, p);
+        CHECK(ocw_decode_set_linkifier(&p, &out) == OCW_OK && out.linkifier_id == 5 && out.position == 2 &&
+              slice_eq_str(out.pattern, "ENG-(\\d+)") && slice_eq_str(out.address, "https://t.example/{1}"));
+    }
+    {
+        ocw_linkifier_entry e[1] = { { 5, 2, ocw_slice_str("ENG-(\\d+)"), ocw_slice_str("https://t.example/{1}") } };
+        ocw_linkifiers in = { 1, e };
+        ROUNDTRIP(ocw_encode_linkifiers(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_LINKIFIERS, h, p);
+        ocw_linkifier_entry out[OCW_MAX_LINKIFIERS]; uint16_t n = 0;
+        CHECK(ocw_decode_linkifiers(&p, out, OCW_MAX_LINKIFIERS, &n) == OCW_OK && n == 1 && out[0].linkifier_id == 5 &&
+              slice_eq_str(out[0].address, "https://t.example/{1}"));
+    }
+}
+
 static void test_profile_field_frames(void) {
     {
-        ocw_set_profile_field in = { 9, OCW_PROFILE_FIELD_SET, OCW_PROFILE_FIELD_LINK, 3, ocw_slice_str("Homepage") };
+        ocw_set_profile_field in = { 9, OCW_PROFILE_FIELD_SET, OCW_PROFILE_FIELD_LINK, 3, ocw_slice_str("Homepage"), ocw_slice_str("Work") };
         ROUNDTRIP(ocw_encode_set_profile_field(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_SET_PROFILE_FIELD, h, p);
         ocw_set_profile_field out;
         CHECK(ocw_decode_set_profile_field(&p, &out) == OCW_OK);
         CHECK(out.field_id == 9 && out.op == OCW_PROFILE_FIELD_SET && out.kind == OCW_PROFILE_FIELD_LINK &&
-              out.position == 3 && slice_eq_str(out.label, "Homepage"));
+              out.position == 3 && slice_eq_str(out.label, "Homepage") && slice_eq_str(out.section, "Work"));
     }
     {
-        ocw_profile_field fs[2] = { { 1, OCW_PROFILE_FIELD_TEXT, 1, ocw_slice_str("Department") },
-                                   { 2, OCW_PROFILE_FIELD_LINK, 2, ocw_slice_str("Homepage") } };
+        ocw_profile_field fs[2] = { { 1, OCW_PROFILE_FIELD_DATE, 1, ocw_slice_str("Start date"), ocw_slice_str("Work") },
+                                   { 2, OCW_PROFILE_FIELD_PERSON, 2, ocw_slice_str("Manager"), ocw_slice_str("") } };
         ocw_profile_fields in = { 2, fs };
         ROUNDTRIP(ocw_encode_profile_fields(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_PROFILE_FIELDS, h, p);
         ocw_profile_field out[OCW_MAX_PROFILE_FIELDS]; uint8_t n = 0;
         CHECK(ocw_decode_profile_fields(&p, out, &n) == OCW_OK);
-        CHECK(n == 2 && out[0].field_id == 1 && slice_eq_str(out[0].label, "Department"));
-        CHECK(out[1].kind == OCW_PROFILE_FIELD_LINK && out[1].position == 2);
+        CHECK(n == 2 && out[0].field_id == 1 && slice_eq_str(out[0].label, "Start date") && slice_eq_str(out[0].section, "Work"));
+        CHECK(out[0].kind == OCW_PROFILE_FIELD_DATE && out[1].kind == OCW_PROFILE_FIELD_PERSON && out[1].position == 2 &&
+              out[1].section.len == 0);
     }
     {
         /* More than twenty is refused both ways. */
@@ -3729,11 +4771,13 @@ static void test_channel_manager_frames(void) {
         memset(&in, 0, sizeof in);
         in.channel_id = 9; in.name = ocw_slice_str("crew"); in.topic = ocw_slice_str("");
         in.creator_id = 5; in.n_managers = 2; in.managers[0] = 5; in.managers[1] = 11;
+        in.call_policy = OCW_CALLS_MANAGERS;
+        in.hidden_tabs = OCW_TAB_FILES | OCW_TAB_PINS;
         ROUNDTRIP(ocw_encode_channel_info(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_CHANNEL_INFO, h, p);
         static ocw_channel_info out;
-        CHECK(ocw_decode_channel_info(&p, &out) == OCW_OK);
+        CHECK(ocw_decode_channel_info(&p, &out) == OCW_OK && out.hidden_tabs == (OCW_TAB_FILES | OCW_TAB_PINS));
         CHECK(out.channel_id == 9 && out.creator_id == 5 && out.n_managers == 2 &&
-              out.managers[0] == 5 && out.managers[1] == 11);
+              out.managers[0] == 5 && out.managers[1] == 11 && out.call_policy == OCW_CALLS_MANAGERS);
     }
     {
         /* None, and unknown: zero and zero. */
@@ -3890,6 +4934,40 @@ static void test_error_texts(void) {
     CHECK(ocw_error_text(65000) == NULL);
 }
 
+/* SUMMARIZE of a file (REQ-310): the scope and the attachment, round trip. */
+static void test_summarize_file(void) {
+    uint8_t frame[128];
+    ocw_summarize in = { 7, 3, OCW_SUM_FILE, 0, 0, 0, 0x5150 };
+    ROUNDTRIP(ocw_encode_summarize(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_SUMMARIZE, h, p);
+    ocw_summarize out;
+    CHECK(ocw_decode_summarize(&p, &out) == OCW_OK && out.req_id == 7 && out.channel_id == 3 &&
+          out.scope == OCW_SUM_FILE && out.attachment_id == 0x5150);
+}
+
+/* EDIT_SNIPPET and SNIPPET_EDITED (REQ-226): the swap asked for, and the
+ * snippet's entry as it is now, its edited time with it. */
+static void test_snippet_edit_frames(void) {
+    uint8_t frame[512];
+    {
+        ocw_edit_snippet in = { 900, 41, 42 };
+        ROUNDTRIP(ocw_encode_edit_snippet(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_EDIT_SNIPPET, h, p);
+        ocw_edit_snippet out;
+        CHECK(ocw_decode_edit_snippet(&p, &out) == OCW_OK && out.message_id == 900 && out.attachment_id == 41 && out.new_attachment_id == 42);
+    }
+    {
+        ocw_snippet_edited in; memset(&in, 0, sizeof in);
+        in.message_id = 900; in.channel_id = 3; in.attachment_id = 41;
+        in.entry.id = 42; in.entry.filename = ocw_slice_str("notes.txt"); in.entry.mime = ocw_slice_str("text/plain");
+        in.entry.size = 77; in.entry.media_kind = OCW_MEDIA_SNIPPET; in.entry.title = ocw_slice_str("Notes");
+        in.entry.language = ocw_slice_str("c"); in.entry.edited_at_ms = 1767225600123ull;
+        ROUNDTRIP(ocw_encode_snippet_edited(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_SNIPPET_EDITED, h, p);
+        ocw_snippet_edited out;
+        CHECK(ocw_decode_snippet_edited(&p, &out) == OCW_OK && out.message_id == 900 && out.attachment_id == 41 &&
+              out.entry.id == 42 && slice_eq_str(out.entry.title, "Notes") && slice_eq_str(out.entry.language, "c") &&
+              out.entry.edited_at_ms == 1767225600123ull);
+    }
+}
+
 int run_protocol_tests(void) {
     printf("test_protocol: primitives, handshake, auth, messaging, backfill,\n");
     printf("               error, size limits, malformed frames, version negotiation\n");
@@ -3917,6 +4995,9 @@ int run_protocol_tests(void) {
     test_admin_frames();
     test_search_frames();
     test_sync_frames();
+    test_clock_advance_frames();
+    test_invite_addresses();
+    test_search_exclude_frames();
     test_presence_frames();
     test_attachment_frames();
     test_file_frames();
@@ -3934,12 +5015,20 @@ int run_protocol_tests(void) {
     test_scope_catalog();
     test_agent_frames();
     test_connection_frames();
+    test_author_face_frames();
     test_outgoing_webhook_frames();
+    test_app_frames();
     test_release_notes_frames();
+    test_page_frames();
     test_preview_frames();
     test_call_frames();
     test_block_frames();
     test_profile_field_frames();
+    test_message_version_frames();
+    test_reminder_frames();
+    test_summarize_frames();
+    test_deleted_file_frames();
+    test_linkifier_frames();
     test_out_of_office_frames();
     test_channel_manager_frames();
     test_emoji_rename_frames();
@@ -3947,5 +5036,11 @@ int run_protocol_tests(void) {
     test_size_limits();
     test_malformed();
     test_version_negotiation();
+    test_heavy_queued();
+    test_summarize_file();
+    test_email_prefs();
+    test_mail_frames();
+    test_recap_frames();
+    test_snippet_edit_frames();
     return failures;
 }

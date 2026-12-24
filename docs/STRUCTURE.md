@@ -53,7 +53,7 @@ versioned and released with OpenChime, and has no submodules inside it.
 libs/<name>/
   src/<namespace>/   its sources and headers (§4)
   tests/             its own tests, in a self-contained library only (§6.2)
-  data/              data it reads at run time or compiles in: models, tables, the web page, icons
+  data/              data it reads at run time or compiles in: models, tables, the web page, the web widget, icons
   docs/              its own documentation, where it has any
   examples/          its examples, where it has any
 ```
@@ -81,7 +81,11 @@ A submodule holds nothing else.
 | `nnkit` | `nn` | neural-network kernels |
 | `ttskit` | `tts` | read-aloud's pronunciation and voice |
 | `sttkit` | `stt` | voice input's recognizer |
+| `segkit` | `sg` | the person in a camera's picture, told from the room, and the background blur |
 | `sumkit` | `sk` | the summary engine |
+| `pdfkit` | `pk` | the PDF renderer |
+| `wasmkit` | `wk` | WebAssembly apps run under limits, on WAMR |
+| `pykit` | `pyk` | Python apps run under limits, on MicroPython |
 | `sdltext` | `st` | text layout for the graphical client |
 | `tuikit` | `tk` | the terminal widget toolkit |
 | **Programs** | | |
@@ -186,13 +190,14 @@ names.
 
 ## 6. Tests
 
-Each suite is one make command ([MAKE.md](MAKE.md)):
+Each suite is one folder; each job that runs them is one make command
+([MAKE.md](MAKE.md), [TESTING.md](details/TESTING.md) §1):
 
-| Suite | Command | Runs |
-|---|---|---|
-| test | `make test` | before every push, and in the release-candidate |
-| nightly | `make nightly` | once a night: the conversation proof, the harness builds of the daemon and the graphical client driven as programs against golden frames |
-| fuzzing | `make fuzzing` | in CI, for 10 minutes or for 1 hour a harness; by hand, for 1 minute: coverage-guided fuzzing |
+| Suite | Runs in |
+|---|---|
+| test | `make test-rc`, on every pull request and in every release-candidate; under the sanitizers in `make test-rc` (the threaded suites) and `make test-nightly` |
+| nightly | `make test-rc`: the end-to-end proof, the harness builds of the daemon and the graphical client driven as programs against baseline frames |
+| fuzzing | `make test-rc`, over the inputs already known; `make test-nightly`, five hours a harness: coverage-guided fuzzing |
 
 Test placement is separate (PFL #src.tests.separate): tests are in a `tests/` directory,
 never beside the code.
@@ -210,7 +215,9 @@ tests/
 `tests/` open). In `test/` and `nightly/`: one C file per suite, named for it,
 defining `int run_<suite>_tests(void)`; `main.c`, the runner; the helpers; and
 `data/`. In `fuzzing/`: one C file per harness, named for it; the helpers;
-`<harness>.dict` for each dictionary; and `crashes/<harness>/`. The test
+`<harness>.dict` for each dictionary; and `crashes/<harness>/`. No `data/` holds
+a baseline of the end-to-end proof (a frame, its tree or a manifest): it is
+kept in the bucket ([TESTING.md](details/TESTING.md) §2.2c). The test
 suites, the project's and the self-contained libraries' (§6.2), build into
 one binary, `build/tests`, and the nightly suites
 into `build/tests-nightly`; each fuzzing harness builds into its own,
@@ -281,11 +288,16 @@ docs/
 
 `docs/` holds these and nothing else.
 
-- Markdown only, one subject per document.
-- Names are `UPPERCASE.md`, words joined by `-` ([`IMAGE-PREVIEWS.md`](./details/IMAGE-PREVIEWS.md)).
+- Markdown, one subject per document, with one exception: a format's JSON
+  Schema, where the schema is the format's definition, is in `details/` as
+  `<format>.schema.json`
+  ([app-manifest.schema.json](./details/app-manifest.schema.json)).
+- A document's name is `UPPERCASE.md`, words joined by `-` ([`IMAGE-PREVIEWS.md`](./details/IMAGE-PREVIEWS.md)).
 - Every document is listed in [`OVERVIEW.md`](./OVERVIEW.md).
 - A document cites requirements and decisions by number and other documents by
-  relative link; it never cites an issue.
+  relative link, except in [CONFIG.md](./details/CONFIG.md)'s settings
+  reference, which is printed by `openchimed --config-reference` as it is; it
+  never cites an issue.
 - `details/` explains and does not decide: a requirement lives in
   [`REQUIREMENTS.md`](./REQUIREMENTS.md), a decision in [`ARCHITECTURE.md`](./ARCHITECTURE.md).
 - A plan leaves `plans/` when it is built.
@@ -311,9 +323,11 @@ tools/
   dist/        the checks `make dist` runs on the release's artifacts
   packaging/   builds the packages, and holds the inputs packed beside the binaries
   release/     the release-candidate's and the release's scripts
-  nightly/     the nightly and fuzzing suites' scripts, and the filing of what they find
+  nightly/     the scripts of make test-rc and make test-nightly: the replay, the baseline,
+               the fuzzing and sanitizer passes, and the filing of what they find
   policy/      the checks on a commit, a pull request and the tree's structure
-  gen/         generators run by hand
+  gen/         generators: those run by hand, and apispec, the Pulse API's
+               description (`build/apispec`), which `make dist PART=api-spec` runs
   manual/      what a person runs by hand: a benchmark, a demo client, a
                check of the toolchains' pins
 ```

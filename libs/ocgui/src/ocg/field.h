@@ -5,6 +5,7 @@
 
 #include "ocg/ui.h"
 #include "ocg/draw.h"
+#include "ocw/scopes.h"   /* OCW_SCOPES_MAX: a token's form lists every scope */
 
 /* ---- the drawn text fields ----------------------------------------------
  * Every box you type a line into -- the sidebar filter, search, the palette,
@@ -15,7 +16,7 @@
  * a second platform cannot reuse. The chrome around a ocg_field (its box, border
  * and icon) stays with the view that draws it; the ocg_field draws its text,
  * selection and caret into the rect the view hands it. */
-#define OCG_FIELD_BUF 2048
+#define OCG_FIELD_BUF 8192   /* 2,000 characters of any script, for a snippet's text (REQ-226) */
 
 #define OCG_PX(v)   ((int)((float)(v) * (float)ocg_ui_dpi() / 96.0f + 0.5f))   /* DIP -> device */
 
@@ -25,7 +26,9 @@
 /* And twenty more: a workspace's own profile fields (PROFILE_FIELDS), shown
  * on the same screen after the built-in seven; a form taller than its card
  * scrolls (ocg_modal_draw_form). */
-#define OCG_FORM_MAX_FIELDS (7 + (int)OCW_MAX_PROFILE_FIELDS)
+/* A profile's form, or a token's: its two names and every scope. */
+#define OCG_FORM_MAX_FIELDS (7 + (int)OCW_MAX_PROFILE_FIELDS > 2 + OCW_SCOPES_MAX ? \
+                             7 + (int)OCW_MAX_PROFILE_FIELDS : 2 + OCW_SCOPES_MAX)
 
 typedef struct { int32_t x, y; } ocg_ipoint;
 
@@ -76,7 +79,11 @@ ocg_field **ocg_field_form_edit(void);          /* OCG_FORM_MAX_FIELDS of them *
 int  ocg_field_ed_focus(void);
 void ocg_field_ed_focus_set(int on);
 ocg_field *ocg_field_wsm_q(void);
+/* Channel properties' member search, a modal field as the filter box is. */
+void ocg_field_chp_q_set(ocg_field *f);
 void       ocg_field_wsm_q_set(ocg_field *f);
+/* New call's subject and people search: clicked into, as any field is. */
+void       ocg_field_cpick_set(ocg_field *subject, ocg_field *q);
 ocg_field *ocg_field_wsu_edit(void);
 void       ocg_field_wsu_edit_set(ocg_field *f);
 void ocg_field_tgt_blink_set(uint64_t at_ms);
@@ -122,6 +129,7 @@ ocg_rectf   ocg_field_tp_panel(void);
 const ocg_rectf *ocg_field_tp_rows(void);       /* ocg_field_n_tp_rows() of them */
 int         ocg_field_n_tp_rows(void);
 ocg_field *ocg_field_find(void);
+void       ocg_field_split_set(ocg_field *f);   /* the split pane's message box (split.h) */
 void       ocg_field_find_set(ocg_field *f);
 ocg_field *ocg_field_efind(void);
 void       ocg_field_efind_set(ocg_field *f);

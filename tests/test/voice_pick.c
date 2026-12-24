@@ -65,10 +65,17 @@ static void test_voice_pick_all(void) {
     /* A voice the user already has stands, and is not written again. */
     int persist = -1;
     CHECK(pick("en-US", "c-m", "she/her", 7, &persist) == 2 && persist == 0);
-    /* One the engine no longer offers is replaced, and the new choice is kept. */
+    /* One the engine does not offer is read as if none were set: the same voice
+     * for every person, whatever their pronouns. (What is stored stays: the
+     * daemon writes a choice only where there is none.) */
     persist = -1;
     int r = pick("en-US", "gone-f", "she/her", 7, &persist);
     CHECK(ending(r) == 'f' && persist == 1);
+    int same = 1;
+    for (uint64_t uid = 1; uid <= 500; uid++)
+        if (pick("en-US", "gone-f", "", uid, NULL) != pick("en-US", NULL, "", uid, NULL) ||
+            pick("en-US", "gone-f", "he/him", uid, NULL) != pick("en-US", NULL, "he/him", uid, NULL)) same = 0;
+    CHECK(same);
 
     /* A non-English engine cannot read the field, so it does not try. */
     CHECK(same_as_no_pronouns("de-DE", "she/her"));

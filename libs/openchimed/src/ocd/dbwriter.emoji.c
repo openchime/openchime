@@ -1,6 +1,8 @@
 /* The database writer (dbwriter.h): the workspace's custom emoji. */
 
 #include "ocd/dbwriter.priv.h"
+#include "ocd/config.h"
+#include "ocd/webapi.h"
 
 /* Custom emoji (REQ-072).
  *
@@ -25,6 +27,8 @@ static int emoji_name_ok(const char *n, char *out, size_t cap) {
     out[at] = '\0';
     return at > 0;
 }
+
+static void owh_emoji(sqlite3 *db, const char *subtype, const char *name, const char *old, const char *names);
 
 /* Is `name` an old name some emoji keeps? */
 static int emoji_alias_taken(sqlite3 *db, const char *name) {
@@ -96,7 +100,7 @@ ocd_dbres *ocd_dbw_process_add_emoji(sqlite3 *db, const ocd_job *j) {
     r->conn_id = j->conn_id;
     r->user_id = j->user_id;
 
-    char name[OCW_EMOJI_NAME_MAX];
+    char name[OCW_EMOJI_NAME_MAX + 1];   /* the name, 48 bytes at most, and its terminator */
     if (!emoji_name_ok(j->ch_name, name, sizeof name)) {
         r->type = OCD_RES_LIST_ERR; r->err_code = OCW_ERR_MALFORMED_FRAME; return r;
     }
@@ -129,6 +133,16 @@ ocd_dbres *ocd_dbw_process_add_emoji(sqlite3 *db, const ocd_job *j) {
     if (emoji_alias_taken(db, name)) {
         r->type = OCD_RES_LIST_ERR; r->err_code = OCW_ERR_CHANNEL_EXISTS; return r;
     }
+    /* At most OCW_MAX_CUSTOM_EMOJI: the list sends that many, and one past it
+     * would be kept where no picker could ever show it. */
+    {
+        sqlite3_stmt *cq = NULL;
+        int have = 0;
+        if (sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM custom_emoji;", -1, &cq, NULL) == SQLITE_OK &&
+            sqlite3_step(cq) == SQLITE_ROW) have = sqlite3_column_int(cq, 0);
+        sqlite3_finalize(cq);
+        if (have >= (int)OCW_MAX_CUSTOM_EMOJI) { r->type = OCD_RES_LIST_ERR; r->err_code = OCW_ERR_EMOJI_LIMIT; return r; }
+    }
     /* INSERT, not upsert: silently replacing an existing emoji changes what every
      * message already containing that shortcode means. A rename keeps the old
      * name as an alias (RENAME_EMOJI). */
@@ -144,9 +158,51 @@ ocd_dbres *ocd_dbw_process_add_emoji(sqlite3 *db, const ocd_job *j) {
     if (rc != SQLITE_DONE) {
         r->type = OCD_RES_LIST_ERR; r->err_code = OCW_ERR_CHANNEL_EXISTS; return r;
     }
+    owh_emoji(db, "add", name, NULL, NULL);
     build_emoji_list(db, r);
     r->ch_fanout = 1;          /* everyone's picker should learn about it */
     return r;
+}
+
+/* emoji_changed, Slack's (WEBHOOKS.md): `subtype` "add" (`name` and its
+ * image), "rename" (`old` to `name`, its image) or "remove" (`names`, a JSON
+ * array), to whoever takes it. The image's address is the workspace's
+ * (OPENCHIME_EMAIL_LINKS) when it is set, else its path. */
+static void owh_emoji(sqlite3 *db, const char *subtype, const char *name, const char *old, const char *names) {
+    size_t n = 0;
+    uint64_t *ids = ocd_dbw_owh_wanted(db, 0, "emoji_changed", &n);
+    if (!n) { free(ids); return; }
+    char ets[32];
+    ocd_dbw_owh_event_ts(ets);
+    owh_sb b = { 0 };
+    ocd_dbw_sb_fmt(&b, "{\"type\":\"emoji_changed\",\"subtype\":\"%s\"", subtype);
+    if (names) {
+        ocd_dbw_sb_str(&b, ",\"names\":");
+        ocd_dbw_sb_str(&b, names);
+    } else {
+        long long file = 0;
+        sqlite3_stmt *st = NULL;
+        if (sqlite3_prepare_v2(db, "SELECT attachment_id FROM custom_emoji WHERE name=?1;", -1, &st, NULL) == SQLITE_OK) {
+            sqlite3_bind_text(st, 1, name, -1, SQLITE_STATIC);
+            if (sqlite3_step(st) == SQLITE_ROW) file = sqlite3_column_int64(st, 0);
+        }
+        sqlite3_finalize(st);
+        const char *links = ocd_config_get()->email.links;
+        char url[400];
+        snprintf(url, sizeof url, "%s" OCD_WEBAPI_FILE_PATH "F%lld", links && !strncmp(links, "https://", 8) ? links : "", file);
+        if (old) {
+            ocd_dbw_sb_str(&b, ",\"old_name\":");
+            ocd_dbw_sb_jstr(&b, old);
+            ocd_dbw_sb_str(&b, ",\"new_name\":");
+        } else ocd_dbw_sb_str(&b, ",\"name\":");
+        ocd_dbw_sb_jstr(&b, name);
+        ocd_dbw_sb_str(&b, ",\"value\":");
+        ocd_dbw_sb_jstr(&b, url);
+    }
+    ocd_dbw_sb_fmt(&b, ",\"event_ts\":\"%s\"}", ets);
+    if (!b.bad) ocd_dbw_owh_queue(db, ids, n, b.p);
+    free(b.p);
+    free(ids);
 }
 
 ocd_dbres *ocd_dbw_process_delete_emoji(sqlite3 *db, const ocd_job *j) {
@@ -154,7 +210,7 @@ ocd_dbres *ocd_dbw_process_delete_emoji(sqlite3 *db, const ocd_job *j) {
     if (!r) return NULL;
     r->conn_id = j->conn_id;
     r->user_id = j->user_id;
-    char name[OCW_EMOJI_NAME_MAX];
+    char name[OCW_EMOJI_NAME_MAX + 1];   /* the name, 48 bytes at most, and its terminator */
     if (!emoji_name_ok(j->ch_name, name, sizeof name)) {
         r->type = OCD_RES_LIST_ERR; r->err_code = OCW_ERR_MALFORMED_FRAME; return r;
     }
@@ -164,6 +220,20 @@ ocd_dbres *ocd_dbw_process_delete_emoji(sqlite3 *db, const ocd_job *j) {
     ocd_dbw_user_role(db, j->user_id, &role);
     sqlite3_stmt *st = NULL;
     sqlite3_exec(db, "BEGIN;", NULL, NULL, NULL);
+    /* Its names, the old ones it keeps too, for emoji_changed. */
+    owh_sb gone = { 0 };
+    ocd_dbw_sb_str(&gone, "[");
+    ocd_dbw_sb_jstr(&gone, name);
+    if (sqlite3_prepare_v2(db, "SELECT alias FROM custom_emoji_aliases WHERE name=?1 ORDER BY alias;", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_text(st, 1, name, -1, SQLITE_TRANSIENT);
+        while (sqlite3_step(st) == SQLITE_ROW) {
+            ocd_dbw_sb_str(&gone, ",");
+            ocd_dbw_sb_jstr(&gone, (const char *)sqlite3_column_text(st, 0));
+        }
+    }
+    sqlite3_finalize(st);
+    st = NULL;
+    ocd_dbw_sb_str(&gone, "]");
     sqlite3_prepare_v2(db,
         "DELETE FROM custom_emoji_aliases WHERE name IN "
         "  (SELECT name FROM custom_emoji WHERE name=?1 AND (?2 = 1 OR created_by=?3));",
@@ -183,8 +253,11 @@ ocd_dbres *ocd_dbw_process_delete_emoji(sqlite3 *db, const ocd_job *j) {
     sqlite3_finalize(st);
     if (sqlite3_changes(db) == 0) {
         sqlite3_exec(db, "ROLLBACK;", NULL, NULL, NULL);
+        free(gone.p);
         r->type = OCD_RES_LIST_ERR; r->err_code = OCW_ERR_FORBIDDEN; return r;
     }
+    if (!gone.bad) owh_emoji(db, "remove", NULL, NULL, gone.p);
+    free(gone.p);
     sqlite3_exec(db, "COMMIT;", NULL, NULL, NULL);
     build_emoji_list(db, r);
     r->ch_fanout = 1;
@@ -199,7 +272,7 @@ ocd_dbres *ocd_dbw_process_rename_emoji(sqlite3 *db, const ocd_job *j) {
     if (!r) return NULL;
     r->conn_id = j->conn_id;
     r->user_id = j->user_id;
-    char from[OCW_EMOJI_NAME_MAX], to[OCW_EMOJI_NAME_MAX];
+    char from[OCW_EMOJI_NAME_MAX + 1], to[OCW_EMOJI_NAME_MAX + 1];
     if (!emoji_name_ok(j->ch_name, from, sizeof from) || !emoji_name_ok(j->pf_name, to, sizeof to)) {
         r->type = OCD_RES_LIST_ERR; r->err_code = OCW_ERR_MALFORMED_FRAME; return r;
     }
@@ -240,6 +313,7 @@ ocd_dbres *ocd_dbw_process_rename_emoji(sqlite3 *db, const ocd_job *j) {
         ok = sqlite3_step(st) == SQLITE_DONE;
         sqlite3_finalize(st);
     }
+    if (ok) owh_emoji(db, "rename", to, from, NULL);
     sqlite3_exec(db, ok ? "COMMIT;" : "ROLLBACK;", NULL, NULL, NULL);
     if (!ok) { r->type = OCD_RES_LIST_ERR; r->err_code = OCW_ERR_INTERNAL; return r; }
     build_emoji_list(db, r);

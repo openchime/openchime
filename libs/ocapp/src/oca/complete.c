@@ -966,6 +966,81 @@ static const char *const SKIN_NAMES[] = {
     "Default", "Light", "Medium-light", "Medium", "Medium-dark", "Dark"
 };
 
+/* The catalogue emoji at `t[i]`, the longest that matches, with a variation
+ * selector (U+FE0F) on either side not counting, and a skin tone after a tonable
+ * one taken with it: its entry, the bytes it took, and the tone (0 for none). */
+static int vs16(const char *t, size_t n, size_t i) {
+    return i + 3 <= n && (unsigned char)t[i] == 0xEF && (unsigned char)t[i + 1] == 0xB8 && (unsigned char)t[i + 2] == 0x8F;
+}
+static const oca_emoji *emoji_at(const char *t, size_t n, size_t i, size_t *took, uint8_t *tone) {
+    const oca_emoji *best = NULL;
+    size_t best_end = 0;
+    if ((unsigned char)t[i] < 0xC2) return NULL;          /* no emoji starts in ASCII */
+    size_t count = 0;
+    const oca_emoji *all = oca_emoji_all(&count);
+    for (size_t k = 0; k < count; k++) {
+        const char *e = all[k].emoji;
+        size_t en = strlen(e), a = i, b = 0;
+        while (b < en) {
+            if (vs16(e, en, b)) { b += 3; continue; }
+            if (vs16(t, n, a)) { a += 3; continue; }
+            if (a >= n || t[a] != e[b]) break;
+            a++; b++;
+        }
+        if (b < en) continue;
+        while (vs16(t, n, a)) a += 3;
+        if (a > best_end) { best_end = a; best = &all[k]; }
+    }
+    if (!best) return NULL;
+    uint8_t tn = 0;
+    if (best->tonable && best_end + 4 <= n && (unsigned char)t[best_end] == 0xF0 && (unsigned char)t[best_end + 1] == 0x9F &&
+        (unsigned char)t[best_end + 2] == 0x8F && (unsigned char)t[best_end + 3] >= 0xBB && (unsigned char)t[best_end + 3] <= 0xBF) {
+        tn = (uint8_t)((unsigned char)t[best_end + 3] - 0xBB + 1);
+        best_end += 4;
+        while (vs16(t, n, best_end)) best_end += 3;
+    }
+    *took = best_end - i;
+    if (tone) *tone = tn;
+    return best;
+}
+
+size_t oca_emoji_only(const char *text, size_t len) {
+    if (!text) return 0;
+    size_t i = 0, n = 0;
+    while (i < len) {
+        char ch = text[i];
+        if (ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r') { i++; continue; }
+        size_t took = 0;
+        if (!emoji_at(text, len, i, &took, NULL) || !took) return 0;
+        i += took;
+        if (++n > OCA_EMOJI_ONLY_MAX) return 0;
+    }
+    return n;
+}
+
+size_t oca_emoji_text(const char *text, size_t len, char *out, size_t cap) {
+    if (!out || !cap) return 0;
+    size_t o = 0;
+    out[0] = '\0';
+    for (size_t i = 0; text && i < len; ) {
+        size_t took = 0;
+        uint8_t tone = 0;
+        const oca_emoji *e = emoji_at(text, len, i, &took, &tone);
+        char piece[96];
+        size_t pl;
+        if (e && took) {
+            pl = tone ? (size_t)snprintf(piece, sizeof piece, ":%s::skin-tone-%u:", e->name, (unsigned)tone + 1)
+                      : (size_t)snprintf(piece, sizeof piece, ":%s:", e->name);
+            i += took;
+        } else { piece[0] = text[i++]; pl = 1; }
+        if (o + pl >= cap) break;
+        memcpy(out + o, piece, pl);
+        o += pl;
+        out[o] = '\0';
+    }
+    return o;
+}
+
 const char *oca_emoji_skin_name(uint8_t tone) {
     return tone < OCA_SKIN_COUNT ? SKIN_NAMES[tone] : "";
 }
@@ -1113,6 +1188,22 @@ size_t oca_complete(const oca_model *m, const char *text,
     if (repl_start) *repl_start = ws;
 
     size_t n = 0;
+
+    if (ws == 0 && tok[0] == '/' && m->app_cmds_have) {
+        if (kind) *kind = OCA_AC_COMMAND;
+        for (size_t i = 0; i < m->n_app_cmds && n < max; i++) {
+            const oca_app_cmd *a = &m->app_cmds[i];
+            if (a->kind != OCW_APP_RUN_COMMAND) continue;
+            char full[140];
+            snprintf(full, sizeof full, "%s/%s", a->app_key, a->name);
+            if (!(a->alias && ci_prefix(a->name, tok + 1)) && !ci_prefix(full, tok + 1)) continue;
+            snprintf(out[n].repl, sizeof out[n].repl, "/%.78s", a->alias ? a->name : full);
+            snprintf(out[n].disp, sizeof out[n].disp, "/%.28s%s%.18s  %.22s (%.14s)", a->alias ? a->name : full,
+                     a->usage_hint[0] ? " " : "", a->usage_hint, a->description, a->app_name);
+            n++;
+        }
+        return n;
+    }
 
     if (tok[0] == ':' && !strchr(tok + 1, ':')) {
         if (kind) *kind = OCA_AC_EMOJI;
@@ -1267,4 +1358,17 @@ void oca_emoji_usage_parse(oca_emoji_usage *u, const char *s) {
         if (!e) break;
         s = e + 1;
     }
+}
+
+int oca_msg_face(const oca_model *m, const oca_msg *msg, const char **glyph, uint64_t *custom) {
+    *glyph = NULL;
+    *custom = 0;
+    const char *ic = msg ? msg->author_icon : "";
+    size_t n = strlen(ic);
+    if (n < 3 || ic[0] != ':' || ic[n - 1] != ':') return 0;   /* none, or an address */
+    char name[64];
+    snprintf(name, sizeof name, "%.*s", (int)(n - 2), ic + 1);
+    if ((*glyph = oca_emoji_by_name(name)) != NULL) return 1;
+    if (m && (*custom = oca_model_custom_emoji(m, name)) != 0) return 1;
+    return 0;
 }

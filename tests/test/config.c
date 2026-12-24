@@ -74,6 +74,26 @@ static void test_numbers(void) {
     refuses("OPENCHIME_DEV_FILE_PAGE", "0");
 }
 
+/* OPENCHIME_SIDEBAR_FOLDER_<n> (REQ-234): kept by its number; no name, a name
+ * over 32 bytes, no channels or more than 64 refused; a number past 16 is not a
+ * setting at all. */
+static void test_sidebar_folders(void) {
+    accepts("OPENCHIME_SIDEBAR_FOLDER_3", "Engineering: #builds #deploys");
+    CHECK(!strcmp(ocd_config_get()->sidebar_folder[2], "Engineering: #builds #deploys") && !ocd_config_get()->sidebar_folder[0][0]);
+    refuses("OPENCHIME_SIDEBAR_FOLDER_1", ": #builds");
+    refuses("OPENCHIME_SIDEBAR_FOLDER_1", "Engineering #builds");
+    refuses("OPENCHIME_SIDEBAR_FOLDER_1", "Engineering:");
+    refuses("OPENCHIME_SIDEBAR_FOLDER_1", "A folder whose name runs past thirty-two bytes: #a");
+    char many[1200];
+    size_t at = (size_t)snprintf(many, sizeof many, "Big:");
+    for (int i = 0; i < 65; i++) at += (size_t)snprintf(many + at, sizeof many - at, " #c%d", i);
+    refuses("OPENCHIME_SIDEBAR_FOLDER_1", many);              /* 65 */
+    at = (size_t)snprintf(many, sizeof many, "Big:");
+    for (int i = 0; i < 64; i++) at += (size_t)snprintf(many + at, sizeof many - at, " #c%d", i);
+    accepts("OPENCHIME_SIDEBAR_FOLDER_16", many);              /* 64 */
+    refuses_as("OPENCHIME_SIDEBAR_FOLDER_17", "Seventeen: #a", OCD_CFGF_UNKNOWN, NULL);   /* sixteen at most */
+}
+
 static void test_bools_and_enums(void) {
     accepts("OPENCHIME_TTS", "0");       CHECK(ocd_config_get()->tts.enabled == 0);
     accepts("OPENCHIME_TTS", "off");     CHECK(ocd_config_get()->tts.enabled == 0);
@@ -537,9 +557,9 @@ static void test_reload_and_registry(void) {
         else if (r->cls == OCD_CFG_DEV) { dev_rows++; CHECK(!strncmp(r->name, "OPENCHIME_DEV_", 14)); }
         else { operator_rows++; CHECK(strncmp(r->name, "OPENCHIME_MANAGED_", 18) && strncmp(r->name, "OPENCHIME_DEV_", 14)); }
     }
-    CHECK(operator_rows == 52);     /* OPENCHIME_MODE, OPENCHIME_DEMO_TERMS_URL, the four OPENCHIME_MCP settings, OPENCHIME_H264_EXPORT, the three OPENCHIME_CALL_RECORDING, the six image-preview settings and OPENCHIME_RETENTION_DAYS among them */
+    CHECK(operator_rows == 115);     /* the two OPENCHIME_APPS settings, the twenty-eight of email, the eight OPENCHIME_DLP settings, OPENCHIME_FEED_INTERVAL_MIN, OPENCHIME_WEBHOOK_FORWARDING, OPENCHIME_MODE, OPENCHIME_DEMO_TERMS_URL, OPENCHIME_CHANNEL_PREFIXES, OPENCHIME_MEMBERS_CREATE_GROUPS, the twelve OPENCHIME_WIDGET settings, the four OPENCHIME_MCP settings, the four OPENCHIME_API settings, OPENCHIME_SCIM_TOKEN, OPENCHIME_H264_EXPORT, the three OPENCHIME_CALL_RECORDING, the six image-preview settings, OPENCHIME_RETENTION_DAYS, OPENCHIME_LEGAL_HOLD, OPENCHIME_FILE_RECOVERY_DAYS, OPENCHIME_HEAVY_MEMORY_MB and OPENCHIME_SIDEBAR_FOLDER_<n> among them */
     CHECK(managed_rows == 7);
-    CHECK(dev_rows == 7 + 8);       /* the daemon's seven (its test hooks among them), and the clients' */
+    CHECK(dev_rows == 7 + 8 + 15);   /* the daemon's seven (its test hooks among them), the clients', and the harness's stand-ins */
     for (const ocd_cfg_removed *x = ocd_cfg_removed_table; x->name; x++) CHECK(x->instead && x->instead[0]);
     /* No row is also a removed name. */
     for (const ocd_cfg_removed *x = ocd_cfg_removed_table; x->name; x++)
@@ -625,6 +645,7 @@ int run_config_tests(void) {
     CHECK(ocd_config_load(err, sizeof err) == 0);
     test_numbers();
     test_bools_and_enums();
+    test_sidebar_folders();
     test_unknown_and_removed();
     test_structured();
     test_cross_rules();

@@ -60,19 +60,23 @@ int ocx_noise_xx_init_with(ocx_noise_hs *hs, int initiator,
 
 /* Write this side's next handshake message carrying `payload` (encrypted once a
  * key exists). Writes at most `cap` bytes to `out` and its length to `out_len`.
- * 0 on success; -1 if it is not this side's turn or anything fails. */
+ * 0 on success; -1 if it is not this side's turn or anything fails, a
+ * small-order key included: the responder's reply mixes the first message's
+ * ephemeral, so a small-order one is refused here, not when it was read. */
 int ocx_noise_xx_write(ocx_noise_hs *hs, const uint8_t *payload, size_t payload_len,
                       uint8_t *out, size_t cap, size_t *out_len);
 
 /* Read the other side's next handshake message; its payload goes to `payload`
  * (at most `cap` bytes). 0 on success; -1 on a wrong turn, a short or altered
- * message, or a small-order key. */
+ * message, or a small-order key in the second or third message. The first
+ * message's ephemeral is only stored and hashed: a small-order one is refused
+ * when the reply is written (ocx_noise_xx_write). */
 int ocx_noise_xx_read(ocx_noise_hs *hs, const uint8_t *msg, size_t msg_len,
                      uint8_t *payload, size_t cap, size_t *payload_len);
 
 /* What a finished handshake hands on: the two transport ciphers of §5.2 Split
  * (`send` is this side's), the peer's static public key, the handshake hash
- * (which binds everything said, and both safety numbers derive from it), and what
+ * (which binds everything said, and both devices' safety words derive from it), and what
  * the private DM's Double Ratchet starts from: a root key, a third HKDF output of
  * the final chaining key, and the responder's handshake ephemeral as Bob's first
  * ratchet key (its private half on the responder, its public half on the

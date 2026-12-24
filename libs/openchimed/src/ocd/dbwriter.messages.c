@@ -181,7 +181,7 @@ void ocd_dbw_append_poll(sqlite3 *db, ocd_dbres *r, uint64_t mid, uint64_t chann
     sqlite3_finalize(st);
 
     if (sqlite3_prepare_v2(db,
-            "SELECT o.idx, o.label, (SELECT COUNT(*) FROM poll_votes v WHERE v.message_id=o.message_id AND v.idx=o.idx) "
+            "SELECT o.idx, o.label, o.carried + (SELECT COUNT(*) FROM poll_votes v WHERE v.message_id=o.message_id AND v.idx=o.idx) "
             "FROM poll_options o WHERE o.message_id=?1 ORDER BY o.idx;", -1, &st, NULL) == SQLITE_OK) {
         sqlite3_bind_int64(st, 1, (sqlite3_int64)mid);
         while (sqlite3_step(st) == SQLITE_ROW && p->n_options < OCW_POLL_MAX_OPTIONS) {
@@ -192,7 +192,8 @@ void ocd_dbw_append_poll(sqlite3 *db, ocd_dbres *r, uint64_t mid, uint64_t chann
         }
         sqlite3_finalize(st);
     }
-    if (sqlite3_prepare_v2(db, "SELECT COUNT(DISTINCT user_id) FROM poll_votes WHERE message_id=?1;",
+    if (sqlite3_prepare_v2(db, "SELECT COUNT(DISTINCT user_id) + (SELECT COALESCE(CASE WHEN (SELECT multi FROM polls WHERE message_id=?1) THEN MAX(carried) ELSE SUM(carried) END, 0) "
+                               "FROM poll_options WHERE message_id=?1) FROM poll_votes WHERE message_id=?1;",
                            -1, &st, NULL) == SQLITE_OK) {
         sqlite3_bind_int64(st, 1, (sqlite3_int64)mid);
         if (sqlite3_step(st) == SQLITE_ROW) p->voters = (uint32_t)sqlite3_column_int64(st, 0);
@@ -382,6 +383,30 @@ static void load_thread_participation(sqlite3 *db, uint64_t root_id, ocd_dbres *
     r->member_participant = flags;
 }
 
+/* A change to message `mid` (an edit, a preview, a vote, a poll edit, its
+ * to-do list, a reaction, a pin, a deletion, a restore): whoever it was
+ * withheld from when it was sent, or who joined after it from now on (below
+ * their history floor), is taken out of the fan-out in r->members.
+ * Withholding follows the message, not the block, so this holds after the
+ * block is lifted too (SCHEMA.md §3br). */
+static void drop_withheld(sqlite3 *db, uint64_t mid, ocd_dbres *r) {
+    if (!r->members || !r->n_members || !mid) return;
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(db, "SELECT 1 WHERE EXISTS(SELECT 1 FROM withheld_messages WHERE user_id=?1 AND message_id=?2) "
+                               "OR NOT" OCD_SQL_ABOVE_FLOOR("?1", "?2") ";",
+                           -1, &st, NULL) != SQLITE_OK) { sqlite3_finalize(st); return; }
+    size_t keep = 0;
+    for (size_t i = 0; i < r->n_members; i++) {
+        sqlite3_reset(st);
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)r->members[i]);
+        sqlite3_bind_int64(st, 2, (sqlite3_int64)mid);
+        if (sqlite3_step(st) == SQLITE_ROW) continue;
+        r->members[keep++] = r->members[i];
+    }
+    sqlite3_finalize(st);
+    r->n_members = keep;
+}
+
 /* A message `author` just wrote in `channel_id`: when that is a direct
  * conversation, every member who blocks the author is taken out of the fan-out
  * in r->members, and the message is recorded as withheld from them. */
@@ -523,6 +548,8 @@ ocd_dbres *ocd_dbw_process_move_message(sqlite3 *db, const ocd_job *j) {
         if (pp) { r->err_code = OCW_ERR_CANNOT_MOVE; return r; }
     }
     if (src == j->channel_id && parent == j->parent_id) { r->err_code = OCW_ERR_CANNOT_MOVE; return r; }
+    /* Moving into a channel posts there: its posting policy holds. */
+    if (!ocd_dbw_may_post(db, j->channel_id, j->user_id)) { r->err_code = OCW_ERR_POSTING_RESTRICTED; return r; }
     /* Last, as it is the one check that writes: a public destination joins the
      * mover, as a send there would. */
     int acc = ocd_dbw_channel_post_access(db, j->channel_id, j->user_id);
@@ -630,6 +657,75 @@ ocd_dbres *ocd_dbw_process_move_message(sqlite3 *db, const ocd_job *j) {
  * Pinning an already-pinned message is a no-op, not an error, matching how
  * REACT treats a repeat add. The cap is checked before the insert so a channel
  * cannot grow an unbounded pin list. */
+/* Message `mid` in `cid` pinned by `uid`: the message Slack posts for it,
+ * pinned_item, with the message pinned as its `item`. */
+static void owh_pinned_item(sqlite3 *db, uint64_t cid, uint64_t mid, uint64_t uid) {
+    sqlite3_stmt *st = NULL;
+    uint64_t author = 0, created = 0;
+    if (sqlite3_prepare_v2(db, "SELECT author_id, created_at_ms FROM messages WHERE id=?1;", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)mid);
+        if (sqlite3_step(st) == SQLITE_ROW) {
+            author = (uint64_t)sqlite3_column_int64(st, 0);
+            created = (uint64_t)sqlite3_column_int64(st, 1);
+        }
+    }
+    sqlite3_finalize(st);
+    char ts[OCD_WEBAPI_TS_MAX], text[80], extra[160];
+    ocd_webapi_ts(ts, created, mid);
+    snprintf(text, sizeof text, "<@U%llu> pinned a message to this channel.", (unsigned long long)uid);
+    snprintf(extra, sizeof extra, ",\"item_type\":\"%c\",\"item\":{\"type\":\"message\",\"user\":\"U%llu\",\"ts\":\"%s\"}",
+             ocd_dbw_owh_prefix(db, cid), (unsigned long long)author, ts);
+    ocd_dbw_owh_subtype(db, cid, uid, "pinned_item", text, extra);
+}
+
+/* Message `mid` in `cid` pinned (`added`) or unpinned by `uid`: pin_added or
+ * pin_removed, to whoever takes it from that conversation. */
+static void owh_pin(sqlite3 *db, uint64_t cid, uint64_t mid, uint64_t uid, int added, uint64_t pinned_at, uint64_t pinned_by) {
+    const char *type = added ? "pin_added" : "pin_removed";
+    size_t n = 0;
+    uint64_t *ids = ocd_dbw_owh_wanted(db, cid, type, &n);
+    if (!n) { free(ids); return; }
+    sqlite3_stmt *st = NULL;
+    uint64_t author = 0, created = 0;
+    char *body = NULL;
+    if (sqlite3_prepare_v2(db, "SELECT author_id, created_at_ms, COALESCE(body,'') FROM messages WHERE id=?1;", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)mid);
+        if (sqlite3_step(st) == SQLITE_ROW) {
+            author = (uint64_t)sqlite3_column_int64(st, 0);
+            created = (uint64_t)sqlite3_column_int64(st, 1);
+            body = strdup((const char *)sqlite3_column_text(st, 2));
+        }
+    }
+    sqlite3_finalize(st);
+    st = NULL;
+    int left = 0;
+    if (!added && sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM pins WHERE channel_id=?1;", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)cid);
+        if (sqlite3_step(st) == SQLITE_ROW) left = sqlite3_column_int(st, 0);
+    }
+    sqlite3_finalize(st);
+    char ts[OCD_WEBAPI_TS_MAX], ets[32];
+    ocd_webapi_ts(ts, created, mid);
+    ocd_dbw_owh_event_ts(ets);
+    char cp = ocd_dbw_owh_prefix(db, cid);
+    owh_sb b = { 0 };
+    ocd_dbw_sb_fmt(&b, "{\"type\":\"%s\",\"user\":\"U%llu\",\"channel_id\":\"%c%llu\",\"item\":{\"type\":\"message\","
+                   "\"created\":%llu,\"created_by\":\"U%llu\",\"channel\":\"%c%llu\",\"message\":{\"type\":\"message\","
+                   "\"user\":\"U%llu\",\"text\":", type, (unsigned long long)uid, cp, (unsigned long long)cid,
+                   (unsigned long long)(pinned_at / 1000u), (unsigned long long)pinned_by, cp, (unsigned long long)cid,
+                   (unsigned long long)author);
+    ocd_dbw_owh_text(db, &b, cid, body ? body : "", body ? strlen(body) : 0);
+    ocd_dbw_sb_fmt(&b, ",\"ts\":\"%s\",\"pinned_to\":[", ts);
+    if (added) ocd_dbw_sb_fmt(&b, "\"%c%llu\"", cp, (unsigned long long)cid);
+    ocd_dbw_sb_str(&b, "]}}");
+    if (!added) ocd_dbw_sb_fmt(&b, ",\"has_pins\":%s", left ? "true" : "false");
+    ocd_dbw_sb_fmt(&b, ",\"event_ts\":\"%s\"}", ets);
+    if (!b.bad) ocd_dbw_owh_queue(db, ids, n, b.p);
+    free(b.p);
+    free(body);
+    free(ids);
+}
+
 ocd_dbres *ocd_dbw_process_pin(sqlite3 *db, const ocd_job *j) {
     ocd_dbres *r = calloc(1, sizeof *r);
     if (!r) return NULL;
@@ -654,6 +750,9 @@ ocd_dbres *ocd_dbw_process_pin(sqlite3 *db, const ocd_job *j) {
         r->type = OCD_RES_PIN_ERR; r->err_code = OCW_ERR_NOT_A_MEMBER; return r;
     }
     if (ocd_dbw_channel_is_e2e(db, j->channel_id)) { r->type = OCD_RES_PIN_ERR; r->err_code = OCW_ERR_FORBIDDEN; return r; }
+    if (ocd_dbw_channel_is_archived(db, j->channel_id)) {   /* read-only for every writer (REQ-035) */
+        r->type = OCD_RES_PIN_ERR; r->err_code = OCW_ERR_CHANNEL_ARCHIVED; return r;
+    }
 
     uint64_t now = dbw_now_ms();
     if (j->pin_op == OCW_PIN_ADD) {
@@ -681,6 +780,7 @@ ocd_dbres *ocd_dbw_process_pin(sqlite3 *db, const ocd_job *j) {
         sqlite3_bind_int64(st, 3, (sqlite3_int64)j->user_id);
         sqlite3_bind_int64(st, 4, (sqlite3_int64)now);
         sqlite3_step(st); sqlite3_finalize(st);
+        int pinned = sqlite3_changes(db) > 0;
         /* Report the pin's real time and pinner, which for a re-pin are the
          * original ones — the fan-out must agree with what a later LIST_PINS
          * will say, or two clients disagree about who pinned it. */
@@ -692,17 +792,32 @@ ocd_dbres *ocd_dbw_process_pin(sqlite3 *db, const ocd_job *j) {
             r->pinned_at = (uint64_t)sqlite3_column_int64(st, 1);
         }
         sqlite3_finalize(st);
+        if (pinned) {
+            owh_pin(db, j->channel_id, j->message_id, j->user_id, 1, r->pinned_at, r->user_id);
+            owh_pinned_item(db, j->channel_id, j->message_id, j->user_id);
+        }
     } else {
+        uint64_t was_by = 0, was_at = 0;
+        sqlite3_prepare_v2(db, "SELECT pinned_by, created_at_ms FROM pins WHERE message_id=? AND channel_id=?;", -1, &st, NULL);
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)j->message_id);
+        sqlite3_bind_int64(st, 2, (sqlite3_int64)j->channel_id);
+        if (sqlite3_step(st) == SQLITE_ROW) {
+            was_by = (uint64_t)sqlite3_column_int64(st, 0);
+            was_at = (uint64_t)sqlite3_column_int64(st, 1);
+        }
+        sqlite3_finalize(st);
         sqlite3_prepare_v2(db, "DELETE FROM pins WHERE message_id=? AND channel_id=?;",
                            -1, &st, NULL);
         sqlite3_bind_int64(st, 1, (sqlite3_int64)j->message_id);
         sqlite3_bind_int64(st, 2, (sqlite3_int64)j->channel_id);
         sqlite3_step(st); sqlite3_finalize(st);
+        if (sqlite3_changes(db) > 0) owh_pin(db, j->channel_id, j->message_id, j->user_id, 0, was_at, was_by);
         r->pinned_at = now;
     }
 
     r->type = OCD_RES_PIN_OK;
     ocd_dbw_load_members(db, j->channel_id, r);
+    drop_withheld(db, j->message_id, r);           /* not to whoever it was withheld from */
     return r;
 }
 
@@ -728,7 +843,10 @@ ocd_dbres *ocd_dbw_process_react(sqlite3 *db, const ocd_job *j) {
     if (!ocd_dbw_channel_read_access(db, j->channel_id, j->user_id)) {
         r->type = OCD_RES_REACTION_ERR; r->err_code = OCW_ERR_NOT_A_MEMBER; return r;
     }
-    if (e2e_closed(db, j->channel_id)) { r->type = OCD_RES_REACTION_ERR; r->err_code = OCW_ERR_CHANNEL_ARCHIVED; return r; }
+    /* Read-only holds for every writer (REQ-035): an archived channel takes no reaction either. */
+    if (ocd_dbw_channel_is_archived(db, j->channel_id) || e2e_closed(db, j->channel_id)) {
+        r->type = OCD_RES_REACTION_ERR; r->err_code = OCW_ERR_CHANNEL_ARCHIVED; return r;
+    }
 
     sqlite3_stmt *st = NULL;
     if (j->react_op == OCW_REACT_ADD) {
@@ -770,6 +888,7 @@ ocd_dbres *ocd_dbw_process_react(sqlite3 *db, const ocd_job *j) {
     r->react_op = j->react_op;
     r->react_count = count;
     ocd_dbw_load_members(db, j->channel_id, r);
+    drop_withheld(db, j->message_id, r);           /* not to whoever it was withheld from */
     /* Whoever has muted someone who reacted with this emoji is sent the count
      * without them (SET_USER_MUTE): a muted person's reactions stay out of the chips
      * they see, as their messages stay out of the badges. */
@@ -818,7 +937,7 @@ ocd_dbres *ocd_dbw_process_vote(sqlite3 *db, const ocd_job *j) {
         r->err_code = OCW_ERR_UNKNOWN_MESSAGE; return r;
     }
     if (!ocd_dbw_channel_read_access(db, j->channel_id, j->user_id)) { r->err_code = OCW_ERR_NOT_A_MEMBER; return r; }
-    if (e2e_closed(db, j->channel_id)) { r->err_code = OCW_ERR_CHANNEL_ARCHIVED; return r; }
+    if (ocd_dbw_channel_is_archived(db, j->channel_id) || e2e_closed(db, j->channel_id)) { r->err_code = OCW_ERR_CHANNEL_ARCHIVED; return r; }
 
     sqlite3_stmt *st = NULL;
     int found = 0, multi = 0, n_opts = 0;
@@ -872,6 +991,7 @@ ocd_dbres *ocd_dbw_process_vote(sqlite3 *db, const ocd_job *j) {
     r->user_id = j->user_id;
     ocd_dbw_append_poll(db, r, j->message_id, j->channel_id, j->user_id);
     ocd_dbw_load_members(db, j->channel_id, r);
+    drop_withheld(db, j->message_id, r);           /* not to whoever it was withheld from */
     return r;
 }
 
@@ -902,7 +1022,7 @@ ocd_dbres *ocd_dbw_process_edit_poll(sqlite3 *db, const ocd_job *j) {
     sqlite3_stmt *st = NULL;
     int found = 0, multi = 0, anon = 0, votes = 0;
     if (sqlite3_prepare_v2(db,
-            "SELECT multi, anonymous, (SELECT COUNT(*) FROM poll_votes v WHERE v.message_id=p.message_id) "
+            "SELECT multi, anonymous, (SELECT COUNT(*) FROM poll_votes v WHERE v.message_id=p.message_id) + (SELECT COALESCE(SUM(carried),0) FROM poll_options o WHERE o.message_id=p.message_id) "
             "FROM polls p WHERE message_id=?1;", -1, &st, NULL) == SQLITE_OK) {
         sqlite3_bind_int64(st, 1, (sqlite3_int64)j->message_id);
         if (sqlite3_step(st) == SQLITE_ROW) {
@@ -953,6 +1073,7 @@ ocd_dbres *ocd_dbw_process_edit_poll(sqlite3 *db, const ocd_job *j) {
     r->type = OCD_RES_POLL_EDITED;
     ocd_dbw_append_poll(db, r, j->message_id, j->channel_id, 0);
     ocd_dbw_load_members(db, j->channel_id, r);
+    drop_withheld(db, j->message_id, r);           /* not to whoever it was withheld from */
     return r;
 }
 
@@ -992,6 +1113,33 @@ uint8_t ocd_dbw_thread_repliers(sqlite3 *db, uint64_t root, uint64_t *out) {
  * (replying to a reply flattens to that reply's root) and is NOT delivered to
  * the channel's main scroll — the net thread fans it out as a THREAD_REPLY.
  * Idempotent on (channel, token) exactly like SEND. */
+/* Nothing to post: no body, or one of spaces and line breaks only. An encrypted
+ * DM's body is ciphertext, so there only an empty one counts. A send that
+ * carries files, a forward or a poll has something to post without words. */
+static int body_blank(sqlite3 *db, const ocd_job *j) {
+    if (!j->body_len) return 1;
+    if (ocd_dbw_channel_is_e2e(db, j->channel_id)) return 0;
+    for (size_t i = 0; i < j->body_len; i++) {
+        char ch = j->body[i];
+        if (ch != ' ' && ch != '\t' && ch != '\n' && ch != '\r') return 0;
+    }
+    return 1;
+}
+
+/* The name and icon an app asked to post under (chat:write.customize), on the
+ * message just stored, before anything reads it back. */
+static void store_face(sqlite3 *db, uint64_t mid, const ocd_job *j) {
+    if (!j->author_name && !j->author_icon) return;
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(db, "UPDATE messages SET author_name=?2, author_icon=?3 WHERE id=?1;", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)mid);
+        if (j->author_name) sqlite3_bind_text(st, 2, j->author_name, -1, SQLITE_STATIC);
+        if (j->author_icon) sqlite3_bind_text(st, 3, j->author_icon, -1, SQLITE_STATIC);
+        sqlite3_step(st);
+    }
+    sqlite3_finalize(st);
+}
+
 ocd_dbres *ocd_dbw_process_send_reply(sqlite3 *db, const ocd_job *j) {
     ocd_dbres *r = calloc(1, sizeof *r);
     if (!r) return NULL;
@@ -1033,7 +1181,18 @@ ocd_dbres *ocd_dbw_process_send_reply(sqlite3 *db, const ocd_job *j) {
         root = (uint64_t)sqlite3_column_int64(st, 0);
     sqlite3_finalize(st);
 
-    int acc = ocd_dbw_channel_post_access(db, j->channel_id, j->user_id);
+    if (ocd_dbw_search_channel(db, j->channel_id, NULL, 0, NULL, NULL) && ocd_dbw_is_member(db, j->channel_id, j->user_id)) {
+        r->type = OCD_RES_REPLY_ERR; r->err_code = OCW_ERR_SEARCH_CHANNEL; return r;
+    }
+    /* A reply is a post: where only managers and admins post, so it is here.
+     * Before the access check, which joins a public channel's poster. */
+    if (!j->widget && !ocd_dbw_may_post(db, j->channel_id, j->user_id)) {
+        r->type = OCD_RES_REPLY_ERR; r->err_code = OCW_ERR_POSTING_RESTRICTED; return r;
+    }
+    int acc = j->widget ? ocd_dbw_widget_access(db, j, root) : ocd_dbw_channel_post_access(db, j->channel_id, j->user_id);
+    if (!j->n_attach && !j->src_message && !j->n_poll_opts && body_blank(db, j)) {
+        r->type = OCD_RES_REPLY_ERR; r->err_code = OCW_ERR_INVALID_MESSAGE; return r;
+    }
     if (acc == CH_UNKNOWN) { r->type = OCD_RES_REPLY_ERR; r->err_code = OCW_ERR_UNKNOWN_CHANNEL; return r; }
     if (acc == CH_DENIED)  { r->type = OCD_RES_REPLY_ERR; r->err_code = OCW_ERR_NOT_A_MEMBER;   return r; }
     if (ocd_dbw_workspace_dm(db, j->channel_id)) { r->type = OCD_RES_REPLY_ERR; r->err_code = OCW_ERR_WORKSPACE_SENDER; return r; }
@@ -1070,6 +1229,7 @@ ocd_dbres *ocd_dbw_process_send_reply(sqlite3 *db, const ocd_job *j) {
         r->type = OCD_RES_REPLY_ERR; r->err_code = OCW_ERR_INTERNAL; return r;
     }
     uint64_t mid = (uint64_t)sqlite3_last_insert_rowid(db);
+    store_face(db, mid, j);
     /* A reply's mentions are stored exactly as a channel message's are. They
      * were not, and nothing downstream could work without them: the push
      * MENTIONS branch, the activity feed's mention arm and the reader's
@@ -1108,7 +1268,9 @@ ocd_dbres *ocd_dbw_process_send_reply(sqlite3 *db, const ocd_job *j) {
     ocd_dbw_store_action(db, mid);   /* a reply can be an action too (REQ-058) */
     if (j->n_poll_opts) store_poll(db, mid, j->channel_id, j, ts);   /* and a poll (REQ-225) */
     if (is_todo) store_todo(db, mid, j->channel_id, j->user_id, j->body, &tp, ts);
+    if (j->blocks) ocd_dbw_set_message_blocks(db, mid, j->blocks);
     owh_message(db, mid, OWH_MSG_NEW);
+    r->email_owed = (uint32_t)ocd_dbw_external_send(db, j->channel_id, j->user_id, j->body, j->body_len);   /* REQ-414 */
 
     ocd_dbw_sum_purge_msg(db, mid);
     sqlite3_exec(db, "COMMIT;", NULL, NULL, NULL);
@@ -1116,13 +1278,18 @@ ocd_dbres *ocd_dbw_process_send_reply(sqlite3 *db, const ocd_job *j) {
     uint32_t count = 0;
     thread_stats(db, root, &count, &r->thread_last_reply_at);
     r->n_repliers = ocd_dbw_thread_repliers(db, root, r->repliers);
+    ocd_dbw_reopen_closed(db, j->channel_id);   /* a message: open again for whoever closed it */
+    ocd_dbw_search_hits(db, r, mid, j->channel_id);   /* a reply matches as a message does */
     r->type = OCD_RES_REPLY_OK;
     r->message_id = mid;
     r->server_time = ts;
     r->parent_id = root;
     r->reply_count = count;
     r->also_channel = j->also_channel ? 1 : 0;
+    if (j->author_name) r->author_name = strdup(j->author_name);   /* an app's own name and icon */
+    if (j->author_icon) r->author_icon = strdup(j->author_icon);
     if (j->via && j->via[0]) r->via = strdup(j->via);
+    if (j->blocks) r->blocks = strdup(j->blocks);
     ocd_dbw_append_action(db, r, mid, j->channel_id, 1);   /* always: the client pairs them (ARCH-115) */
     if (j->n_poll_opts) ocd_dbw_append_poll(db, r, mid, j->channel_id, 0);
     if (is_todo) ocd_dbw_append_todo(db, r, mid);
@@ -1155,19 +1322,25 @@ void ocd_dbw_sb_str(owh_sb *b, const char *s) { ocd_dbw_sb_add(b, s, strlen(s));
 /* A channel's type as the convention gives it in a message event. */
 const char *ocd_dbw_owh_channel_type(sqlite3 *db, uint64_t channel_id) {
     sqlite3_stmt *st = NULL;
-    int pub = 1;
-    if (sqlite3_prepare_v2(db, "SELECT is_public FROM channels WHERE id=?1;", -1, &st, NULL) == SQLITE_OK) {
+    int pub = 1, dm = 0, n = 0;
+    if (sqlite3_prepare_v2(db, "SELECT is_public, kind='dm', (SELECT COUNT(*) FROM channel_members WHERE channel_id=?1)"
+                               " FROM channels WHERE id=?1;", -1, &st, NULL) == SQLITE_OK) {
         sqlite3_bind_int64(st, 1, (sqlite3_int64)channel_id);
-        if (sqlite3_step(st) == SQLITE_ROW) pub = sqlite3_column_int(st, 0);
+        if (sqlite3_step(st) == SQLITE_ROW) {
+            pub = sqlite3_column_int(st, 0);
+            dm = sqlite3_column_int(st, 1);
+            n = sqlite3_column_int(st, 2);
+        }
     }
     sqlite3_finalize(st);
+    if (dm) return n > 2 ? "mpim" : "im";   /* an app's alone hear these */
     return pub ? "channel" : "group";
 }
 
 /* A body's text as an app reads it: every mention of a person as `<@U42>`,
  * whichever form its author typed, and @here, @channel and @everyone as the
  * convention writes them. A name that names no member is left as written. */
-static void owh_text(sqlite3 *db, owh_sb *b, uint64_t channel_id, const char *body, size_t len) {
+void ocd_dbw_owh_text(sqlite3 *db, owh_sb *b, uint64_t channel_id, const char *body, size_t len) {
     oct_mention m[OCT_MENTION_MAX];
     size_t found = oct_mention_scan(body, len, m, OCT_MENTION_MAX);
     if (found > OCT_MENTION_MAX) found = OCT_MENTION_MAX;
@@ -1208,12 +1381,105 @@ static void owh_text(sqlite3 *db, owh_sb *b, uint64_t channel_id, const char *bo
 
 /* Message `mid` posted, changed or deleted: a `message` event, with the
  * subtype the convention gives it. */
+/* An app's bot named in message `mid` (APPS.md §5.1): app_mention, to that
+ * app alone, if it subscribed and may read mentions -- whoever else hears. */
+static void owh_app_mention(sqlite3 *db, uint64_t mid, uint64_t cid, uint64_t author, const char *body, size_t blen,
+                            const char *ts, const char *thread_ts) {
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(db, "SELECT DISTINCT i.id FROM mentions m JOIN app_installs i ON i.bot_user_id=m.user_id"
+                               " WHERE m.message_id=?1 AND m.kind=0 AND i.uninstalled_at_ms=0 AND i.bot_user_id<>?2;",
+                           -1, &st, NULL) != SQLITE_OK) {
+        sqlite3_finalize(st);
+        return;
+    }
+    sqlite3_bind_int64(st, 1, (sqlite3_int64)mid);
+    sqlite3_bind_int64(st, 2, (sqlite3_int64)author);
+    uint64_t named[OCT_MENTION_MAX];
+    size_t nn = 0;
+    while (nn < OCT_MENTION_MAX && sqlite3_step(st) == SQLITE_ROW) named[nn++] = (uint64_t)sqlite3_column_int64(st, 0);
+    sqlite3_finalize(st);
+    if (!nn) return;
+    size_t n = 0;
+    uint64_t *ids = ocd_dbw_owh_wanted(db, cid, "app_mention", &n), *mine = calloc(n ? n : 1, sizeof *mine);
+    size_t k = 0;
+    for (size_t i = 0; mine && i < n; i++)
+        for (size_t q = 0; q < nn; q++)
+            if (ids[i] == (named[q] | OCD_OWH_APP)) mine[k++] = ids[i];
+    if (k) {
+        owh_sb b = { 0 };
+        ocd_dbw_sb_fmt(&b, "{\"type\":\"app_mention\",\"user\":\"U%llu\",\"text\":", (unsigned long long)author);
+        ocd_dbw_owh_text(db, &b, cid, body, blen);
+        ocd_dbw_sb_fmt(&b, ",\"ts\":\"%s\",\"channel\":\"%c%llu\"", ts, ocd_dbw_owh_prefix(db, cid), (unsigned long long)cid);
+        if (thread_ts) ocd_dbw_sb_fmt(&b, ",\"thread_ts\":\"%s\"", thread_ts);
+        ocd_dbw_sb_fmt(&b, ",\"event_ts\":\"%s\"}", ts);
+        if (!b.bad) ocd_dbw_owh_queue(db, mine, k, b.p);
+        free(b.p);
+    }
+    free(mine);
+    free(ids);
+}
+
+/* The files message `mid` carries, as Slack's `files` array, appended to `b`:
+ * how many. */
+static int owh_files(sqlite3 *db, owh_sb *b, uint64_t mid) {
+    sqlite3_stmt *st = NULL;
+    int n = 0;
+    if (sqlite3_prepare_v2(db, "SELECT id, filename, mime, size, created_at_ms, uploader_id FROM attachments"
+                               " WHERE message_id=?1 AND reclaimed_at_ms=0 ORDER BY id;", -1, &st, NULL) != SQLITE_OK) {
+        sqlite3_finalize(st);
+        return 0;
+    }
+    sqlite3_bind_int64(st, 1, (sqlite3_int64)mid);
+    while (sqlite3_step(st) == SQLITE_ROW) {
+        ocd_dbw_sb_fmt(b, "%s{\"id\":\"F%llu\",\"name\":", n++ ? "," : ",\"files\":[",
+                       (unsigned long long)sqlite3_column_int64(st, 0));
+        ocd_dbw_sb_jstr(b, (const char *)sqlite3_column_text(st, 1));
+        ocd_dbw_sb_str(b, ",\"title\":");
+        ocd_dbw_sb_jstr(b, (const char *)sqlite3_column_text(st, 1));
+        ocd_dbw_sb_str(b, ",\"mimetype\":");
+        ocd_dbw_sb_jstr(b, (const char *)sqlite3_column_text(st, 2));
+        ocd_dbw_sb_fmt(b, ",\"size\":%lld,\"created\":%lld,\"user\":\"U%lld\"}", (long long)sqlite3_column_int64(st, 3),
+                       (long long)(sqlite3_column_int64(st, 4) / 1000), (long long)sqlite3_column_int64(st, 5));
+    }
+    sqlite3_finalize(st);
+    if (n) ocd_dbw_sb_str(b, "]");
+    return n;
+}
+
+/* Each file message `mid` shares in `cid`: file_shared, to whoever takes it
+ * from there (APPS.md §5.1). A file is shared only by the message that
+ * carries it, so this is where every file_shared comes from. */
+static void owh_file_shared(sqlite3 *db, uint64_t mid, uint64_t cid, uint64_t author, const char *ts) {
+    size_t n = 0;
+    uint64_t *ids = ocd_dbw_owh_wanted(db, cid, "file_shared", &n);
+    if (!n) { free(ids); return; }
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(db, "SELECT id FROM attachments WHERE message_id=?1 AND reclaimed_at_ms=0 ORDER BY id;",
+                           -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)mid);
+        char cp = ocd_dbw_owh_prefix(db, cid);
+        while (sqlite3_step(st) == SQLITE_ROW) {
+            unsigned long long f = (unsigned long long)sqlite3_column_int64(st, 0);
+            owh_sb b = { 0 };
+            ocd_dbw_sb_fmt(&b, "{\"type\":\"file_shared\",\"channel_id\":\"%c%llu\",\"file_id\":\"F%llu\","
+                               "\"user_id\":\"U%llu\",\"file\":{\"id\":\"F%llu\"},\"event_ts\":\"%s\"}",
+                           cp, (unsigned long long)cid, f, (unsigned long long)author, f, ts);
+            if (!b.bad) ocd_dbw_owh_queue(db, ids, n, b.p);
+            free(b.p);
+        }
+    }
+    sqlite3_finalize(st);
+    free(ids);
+}
+
 static void owh_message(sqlite3 *db, uint64_t mid, int what) {
     sqlite3_stmt *st = NULL;
     if (sqlite3_prepare_v2(db,
             "SELECT m.channel_id, m.author_id, COALESCE(m.body,''), COALESCE(m.parent_id,0), m.kind,"
             "       u.kind <> 'human', EXISTS(SELECT 1 FROM actions a WHERE a.message_id=m.id),"
-            "       COALESCE(m.deleted_by, 0)"
+            "       COALESCE(m.deleted_by, 0), m.created_at_ms,"
+            "       COALESCE((SELECT p.created_at_ms FROM messages p WHERE p.id = m.parent_id), 0), m.also_channel,"
+            "       COALESCE(m.author_name,''), COALESCE(m.author_icon,'')"
             "  FROM messages m JOIN users u ON u.id = m.author_id WHERE m.id=?1;", -1, &st, NULL) != SQLITE_OK) {
         sqlite3_finalize(st);
         return;
@@ -1228,11 +1494,21 @@ static void owh_message(sqlite3 *db, uint64_t mid, int what) {
     size_t blen = body ? strlen(body) : 0;
     uint64_t parent = (uint64_t)sqlite3_column_int64(st, 3);
     int bot = sqlite3_column_int(st, 5), action = sqlite3_column_int(st, 6);
+    int broadcast = parent && sqlite3_column_int(st, 10);
     uint64_t by = (uint64_t)sqlite3_column_int64(st, 7);
+    /* Each id as its `ts`, the second it was posted and the id (ARCH-131). */
+    char ts[OCD_WEBAPI_TS_MAX], pts[OCD_WEBAPI_TS_MAX];
+    ocd_webapi_ts(ts, (uint64_t)sqlite3_column_int64(st, 8), mid);
+    ocd_webapi_ts(pts, (uint64_t)sqlite3_column_int64(st, 9), parent);
+    /* The name and icon a bot posted under (chat:write.customize). */
+    char *face = bot ? strdup((const char *)sqlite3_column_text(st, 11)) : NULL;
+    char *icon = bot ? strdup((const char *)sqlite3_column_text(st, 12)) : NULL;
     sqlite3_finalize(st);
+    if (what == OWH_MSG_NEW && body) owh_app_mention(db, mid, cid, author, body, blen, ts, parent ? pts : NULL);
+    if (what == OWH_MSG_NEW) owh_file_shared(db, mid, cid, author, ts);
     size_t n = 0;
     uint64_t *ids = body ? ocd_dbw_owh_wanted(db, cid, "message", &n) : NULL;
-    if (!n) { free(ids); free(body); return; }
+    if (!n) { free(ids); free(body); free(face); free(icon); return; }
     const char *text = body;
     size_t tlen = blen;
     if (action && tlen >= 3 && strncmp(text, "/me", 3) == 0) {    /* the action's words, "/me" gone */
@@ -1240,32 +1516,53 @@ static void owh_message(sqlite3 *db, uint64_t mid, int what) {
         while (tlen && *text == ' ') { text++; tlen--; }
     }
     const char *ctype = ocd_dbw_owh_channel_type(db, cid);
-    unsigned long long c = (unsigned long long)cid, u = (unsigned long long)author, ts = (unsigned long long)mid;
+    char cp = ocd_dbw_owh_prefix(db, cid);
+    unsigned long long c = (unsigned long long)cid, u = (unsigned long long)author;
     owh_sb b = { 0 };
     if (what == OWH_MSG_DELETED) {
         ocd_dbw_sb_fmt(&b, "{\"type\":\"message\",\"subtype\":\"message_deleted\",\"hidden\":true,"
-                   "\"channel\":\"C%llu\",\"channel_type\":\"%s\",\"deleted_ts\":\"%llu\","
-                   "\"ts\":\"%llu\",\"event_ts\":\"%llu\"", c, ctype, ts, ts, ts);
+                   "\"channel\":\"%c%llu\",\"channel_type\":\"%s\",\"deleted_ts\":\"%s\","
+                   "\"ts\":\"%s\",\"event_ts\":\"%s\"", cp, c, ctype, ts, ts, ts);
         if (by) ocd_dbw_sb_fmt(&b, ",\"user\":\"U%llu\"", (unsigned long long)by);
         ocd_dbw_sb_str(&b, "}");
     } else {
-        owh_sb m = { 0 };
+        owh_sb m = { 0 }, f = { 0 };
+        int files = owh_files(db, &f, mid);
         ocd_dbw_sb_str(&m, "{\"type\":\"message\"");
-        if (what == OWH_MSG_NEW && bot) ocd_dbw_sb_str(&m, ",\"subtype\":\"bot_message\"");
+        if (what == OWH_MSG_NEW && broadcast) ocd_dbw_sb_str(&m, ",\"subtype\":\"thread_broadcast\"");
+        else if (what == OWH_MSG_NEW && files) ocd_dbw_sb_str(&m, ",\"subtype\":\"file_share\"");
+        else if (what == OWH_MSG_NEW && bot) ocd_dbw_sb_str(&m, ",\"subtype\":\"bot_message\"");
         else if (what == OWH_MSG_NEW && action) ocd_dbw_sb_str(&m, ",\"subtype\":\"me_message\"");
-        if (what == OWH_MSG_NEW) ocd_dbw_sb_fmt(&m, ",\"channel\":\"C%llu\",\"channel_type\":\"%s\"", c, ctype);
-        ocd_dbw_sb_fmt(&m, ",\"user\":\"U%llu\",\"text\":", u);
-        owh_text(db, &m, cid, text, tlen);
-        ocd_dbw_sb_fmt(&m, ",\"ts\":\"%llu\"", ts);
-        if (parent) ocd_dbw_sb_fmt(&m, ",\"thread_ts\":\"%llu\"", (unsigned long long)parent);
-        if (what == OWH_MSG_NEW) ocd_dbw_sb_fmt(&m, ",\"event_ts\":\"%llu\"}", ts);
-        else ocd_dbw_sb_fmt(&m, ",\"edited\":{\"user\":\"U%llu\",\"ts\":\"%llu\"}}", u, ts);
+        if (what == OWH_MSG_NEW) ocd_dbw_sb_fmt(&m, ",\"channel\":\"%c%llu\",\"channel_type\":\"%s\"", cp, c, ctype);
+        ocd_dbw_sb_fmt(&m, ",\"user\":\"U%llu\"", u);
+        if (face && face[0]) { ocd_dbw_sb_str(&m, ",\"username\":"); ocd_dbw_sb_jstr(&m, face); }
+        if (icon && icon[0] == ':') { ocd_dbw_sb_str(&m, ",\"icons\":{\"emoji\":"); ocd_dbw_sb_jstr(&m, icon); ocd_dbw_sb_str(&m, "}"); }
+        else if (icon && icon[0]) {
+            static const char *const SIZES[] = { "image_36", "image_48", "image_72" };
+            for (int k = 0; k < 3; k++) {
+                ocd_dbw_sb_fmt(&m, "%s\"%s\":", k ? "," : ",\"icons\":{", SIZES[k]);
+                ocd_dbw_sb_jstr(&m, icon);
+            }
+            ocd_dbw_sb_str(&m, "}");
+        }
+        ocd_dbw_sb_str(&m, ",\"text\":");
+        ocd_dbw_owh_text(db, &m, cid, text, tlen);
+        if (files) {   /* the files it shares, as Slack's file_share carries them */
+            ocd_dbw_sb_add(&m, f.p ? f.p : "", f.n);
+            if (what == OWH_MSG_NEW) ocd_dbw_sb_str(&m, ",\"upload\":true");
+        }
+        if (f.bad) m.bad = 1;
+        free(f.p);
+        ocd_dbw_sb_fmt(&m, ",\"ts\":\"%s\"", ts);
+        if (parent) ocd_dbw_sb_fmt(&m, ",\"thread_ts\":\"%s\"", pts);
+        if (what == OWH_MSG_NEW) ocd_dbw_sb_fmt(&m, ",\"event_ts\":\"%s\"}", ts);
+        else ocd_dbw_sb_fmt(&m, ",\"edited\":{\"user\":\"U%llu\",\"ts\":\"%s\"}}", u, ts);
         if (what == OWH_MSG_NEW) ocd_dbw_sb_add(&b, m.p ? m.p : "", m.n);
         else {
             ocd_dbw_sb_fmt(&b, "{\"type\":\"message\",\"subtype\":\"message_changed\",\"hidden\":true,"
-                       "\"channel\":\"C%llu\",\"channel_type\":\"%s\",\"message\":", c, ctype);
+                       "\"channel\":\"%c%llu\",\"channel_type\":\"%s\",\"message\":", cp, c, ctype);
             ocd_dbw_sb_add(&b, m.p ? m.p : "", m.n);
-            ocd_dbw_sb_fmt(&b, ",\"ts\":\"%llu\",\"event_ts\":\"%llu\"}", ts, ts);
+            ocd_dbw_sb_fmt(&b, ",\"ts\":\"%s\",\"event_ts\":\"%s\"}", ts, ts);
         }
         if (m.bad) b.bad = 1;
         free(m.p);
@@ -1274,6 +1571,8 @@ static void owh_message(sqlite3 *db, uint64_t mid, int what) {
     free(b.p);
     free(ids);
     free(body);
+    free(face);
+    free(icon);
 }
 
 /* A reaction added to or taken from message `mid` by `uid`. */
@@ -1281,20 +1580,25 @@ static void owh_reaction(sqlite3 *db, uint64_t channel_id, uint64_t mid, uint64_
     size_t n = 0;
     uint64_t *ids = ocd_dbw_owh_wanted(db, channel_id, added ? "reaction_added" : "reaction_removed", &n);
     if (!n) { free(ids); return; }
-    uint64_t author = 0;
+    uint64_t author = 0, at_ms = 0;
     sqlite3_stmt *st = NULL;
-    if (sqlite3_prepare_v2(db, "SELECT author_id FROM messages WHERE id=?1;", -1, &st, NULL) == SQLITE_OK) {
+    if (sqlite3_prepare_v2(db, "SELECT author_id, created_at_ms FROM messages WHERE id=?1;", -1, &st, NULL) == SQLITE_OK) {
         sqlite3_bind_int64(st, 1, (sqlite3_int64)mid);
-        if (sqlite3_step(st) == SQLITE_ROW) author = (uint64_t)sqlite3_column_int64(st, 0);
+        if (sqlite3_step(st) == SQLITE_ROW) {
+            author = (uint64_t)sqlite3_column_int64(st, 0);
+            at_ms = (uint64_t)sqlite3_column_int64(st, 1);
+        }
     }
     sqlite3_finalize(st);
+    char ts[OCD_WEBAPI_TS_MAX];
+    ocd_webapi_ts(ts, at_ms, mid);
     owh_sb b = { 0 };
     ocd_dbw_sb_fmt(&b, "{\"type\":\"%s\",\"user\":\"U%llu\",\"reaction\":", added ? "reaction_added" : "reaction_removed",
            (unsigned long long)uid);
     ocd_dbw_sb_jstr(&b, emoji);
-    ocd_dbw_sb_fmt(&b, ",\"item_user\":\"U%llu\",\"item\":{\"type\":\"message\",\"channel\":\"C%llu\",\"ts\":\"%llu\"},"
-               "\"event_ts\":\"%llu\"}", (unsigned long long)author, (unsigned long long)channel_id,
-           (unsigned long long)mid, (unsigned long long)mid);
+    ocd_dbw_sb_fmt(&b, ",\"item_user\":\"U%llu\",\"item\":{\"type\":\"message\",\"channel\":\"%c%llu\",\"ts\":\"%s\"},"
+               "\"event_ts\":\"%s\"}", (unsigned long long)author, ocd_dbw_owh_prefix(db, channel_id),
+               (unsigned long long)channel_id, ts, ts);
     if (!b.bad) ocd_dbw_owh_queue(db, ids, n, b.p);
     free(b.p);
     free(ids);
@@ -1541,6 +1845,7 @@ void ocd_dbw_store_mentions(sqlite3 *db, uint64_t mid, uint64_t channel_id,
          * a person not in the channel is (REQ-287), and in a public channel
          * still gets the mention (REQ-288). */
         uint64_t gid = m[i].kind == OCT_MENTION_USER && !m[i].user_id ? ocd_dbw_group_by_handle(db, m[i].name) : 0;
+        if (gid && ocd_dbw_group_disabled(db, gid)) continue;    /* a group disabled mentions nobody */
         if (gid) {
             ocd_group_row g;
             if (!ocd_dbw_load_group(db, gid, &g)) continue;
@@ -1690,13 +1995,20 @@ void ocd_dbw_store_mentions(sqlite3 *db, uint64_t mid, uint64_t channel_id,
 /* Link the caller's pending attachments to message `mid` (REQ-140). An id links
  * only if it is a finalized, still-unlinked attachment the same user uploaded to
  * this same channel; any other id is silently ignored (it simply isn't shared). */
+static __thread int g_link_any_uploader;   /* set only around RESTORE_FILE's send */
+void ocd_dbw_link_any_uploader(int on) { g_link_any_uploader = on; }
 static void link_attachments(sqlite3 *db, uint64_t mid, uint64_t channel_id,
                              uint64_t uploader_id, const uint64_t *ids, uint16_t n) {
     sqlite3_stmt *st = NULL;
-    sqlite3_prepare_v2(db,
-        "UPDATE attachments SET message_id=? "
-        "WHERE id=? AND message_id IS NULL AND sha256 IS NOT NULL "
-        "  AND uploader_id=? AND channel_id=?;", -1, &st, NULL);
+    /* A recovered file (RESTORE_FILE) is posted by whoever restores it, not
+     * only its uploader; its stamp goes as it is attached again. */
+    sqlite3_prepare_v2(db, g_link_any_uploader
+        ? "UPDATE attachments SET message_id=?1, detached_at_ms=0, detached_by=0 "
+          "WHERE id=?2 AND message_id IS NULL AND sha256 IS NOT NULL AND reclaimed_at_ms = 0 "
+          "  AND (?3 = ?3) AND channel_id=?4;"
+        : "UPDATE attachments SET message_id=? "
+          "WHERE id=? AND message_id IS NULL AND sha256 IS NOT NULL "
+          "  AND uploader_id=? AND channel_id=?;", -1, &st, NULL);
     for (uint16_t i = 0; i < n && i < OCW_MAX_ATTACH; i++) {
         sqlite3_reset(st);
         sqlite3_bind_int64(st, 1, (sqlite3_int64)mid);
@@ -1729,7 +2041,7 @@ static char *lookup_display_name(sqlite3 *db, uint64_t user_id) {
 static void drop_draft(sqlite3 *db, uint64_t user_id, uint64_t channel_id, uint64_t thread_root) {
     sqlite3_stmt *st = NULL;
     sqlite3_prepare_v2(db,
-        "DELETE FROM drafts WHERE user_id=? AND channel_id=? AND thread_root=?;", -1, &st, NULL);
+        "DELETE FROM drafts WHERE user_id=? AND channel_id=? AND thread_root=? AND name='';", -1, &st, NULL);   /* the composer's: named ones stay */
     sqlite3_bind_int64(st, 1, (sqlite3_int64)user_id);
     sqlite3_bind_int64(st, 2, (sqlite3_int64)channel_id);
     sqlite3_bind_int64(st, 3, (sqlite3_int64)thread_root);
@@ -1800,6 +2112,14 @@ static void store_forward(sqlite3 *db, uint64_t mid, const ocd_job *j) {
     sqlite3_finalize(st);
 }
 
+void ocd_dbwriter_index_message(sqlite3 *db, uint64_t mid, uint64_t channel_id, const char *body, size_t len, uint64_t ts) {
+    ocw_mention_unresolved un;
+    uint16_t total = 0;
+    memset(&un, 0, sizeof un);
+    if (len >= 4 && !memcmp(body, "/me ", 4)) ocd_dbw_store_action(db, mid);
+    if (memchr(body, '@', len)) ocd_dbw_store_mentions(db, mid, channel_id, body, len, ts, &un, &total);
+}
+
 ocd_dbres *ocd_dbw_process_send(sqlite3 *db, const ocd_job *j) {
     ocd_dbres *r = calloc(1, sizeof *r);
     if (!r) return NULL;
@@ -1826,11 +2146,24 @@ ocd_dbres *ocd_dbw_process_send(sqlite3 *db, const ocd_job *j) {
     }
     sqlite3_finalize(st);
 
-    int acc = ocd_dbw_channel_post_access(db, j->channel_id, j->user_id);
+    if (!j->n_attach && !j->src_message && !j->n_poll_opts && body_blank(db, j)) {
+        r->type = OCD_RES_SEND_ERR; r->err_code = OCW_ERR_INVALID_MESSAGE; return r;
+    }
+    /* A search channel takes no message: it is a lens (SEARCH-CHANNELS.md). */
+    if (ocd_dbw_search_channel(db, j->channel_id, NULL, 0, NULL, NULL) && ocd_dbw_is_member(db, j->channel_id, j->user_id)) {
+        r->type = OCD_RES_SEND_ERR; r->err_code = OCW_ERR_SEARCH_CHANNEL; return r;
+    }
+    /* Where only managers and admins post (its post_policy), nobody else does.
+     * Before the access check, which joins a public channel's poster. */
+    if (!j->widget && !ocd_dbw_may_post(db, j->channel_id, j->user_id)) {
+        r->type = OCD_RES_SEND_ERR; r->err_code = OCW_ERR_POSTING_RESTRICTED; return r;
+    }
+    int acc = j->widget ? ocd_dbw_widget_access(db, j, 0) : ocd_dbw_channel_post_access(db, j->channel_id, j->user_id);
     if (acc == CH_UNKNOWN) { r->type = OCD_RES_SEND_ERR; r->err_code = OCW_ERR_UNKNOWN_CHANNEL; return r; }
     if (acc == CH_DENIED)  { r->type = OCD_RES_SEND_ERR; r->err_code = OCW_ERR_NOT_A_MEMBER;   return r; }
     if (acc == CH_ARCHIVED){ r->type = OCD_RES_SEND_ERR; r->err_code = OCW_ERR_CHANNEL_ARCHIVED; return r; }
     if (ocd_dbw_workspace_dm(db, j->channel_id)) { r->type = OCD_RES_SEND_ERR; r->err_code = OCW_ERR_WORKSPACE_SENDER; return r; }
+    if (!ocd_dbw_external_may(db, j->channel_id, j->user_id)) { r->type = OCD_RES_SEND_ERR; r->err_code = OCW_ERR_SEND_RATE_LIMITED; return r; }
     /* An encrypted DM carries text only: no files, no forwards (PRIVATE-DM.md). */
     r->ch_e2e = (uint8_t)ocd_dbw_channel_is_e2e(db, j->channel_id);
     if (r->ch_e2e && (j->n_attach || j->src_message || j->n_poll_opts)) { r->type = OCD_RES_SEND_ERR; r->err_code = OCW_ERR_FORBIDDEN; return r; }
@@ -1866,6 +2199,7 @@ ocd_dbres *ocd_dbw_process_send(sqlite3 *db, const ocd_job *j) {
         return r;
     }
     uint64_t mid = (uint64_t)sqlite3_last_insert_rowid(db);
+    store_face(db, mid, j);
     /* Collected during resolution and carried back so the sender can be told
      * (REQ-287); the message itself is stored either way. */
     r->unres.channel_id = j->channel_id;
@@ -1902,16 +2236,24 @@ ocd_dbres *ocd_dbw_process_send(sqlite3 *db, const ocd_job *j) {
      * client that dies between the send and its own cleanup would otherwise
      * leave the sent text sitting in the composer of every other device. */
     drop_draft(db, j->user_id, j->channel_id, 0);
+    if (j->blocks) ocd_dbw_set_message_blocks(db, mid, j->blocks);   /* an app's Block Kit (APPS.md §7) */
     owh_message(db, mid, OWH_MSG_NEW);   /* queued with the message it carries */
+    r->email_owed = (uint32_t)ocd_dbw_external_send(db, j->channel_id, j->user_id, j->body, j->body_len);   /* REQ-414 */
+    if (j->widget) ocd_dbw_widget_rooted(db, j->widget, j->channel_id, mid, ts);   /* a visitor's chat begins */
 
     ocd_dbw_sum_purge_msg(db, mid);
+    ocd_dbw_reopen_closed(db, j->channel_id);   /* a message: open again for whoever closed it */
     sqlite3_exec(db, "COMMIT;", NULL, NULL, NULL);
+    ocd_dbw_search_hits(db, r, mid, j->channel_id);   /* the search channels it lands in, live */
 
     r->type = OCD_RES_SEND_OK;
     r->message_id = mid;
     r->server_time = ts;
-    r->author_name = lookup_display_name(db, j->user_id);   /* name for the live BROADCAST */
+    /* The name for the live BROADCAST: the one an app posted under, else the author's. */
+    r->author_name = j->author_name ? strdup(j->author_name) : lookup_display_name(db, j->user_id);
+    if (j->author_icon) r->author_icon = strdup(j->author_icon);
     if (j->via && j->via[0]) r->via = strdup(j->via);
+    if (j->blocks) r->blocks = strdup(j->blocks);
     /* Read the reference back rather than echoing what was asked for: what the
      * channel is told is what actually landed in the table, or nothing. */
     ocd_dbw_append_forward(db, r, mid, j->channel_id);
@@ -1994,19 +2336,36 @@ ocd_dbres *ocd_dbw_process_edit(sqlite3 *db, const ocd_job *j) {
         }
         if (is_todo) { r->type = OCD_RES_EDIT_ERR; r->err_code = OCW_ERR_TODO_NO_EDIT; return r; }
     }
+    if (body_blank(db, j)) {   /* an edit to nothing would blank the message: delete is for that */
+        r->type = OCD_RES_EDIT_ERR; r->err_code = OCW_ERR_INVALID_MESSAGE; return r;
+    }
     if (author != j->user_id) {   /* no moderator edit — author only (REQ-032) */
         r->type = OCD_RES_EDIT_ERR; r->err_code = OCW_ERR_FORBIDDEN; return r;
     }
     if (!author_window_open(db, j->message_id, 1)) {
         r->type = OCD_RES_EDIT_ERR; r->err_code = OCW_ERR_EDIT_WINDOW_CLOSED; return r;
     }
-    if (e2e_closed(db, j->channel_id)) { r->type = OCD_RES_EDIT_ERR; r->err_code = OCW_ERR_CHANNEL_ARCHIVED; return r; }
+    if (ocd_dbw_channel_is_archived(db, j->channel_id) || e2e_closed(db, j->channel_id)) {
+        r->type = OCD_RES_EDIT_ERR; r->err_code = OCW_ERR_CHANNEL_ARCHIVED; return r;
+    }
 
     uint64_t ts = dbw_now_ms();
     sqlite3_stmt *st = NULL;
     /* One transaction: the body and the action it may make (REQ-058) change
-     * together or not at all. */
+     * together or not at all, and the body replaced is kept (REQ-051). */
     sqlite3_exec(db, "BEGIN;", NULL, NULL, NULL);
+    ocd_dbw_hold_original(db, j->message_id, "edit", j->user_id, ts);     /* a legal hold's copy (REQ-252) */
+    sqlite3_prepare_v2(db,
+        "INSERT INTO message_versions(message_id, body, replaced_at_ms) "
+        "SELECT id, body, ?2 FROM messages WHERE id=?1;", -1, &st, NULL);
+    sqlite3_bind_int64(st, 1, (sqlite3_int64)j->message_id);
+    sqlite3_bind_int64(st, 2, (sqlite3_int64)ts);
+    int vrc = sqlite3_step(st);
+    sqlite3_finalize(st);
+    if (vrc != SQLITE_DONE) {
+        sqlite3_exec(db, "ROLLBACK;", NULL, NULL, NULL);
+        r->type = OCD_RES_EDIT_ERR; r->err_code = OCW_ERR_INTERNAL; return r;
+    }
     sqlite3_prepare_v2(db,
         "UPDATE messages SET body=?, edited_at_ms=? WHERE id=?;", -1, &st, NULL);
     sqlite3_bind_blob(st, 1, j->body, (int)j->body_len, SQLITE_STATIC);
@@ -2029,6 +2388,7 @@ ocd_dbres *ocd_dbw_process_edit(sqlite3 *db, const ocd_job *j) {
     sqlite3_finalize(st);
     /* An edit can make an action or unmake one (REQ-058). */
     ocd_dbw_store_action(db, j->message_id);
+    if (j->blocks_set) ocd_dbw_set_message_blocks(db, j->message_id, j->blocks);
     owh_message(db, j->message_id, OWH_MSG_CHANGED);
     ocd_dbw_sum_purge_msg(db, j->message_id);
     sqlite3_exec(db, "COMMIT;", NULL, NULL, NULL);
@@ -2037,9 +2397,11 @@ ocd_dbres *ocd_dbw_process_edit(sqlite3 *db, const ocd_job *j) {
     r->type = OCD_RES_EDIT_OK;
     r->author_id = author;
     r->server_time = ts;   /* edited_at_ms */
+    if (j->blocks_set) { r->blocks_set = 1; r->blocks = j->blocks ? strdup(j->blocks) : NULL; }
     ocd_dbw_append_action(db, r, j->message_id, j->channel_id, 1);
     if (j->body_len) { r->body = malloc(j->body_len); if (r->body) { memcpy(r->body, j->body, j->body_len); r->body_len = j->body_len; } }
     ocd_dbw_load_members(db, j->channel_id, r);
+    drop_withheld(db, j->message_id, r);           /* not to whoever it was withheld from */
     return r;
 }
 
@@ -2101,7 +2463,23 @@ ocd_dbres *ocd_dbw_process_unfurl_store(sqlite3 *db, const ocd_job *j) {
     r->unf_title = strdup(j->unf_title);
     r->unf_descr = strdup(j->unf_descr ? j->unf_descr : "");
     ocd_dbw_load_members(db, j->channel_id, r);
+    drop_withheld(db, j->message_id, r);           /* not to whoever it was withheld from */
     return r;
+}
+
+/* A deleted message's earlier versions (REQ-051) go once nothing can bring it
+ * back: its hold purged, or none kept. `message_id` 0: every such message. */
+static void versions_drop(sqlite3 *db, uint64_t message_id) {
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(db,
+            "DELETE FROM message_versions WHERE (?1 = 0 OR message_id = ?1) "
+            "AND NOT EXISTS(SELECT 1 FROM deleted_holds h WHERE h.message_id = message_versions.message_id) "
+            "AND EXISTS(SELECT 1 FROM messages m WHERE m.id = message_versions.message_id "
+            "           AND m.deleted_at_ms IS NOT NULL);", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)message_id);
+        sqlite3_step(st);
+    }
+    sqlite3_finalize(st);
 }
 
 /* Holds past the window go: what a delete gave up is kept no longer than it can
@@ -2114,6 +2492,7 @@ static void holds_purge(sqlite3 *db, uint64_t now, uint64_t window) {
     sqlite3_bind_int64(st, 1, (sqlite3_int64)cut); sqlite3_step(st); sqlite3_finalize(st);
     sqlite3_prepare_v2(db, "DELETE FROM deleted_holds WHERE deleted_at_ms < ?1;", -1, &st, NULL);
     sqlite3_bind_int64(st, 1, (sqlite3_int64)cut); sqlite3_step(st); sqlite3_finalize(st);
+    versions_drop(db, 0);
 }
 
 /* Keep what a delete is about to give up, so it can be taken back: the body,
@@ -2203,8 +2582,8 @@ ocd_dbres *ocd_dbw_process_restore(ocd_dbwriter *w, const ocd_job *j) {
     for (char *p = ids; *p; ) {
         long long aid = strtoll(p, &p, 10);
         if (aid > 0) {
-            sqlite3_prepare_v2(db, "UPDATE attachments SET message_id=?1 WHERE id=?2 AND message_id IS NULL "
-                                   "AND reclaimed_at_ms = 0;", -1, &st, NULL);
+            sqlite3_prepare_v2(db, "UPDATE attachments SET message_id=?1, detached_at_ms=0, detached_by=0 "
+                                   "WHERE id=?2 AND message_id IS NULL AND reclaimed_at_ms = 0;", -1, &st, NULL);
             sqlite3_bind_int64(st, 1, (sqlite3_int64)j->message_id);
             sqlite3_bind_int64(st, 2, (sqlite3_int64)aid);
             sqlite3_step(st); sqlite3_finalize(st);
@@ -2237,6 +2616,7 @@ ocd_dbres *ocd_dbw_process_restore(ocd_dbwriter *w, const ocd_job *j) {
     ocd_dbw_append_action(db, r, j->message_id, j->channel_id, 1);
     ocd_dbw_append_todo(db, r, j->message_id);   /* its list, as it stood when deleted */
     ocd_dbw_load_members(db, j->channel_id, r);
+    drop_withheld(db, j->message_id, r);           /* not to whoever it was withheld from */
     return r;
 }
 
@@ -2273,6 +2653,7 @@ ocd_dbres *ocd_dbw_process_delete(ocd_dbwriter *w, const ocd_job *j) {
     uint64_t ts = dbw_now_ms();
     holds_purge(db, ts, w->restore_window_ms);
     hold_deleted(db, j->message_id, j->user_id, ts);   /* before anything below gives it up */
+    ocd_dbw_hold_original(db, j->message_id, "delete", j->user_id, ts);   /* a legal hold's copy (REQ-252) */
     sqlite3_stmt *st = NULL;
     int own = ocd_dbw_owh_txn_begin(db);   /* the tombstone and its webhooks' event together */
     sqlite3_prepare_v2(db,
@@ -2288,6 +2669,7 @@ ocd_dbres *ocd_dbw_process_delete(ocd_dbwriter *w, const ocd_job *j) {
         r->type = OCD_RES_DELETE_ERR; r->err_code = OCW_ERR_INTERNAL; return r;
     }
     ocd_dbw_sum_purge_msg(db, j->message_id);
+    versions_drop(db, j->message_id);   /* kept only while the hold is */
     /* Detach the attachments (REQ-052). The row is not deleted and the blob is
      * not deleted here: setting message_id NULL makes them *orphans*, which is
      * exactly the state the storage-maintenance orphan sweep already collects
@@ -2299,9 +2681,13 @@ ocd_dbres *ocd_dbw_process_delete(ocd_dbwriter *w, const ocd_job *j) {
     sqlite3_prepare_v2(db, "DELETE FROM snippets_fts WHERE rowid IN "
                            "(SELECT id FROM attachments WHERE message_id=?);", -1, &st, NULL);
     sqlite3_bind_int64(st, 1, (sqlite3_int64)j->message_id); sqlite3_step(st); sqlite3_finalize(st);
-    sqlite3_prepare_v2(db, "UPDATE attachments SET message_id=NULL WHERE message_id=?;",
+    /* Stamped, so they are kept to be restored (OPENCHIME_FILE_RECOVERY_DAYS). */
+    sqlite3_prepare_v2(db, "UPDATE attachments SET message_id=NULL, detached_at_ms=?2, detached_by=?3 WHERE message_id=?1;",
                        -1, &st, NULL);
-    sqlite3_bind_int64(st, 1, (sqlite3_int64)j->message_id); sqlite3_step(st); sqlite3_finalize(st);
+    sqlite3_bind_int64(st, 1, (sqlite3_int64)j->message_id);
+    sqlite3_bind_int64(st, 2, (sqlite3_int64)ts);
+    sqlite3_bind_int64(st, 3, (sqlite3_int64)j->user_id);
+    sqlite3_step(st); sqlite3_finalize(st);
 
     /* A tombstone has nothing to pin to either (REQ-052/230). Dropped before the
      * reactions so the order matches the table dependencies. */
@@ -2360,6 +2746,7 @@ ocd_dbres *ocd_dbw_process_delete(ocd_dbwriter *w, const ocd_job *j) {
         }
     }
     ocd_dbw_load_members(db, j->channel_id, r);
+    drop_withheld(db, j->message_id, r);           /* not to whoever it was withheld from */
     return r;
 }
 
@@ -2471,6 +2858,7 @@ ocd_dbres *ocd_dbw_process_todo(sqlite3 *db, const ocd_job *j) {
     r->user_id = j->user_id;
     ocd_dbw_append_todo(db, r, j->message_id);
     ocd_dbw_load_members(db, j->channel_id, r);
+    drop_withheld(db, j->message_id, r);           /* not to whoever it was withheld from */
     return r;
 }
 
@@ -2555,4 +2943,74 @@ ocd_dbres *ocd_dbw_process_client_ack(sqlite3 *db, const ocd_job *j) {
     if (j->message_id <= prev) return NULL;   /* no advance: nothing to broadcast */
 
     return ocd_dbw_read_cursor_result(db, j->conn_id, j->user_id, j->channel_id, j->message_id);
+}
+
+/* GET_MESSAGE_VERSIONS (REQ-051): what an edited message said before, newest
+ * first, to anyone who may read it -- the channel readable, the message not
+ * withheld from them nor below their history floor -- and not while it is
+ * deleted. Read. */
+ocd_dbres *ocd_dbw_process_message_versions(sqlite3 *db, const ocd_job *j) {
+    ocd_dbres *r = calloc(1, sizeof *r);
+    if (!r) return NULL;
+    r->conn_id = j->conn_id;
+    r->channel_id = j->channel_id;
+    r->message_id = j->message_id;
+    uint64_t author = 0; int deleted = 0;
+    if (!ocd_dbw_message_lookup(db, j->channel_id, j->message_id, &author, &deleted) || deleted) {
+        r->type = OCD_RES_MESSAGE_VERSIONS_ERR; r->err_code = OCW_ERR_UNKNOWN_MESSAGE; return r;
+    }
+    int withheld = 0;
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(db, "SELECT 1 WHERE EXISTS(SELECT 1 FROM withheld_messages WHERE user_id=?1 AND message_id=?2) "
+                               "OR NOT" OCD_SQL_ABOVE_FLOOR("?1", "?2") ";", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)j->user_id);
+        sqlite3_bind_int64(st, 2, (sqlite3_int64)j->message_id);
+        withheld = sqlite3_step(st) == SQLITE_ROW;
+    }
+    sqlite3_finalize(st);
+    if (withheld || !ocd_dbw_channel_read_access(db, j->channel_id, j->user_id)) {
+        r->type = OCD_RES_MESSAGE_VERSIONS_ERR; r->err_code = OCW_ERR_FORBIDDEN; return r;
+    }
+    r->type = OCD_RES_MESSAGE_VERSIONS;
+    st = NULL;
+    if (sqlite3_prepare_v2(db, "SELECT replaced_at_ms, body FROM message_versions WHERE message_id=?1 "
+                               "ORDER BY id DESC LIMIT ?2;", -1, &st, NULL) != SQLITE_OK) return r;
+    sqlite3_bind_int64(st, 1, (sqlite3_int64)j->message_id);
+    sqlite3_bind_int(st, 2, (int)OCW_MAX_MESSAGE_VERSIONS);
+    r->mv_rows = calloc(OCW_MAX_MESSAGE_VERSIONS, sizeof *r->mv_rows);
+    while (r->mv_rows && sqlite3_step(st) == SQLITE_ROW && r->n_mv_rows < OCW_MAX_MESSAGE_VERSIONS) {
+        struct ocd_version_row *v = &r->mv_rows[r->n_mv_rows];
+        v->replaced_at = (uint64_t)sqlite3_column_int64(st, 0);
+        const void *b = sqlite3_column_blob(st, 1);
+        v->len = (size_t)sqlite3_column_bytes(st, 1);
+        v->body = malloc(v->len + 1);
+        if (!v->body) break;
+        if (v->len) memcpy(v->body, b, v->len);
+        r->n_mv_rows++;
+    }
+    sqlite3_finalize(st);
+    return r;
+}
+
+/* A message's Block Kit (APPS.md §7): replaced, or with NULL taken away. */
+void ocd_dbw_set_message_blocks(sqlite3 *db, uint64_t message_id, const char *blocks) {
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(db, blocks ? "INSERT OR REPLACE INTO message_blocks(message_id, blocks) VALUES(?1, ?2);"
+                                      : "DELETE FROM message_blocks WHERE message_id=?1;", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)message_id);
+        if (blocks) sqlite3_bind_text(st, 2, blocks, -1, SQLITE_STATIC);
+        sqlite3_step(st);
+    }
+    sqlite3_finalize(st);
+}
+
+char *ocd_dbw_message_blocks(sqlite3 *db, uint64_t message_id) {
+    sqlite3_stmt *st = NULL;
+    char *out = NULL;
+    if (sqlite3_prepare_v2(db, "SELECT blocks FROM message_blocks WHERE message_id=?1;", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)message_id);
+        if (sqlite3_step(st) == SQLITE_ROW && sqlite3_column_text(st, 0)) out = strdup((const char *)sqlite3_column_text(st, 0));
+    }
+    sqlite3_finalize(st);
+    return out;
 }

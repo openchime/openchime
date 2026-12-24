@@ -45,6 +45,20 @@ void ocd_nl_fanout_members(int ep, conn **conns, const uint64_t *m, size_t n,
     }
 }
 
+void ocd_nl_fanout_members_but(int ep, conn **conns, const uint64_t *m, size_t n,
+                               const conn *except, const uint8_t *buf, size_t len) {
+    uint64_t gen = ++ocd_nl_fan_gen;
+    for (size_t i = 0; i < n; i++) {
+        for (conn *c = ocd_nl_user_head(m[i]), *next; c; c = next) {
+            next = c->u_next;
+            if (c == except || c->fan_gen == gen) continue;
+            if (ocd_nl_fan_only && !ocd_nl_pdm_conn_bound(ocd_nl_fan_only, c->conn_id)) continue;
+            c->fan_gen = gen;
+            ocd_nl_send_bytes(ep, conns, c->fd, buf, len);
+        }
+    }
+}
+
 /* A parent's THREAD_META to every member, after a reply to it was posted or
  * deleted (REQ-060): the count, the last reply's time and the repliers, so an
  * open transcript keeps them without a reload. */
@@ -145,7 +159,7 @@ void ocd_nl_fanout_todos(int ep, conn **conns, const ocd_dbres *r) {
  * result: 0 keep the connection, -1 (buffer full) -> caller closes. */
 int ocd_nl_reject_send_rate(conn *c, const uint8_t idem[OCD_IDEM_LEN]) {
     uint8_t tmp[96]; ocw_wbuf w; ocw_wbuf_init(&w, tmp, sizeof tmp);
-    ocw_slice ctx = { idem, OCD_IDEM_LEN };
+    ocw_slice ctx = { idem, idem ? OCD_IDEM_LEN : 0 };   /* none for a frame that carries no key */
     ocw_error e = { OCW_ERR_SEND_RATE_LIMITED, 0, ctx, ocw_slice_str("send rate exceeded") };
     ocw_encode_error(&w, OCW_PROTOCOL_VERSION, &e);
     return ocd_nl_out_append(c, tmp, w.len);
@@ -210,7 +224,7 @@ int ocd_nl_frame_send(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const ui
      * quoting a channel the sender cannot read. */
     j->src_channel = s.src_channel;
     j->src_message = s.src_message;
-    ocd_dbwriter_submit(dbw, j);
+    ocd_nl_submit_content(ep, conns, dbw, j, "send", c->conn_id);
     return FRAME_NEXT;
 }
 
@@ -226,7 +240,7 @@ int ocd_nl_frame_edit(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const ui
     j->channel_id = e.channel_id;
     j->message_id = e.message_id;
     if (ocd_job_set_body(j, e.body.ptr, e.body.len) != 0) return -1;
-    ocd_dbwriter_submit(dbw, j);
+    ocd_nl_submit_content(ep, conns, dbw, j, "edit", c->conn_id);
     return FRAME_NEXT;
 }
 
@@ -324,7 +338,7 @@ int ocd_nl_frame_post_poll(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, con
         if (!(j->poll_opts[0] = calloc(1, 1))) { ocd_job_free(j); return -1; }
         j->n_poll_opts = 1;
     }
-    ocd_dbwriter_submit(dbw, j);
+    ocd_nl_submit_content(ep, conns, dbw, j, "send", c->conn_id);
     return FRAME_NEXT;
 }
 
@@ -377,7 +391,9 @@ int ocd_nl_frame_todo_add(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, cons
         if (!j->todo_name) { ocd_job_free(j); return -1; }
     }
     j->user_id = c->user_id;
-    ocd_dbwriter_submit(dbw, j);
+    /* A task's words are content; marking one done is not. */
+    if (j->type == OCD_JOB_TODO_MARK) ocd_dbwriter_submit(dbw, j);
+    else ocd_nl_submit_content(ep, conns, dbw, j, "edit", c->conn_id);
     return FRAME_NEXT;
 }
 
@@ -402,7 +418,7 @@ int ocd_nl_frame_edit_poll(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, con
         t[e.options[i].len] = '\0';
         j->poll_opts[j->n_poll_opts++] = t;
     }
-    ocd_dbwriter_submit(dbw, j);
+    ocd_nl_submit_content(ep, conns, dbw, j, "edit", c->conn_id);
     return FRAME_NEXT;
 }
 
@@ -458,7 +474,7 @@ int ocd_nl_frame_send_reply(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, co
     uint16_t na = sr.n_attach > OCW_MAX_ATTACH ? OCW_MAX_ATTACH : sr.n_attach;
     for (uint16_t i = 0; i < na; i++) j->attach_ids[i] = sr.attach_ids[i];
     j->n_attach = na;
-    ocd_dbwriter_submit(dbw, j);
+    ocd_nl_submit_content(ep, conns, dbw, j, "send", c->conn_id);
     return FRAME_NEXT;
 }
 
@@ -514,13 +530,17 @@ void ocd_nl_result_send_ok(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r
     if (!r->duplicate) {
         ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
         ocw_slice body = { r->body, r->body_len };
-        ocw_broadcast b = { r->message_id, r->channel_id, r->author_id, r->server_time, 0, body, 0, {{0}}, {0}, r->broadcast_stored, 0, 0, {0} };
+        ocw_broadcast b = { r->message_id, r->channel_id, r->author_id, r->server_time, 0, body, 0, {{0}}, {0}, r->broadcast_stored, 0, 0, {0}, {0} };
         ocd_nl_broadcast_set_attach(&b, r->attach, r->n_attach);
         b.author_name = ocw_slice_str(r->author_name ? r->author_name : "");
+        b.author_icon = ocw_slice_str(r->author_icon ? r->author_icon : "");   /* an app's own icon */
         b.via = ocw_slice_str(r->via ? r->via : "");   /* an AI client's post (AUTH.md §8.13) */
         ocw_encode_broadcast(&w, OCW_PROTOCOL_VERSION, &b);
         size_t blen = w.len;
         ocd_nl_fanout_members(ep, conns, r->members, r->n_members, 0, ocd_nl_enc, blen);
+        /* Its blocks, right behind it (APPS.md §7). */
+        size_t bklen = r->blocks ? ocd_nl_encode_blocks(r->channel_id, r->message_id, r->blocks) : 0;
+        if (bklen) ocd_nl_fanout_members(ep, conns, r->members, r->n_members, 0, ocd_nl_enc, bklen);
         /* Offline mobile delivery (ARCH-85): hand the notify decision to the
          * push emitter — members minus author, level/DND-gated, off this
          * thread. Fire-and-forget; a no-op when push is unconfigured. */
@@ -576,6 +596,10 @@ void ocd_nl_result_edit_ok(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r
     ocw_encode_msg_edited(&w, OCW_PROTOCOL_VERSION, &m);
     size_t blen = w.len;
     ocd_nl_fanout_members(ep, conns, r->members, r->n_members, 0, ocd_nl_enc, blen);
+    if (r->blocks_set) {                                 /* its blocks replaced, or taken away */
+        size_t bklen = ocd_nl_encode_blocks(r->channel_id, r->message_id, r->blocks);
+        if (bklen) ocd_nl_fanout_members(ep, conns, r->members, r->n_members, 0, ocd_nl_enc, bklen);
+    }
     /* Whether the new body is an action, always -- an edit can unmake one
      * (REQ-058). */
     ocd_nl_fanout_actions(ep, conns, r);
@@ -601,7 +625,7 @@ void ocd_nl_result_restore_ok(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres
     ocw_wbuf w;
     /* Back for every member: the message whole, replacing its tombstone. */
     ocw_slice body = { r->body, r->body_len };
-    ocw_broadcast b = { r->message_id, r->channel_id, r->author_id, r->server_time, 0, body, 0, {{0}}, {0}, r->broadcast_stored, 0, 0, {0} };
+    ocw_broadcast b = { r->message_id, r->channel_id, r->author_id, r->server_time, 0, body, 0, {{0}}, {0}, r->broadcast_stored, 0, 0, {0}, {0} };
     ocd_nl_broadcast_set_attach(&b, r->attach, r->n_attach);
     ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
     if (ocw_encode_msg_restored(&w, OCW_PROTOCOL_VERSION, &b) == OCW_OK) {
@@ -655,7 +679,8 @@ void ocd_nl_result_edit_err(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *
     for (int i = 0; i < 8; i++) ctx[i] = (uint8_t)(r->message_id >> (56 - 8 * i));
     ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
     ocw_slice cs = { ctx, sizeof ctx };
-    ocw_error e = { r->err_code, 0, cs, ocw_slice_str("edit/delete rejected") };
+    /* Which one was refused, as the other refusals say theirs. */
+    ocw_error e = { r->err_code, 0, cs, ocw_slice_str(r->type == OCD_RES_DELETE_ERR ? "delete rejected" : "edit rejected") };
     ocw_encode_error(&w, OCW_PROTOCOL_VERSION, &e);
     ocd_nl_send_bytes(ep, conns, c->fd, ocd_nl_enc, w.len);
 }
@@ -796,7 +821,8 @@ void ocd_nl_result_notice(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r)
     ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
     ocw_slice body = { r->body, r->body_len };
     ocw_broadcast b = { r->message_id, r->channel_id, r->author_id, r->server_time, OCW_MSG_KIND_MESSAGE,
-                       body, 0, {{0}}, {0}, r->broadcast_stored, 0, 0, {0} };
+                       body, 0, {{0}}, {0}, r->broadcast_stored, 0, 0, {0}, {0} };
+    b.author_name = ocw_slice_str(r->author_name ? r->author_name : "");   /* a feed's title (REQ-403) */
     ocw_encode_broadcast(&w, OCW_PROTOCOL_VERSION, &b);
     size_t blen = w.len;
     ocd_nl_fanout_members(ep, conns, r->members, r->n_members, 0, ocd_nl_enc, blen);

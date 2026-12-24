@@ -38,6 +38,7 @@ __thread export_fresh *ocd_nl_export_fresh;
  *      fire-and-forget job (conn_id 0), which runs it and frees it with no
  *      result coming back. */
 void ocd_nl_xfer_reset(conn_xfer *x) {
+    if (x->drawing) x->drawing->stop = 1;          /* nobody wants it now; its result is stale */
     if (!x->in_flight) {
         if (x->bw) {
             ocd_xfer_job *j = ocd_xfer_job_new(OCD_XFER_ABORT, 0);
@@ -53,6 +54,9 @@ void ocd_nl_xfer_reset(conn_xfer *x) {
     if (x->sha) { mbedtls_sha256_free(x->sha); free(x->sha); x->sha = NULL; }
     free(x->dl_filename);
     free(x->dl_mime);
+    free(x->up_name);
+    free(x->up_mime);
+    free(x->up_key);
 
     /* `in_flight` must SURVIVE the reset. It describes the connection, not the
      * transfer: a job is still out with a worker, and the memset below would
@@ -81,9 +85,34 @@ int ocd_nl_xfer_current(const conn_xfer *x, const ocd_dbres *r) { return r->gen 
 /* An export the worker finished (ARCH-135): record the copy, then start every
  * connection that was waiting for it. A waiter whose connection has gone, or
  * which moved on to something else, is simply dropped. */
+/* Exports waiting for memory, by attachment: someone who asks while one
+ * waits is told so too (heavy_budget.h). */
+#define EXPORT_QUEUED_MAX 32
+static uint64_t g_exp_queued[EXPORT_QUEUED_MAX];
+static int      g_n_exp_queued;
+
+static int export_queued_at(uint64_t aid) {
+    for (int i = 0; i < g_n_exp_queued; i++) if (g_exp_queued[i] == aid) return i;
+    return -1;
+}
+
 void ocd_nl_deliver_export_results(int ep, conn **conns, ocd_dbwriter *dbw) {
     ocd_export_result res;
     while (ocd_nl_export && ocd_export_worker_next_result(ocd_nl_export, &res)) {
+        int qi = export_queued_at(res.attachment_id);
+        if (res.status == OCD_EXPORT_QUEUED) {
+            if (qi < 0 && g_n_exp_queued < EXPORT_QUEUED_MAX) g_exp_queued[g_n_exp_queued++] = res.attachment_id;
+            /* It waits for memory: each who asked is told, and keeps waiting. */
+            for (size_t i = 0; i < res.n_req; i++)
+                for (export_wait *wt = ocd_nl_export_waits; wt; wt = wt->next) {
+                    if (wt->req_id != res.req_ids[i]) continue;
+                    conn *c = ocd_nl_find_by_id(conns, wt->conn_id);
+                    if (c) ocd_nl_send_heavy_queued(ep, conns, c, OCW_HEAVY_KIND_EXPORT, wt->attachment_id);
+                }
+            ocd_export_result_free(&res);
+            continue;
+        }
+        if (qi >= 0) g_exp_queued[qi] = g_exp_queued[--g_n_exp_queued];   /* done waiting */
         if (res.status == OCD_EXPORT_OK) {
             ocd_job *sj = ocd_job_new(OCD_JOB_EXPORT_STORE, 0);
             if (sj) {
@@ -132,6 +161,48 @@ void ocd_nl_deliver_export_results(int ep, conn **conns, ocd_dbwriter *dbw) {
     }
 }
 
+/* HEAVY_QUEUED to `c`: what it asked for waits for the daemon's memory. */
+void ocd_nl_send_heavy_queued(int ep, conn **conns, conn *c, uint8_t kind, uint64_t id) {
+    ocw_wbuf w;
+    ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
+    ocw_heavy_queued m = { kind, id };
+    int fd = c->fd;
+    if (ocw_encode_heavy_queued(&w, OCW_PROTOCOL_VERSION, &m) != OCW_OK) return;
+    ocd_nl_send_bytes(ep, conns, fd, ocd_nl_enc, w.len);
+    if (conns[fd]) { ocd_nl_flush_out(conns[fd]); ocd_nl_update_interest(ep, conns[fd]); }
+}
+
+/* EDIT_SNIPPET (REQ-226): the uploader's new text put on the message. */
+int ocd_nl_frame_edit_snippet(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame,
+                   size_t flen, ocw_header hdr, ocw_rbuf p) {
+    (void)ep; (void)conns; (void)frame; (void)flen; (void)hdr;
+    ocw_edit_snippet es;
+    if (ocw_decode_edit_snippet(&p, &es) != OCW_OK) return -1;
+    ocd_job *j = ocd_job_new(OCD_JOB_EDIT_SNIPPET, c->conn_id);
+    if (!j) return -1;
+    j->user_id = c->user_id; j->message_id = es.message_id; j->attachment_id = es.attachment_id;
+    j->snip_new_id = es.new_attachment_id;
+    ocd_dbwriter_submit(dbw, j);
+    return FRAME_NEXT;
+}
+
+/* A snippet edited: the conversation is told, the new entry where the old one
+ * stood -- the one edited last, which is this edit's. */
+void ocd_nl_result_snippet_edited(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r) {
+    (void)dbw;
+    ocw_attach_entry ents[OCW_MAX_ATTACH];
+    uint16_t n = ocd_nl_fill_attach_entries(ents, r->attach, r->n_attach);
+    int at = -1;
+    for (uint16_t i = 0; i < n; i++)
+        if (ents[i].media_kind == OCW_MEDIA_SNIPPET && (at < 0 || ents[i].edited_at_ms > ents[at].edited_at_ms)) at = i;
+    if (at < 0) return;
+    ocw_snippet_edited se = { r->message_id, r->channel_id, r->attachment_id, ents[at] };
+    ocw_wbuf w;
+    ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
+    if (ocw_encode_snippet_edited(&w, OCW_PROTOCOL_VERSION, &se) == OCW_OK)
+        ocd_nl_fanout_members(ep, conns, r->members, r->n_members, 0, ocd_nl_enc, w.len);
+}
+
 /* A connection that goes away while its export is being made leaves no waiter
  * behind: the export still finishes and is cached, it simply has nobody to send to. */
 void ocd_nl_export_drop_waiters(uint64_t conn_id) {
@@ -143,9 +214,6 @@ void ocd_nl_export_drop_waiters(uint64_t conn_id) {
     }
 }
 
-/* While a read-aloud rendering runs no export starts (ARCH-135): the two
- * together would not fit in a managed box's memory. */
-int ocd_nl_export_gate(void *ctx) { (void)ctx; return ocd_nl_tts && ocd_tts_worker_rendering(ocd_nl_tts); }
 
 /* Fill an on-wire attachment-entry array from the DB's attachment metadata
  * (REQ-140). Returns the count written (capped at OCW_MAX_ATTACH). Shared by the
@@ -164,8 +232,11 @@ uint16_t ocd_nl_fill_attach_entries(ocw_attach_entry *out, const ocd_attach_meta
         out[i].width = att[i].width;
         out[i].height = att[i].height;
         out[i].poster_id = att[i].poster_id;
+        out[i].transcript_id = att[i].transcript_id;
         out[i].title = ocw_slice_str(att[i].title ? att[i].title : "");
         out[i].language = ocw_slice_str(att[i].language ? att[i].language : "");
+        out[i].alt = ocw_slice_str(att[i].alt ? att[i].alt : "");
+        out[i].edited_at_ms = att[i].edited_at;
     }
     return (uint16_t)n;
 }
@@ -248,6 +319,7 @@ static const export_fresh *export_fresh_find(uint64_t attachment_id) {
  * the output buffer is above the soft cap we simply don't ask for more, and the
  * EPOLLOUT drain calls us again once it empties. */
 void ocd_nl_download_pump(conn *c) {
+    if (c->wa) { ocd_nl_webapi_pump(c); return; }   /* a file over HTTP: its bytes alone */
     conn_xfer *x = &c->xfer;
     if (x->state != XFER_DOWN_ACTIVE || x->in_flight) return;
     if (c->bf_n || c->dq_len) return;   /* after the backfill, in order (BF_SLICE) */
@@ -273,7 +345,11 @@ void ocd_nl_download_pump(conn *c) {
             if (cl) { cl->br = x->br; ocd_xferpool_submit(ocd_nl_xfers, cl); }
             x->br = NULL;
         }
-        x->state = XFER_NONE;
+        /* Ended whole: reset as an ended transfer is, not just marked idle. A
+         * flag left behind (preview, export, audio) would send the next
+         * download on this connection as that kind, which nobody reads:
+         * a thumbnail's preview, then the picture's own download, never ended. */
+        ocd_nl_xfer_reset(x);
         return;
     }
     if (ocd_nl_pending_out(c) >= DOWNLOAD_SOFT_CAP) return;  /* resumed by WRITTEN */
@@ -304,6 +380,15 @@ int ocd_nl_frame_attach_media_set(int ep, conn **conns, conn *c, ocd_dbwriter *d
     j->media_width = ms.width;
     j->media_height = ms.height;
     j->media_poster_id = ms.poster_id;
+    if (ms.media_kind == OCW_MEDIA_VIDEO_MESSAGE && ms.transcript_id) {
+        /* Its transcript: the upload, and its text for search. */
+        j->media_transcript_id = ms.transcript_id;
+        j->snip_text = malloc(ms.transcript.len + 1);
+        if (!j->snip_text) { ocd_job_free(j); return -1; }
+        if (ms.transcript.len) memcpy(j->snip_text, ms.transcript.ptr, ms.transcript.len);
+        j->snip_text[ms.transcript.len] = '\0';
+        j->snip_text_len = ms.transcript.len;
+    }
     if (ms.media_kind == OCW_MEDIA_SNIPPET) {
         j->att_size = OCW_SNIPPET_MAX_SIZE;
         j->snip_title = ocd_nl_slice_dup(ms.title);
@@ -331,8 +416,109 @@ int ocd_nl_frame_list_files(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, co
     j->channel_id = lf.channel_id;   /* 0 = every channel I can read */
     j->files_before_ms = lf.before_ms;
     j->files_before_id = lf.before_id;
+    j->files_name = ocd_nl_slice_dup(lf.name);      /* as of 66 */
+    if (!j->files_name) { ocd_job_free(j); return -1; }
+    j->files_folder_id = lf.folder_id;   /* a folder of mine (REQ-143), in place of the channel */
+    j->files_uploader = lf.uploader_id;
     ocd_dbwriter_submit(dbw, j);
     return FRAME_NEXT;
+}
+
+/* A person's own file folders (REQ-143): the list, a change to one, a file in
+ * or out. */
+int ocd_nl_frame_file_folders(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame,
+                   size_t flen, ocw_header hdr, ocw_rbuf p) {
+    (void)ep; (void)conns; (void)frame; (void)flen;
+    ocd_job *j = NULL;
+    if (hdr.msg_type == OCW_MSG_LIST_FILE_FOLDERS) {
+        j = ocd_job_new(OCD_JOB_LIST_FILE_FOLDERS, c->conn_id);
+    } else if (hdr.msg_type == OCW_MSG_SET_FILE_FOLDER) {
+        ocw_set_file_folder sf;
+        if (ocw_decode_set_file_folder(&p, &sf) != OCW_OK) return -1;
+        j = ocd_job_new(OCD_JOB_SET_FILE_FOLDER, c->conn_id);
+        if (!j) return -1;
+        j->fld_op = sf.op; j->fld_id = sf.folder_id; j->fld_position = sf.position;
+        /* One over the cap is kept, so the writer refuses it rather than this cutting it to fit. */
+        size_t nl = sf.name.len < OCW_FOLDER_NAME_MAX + 1 ? sf.name.len : OCW_FOLDER_NAME_MAX + 1;
+        j->fld_name = strndup((const char *)sf.name.ptr, nl);
+        if (sf.name.len && memchr(sf.name.ptr, 0, nl)) { free(j->fld_name); j->fld_name = strdup(""); }
+    } else {
+        ocw_file_folder_item fi;
+        if (ocw_decode_file_folder_item(&p, &fi) != OCW_OK) return -1;
+        j = ocd_job_new(OCD_JOB_FILE_FOLDER_ITEM, c->conn_id);
+        if (!j) return -1;
+        j->fld_op = fi.op; j->fld_id = fi.folder_id; j->attachment_id = fi.attachment_id;
+    }
+    if (!j) return -1;
+    j->user_id = c->user_id;
+    ocd_dbwriter_submit(dbw, j);
+    return FRAME_NEXT;
+}
+
+void ocd_nl_result_file_folders(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r) {
+    (void)dbw;
+    ocw_wbuf w;
+    ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
+    if (r->type == OCD_RES_FOLDER_ERR) {
+        conn *c = ocd_nl_find_by_id(conns, r->conn_id);
+        if (!c) return;
+        ocw_error e = { r->err_code, 0, { NULL, 0 }, ocw_slice_str("file folder refused") };
+        if (ocw_encode_error(&w, OCW_PROTOCOL_VERSION, &e) == OCW_OK) ocd_nl_send_bytes(ep, conns, c->fd, ocd_nl_enc, w.len);
+        return;
+    }
+    ocw_file_folder_entry e[OCW_MAX_FOLDER_ROWS];
+    uint16_t n = 0;
+    for (size_t i = 0; i < r->n_folders && n < OCW_MAX_FOLDER_ROWS; i++, n++) {
+        e[n].folder_id = r->folders[i].id;
+        e[n].name = ocw_slice_str(r->folders[i].name ? r->folders[i].name : "");
+        e[n].position = r->folders[i].position;
+        e[n].count = r->folders[i].count;
+        e[n].kind = r->folders[i].kind;
+    }
+    ocw_file_folders ff = { n, e, (uint16_t)r->n_starred, r->starred };
+    if (ocw_encode_file_folders(&w, OCW_PROTOCOL_VERSION, &ff) != OCW_OK) return;
+    if (!r->fld_push) {   /* the list, to the connection that asked */
+        conn *c = ocd_nl_find_by_id(conns, r->conn_id);
+        if (c) ocd_nl_send_bytes(ep, conns, c->fd, ocd_nl_enc, w.len);
+        return;
+    }
+    /* A change: every connection of theirs, the asker's among them. */
+    for (conn *t = ocd_nl_user_head(r->user_id), *next; t; t = next) {
+        next = t->u_next;
+        ocd_nl_send_bytes(ep, conns, t->fd, ocd_nl_enc, w.len);
+    }
+}
+
+/* Who can see a file (REQ-143): asked, and answered to the asker alone. */
+int ocd_nl_frame_file_access(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame,
+                   size_t flen, ocw_header hdr, ocw_rbuf p) {
+    (void)ep; (void)conns; (void)frame; (void)flen; (void)hdr;
+    ocw_file_access fa;
+    if (ocw_decode_file_access(&p, &fa) != OCW_OK) return -1;
+    ocd_job *j = ocd_job_new(OCD_JOB_FILE_ACCESS, c->conn_id);
+    if (!j) return -1;
+    j->user_id = c->user_id;
+    j->attachment_id = fa.attachment_id;
+    ocd_dbwriter_submit(dbw, j);
+    return FRAME_NEXT;
+}
+
+void ocd_nl_result_file_access(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r) {
+    (void)dbw;
+    conn *c = ocd_nl_find_by_id(conns, r->conn_id);
+    if (!c) return;
+    ocw_wbuf w;
+    ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
+    ocw_result rc;
+    if (r->type == OCD_RES_FILE_ACCESS_ERR) {
+        ocw_error e = { r->err_code, 0, { NULL, 0 }, ocw_slice_str("file access refused") };
+        rc = ocw_encode_error(&w, OCW_PROTOCOL_VERSION, &e);
+    } else {
+        ocw_file_access_info fi = { r->attachment_id, r->channel_id, r->fa_kind,
+                                    ocw_slice_str(r->fa_name ? r->fa_name : ""), r->fa_members };
+        rc = ocw_encode_file_access_info(&w, OCW_PROTOCOL_VERSION, &fi);
+    }
+    if (rc == OCW_OK) ocd_nl_send_bytes(ep, conns, c->fd, ocd_nl_enc, w.len);
 }
 
 int ocd_nl_frame_list_file_channels(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame,
@@ -345,11 +531,73 @@ int ocd_nl_frame_list_file_channels(int ep, conn **conns, conn *c, ocd_dbwriter 
     return FRAME_NEXT;
 }
 
+/* An image's description: at most OCW_ALT_TEXT_MAX bytes, and UTF-8. */
+static int alt_ok(ocw_slice a) {
+    if (a.len > OCW_ALT_TEXT_MAX) return 0;
+    for (size_t i = 0; i < a.len;) {
+        utf8proc_int32_t cp;
+        utf8proc_ssize_t k = utf8proc_iterate((const utf8proc_uint8_t *)a.ptr + i, (utf8proc_ssize_t)(a.len - i), &cp);
+        if (k <= 0) return 0;
+        i += (size_t)k;
+    }
+    return 1;
+}
+
+int ocd_nl_frame_set_alt_text(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame,
+                   size_t flen, ocw_header hdr, ocw_rbuf p) {
+    (void)frame; (void)flen; (void)hdr;
+    ocw_set_alt_text sa;
+    if (ocw_decode_set_alt_text(&p, &sa) != OCW_OK) return -1;
+    if (!alt_ok(sa.alt)) {
+        ocd_dbres r; memset(&r, 0, sizeof r);
+        r.conn_id = c->conn_id; r.attachment_id = sa.attachment_id; r.err_code = OCW_ERR_MEDIA_INVALID;
+        ocd_nl_result_alt_text_err(ep, conns, dbw, &r);
+        return FRAME_NEXT;
+    }
+    ocd_job *j = ocd_job_new(OCD_JOB_SET_ALT_TEXT, c->conn_id);
+    if (!j) return -1;
+    j->user_id = c->user_id;
+    j->attachment_id = sa.attachment_id;
+    j->alt = ocd_nl_slice_dup(sa.alt);
+    if (!j->alt) { ocd_job_free(j); return -1; }
+    ocd_dbwriter_submit(dbw, j);
+    return FRAME_NEXT;
+}
+
+void ocd_nl_result_alt_text(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r) {
+    (void)dbw;
+    ocw_wbuf w;
+    ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
+    ocw_slice alt = { r->body, r->body_len };
+    ocw_alt_text m = { r->channel_id, r->message_id, r->attachment_id, alt };
+    ocw_encode_alt_text(&w, OCW_PROTOCOL_VERSION, &m);
+    ocd_nl_fanout_members(ep, conns, r->members, r->n_members, 0, ocd_nl_enc, w.len);
+}
+
+void ocd_nl_result_alt_text_err(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r) {
+    (void)dbw;
+    conn *c = ocd_nl_find_by_id(conns, r->conn_id);
+    if (!c) return;
+    uint8_t ctx[8];
+    for (int i = 0; i < 8; i++) ctx[i] = (uint8_t)(r->attachment_id >> (56 - 8 * i));
+    ocw_wbuf w;
+    ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
+    ocw_slice cs = { ctx, sizeof ctx };
+    ocw_error e = { r->err_code, 0, cs, ocw_slice_str("description refused") };
+    ocw_encode_error(&w, OCW_PROTOCOL_VERSION, &e);
+    ocd_nl_send_bytes(ep, conns, c->fd, ocd_nl_enc, w.len);
+}
+
 int ocd_nl_frame_upload_begin(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame,
                    size_t flen, ocw_header hdr, ocw_rbuf p) {
     (void)ep; (void)conns; (void)frame; (void)flen; (void)hdr;
     ocw_upload_begin ub;
     if (ocw_decode_upload_begin(&p, &ub) != OCW_OK) return -1;
+    /* An image's description (60): held to its bound before a byte moves. */
+    if (!alt_ok(ub.alt)) {
+        if (ocd_nl_send_transfer_error(c, 0, OCW_ERR_MEDIA_INVALID) != 0) return -1;
+        return FRAME_NEXT;
+    }
     if (c->xfer.state != XFER_NONE) {
         if (ocd_nl_send_transfer_error(c, 0, OCW_ERR_TRANSFER_PROTOCOL) != 0) return -1;
         return FRAME_NEXT;
@@ -386,7 +634,13 @@ int ocd_nl_frame_upload_begin(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, 
     j->att_size = ub.total_size;
     j->filename = ub.filename.len ? strndup((const char *)ub.filename.ptr, ub.filename.len) : strdup("");
     j->mime     = ub.mime.len     ? strndup((const char *)ub.mime.ptr, ub.mime.len)         : strdup("");
-    if (!j->filename || !j->mime) { return -1; }
+    j->alt      = ocd_nl_slice_dup(ocw_mime_is_image(ub.mime) ? ub.alt : ocw_slice_str(""));
+    if (!j->filename || !j->mime || !j->alt) { return -1; }
+    /* What its content check names (DLP.md), kept until the transfer ends. */
+    free(c->xfer.up_name); free(c->xfer.up_mime);
+    c->xfer.up_channel = ub.channel_id;
+    c->xfer.up_name = strdup(j->filename);
+    c->xfer.up_mime = strdup(j->mime);
     ocd_nl_xfer_submit(dbw, &c->xfer, j);
     c->xfer.state = XFER_UP_AWAIT_CREATE;
     c->xfer.declared_size = ub.total_size;
@@ -486,6 +740,22 @@ int ocd_nl_frame_download_begin(int ep, conn **conns, conn *c, ocd_dbwriter *dbw
     return FRAME_NEXT;
 }
 
+/* Noto Sans CJK, for PDFs (ocd_netloop_pdf_font). Set before the loop runs. */
+static const uint8_t *g_pdf_font;
+static size_t g_pdf_font_len;
+void ocd_netloop_pdf_font(const uint8_t *font, size_t len) { g_pdf_font = font; g_pdf_font_len = len; }
+
+static void preview_limits(ocd_preview_limits *l) {
+    const ocd_config *cfg = ocd_config_get();
+    ocd_preview_limits_default(l);
+    l->inline_px = (uint32_t)cfg->previews.inline_px;
+    l->expanded_px = (uint32_t)cfg->previews.expanded_px;
+    l->max_bytes = cfg->previews.max_bytes;
+    l->max_pixels = cfg->previews.max_pixels;
+    l->cjk = g_pdf_font;
+    l->cjk_len = g_pdf_font_len;
+}
+
 /* An image preview (ARCH-137): the download's gate, then the rung. */
 int ocd_nl_frame_preview_begin(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame,
                    size_t flen, ocw_header hdr, ocw_rbuf p) {
@@ -507,6 +777,30 @@ int ocd_nl_frame_preview_begin(int ep, conn **conns, conn *c, ocd_dbwriter *dbw,
     j->pv_rung = pb.rung;
     c->xfer.preview = pb.rung;
     c->xfer.attachment_id = pb.attachment_id;
+    ocd_nl_xfer_submit(dbw, &c->xfer, j);
+    c->xfer.state = XFER_DOWN_AWAIT_LOOKUP;
+    return FRAME_NEXT;
+}
+
+/* One page of a PDF (REQ-416): the same gate, then a worker draws it. */
+int ocd_nl_frame_preview_page(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame,
+                   size_t flen, ocw_header hdr, ocw_rbuf p) {
+    (void)ep; (void)conns; (void)frame; (void)flen; (void)hdr;
+    ocw_preview_page pp;
+    if (ocw_decode_preview_page(&p, &pp) != OCW_OK) return -1;
+    uint32_t no = c->xfer.state != XFER_NONE ? OCW_ERR_TRANSFER_PROTOCOL : !ocd_config_get()->previews.enabled ? OCW_ERR_PREVIEW_MISSING : 0;
+    if (no) {
+        if (ocd_nl_send_transfer_error(c, pp.attachment_id, no) != 0) return -1;
+        return FRAME_NEXT;
+    }
+    ocd_job *j = ocd_job_new(OCD_JOB_PREVIEW_LOOKUP, c->conn_id);
+    if (!j) return -1;
+    j->user_id = c->user_id;
+    j->attachment_id = pp.attachment_id;
+    j->pv_rung = OCW_PREVIEW_RUNG_PAGE_WIRE;
+    c->xfer.preview = OCW_PREVIEW_RUNG_PAGE_WIRE;
+    c->xfer.pv_page = pp.page;
+    c->xfer.attachment_id = pp.attachment_id;
     ocd_nl_xfer_submit(dbw, &c->xfer, j);
     c->xfer.state = XFER_DOWN_AWAIT_LOOKUP;
     return FRAME_NEXT;
@@ -546,6 +840,10 @@ int ocd_nl_frame_transfer_cancel(int ep, conn **conns, conn *c, ocd_dbwriter *db
     (void)ep; (void)conns; (void)dbw; (void)frame; (void)flen; (void)hdr;
     ocw_transfer_cancel tc;
     if (ocw_decode_transfer_cancel(&p, &tc) != OCW_OK) return -1;
+    /* A page is asked for once and answered once: given up, it is answered that
+     * there is none, unless it was sent whole already and was answered by that. */
+    if (c->xfer.state != XFER_NONE && c->xfer.preview == OCW_PREVIEW_RUNG_PAGE_WIRE && c->xfer.attachment_id == tc.attachment_id)
+        return ocd_nl_send_transfer_error(c, tc.attachment_id, OCW_ERR_PREVIEW_MISSING) == 0 ? FRAME_NEXT : -1;   /* resets it */
     ocd_nl_xfer_reset(&c->xfer);   /* aborts an open upload blob; drops a download */
     return FRAME_NEXT;
 }
@@ -618,6 +916,10 @@ void ocd_nl_result_attach_created(int ep, conn **conns, ocd_dbwriter *dbw, ocd_d
     }
     j->size_hint = r->att_size;
     j->attachment_id = r->attachment_id;
+    /* With DLP on, held back from the store until its check allows it. */
+    j->held = ocd_nl_dlp_on();
+    free(x->up_key);
+    x->up_key = strdup(j->key);
     x->attachment_id = r->attachment_id;
     x->declared_size = r->att_size;
     x->received = 0;
@@ -636,6 +938,14 @@ void ocd_nl_result_attach_ok(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres 
     if (!c) return;
     conn_xfer *x = &c->xfer;
     if (!ocd_nl_xfer_current(x, r) || x->state != XFER_UP_AWAIT_FINAL) return;
+    if (c->wa) {
+        /* Through the API: previewed as any upload is, answered over HTTP. */
+        uint64_t aid = x->attachment_id;
+        preview_submit(aid, r->storage_key, r->mime);
+        ocd_nl_xfer_reset(x);
+        ocd_nl_webapi_uploaded(ep, conns, dbw, c, aid, r->att_size);
+        return;
+    }
     int fd = c->fd;
     ocw_upload_ok ok = { x->attachment_id, r->att_size, { x->digest, 32 } };
     ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
@@ -656,8 +966,10 @@ void ocd_nl_result_preview_meta(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbr
     x->dl_mime = strdup(r->pv_mime ? r->pv_mime : "");
     x->pv_w = r->pv_w;
     x->pv_h = r->pv_h;
-    ocd_xfer_job *j = ocd_xfer_job_new(OCD_XFER_OPEN_R, c->conn_id);
-    if (!j || !x->dl_mime || !(j->key = strdup(r->pv_key ? r->pv_key : ""))) {
+    const int page = r->pv_rung == OCW_PREVIEW_RUNG_PAGE_WIRE;
+    ocd_xfer_job *j = ocd_xfer_job_new(page ? OCD_XFER_PAGE : OCD_XFER_OPEN_R, c->conn_id);
+    if (j && page && (j->pv = calloc(1, sizeof *j->pv))) { preview_limits(&j->pv->lim); j->pv->page = x->pv_page; }
+    if (!j || !x->dl_mime || (page && !j->pv) || !(j->key = strdup(r->pv_key ? r->pv_key : ""))) {
         ocd_xfer_job_free(j);
         int fd = c->fd;
         ocd_nl_send_transfer_error(c, r->attachment_id, OCW_ERR_INTERNAL);   /* resets the transfer */
@@ -668,6 +980,11 @@ void ocd_nl_result_preview_meta(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbr
     x->remaining = r->pv_size;
     x->next_seq = 0;
     x->state = XFER_DOWN_AWAIT_OPEN;
+    if (page) {
+        x->drawing = j->pv;
+        ocd_xferpool_submit(ocd_nl_xfers, j);
+        return;
+    }
     x->in_flight = 1;
     ocd_xferpool_submit(ocd_nl_xfers, j);
     ocd_nl_update_interest(ep, c);
@@ -709,7 +1026,7 @@ void ocd_nl_result_export_meta(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbre
     int fd = c->fd;
     export_wait *wt = ocd_nl_export ? calloc(1, sizeof *wt) : NULL;
     int rc = !wt ? -1 : ocd_export_worker_submit(ocd_nl_export, ++ocd_nl_export_req_seq, c->user_id, r->exp_attachment_id,
-                                                r->exp_src_key, r->exp_src_size);
+                                                r->exp_src_key, r->exp_src_size, r->exp_width, r->exp_height);
     if (rc < 0) {
         /* Not running, the person's three are in hand, or the queue is full. */
         free(wt);
@@ -723,6 +1040,9 @@ void ocd_nl_result_export_meta(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbre
     wt->next = ocd_nl_export_waits;
     ocd_nl_export_waits = wt;
     x->state = XFER_EXPORT_AWAIT_RENDER;
+    /* Joining an export that waits for memory: told so now. */
+    if (export_queued_at(r->exp_attachment_id) >= 0)
+        ocd_nl_send_heavy_queued(ep, conns, c, OCW_HEAVY_KIND_EXPORT, r->exp_attachment_id);
 }
 
 void ocd_nl_result_export_err(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r) {
@@ -800,7 +1120,7 @@ void ocd_nl_result_file_channels(int ep, conn **conns, ocd_dbwriter *dbw, ocd_db
 static void preview_submit(uint64_t attachment_id, const char *storage_key, const char *mime) {
     const ocd_config *cfg = ocd_config_get();
     if (!cfg->previews.enabled || !ocd_nl_xfers || !storage_key || !*storage_key || !mime ||
-        strncmp(mime, "image/", 6) != 0)
+        (strncmp(mime, "image/", 6) != 0 && strcasecmp(mime, "application/pdf") != 0))
         return;
     ocd_xfer_job *j = ocd_xfer_job_new(OCD_XFER_PREVIEW, 0);
     if (!j) return;
@@ -808,11 +1128,7 @@ static void preview_submit(uint64_t attachment_id, const char *storage_key, cons
     j->pv = calloc(1, sizeof *j->pv);
     j->key = strdup(storage_key);
     if (!j->pv || !j->key) { ocd_xfer_job_free(j); return; }
-    j->pv->lim.inline_px = (uint32_t)cfg->previews.inline_px;
-    j->pv->lim.expanded_px = (uint32_t)cfg->previews.expanded_px;
-    j->pv->lim.max_bytes = cfg->previews.max_bytes;
-    j->pv->lim.max_pixels = cfg->previews.max_pixels;
-    j->pv->lim.timeout_ms = (uint32_t)cfg->previews.timeout_ms;
+    preview_limits(&j->pv->lim);
     /* Each rung under its original's key and its number: an attachment's key is
      * hex alone, so these can name nothing else. */
     for (int i = 0; i < OCD_PREVIEW_RUNGS; i++) {
@@ -852,6 +1168,19 @@ static void preview_done(ocd_dbwriter *dbw, ocd_xfer_job *j) {
     ocd_dbwriter_submit(dbw, sj);
 }
 
+/* A connection's blob job is over, whichever it was: the frames that came while
+ * it ran are taken up, its answer sent, and it is read again. Without this a
+ * frame sent as an upload opens or ends would wait for the next one to come. */
+static void xfer_resume(int ep, conn **conns, conn *c, ocd_dbwriter *dbw) {
+    int fd = c->fd;
+    if (!c->xfer.in_flight) {
+        if (ocd_nl_drain_frames(ep, conns, c, dbw) < 0) { ocd_nl_flush_out(c); ocd_nl_conn_close(ep, conns, fd); return; }
+        if (!conns[fd]) return;
+    }
+    if (ocd_nl_flush_out(c) < 0) { ocd_nl_conn_close(ep, conns, fd); return; }
+    ocd_nl_update_interest(ep, c);
+}
+
 /* Collect one finished blob job (ARCH-69) and advance that transfer.
  *
  * The connection may have closed while the job was with a worker, which is the
@@ -861,6 +1190,7 @@ static void preview_done(ocd_dbwriter *dbw, ocd_xfer_job *j) {
  * carries a conn_id and connection ids are never reused. */
 void ocd_nl_deliver_xfer_result(int ep, conn **conns, ocd_dbwriter *dbw, ocd_xfer_job *j) {
     if (j->op == OCD_XFER_PREVIEW) { preview_done(dbw, j); return; }
+    if (j->op == OCD_XFER_PUT) { ocd_nl_app_icon_stored(dbw, j); return; }
     conn *c = ocd_nl_find_by_id(conns, j->conn_id);
     if (!c) {
         /* Orphaned: release whatever the job is still holding, off-thread. */
@@ -879,6 +1209,17 @@ void ocd_nl_deliver_xfer_result(int ep, conn **conns, ocd_dbwriter *dbw, ocd_xfe
     int fd = c->fd;
     ocw_wbuf w;
 
+    /* A page drawn for a transfer that has ended: the one now in progress, if
+     * any, has nothing to do with it. */
+    if (j->op == OCD_XFER_PAGE) {
+        if (x->drawing != j->pv) {
+            ocd_xfer_job *cl = j->br ? ocd_xfer_job_new(OCD_XFER_CLOSE, 0) : NULL;
+            if (cl) { cl->br = j->br; ocd_xferpool_submit(ocd_nl_xfers, cl); }
+            return;
+        }
+        x->drawing = NULL;
+    }
+
     /* The job is done, so the connection owns its transfer state again. Clear
      * this before anything below, since ocd_nl_xfer_reset consults it to decide
      * whether a handle is ours to release. */
@@ -895,9 +1236,11 @@ void ocd_nl_deliver_xfer_result(int ep, conn **conns, ocd_dbwriter *dbw, ocd_xfe
             ocd_xfer_job *cl = ocd_xfer_job_new(OCD_XFER_CLOSE, 0);
             if (cl) { cl->br = j->br; ocd_xferpool_submit(ocd_nl_xfers, cl); }
         }
-        ocd_nl_update_interest(ep, c);
+        xfer_resume(ep, conns, c, dbw);
         return;
     }
+
+    if (c->wa && ocd_nl_webapi_xfer(ep, conns, dbw, c, j)) return;   /* a file over HTTP */
 
     switch (j->op) {
     case OCD_XFER_OPEN_W:
@@ -956,11 +1299,13 @@ void ocd_nl_deliver_xfer_result(int ep, conn **conns, ocd_dbwriter *dbw, ocd_xfe
             fj->attachment_id = x->attachment_id;
             fj->att_size = x->received;
             memcpy(fj->att_sha256, x->digest, 32);
-            ocd_nl_xfer_submit(dbw, x, fj);
             x->state = XFER_UP_AWAIT_FINAL;
+            /* Its content checked first, when DLP is on (DLP.md). */
+            if (!ocd_nl_dlp_upload(ep, conns, dbw, c, fj)) ocd_nl_xfer_submit(dbw, x, fj);
         }
         break;
 
+    case OCD_XFER_PAGE:
     case OCD_XFER_OPEN_R:
         if (j->rc != 0 || !j->br || x->state != XFER_DOWN_AWAIT_OPEN) {
             if (j->br) {
@@ -976,6 +1321,16 @@ void ocd_nl_deliver_xfer_result(int ep, conn **conns, ocd_dbwriter *dbw, ocd_xfe
         }
         x->br = j->br;
         x->state = XFER_DOWN_ACTIVE;
+        if (j->op == OCD_XFER_PAGE) {
+            x->remaining = j->blob_size;
+            ocw_preview_page_info pi = { x->attachment_id, x->pv_page, j->pv->pages, j->pv->rung_w[0], j->pv->rung_h[0],
+                                        ocw_slice_str(j->pv->rung_mime[0]), x->remaining };
+            ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
+            ocw_encode_preview_page_info(&w, OCW_PROTOCOL_VERSION, &pi);
+            if (ocd_nl_out_append(c, ocd_nl_enc, w.len) != 0) { ocd_nl_conn_close(ep, conns, fd); return; }
+            ocd_nl_download_pump(c);
+            break;
+        }
         if (x->preview) {
             ocw_preview_info pi = { x->attachment_id, x->preview, x->pv_w, x->pv_h,
                                    ocw_slice_str(x->dl_mime ? x->dl_mime : ""), x->remaining };
@@ -1043,17 +1398,12 @@ void ocd_nl_deliver_xfer_result(int ep, conn **conns, ocd_dbwriter *dbw, ocd_xfe
     case OCD_XFER_ABORT:
     case OCD_XFER_CLOSE:
     case OCD_XFER_DELETE:
+    case OCD_XFER_RELEASE:
     case OCD_XFER_PREVIEW:                       /* belongs to no connection */
+    case OCD_XFER_PUT:
         break;                                  /* submitted fire-and-forget */
     }
 
     if (!conns[fd]) return;                     /* closed above */
-    /* An upload write just finished: resume draining the frames that arrived
-     * while we were paused, then re-arm EPOLLIN via ocd_nl_update_interest. */
-    if (j->op == OCD_XFER_WRITE && !x->in_flight) {
-        if (ocd_nl_drain_frames(ep, conns, c, dbw) < 0) { ocd_nl_conn_close(ep, conns, fd); return; }
-        if (!conns[fd]) return;
-    }
-    if (ocd_nl_flush_out(c) < 0) { ocd_nl_conn_close(ep, conns, fd); return; }
-    if (conns[fd]) ocd_nl_update_interest(ep, c);
+    xfer_resume(ep, conns, c, dbw);
 }

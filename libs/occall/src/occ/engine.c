@@ -14,6 +14,7 @@
 #include "ocv/processor.h"
 #include "occ/share.h"
 #include "ocs/thread.h"
+#include "sg/segkit.h"
 
 #include <speex/speex_preprocess.h>
 
@@ -79,6 +80,10 @@ typedef struct {
     ocm_opusdec *dec;
     int         level, quiet;
     int64_t     speaking_until, muted_until;
+    /* Their signals (CALLS.md §5.8): until when each holds, when the hand went
+     * up, and the reaction showing (index + 1, 0 none) until when. */
+    int64_t     hand_until, hand_at, brb_until, react_until;
+    int         react;
     uint64_t    last_ctr, last_kid;
     int         have_ctr;
     uint32_t    packets, lost, undecryptable;
@@ -124,6 +129,13 @@ typedef struct {
     int         width, height;
 } cam_pic;
 
+/* What the camera thread makes of a captured frame before it is encoded: the
+ * frame at the size it is sent, and the background blur's state. */
+typedef struct {
+    ocm_frame out;
+    sg_blur  *blur;
+} cam_out_st;
+
 typedef struct {
     int              used;
     uint64_t         kid, user;
@@ -144,7 +156,7 @@ struct occ_call_engine {
     ocs_mutex  mu;
 
     /* The call. */
-    int         active;
+    atomic_int  active;   /* read by the threads, set by whoever starts and stops them */
     atomic_int  stop;
     ocs_thread th_io, th_cap, th_play;
     int         sock;
@@ -170,6 +182,12 @@ struct occ_call_engine {
     int         n_vols;
 
     atomic_int  muted, ptt, ns, reopen_mic, reopen_spk;
+    /* This device's signals: OCC_STATE_HAND | OCC_STATE_BRB, said in STATE;
+     * `sig_dirty` sends it at once; its own reaction, and when it last sent one. */
+    atomic_int  sig_flags, sig_dirty;
+    int64_t     sig_sent_ms;           /* the view thread's last repeat of them */
+    int64_t     hand_at_self, react_last, react_self_until;
+    int         react_self;
     /* The recording gate (CALLS.md §8): set when this device came into a call
      * already being recorded, until its user acknowledges it (or the
      * recording stops); while set, no audio and no camera go out.
@@ -192,7 +210,8 @@ struct occ_call_engine {
     /* Screen sharing (REQ-161, CALLS.md §6). share_mu guards all of it and is taken
      * before mu, never after. */
     ocs_mutex  share_mu;
-    uint64_t    sharer;            /* who the daemon says is sharing, 0 nobody */
+    uint64_t    sharer;            /* whose share this device shows, 0 none (REQ-161) */
+    int         self_listed;       /* the daemon lists this device among the sharers */
     int         share_want;        /* this device asked to share */
     int         share_confirmed;   /* ...and the daemon named it */
     int         share_taken;       /* someone else took over */
@@ -209,8 +228,21 @@ struct occ_call_engine {
     int64_t     report_ms;
     uint32_t    view_errors;
 
+    /* Drawing on the share (CALLS.md §6.10), under share_mu. */
+    occ_strokes strokes;           /* on the share this device watches */
+    occ_strokes my_strokes;        /* on its own share, which may go on beside that one */
+    int         draw_allowed;      /* the sharer's say, as last heard; on until told */
+    int         draw_mine;         /* as the sharer: whether drawing is allowed */
+    int64_t     draw_state_ms;     /* when this sharer last said so */
+    uint64_t    draw_who;          /* who last drew, for the sharer */
+    int64_t     draw_who_ms;
+
     /* The newest decoded frame of someone else's share, for the frontend. */
     ocs_mutex  view_mu;
+    /* heard_mu: the transcript's tap on the microphone (occ_call_engine_set_heard). */
+    ocs_mutex  heard_mu;
+    occ_heard_fn heard;
+    void      *heard_ctx;
     ocm_frame    view;
     uint32_t    view_seq, view_frame_no;
 
@@ -224,6 +256,8 @@ struct occ_call_engine {
     int         cam_thread;        /* th_cam was started and not yet joined */
     atomic_int  cam_stop;
     ocs_thread th_cam;
+    atomic_int  cam_blur;          /* the background's blur, an OCC_BLUR_* (occ_call_engine_camera_blur) */
+    cam_out_st  cam_out;           /* the camera thread's: what goes out */
     occ_share_tx ctx;               /* this device's camera, sent */
     int         cam_w, cam_h, cam_fps, cam_fps_now, cam_step;
     /* Everyone else's, and whose this device takes (occ_call_engine_camera_subscribe). */
@@ -254,8 +288,9 @@ static void m_rx_tcp(void *ctx, uint64_t sender, uint16_t seq, uint8_t stream, c
 
 static int m_lost(void *ctx);
 
+static void m_sharing(void *ctx, int on);
 static const occ_call_media MEDIA = { m_start, m_roster, m_tx_key, m_rx_key, m_stop, m_sharer, OCW_CALL_CODEC_VP9,
-                                     m_tcp, m_rx_tcp, m_lost };
+                                     m_tcp, m_rx_tcp, m_lost, m_sharing };
 const occ_call_media *occ_call_engine_media(void) { return &MEDIA; }
 
 static uint64_t kid_of(uint32_t epoch, uint8_t slot) { return ((uint64_t)epoch << 8) | slot; }
@@ -355,6 +390,8 @@ static void send_frame(occ_call_engine *e, uint32_t frame, const uint8_t *opus, 
     if (send_pt(e, pt, 5 + (size_t)n)) atomic_fetch_add(&e->sent, 1);
 }
 
+static uint8_t state_flags(occ_call_engine *e);   /* this device's STATE: muted, and its signals */
+
 static void send_state(occ_call_engine *e, uint8_t flags) {
     uint8_t pt[2] = { OCC_CALLPKT_STATE, flags };
     send_pt(e, pt, sizeof pt);
@@ -434,7 +471,15 @@ static void on_packet(occ_call_engine *e, const uint8_t *pkt, size_t n) {
         if (e->rx[i].used && e->rx[i].user == sender && e->rx[i].epoch < k->epoch && !e->rx[i].expire_ms)
             e->rx[i].expire_ms = now_ms() + RETIRE_MS;
     if (pt[0] == OCC_CALLPKT_STATE) {
-        p->muted_until = pt[1] & 1 ? now_ms() + MUTED_HOLD : 0;
+        int64_t t = now_ms();
+        p->muted_until = pt[1] & OCC_STATE_MUTED ? t + MUTED_HOLD : 0;
+        /* A hand stays up while it is said, and keeps when it went up. */
+        if (pt[1] & OCC_STATE_HAND) { if (p->hand_until <= t) p->hand_at = t; p->hand_until = t + OCC_SIGNAL_HOLD_MS; }
+        else p->hand_until = p->hand_at = 0;
+        p->brb_until = pt[1] & OCC_STATE_BRB ? t + OCC_SIGNAL_HOLD_MS : 0;
+    } else if (pt[0] == OCC_CALLPKT_REACT) {
+        int ri = occ_react_decode(pt, ptlen);
+        if (ri >= 0) { p->react = ri + 1; p->react_until = now_ms() + OCC_REACT_SHOW_MS; }
     } else if (pt[0] == OCC_CALLPKT_AUDIO && ptlen > 5) {
         uint32_t frame = ((uint32_t)pt[1] << 24) | ((uint32_t)pt[2] << 16) | ((uint32_t)pt[3] << 8) | pt[4];
         p->muted_until = 0;                          /* audio: not muted, whatever came before */
@@ -455,11 +500,32 @@ static void on_packet(occ_call_engine *e, const uint8_t *pkt, size_t n) {
         cam_rx *c = cam_of(e, sender);
         if (c && c->on) occ_share_rx_put(&c->rx, pt + 1, ptlen - 1, now_ms());
         ocs_mutex_unlock(&e->share_mu);
+    } else if (pt[0] == OCC_CALLPKT_STROKE) {
+        /* Drawing on the share: the sharer's say on it, or a viewer's stroke. */
+        occ_stroke_pkt sp;
+        if (occ_stroke_decode(pt, ptlen, &sp) == 0) {
+            ocs_mutex_lock(&e->share_mu);
+            if (sp.sharer && sp.sharer == e->self_user) {
+                if (sp.n && sender != e->self_user && e->share_confirmed && e->draw_mine) {
+                    occ_strokes_add(&e->my_strokes, sender, &sp, (uint64_t)now_ms());
+                    e->draw_who = sender;
+                    e->draw_who_ms = now_ms();
+                }
+            } else if (sp.sharer && sp.sharer == e->sharer) {
+                if (sender == e->sharer && (sp.flags & OCC_STROKE_STATE)) {
+                    e->draw_allowed = (sp.flags & OCC_STROKE_ALLOW) != 0;
+                    if (!e->draw_allowed || (sp.flags & OCC_STROKE_CLEAR)) occ_strokes_clear(&e->strokes);
+                } else if (sp.n && sender != e->sharer && e->draw_allowed) {
+                    occ_strokes_add(&e->strokes, sender, &sp, (uint64_t)now_ms());
+                }
+            }
+            ocs_mutex_unlock(&e->share_mu);
+        }
     } else if (pt[0] == OCC_CALLPKT_CONTROL) {
         ocs_mutex_lock(&e->share_mu);
         if (occ_share_ctl_pkt(pt + 1, ptlen - 1) == OCC_CALLPKT_CAMERA) {
             if (e->cam_confirmed) occ_share_tx_control(&e->ctx, sender, pt + 1, ptlen - 1, now_ms(), share_emit, e);
-        } else if (e->share_confirmed && e->sharer == e->self_user) {
+        } else if (e->share_confirmed) {
             occ_share_tx_control(&e->stx, sender, pt + 1, ptlen - 1, now_ms(), share_emit, e);
         }
         ocs_mutex_unlock(&e->share_mu);
@@ -521,6 +587,13 @@ int occ_call_relay_addr(const char *host, uint16_t port, struct sockaddr_storage
     return -1;
 }
 
+/* How long the socket is waited on before the timers are looked at. */
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+enum { IO_POLL_MS = 1 };    /* a step of the held clock waits for this thread */
+#else
+enum { IO_POLL_MS = 20 };
+#endif
+
 static void *io_main(void *arg) {
     occ_call_engine *e = arg;
     uint8_t pkt[PACKET_MAX + 64];
@@ -529,7 +602,7 @@ static void *io_main(void *arg) {
     e->last_probe_ms = now_ms();
     while (!atomic_load(&e->stop)) {
         if (e->sock < 0) nap(20);                /* TCP only: nothing to poll */
-        else if (ocn_poll(e->sock, 0, 20) > 0) {
+        else if (ocn_poll(e->sock, 0, IO_POLL_MS) > 0) {
             for (;;) {
                 int n = (int)recv(e->sock, (char *)pkt, (int)sizeof pkt, 0);
                 if (n <= 0) break;
@@ -540,6 +613,9 @@ static void *io_main(void *arg) {
                 on_packet(e, pkt, (size_t)n);
             }
         }
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+        else ocv_media_idle_harness();           /* nothing has come */
+#endif
         int64_t t = now_ms();
         int tcp = atomic_load(&e->on_tcp);
         if (e->udp_heard_ms && t - e->udp_heard_ms >= e->udp_lost_ms) atomic_store(&e->path_lost, 1);
@@ -659,11 +735,23 @@ static void *capture_main(void *arg) {
         atomic_store(&e->mic_pts_us, frame_pts);
         atomic_store(&e->mic_frame, f);
         int open = (!atomic_load(&e->muted) || atomic_load(&e->ptt)) && !atomic_load(&e->rec_gate);
+#ifdef OC_HARNESS
+        /* The test tone, once echo cancelling and noise suppression have
+         * adapted to the far end's sound as the network delivered it, sits near
+         * the line: any sound with the microphone open is speech, as the
+         * level beside it is any sound. */
+        atomic_store(&e->speaking, open && lvl > 0);
+#else
         atomic_store(&e->speaking, open && lvl > SPEAK_LEVEL);
+#endif
+        /* The transcript hears what the call sends, and nothing while muted. */
+        ocs_mutex_lock(&e->heard_mu);
+        if (e->heard) e->heard(e->heard_ctx, open ? frame : NULL);
+        ocs_mutex_unlock(&e->heard_mu);
         if (!open) {
             int64_t t = now_ms();
             if (t - last_state >= 1000) {
-                send_state(e, 1);
+                send_state(e, (uint8_t)(OCC_STATE_MUTED | atomic_load(&e->sig_flags)));
                 last_state = t;
             }
             continue;
@@ -919,6 +1007,48 @@ static void self_view_set(occ_call_engine *e, const ocm_frame *f) {
     ocs_mutex_unlock(&e->view_mu);
 }
 
+static void cam_out_free(cam_out_st *st) {
+    ocv_frame_free(&st->out);
+    memset(&st->out, 0, sizeof st->out);
+    sg_blur_free(st->blur);
+    st->blur = NULL;
+}
+
+/* A captured frame as it goes out at w x h: fitted to that size and, with the
+ * blur on, a copy of it with the background blurred (REQ-428, CALLS.md §7.9), which is
+ * then the preview too; the frame itself when it is that size and the blur is
+ * off. The capture's frame is never written. NULL when memory ran out. Only
+ * the camera thread (or, with none running, a test) calls this. */
+static const ocm_frame *cam_frame_out(occ_call_engine *e, const ocm_frame *f, int w, int h) {
+    cam_out_st *st = &e->cam_out;
+    int blur = atomic_load(&e->cam_blur);
+    if (!blur && st->blur) {
+        sg_blur_free(st->blur);                   /* its model's memory, back while it is off */
+        st->blur = NULL;
+    }
+    if (!blur && w == f->width && h == f->height) return f;
+    if (st->out.width != w || st->out.height != h) {
+        ocv_frame_free(&st->out);
+        if (ocv_frame_alloc(&st->out, w, h) != 0) {
+            memset(&st->out, 0, sizeof st->out);
+            return NULL;
+        }
+    }
+    if (w != f->width || h != f->height) ocv_i420_fit(f, &st->out);
+    else ocv_frame_copy(&st->out, f);
+    st->out.pts_us = f->pts_us;
+    if (blur) {
+        if (!st->blur) st->blur = sg_blur_new(sg_model_builtin());
+        /* without the model the frame goes out as it is, never unblurred by
+         * surprise in the preview: the preview is what goes out */
+        if (st->blur)
+            sg_blur_i420(st->blur, st->out.plane[0], st->out.stride[0], st->out.plane[1], st->out.stride[1],
+                         st->out.plane[2], st->out.stride[2], w, h, blur, NULL);
+        self_view_set(e, &st->out);
+    }
+    return &st->out;
+}
+
 static void *cam_main(void *arg) {
     occ_call_engine *e = arg;
     ocs_mutex_lock(&e->share_mu);
@@ -937,7 +1067,6 @@ static void *cam_main(void *arg) {
         return NULL;
     }
     ocm_vp9enc *enc = NULL;
-    ocm_frame scaled = { 0 };
     cam_ctx cc = { e, 0, 0, 0, NULL, 0 };
     occ_cam_ladder ladder;
     occ_cam_ladder_init(&ladder, now_ms());
@@ -961,15 +1090,21 @@ static void *cam_main(void *arg) {
             sec_at = t;
         }
         if (rc == 0) continue;
-        self_view_set(e, &f);                         /* the preview, whatever goes out */
+        int blur = atomic_load(&e->cam_blur);
+        if (!blur) self_view_set(e, &f);              /* the preview, whatever goes out */
         ocs_mutex_lock(&e->share_mu);
         int confirmed = e->cam_confirmed;
         if (confirmed && !was_confirmed) { occ_share_tx_restart(&e->ctx, t); occ_cam_ladder_init(&ladder, t); }
         int want_key = confirmed && occ_share_tx_want_keyframe(&e->ctx, t);
         int kbps = confirmed ? occ_share_tx_kbps(&e->ctx, t) : OCC_CAM_KBPS_START;
         ocs_mutex_unlock(&e->share_mu);
-        if (!confirmed) { was_confirmed = 0; continue; }   /* the roster does not mark it on yet */
-        if (atomic_load(&e->rec_gate)) { was_confirmed = 0; continue; }   /* not acknowledged: nothing out */
+        if (!confirmed || atomic_load(&e->rec_gate)) {
+            /* the roster does not mark it on yet, or the recording is not
+             * acknowledged: nothing out, but the preview, blurred as it would go */
+            if (blur) cam_frame_out(e, &f, f.width, f.height);
+            was_confirmed = 0;
+            continue;
+        }
         int w, h, fps;
         int step = occ_cam_ladder_pick(&ladder, kbps, t, f.width, f.height, mw, mh, mfps, &w, &h, &fps);
         /* The step's frame rate: a frame no sooner than its interval allows,
@@ -977,9 +1112,8 @@ static void *cam_main(void *arg) {
         if (was_confirmed && !want_key && t - last_sent < 1000 / fps - 5) continue;
         if (!enc || w != cc.w || h != cc.h) {
             ocm_vp9enc_close(enc);
-            ocv_frame_free(&scaled);
             enc = ocm_vp9enc_open_camera(w, h, 30, (unsigned)kbps);
-            if (!enc || ((w != f.width || h != f.height) && ocv_frame_alloc(&scaled, w, h) != 0)) {
+            if (!enc) {
                 ocm_vp9enc_close(enc);
                 enc = NULL;
                 ocs_mutex_lock(&e->share_mu);
@@ -993,11 +1127,12 @@ static void *cam_main(void *arg) {
         ocs_mutex_lock(&e->share_mu);
         e->cam_w = w; e->cam_h = h; e->cam_fps = fps; e->cam_step = step;
         ocs_mutex_unlock(&e->share_mu);
-        const ocm_frame *in = &f;
-        if (w != f.width || h != f.height) {
-            ocv_i420_fit(&f, &scaled);
-            scaled.pts_us = f.pts_us;
-            in = &scaled;
+        const ocm_frame *in = cam_frame_out(e, &f, w, h);
+        if (!in) {
+            ocs_mutex_lock(&e->share_mu);
+            e->cam_error = OCV_CAP_FAILED;
+            ocs_mutex_unlock(&e->share_mu);
+            break;
         }
         cc.aframe = aframe_at(e, f.pts_us);
         ocm_vp9enc_set_bitrate(enc, (unsigned)kbps);
@@ -1007,7 +1142,7 @@ static void *cam_main(void *arg) {
         sent_in_sec++;
     }
     ocm_vp9enc_close(enc);
-    ocv_frame_free(&scaled);
+    cam_out_free(&e->cam_out);
     free(cc.buf);
     ocv_capture_close(cap);                            /* the camera is released at once */
     self_view_set(e, NULL);
@@ -1212,10 +1347,29 @@ static void *view_main(void *arg) {
         nap(5);
         int64_t t = now_ms();
         for (int i = 0; cd && i < MAX_PEERS; i++) cam_view_one(e, i, &cd[i], t);
+        /* A hand up or be right back, said about once a second while it holds,
+         * whatever the microphone is doing (CALLS.md §5.8). */
+        if (e->active && atomic_load(&e->sig_flags) && t - e->sig_sent_ms >= 1000) {
+            e->sig_sent_ms = t;
+            send_state(e, state_flags(e));
+        }
         ocs_mutex_lock(&e->share_mu);
         uint64_t sharer = e->sharer;
+        /* This device's share: its say on drawing, every OCC_STROKE_STATE_MS, so
+         * whoever joins later hears it. */
+        uint8_t dpkt[OCC_STROKE_PKT_MAX];
+        size_t dn = 0;
+        if (e->share_confirmed && t - e->draw_state_ms >= OCC_STROKE_STATE_MS) {
+            occ_stroke_pkt sp;
+            memset(&sp, 0, sizeof sp);
+            sp.sharer = e->self_user;
+            sp.flags = (uint8_t)(OCC_STROKE_STATE | (e->draw_mine ? OCC_STROKE_ALLOW : 0));
+            dn = occ_stroke_encode(&sp, dpkt, sizeof dpkt);
+            e->draw_state_ms = t;
+        }
         if (!sharer || sharer == e->self_user) {
             ocs_mutex_unlock(&e->share_mu);
+            if (dn) send_pt(e, dpkt, dn);
             if (dec) { ocm_vp9dec_close(dec); dec = NULL; }
             continue;
         }
@@ -1284,18 +1438,37 @@ static void *view_main(void *arg) {
 static void m_sharer(void *ctx, uint64_t user) {
     occ_call_engine *e = ctx;
     ocs_mutex_lock(&e->share_mu);
-    if (user != e->sharer) {
+    int changed = user != e->sharer;
+    if (changed) {
         e->sharer = user;
         occ_share_rx_free(&e->srx);
         occ_share_rx_init(&e->srx, user);
+        occ_strokes_clear(&e->strokes);        /* another share: nothing drawn on it yet */
+        e->draw_allowed = 1;
+        if (user) e->srx.plis++;                  /* the keyframe asked for below */
         e->rx_gen++;
         e->report_ms = 0;
     }
+    ocs_mutex_unlock(&e->share_mu);
+    if (!changed) return;
+    view_clear(e);
+    /* Another share to show: from its next keyframe, asked for now rather
+     * than after a wait for one (CALLS.md §6.5). */
+    if (user) {
+        uint8_t pkt[OCC_SHARE_CTL_MAX];
+        size_t n = occ_share_ctl_pli(pkt, OCC_CALLPKT_VIDEO, user);
+        if (n) share_emit(e, pkt, n);
+    }
+}
+
+static void m_sharing(void *ctx, int on) {
+    occ_call_engine *e = ctx;
+    ocs_mutex_lock(&e->share_mu);
+    e->self_listed = on;
     if (e->share_want) {
-        if (user == e->self_user) {
-            e->share_confirmed = 1;
-        } else if (e->share_confirmed) {
-            /* Someone took over (one sharer at a time): this device stops. */
+        if (on && !e->share_confirmed) { e->share_confirmed = 1; e->draw_state_ms = 0; }
+        else if (!on && e->share_confirmed) {
+            /* The daemon no longer lists it: this device stops. */
             e->share_confirmed = 0;
             e->share_want = 0;
             e->share_taken = 1;
@@ -1303,7 +1476,6 @@ static void m_sharer(void *ctx, uint64_t user) {
         }
     }
     ocs_mutex_unlock(&e->share_mu);
-    view_clear(e);
 }
 
 /* --- the seam's calls ------------------------------------------------------------- */
@@ -1320,6 +1492,8 @@ static void stop_threads(occ_call_engine *e) {
     ocn_closesock(e->sock);
     e->sock = -1;
     e->active = 0;
+    atomic_store(&e->sig_flags, 0);           /* a hand, be right back: this call's, not the next */
+    e->hand_at_self = 0;
 }
 
 static void forget_call(occ_call_engine *e) {
@@ -1344,6 +1518,10 @@ static void forget_share(occ_call_engine *e) {
     e->share_want = e->share_confirmed = 0;
     occ_share_rx_free(&e->srx);
     occ_share_rx_init(&e->srx, 0);
+    occ_strokes_clear(&e->strokes);
+    occ_strokes_clear(&e->my_strokes);
+    e->draw_allowed = 1;
+    e->draw_who = 0;
     e->rx_gen++;
     e->share_fps_now = 0;
     /* And the cameras: this device's is off -- a rejoin or a new call starts
@@ -1405,15 +1583,15 @@ static int m_start(void *ctx, const char *host, uint16_t port, const uint8_t *to
     atomic_store(&e->sent, 0);
     atomic_store(&e->keepalives, 0);
     atomic_store(&e->loss_pct, 0);
-    if (ocs_thread_create(&e->th_io, io_main, e) != 0) { ocn_closesock(s); e->sock = -1; return -1; }
-    if (ocs_thread_create(&e->th_cap, capture_main, e) != 0) {
+    if (ocv_media_thread_create(&e->th_io, io_main, e) != 0) { ocn_closesock(s); e->sock = -1; return -1; }
+    if (ocv_media_thread_create(&e->th_cap, capture_main, e) != 0) {
         atomic_store(&e->stop, 1); ocs_thread_join(e->th_io); ocn_closesock(s); e->sock = -1; return -1;
     }
-    if (ocs_thread_create(&e->th_play, play_main, e) != 0) {
+    if (ocv_media_thread_create(&e->th_play, play_main, e) != 0) {
         atomic_store(&e->stop, 1); ocs_thread_join(e->th_io); ocs_thread_join(e->th_cap);
         ocn_closesock(s); e->sock = -1; return -1;
     }
-    if (ocs_thread_create(&e->th_view, view_main, e) != 0) {
+    if (ocv_media_thread_create(&e->th_view, view_main, e) != 0) {
         atomic_store(&e->stop, 1); ocs_thread_join(e->th_io); ocs_thread_join(e->th_cap);
         ocs_thread_join(e->th_play); ocn_closesock(s); e->sock = -1; return -1;
     }
@@ -1606,6 +1784,7 @@ static void call_timers(occ_call_engine *e) {
 
 occ_call_engine *occ_call_engine_new(const occ_call_engine_opts *o) {
     occ_call_engine *e = calloc(1, sizeof *e);
+    if (e) { e->draw_allowed = 1; e->draw_mine = 1; }
     if (!e) return NULL;
     call_timers(e);
     if (o) e->opts = *o;
@@ -1617,11 +1796,17 @@ occ_call_engine *occ_call_engine_new(const occ_call_engine_opts *o) {
     ocs_mutex_init(&e->mu);
     ocs_mutex_init(&e->share_mu);
     ocs_mutex_init(&e->view_mu);
+    ocs_mutex_init(&e->heard_mu);
     occ_share_rx_init(&e->srx, 0);
+    occ_strokes_clear(&e->strokes);
+    occ_strokes_clear(&e->my_strokes);
+    e->draw_allowed = 1;
+    e->draw_who = 0;
     e->sub_all = 1;
     if (occ_share_tx_init(&e->stx, 0) != 0 || occ_share_tx_init_camera(&e->ctx, 0) != 0) {
         occ_share_tx_free(&e->stx);
         ocs_mutex_destroy(&e->view_mu); ocs_mutex_destroy(&e->share_mu); ocs_mutex_destroy(&e->mu);
+        ocs_mutex_destroy(&e->heard_mu);
         free(e);
         return NULL;
     }
@@ -1633,6 +1818,7 @@ void occ_call_engine_free(occ_call_engine *e) {
     m_stop(e);
     share_join(e);
     cam_join(e);
+    cam_out_free(&e->cam_out);
     occ_share_tx_free(&e->stx);
     occ_share_tx_free(&e->ctx);
     occ_share_rx_free(&e->srx);
@@ -1640,6 +1826,7 @@ void occ_call_engine_free(occ_call_engine *e) {
     ocv_frame_free(&e->self_view);
     for (int i = 0; i < MAX_PEERS; i++) ocv_frame_free(&e->cam_view[i].f);
     ocs_mutex_destroy(&e->view_mu);
+    ocs_mutex_destroy(&e->heard_mu);
     ocs_mutex_destroy(&e->share_mu);
     ocs_mutex_destroy(&e->mu);
     free(e);
@@ -1655,13 +1842,19 @@ int occ_call_engine_share_start(occ_call_engine *e, const char *device_id, int m
     e->share_want = 1;
     e->share_taken = 0;
     e->share_error = 0;
-    e->share_confirmed = e->sharer == e->self_user && e->self_user != 0;
+    e->share_confirmed = e->self_listed;
+    occ_strokes_clear(&e->my_strokes);          /* a new share: nothing drawn on it yet */
+    e->draw_state_ms = 0;
+    e->draw_who = 0;
     e->share_w = e->share_h = 0;
     atomic_store(&e->share_stop, 0);
-    int rc = ocs_thread_create(&e->th_share, share_main, e);
+    int rc = ocv_media_thread_create(&e->th_share, share_main, e);
     if (rc == 0) e->share_thread = 1;
     else e->share_want = 0;
     ocs_mutex_unlock(&e->share_mu);
+#ifdef OC_HARNESS
+    ocv_media_clock_settle_harness();   /* its first picture is always taken before the daemon is asked, never sometimes */
+#endif
     return rc == 0 ? 0 : -1;
 }
 
@@ -1707,10 +1900,13 @@ int occ_call_engine_camera_start(occ_call_engine *e, const char *device_id, int 
     /* A roster already marking it on (turned off and on again quickly) counts. */
     e->cam_confirmed = 0;
     atomic_store(&e->cam_stop, 0);
-    int rc = ocs_thread_create(&e->th_cam, cam_main, e);
+    int rc = ocv_media_thread_create(&e->th_cam, cam_main, e);
     if (rc == 0) e->cam_thread = 1;
     else e->cam_want = 0;
     ocs_mutex_unlock(&e->share_mu);
+#ifdef OC_HARNESS
+    ocv_media_clock_settle_harness();   /* its first picture is always taken before the daemon is asked, never sometimes */
+#endif
     return rc == 0 ? 0 : -1;
 }
 
@@ -1721,6 +1917,30 @@ void occ_call_engine_camera_stop(occ_call_engine *e) {
     ocs_mutex_unlock(&e->share_mu);
     self_view_set(e, NULL);
 }
+
+_Static_assert((int)OCC_BLUR_LIGHT == (int)SG_BLUR_LIGHT && (int)OCC_BLUR_MEDIUM == (int)SG_BLUR_MEDIUM &&
+               (int)OCC_BLUR_HEAVY == (int)SG_BLUR_HEAVY, "the engine hands its strength to segkit as it is");
+void occ_call_engine_camera_blur(occ_call_engine *e, int strength) {
+    atomic_store(&e->cam_blur, strength > OCC_BLUR_OFF && strength < OCC_BLUR_COUNT ? strength : OCC_BLUR_OFF);
+}
+
+#ifdef OC_TEST_SEAMS
+int occ_call_engine_camera_seam_frame(occ_call_engine *e, const ocm_frame *f, int w, int h, ocm_frame *out) {
+    ocs_mutex_lock(&e->share_mu);
+    int running = e->cam_thread;
+    ocs_mutex_unlock(&e->share_mu);
+    if (running) return -1;
+    if (!atomic_load(&e->cam_blur)) self_view_set(e, f);
+    const ocm_frame *o = cam_frame_out(e, f, w, h);
+    if (!o) return -1;
+    if (out->width != w || out->height != h) {
+        ocv_frame_free(out);
+        if (ocv_frame_alloc(out, w, h) != 0) return -1;
+    }
+    ocv_frame_copy(out, o);
+    return 0;
+}
+#endif
 
 void occ_call_engine_camera_subscribe(occ_call_engine *e, int all, const uint64_t *users, int n) {
     ocs_mutex_lock(&e->share_mu);
@@ -1757,6 +1977,14 @@ int occ_call_engine_camera_frame(occ_call_engine *e, uint64_t user, ocm_frame *d
     }
     ocs_mutex_unlock(&e->view_mu);
     return rc;
+}
+
+void occ_call_engine_set_heard(occ_call_engine *e, occ_heard_fn fn, void *ctx) {
+    if (!e) return;
+    ocs_mutex_lock(&e->heard_mu);
+    e->heard = fn;
+    e->heard_ctx = ctx;
+    ocs_mutex_unlock(&e->heard_mu);
 }
 
 void occ_call_engine_set_mute(occ_call_engine *e, int muted) { atomic_store(&e->muted, muted ? 1 : 0); }
@@ -1816,6 +2044,10 @@ void occ_call_engine_stats(occ_call_engine *e, occ_call_stats *out) {
         s->slot = p->slot;
         s->speaking = p->speaking_until > t;
         s->muted = p->muted_until > t;
+        s->hand = p->hand_until > t;
+        s->hand_at = s->hand ? p->hand_at : 0;
+        s->brb = p->brb_until > t;
+        s->react = p->react_until > t ? p->react : 0;
         s->level = p->level;
         s->keyed = rxkey_of(e, kid_of(e->epoch, p->slot)) != NULL;
         s->packets = p->packets;
@@ -1897,3 +2129,131 @@ void occ_call_engine_stats(occ_call_engine *e, occ_call_stats *out) {
             }
     ocs_mutex_unlock(&e->view_mu);
 }
+
+/* ---- drawing on the share (CALLS.md §6.10) ---------------------------------------- */
+
+int occ_call_engine_stroke_send(occ_call_engine *e, uint32_t stroke, uint8_t colour,
+                                const uint16_t *x, const uint16_t *y, int n) {
+    if (!e || n <= 0 || n > OCC_STROKE_MAX_PTS) return -1;
+    occ_stroke_pkt sp;
+    memset(&sp, 0, sizeof sp);
+    uint8_t pkt[OCC_STROKE_PKT_MAX];
+    ocs_mutex_lock(&e->share_mu);
+    if (!e->sharer || e->sharer == e->self_user || !e->draw_allowed) { ocs_mutex_unlock(&e->share_mu); return -1; }
+    sp.sharer = e->sharer;
+    sp.stroke = stroke;
+    sp.colour = (uint8_t)(colour % OCC_STROKE_COLOURS);
+    sp.n = (uint8_t)n;
+    for (int i = 0; i < n; i++) { sp.x[i] = x[i]; sp.y[i] = y[i]; }
+    occ_strokes_add(&e->strokes, e->self_user, &sp, (uint64_t)now_ms());   /* one's own, at once */
+    size_t len = occ_stroke_encode(&sp, pkt, sizeof pkt);
+    ocs_mutex_unlock(&e->share_mu);
+    return len && send_pt(e, pkt, len) ? 0 : -1;
+}
+
+void occ_call_engine_set_drawing(occ_call_engine *e, int allowed) {
+    if (!e) return;
+    uint8_t pkt[OCC_STROKE_PKT_MAX];
+    size_t len = 0;
+    ocs_mutex_lock(&e->share_mu);
+    e->draw_mine = allowed ? 1 : 0;
+    if (!allowed) { occ_strokes_clear(&e->my_strokes); e->draw_who = 0; }
+    if (e->share_confirmed) {
+        occ_stroke_pkt sp;
+        memset(&sp, 0, sizeof sp);
+        sp.sharer = e->self_user;
+        sp.flags = (uint8_t)(OCC_STROKE_STATE | (allowed ? OCC_STROKE_ALLOW : OCC_STROKE_CLEAR));
+        len = occ_stroke_encode(&sp, pkt, sizeof pkt);
+        e->draw_state_ms = now_ms();
+    }
+    ocs_mutex_unlock(&e->share_mu);
+    if (len) send_pt(e, pkt, len);
+}
+
+int occ_call_engine_drawing(occ_call_engine *e) {
+    if (!e) return 0;
+    ocs_mutex_lock(&e->share_mu);
+    int on = e->draw_allowed;
+    ocs_mutex_unlock(&e->share_mu);
+    return on;
+}
+
+int occ_call_engine_my_drawing(occ_call_engine *e) {
+    if (!e) return 0;
+    ocs_mutex_lock(&e->share_mu);
+    int on = e->draw_mine;
+    ocs_mutex_unlock(&e->share_mu);
+    return on;
+}
+
+static int strokes_now(occ_call_engine *e, occ_strokes *m, occ_stroke *out, int cap, uint64_t *now) {
+    uint64_t t = (uint64_t)now_ms();
+    if (now) *now = t;
+    ocs_mutex_lock(&e->share_mu);
+    occ_strokes_expire(m, t);
+    int n = m->n < cap ? m->n : cap;
+    memcpy(out, m->s, (size_t)n * sizeof *out);
+    ocs_mutex_unlock(&e->share_mu);
+    return n;
+}
+
+int occ_call_engine_strokes(occ_call_engine *e, occ_stroke *out, int cap, uint64_t *now) {
+    return e && out && cap > 0 ? strokes_now(e, &e->strokes, out, cap, now) : 0;
+}
+
+int occ_call_engine_my_strokes(occ_call_engine *e, occ_stroke *out, int cap, uint64_t *now) {
+    return e && out && cap > 0 ? strokes_now(e, &e->my_strokes, out, cap, now) : 0;
+}
+
+uint64_t occ_call_engine_drawer(occ_call_engine *e) {
+    if (!e) return 0;
+    ocs_mutex_lock(&e->share_mu);
+    uint64_t who = e->draw_who && now_ms() - e->draw_who_ms < OCC_STROKE_FADE_MS ? e->draw_who : 0;
+    ocs_mutex_unlock(&e->share_mu);
+    return who;
+}
+
+/* ---- signals in a call (CALLS.md §5.8) -------------------------------------------- */
+
+/* This device's STATE as it stands: muted, and its signals. */
+static uint8_t state_flags(occ_call_engine *e) {
+    int muted = atomic_load(&e->muted) && !atomic_load(&e->ptt);
+    return (uint8_t)((muted ? OCC_STATE_MUTED : 0) | atomic_load(&e->sig_flags));
+}
+
+static void sig_set(occ_call_engine *e, int bit, int on) {
+    int f = atomic_load(&e->sig_flags);
+    int nf = on ? (f | bit) : (f & ~bit);
+    if (nf == f) return;
+    if (bit == OCC_STATE_HAND) e->hand_at_self = on ? now_ms() : 0;
+    atomic_store(&e->sig_flags, nf);
+    if (e->active) send_state(e, state_flags(e));   /* said at once */
+}
+
+void occ_call_engine_set_hand(occ_call_engine *e, int up) { if (e) sig_set(e, OCC_STATE_HAND, up); }
+int  occ_call_engine_hand(const occ_call_engine *e) { return e && (atomic_load(&((occ_call_engine *)e)->sig_flags) & OCC_STATE_HAND); }
+void occ_call_engine_set_brb(occ_call_engine *e, int on) { if (e) sig_set(e, OCC_STATE_BRB, on); }
+int  occ_call_engine_brb(const occ_call_engine *e) { return e && (atomic_load(&((occ_call_engine *)e)->sig_flags) & OCC_STATE_BRB); }
+
+int occ_call_engine_react(occ_call_engine *e, int index) {
+    if (!e || index < 0 || index >= OCC_N_REACTIONS) return -1;
+    uint8_t pt[2];
+    ocs_mutex_lock(&e->mu);
+    int64_t t = now_ms();
+    int ok = e->active && occ_react_allow(&e->react_last, t);
+    if (ok) { e->react_self = index + 1; e->react_self_until = t + OCC_REACT_SHOW_MS; }
+    ocs_mutex_unlock(&e->mu);
+    if (!ok) return -1;
+    size_t n = occ_react_encode(index, pt, sizeof pt);
+    return n && send_pt(e, pt, n) ? 0 : -1;
+}
+
+int occ_call_engine_react_self(occ_call_engine *e) {
+    if (!e) return 0;
+    ocs_mutex_lock(&e->mu);
+    int r = e->react_self_until > now_ms() ? e->react_self : 0;
+    ocs_mutex_unlock(&e->mu);
+    return r;
+}
+
+int64_t occ_call_engine_hand_at(const occ_call_engine *e) { return e ? e->hand_at_self : 0; }

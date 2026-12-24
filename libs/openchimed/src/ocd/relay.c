@@ -43,6 +43,7 @@ typedef struct participant {
     int      sub_all;                /* it receives every camera... */
     int      n_subs;                 /* ...or these users' */
     uint64_t subs[OCW_MAX_CALL_PARTICIPANTS];
+    uint64_t share_sub;              /* whose share it receives; 0 every one */
 } participant;
 
 struct ocd_relay {
@@ -59,6 +60,7 @@ struct ocd_relay {
     ocd_idmap       recorded;         /* call id -> the call is being recorded */
     size_t         n;
     uint64_t       received;         /* datagrams taken off the socket, relayed or not */
+    ocd_relay_traffic traffic;       /* UDP in and out, since it opened */
     participant    parts[RELAY_MAX_PARTS];
 };
 
@@ -194,6 +196,7 @@ int ocd_relay_authorize(ocd_relay *r, uint64_t call_id, uint64_t user_id, uint64
     p->camera = 0;
     p->sub_all = 1;
     p->n_subs = 0;
+    p->share_sub = 0;
     if (call_link(r, p) != 0) { drop(r, p); return -1; }
     if (conn_id) ocd_idmap_put(&r->by_conn, conn_id, p);   /* one call per connection */
     return 0;
@@ -267,7 +270,7 @@ static int wants_camera(const participant *e, uint64_t user) {
 static void forward(ocd_relay *r, participant *me, uint16_t seq, uint8_t stream,
                     const uint8_t *payload, size_t plen, int injected) {
     if (plen > OCD_AUDIO_MAX_PACKET - OCD_AUDIO_S2C_HDR || stream >= OCW_CALL_STREAMS) return;
-    int camera = stream == OCW_CALL_STREAM_CAMERA;
+    int camera = stream == OCW_CALL_STREAM_CAMERA, share = stream == OCW_CALL_STREAM_SHARE;
     if (plen && camera && !me->camera) return;
     /* The Recorder takes everything that is relayed in its call, every camera
      * that is on included -- but not what it said itself. */
@@ -289,6 +292,7 @@ static void forward(ocd_relay *r, participant *me, uint16_t seq, uint8_t stream,
          e && k < OCW_MAX_CALL_PARTICIPANTS; e = plen ? e->c_next : NULL) {
         if (plen && e == me) continue;
         if (plen && camera && !wants_camera(e, me->user_id)) continue;
+        if (plen && share && e->share_sub && e->share_sub != me->user_id) continue;   /* another's share */
         if (e->tcp) {
             if (r->hooks.tcp_send) r->hooks.tcp_send(r->ctx, e->conn_id, me->user_id, seq, stream, payload, plen);
             continue;
@@ -302,6 +306,8 @@ static void forward(ocd_relay *r, participant *me, uint16_t seq, uint8_t stream,
         int got = sendmmsg(r->fd, mm + sent, k - sent, 0);
         if (got <= 0) break;   /* best-effort, as UDP is: loss is the clients' to hide */
         sent += (unsigned)got;
+        r->traffic.out_datagrams += (uint64_t)got;
+        r->traffic.out_bytes += (uint64_t)got * olen;
     }
 }
 
@@ -341,6 +347,13 @@ int ocd_relay_set_camera(ocd_relay *r, uint64_t conn_id, int on) {
     return 0;
 }
 
+int ocd_relay_share_subscribe(ocd_relay *r, uint64_t conn_id, uint64_t sharer) {
+    participant *p = r ? ocd_idmap_get(&r->by_conn, conn_id) : NULL;
+    if (!p) return -1;
+    p->share_sub = sharer;
+    return 0;
+}
+
 int ocd_relay_subscribe(ocd_relay *r, uint64_t conn_id, int all, const uint64_t *users, int n) {
     participant *p = r && conn_id ? ocd_idmap_get(&r->by_conn, conn_id) : NULL;
     if (!p || n < 0 || n > (int)OCW_MAX_CALL_PARTICIPANTS || (n && !users)) return -1;
@@ -366,6 +379,8 @@ static int relay_one(ocd_relay *r) {
     ssize_t n = recvmsg(r->fd, &mh, 0);
     if (n < 0) return 0;
     r->received++;
+    r->traffic.in_datagrams++;
+    r->traffic.in_bytes += (uint64_t)n;
     socklen_t sl = mh.msg_namelen;
 
     if (!r->token_len || (size_t)n < r->token_len + 3) return 1;   /* token, seq, stream */
@@ -413,6 +428,12 @@ int ocd_relay_on_readable(ocd_relay *r, int max_packets) {
 }
 
 uint64_t ocd_relay_received(const ocd_relay *r) { return r ? r->received : 0; }
+
+void ocd_relay_traffic_of(const ocd_relay *r, ocd_relay_traffic *out) {
+    if (!out) return;
+    if (r) *out = r->traffic;
+    else memset(out, 0, sizeof *out);
+}
 
 void ocd_relay_sweep(ocd_relay *r) {
     if (!r || !r->n) return;

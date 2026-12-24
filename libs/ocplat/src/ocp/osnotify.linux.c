@@ -276,6 +276,9 @@ static int connect_server(void) {
 int ocp_osn_init(const char *app_id, const char *display_name, void *window, unsigned tray_id,
                 ocp_osn_action_cb cb) {
     (void)window; (void)tray_id;
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+    if (ocp_osn_harness_active()) return ocp_osn_harness_init(cb);   /* the harness's server (osnotify.harness.c) */
+#endif
     g_mutex_lock(&g_lock);
     g_cb = cb;
     g_mutex_unlock(&g_lock);
@@ -286,8 +289,19 @@ int ocp_osn_init(const char *app_id, const char *display_name, void *window, uns
 
 static int usable(void) { return g_bus && !g_forced_off; }
 
-int      ocp_osn_available(void) { return usable(); }
-unsigned ocp_osn_caps(void) { return usable() ? g_caps : 0; }
+int ocp_osn_available(void) {
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+    if (ocp_osn_harness_active()) return !g_forced_off;
+#endif
+    return usable();
+}
+
+unsigned ocp_osn_caps(void) {
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+    if (ocp_osn_harness_active()) return g_forced_off ? 0 : ocp_osn_harness_caps_now();
+#endif
+    return usable() ? g_caps : 0;
+}
 
 /* The body as the server reads it: escaped where it reads markup. */
 static void body_append(GString *s, const char *t) {
@@ -298,6 +312,9 @@ static void body_append(GString *s, const char *t) {
 }
 
 int ocp_osn_show(const ocp_osn *n) {
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+    if (ocp_osn_harness_active()) return g_forced_off ? OCP_OSN_NOT_SHOWN : ocp_osn_harness_show(n);
+#endif
     if (!usable() || !n) return OCP_OSN_NOT_SHOWN;
     int snd = n->sound >= 0 && n->sound < OCP_OSN_SOUND_COUNT ? n->sound : OCP_OSN_SOUND_DEFAULT;
     int actions = (g_caps & OCP_OSN_CAP_ACTIONS) != 0;
@@ -406,6 +423,9 @@ static void close_id(guint32 id) {
 }
 
 int ocp_osn_withdraw(const char *key, const char *group) {
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+    if (ocp_osn_harness_active()) return key && group && !g_forced_off ? ocp_osn_harness_withdraw(key, group) : 0;
+#endif
     if (!usable() || !key || !group) return 0;
     g_mutex_lock(&g_lock);
     osn_entry *e = entry_by_key(key, group);
@@ -417,6 +437,9 @@ int ocp_osn_withdraw(const char *key, const char *group) {
 }
 
 int ocp_osn_withdraw_group(const char *group) {
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+    if (ocp_osn_harness_active()) return group && !g_forced_off ? ocp_osn_harness_withdraw(NULL, group) : 0;
+#endif
     if (!usable() || !group) return 0;
     guint32 ids[OSN_KEEP];
     int n = 0;

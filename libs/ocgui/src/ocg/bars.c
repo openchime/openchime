@@ -34,6 +34,17 @@ static ocg_window   g_sharebar;
 
 static ocg_window   g_shareborder;
 
+/* What the viewers draw, over what is shared (CALLS.md §6.10). */
+static ocg_window   g_shareover;
+
+static int      g_shareover_no;         /* it cannot be kept out of the capture: not shown for this share */
+
+static int      g_shareover_drawn;      /* how many strokes are on it */
+
+#if defined(OC_HARNESS)
+static SDL_Surface *g_shareover_shot;
+#endif
+
 static int      g_sharebar_excluded;
 
 static ocv_recorder *g_rec;
@@ -95,6 +106,87 @@ void ocg_bars_shareborder_place(void) {
     shareborder_paint();
 }
 
+/* ---- what the viewers draw, over the share (CALLS.md §6.10) ----------------- */
+
+/* The palette, by the drawer's place in the call. */
+static const uint32_t DRAW_COLOURS[OCC_STROKE_COLOURS] = {
+    0xFF4D4D, 0xFFB020, 0x3DDC84, 0x33B5FF, 0xB46CFF, 0xFF6EC7, 0x00D1C1, 0xFFFFFF,
+};
+
+void ocg_bars_strokes_draw(ocg_gfx *rt, const occ_stroke *st, int n, uint64_t now, ocg_gfx_rect pic, float width) {
+    static occ_stroke_seg seg[OCC_STROKE_PTS_MAX];
+    for (int i = 0; i < n; i++) {
+        float a;
+        int k = occ_stroke_segs(&st[i], now, pic.x, pic.y, pic.w, pic.h, seg, OCC_STROKE_PTS_MAX, &a);
+        for (int j = 0; j < k; j++)
+            ocg_gfx_line(rt, seg[j].x0, seg[j].y0, seg[j].x1, seg[j].y1, width, DRAW_COLOURS[st[i].colour % OCC_STROKE_COLOURS], a);
+    }
+}
+
+static void shareover_close(void) {
+    if (g_shareover.g) ocg_gfx_destroy(g_shareover.g);
+    if (g_shareover.ren) SDL_DestroyRenderer(g_shareover.ren);
+    if (g_shareover.sdl) SDL_DestroyWindow(g_shareover.sdl);
+    memset(&g_shareover, 0, sizeof g_shareover);
+    g_shareover_drawn = 0;
+}
+
+/* Made as the green frame is. Only where it is kept out of the capture: shown
+ * otherwise, the marks would be in the picture the viewers draw on. */
+static int shareover_open(void) {
+    if (g_shareover.sdl) return 1;
+    if (g_shareover_no || !ocg_plat_own_windows()) return 0;
+    g_shareover.sdl = SDL_CreateWindow("", 1, 1, SDL_WINDOW_BORDERLESS | SDL_WINDOW_ALWAYS_ON_TOP |
+                                       SDL_WINDOW_TRANSPARENT | SDL_WINDOW_NOT_FOCUSABLE |
+                                       SDL_WINDOW_UTILITY | SDL_WINDOW_HIDDEN);
+    if (g_shareover.sdl) {
+        ocg_plat_window_click_through(g_shareover.sdl, 1);
+        if (ocg_plat_window_capture_exclude(g_shareover.sdl, 1)) g_shareover.ren = SDL_CreateRenderer(g_shareover.sdl, NULL);
+    }
+    g_shareover.g = g_shareover.ren ? ocg_gfx_create(g_shareover.ren) : NULL;
+    if (!g_shareover.g) { shareover_close(); g_shareover_no = 1; }
+    ocg_crash_crumb("shareover open shown=%d", !g_shareover_no);
+    return !g_shareover_no;
+}
+
+void ocg_bars_shareover_tick(int on, const occ_stroke *st, int n, uint64_t now) {
+    if (!on) { shareover_close(); return; }
+    if (!shareover_open()) return;
+    SDL_Rect r;
+    if (!share_target_rect(&r)) { SDL_HideWindow(g_shareover.sdl); return; }
+    int w = 0, h = 0, shown = !(SDL_GetWindowFlags(g_shareover.sdl) & SDL_WINDOW_HIDDEN);
+    SDL_GetWindowSize(g_shareover.sdl, &w, &h);
+    SDL_SetWindowPosition(g_shareover.sdl, r.x, r.y);
+    if (w != r.w || h != r.h) SDL_SetWindowSize(g_shareover.sdl, r.w, r.h);
+    if (!shown) SDL_ShowWindow(g_shareover.sdl);
+    /* Drawn while there is something on it, once more to clear it, and when it
+     * is new or has changed size. */
+    if (!n && !g_shareover_drawn && shown && w == r.w && h == r.h) return;
+    int pw = 0, ph = 0;
+    SDL_GetWindowSizeInPixels(g_shareover.sdl, &pw, &ph);
+    SDL_SetRenderDrawColor(g_shareover.ren, 0, 0, 0, 0);
+    SDL_RenderClear(g_shareover.ren);
+    ocg_bars_strokes_draw(g_shareover.g, st, n, now, (ocg_gfx_rect){ 0, 0, (float)pw, (float)ph }, (float)OCG_PX(3));
+#if defined(OC_HARNESS)
+    if (ocg_plat_harness_active()) {            /* the frame as drawn, before it is shown */
+        SDL_DestroySurface(g_shareover_shot);
+        SDL_Surface *sf = SDL_RenderReadPixels(g_shareover.ren, NULL);
+        g_shareover_shot = sf ? SDL_ConvertSurface(sf, SDL_PIXELFORMAT_RGBA32) : NULL;
+        SDL_DestroySurface(sf);
+    }
+#endif
+    SDL_RenderPresent(g_shareover.ren);
+    g_shareover_drawn = n;
+}
+
+int ocg_bars_shareover_strokes(void) {
+    return !g_shareover.sdl || (SDL_GetWindowFlags(g_shareover.sdl) & SDL_WINDOW_HIDDEN) ? -1 : g_shareover_drawn;
+}
+
+#if defined(OC_HARNESS)
+const SDL_Surface *ocg_bars_shareover_shot(void) { return g_shareover.sdl ? g_shareover_shot : NULL; }
+#endif
+
 void ocg_bars_sharebar_open(ocg_window *owner) {
     (void)owner;
     SDL_Rect tr; SDL_DisplayID disp = 0;
@@ -118,6 +210,8 @@ void ocg_bars_sharebar_open(ocg_window *owner) {
 
 void ocg_bars_sharebar_close(void) {
     bar_close(&g_sharebar);
+    shareover_close();
+    g_shareover_no = 0;
     if (g_shareborder.sdl) {
         if (g_shareborder.ren) SDL_DestroyRenderer(g_shareborder.ren);
         SDL_DestroyWindow(g_shareborder.sdl);
@@ -126,6 +220,18 @@ void ocg_bars_sharebar_close(void) {
 }
 
 int ocg_bars_bar_ix(const ocg_window *w) { return w == &g_sharebar ? 1 : 0; }
+
+static ocg_acc_item g_bar_pub[2][2];
+static int          g_bar_pub_n[2];
+static char         g_bar_pub_line[2][96];
+
+int ocg_bars_published(int ix, const ocg_acc_item **items, const char **line) {
+    ocg_window *w = ix ? ocg_bars_sharebar() : ocg_bars_recbar();
+    if (ix < 0 || ix > 1 || !w || !w->sdl) return 0;
+    if (items) *items = g_bar_pub[ix];
+    if (line) *line = g_bar_pub_line[ix];
+    return g_bar_pub_n[ix];
+}
 
 static void bar_paint(ocg_window *w, const char *line, const bar_btn *btns, int n) {
     if (!w->g) return;
@@ -167,6 +273,10 @@ static void bar_paint(ocg_window *w, const char *line, const bar_btn *btns, int 
         snprintf(items[i].name, sizeof items[i].name, "%s", btns[i].label);
         items[i].invoke = btns[i].enabled ? btns[i].tok : 0;
     }
+    /* Kept for the harness, which reads the app's own tree, not the system's. */
+    g_bar_pub_n[ix] = n < 2 ? n : 2;
+    for (int i = 0; i < g_bar_pub_n[ix]; i++) g_bar_pub[ix][i] = items[i];
+    snprintf(g_bar_pub_line[ix], sizeof g_bar_pub_line[ix], "%s", line ? line : "");
     ocg_a11y_bar_publish(w->sdl, ix ? "sharebar" : "recbar",
                         ix ? "OpenChime \xE2\x80\x94 sharing" : "OpenChime \xE2\x80\x94 recording", line, items, n);
 }

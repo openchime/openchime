@@ -94,6 +94,17 @@ void ocd_nl_sum_conn_closed(uint64_t conn_id) {
     if (j) ocd_dbwriter_submit(ocd_nl_call_dbw, j);
 }
 
+/* A call's transcript, its lines read (CALLS.md §8.5): to the summary worker for
+ * notes, which hands them to the writer to be told with; told without notes
+ * when the worker takes none. */
+void ocd_nl_result_transcript_lines(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r) {
+    (void)ep; (void)conns;
+    ocd_sum_call who = { r->call_id, r->author_id, r->tr_from };
+    ocd_sum_worker *sw = sum_worker();
+    if (sw && r->body && ocd_sum_worker_call_notes(sw, &who, (const char *)r->body) == 0) return;
+    ocd_dbwriter_transcript_post(dbw, r->call_id, r->author_id, r->tr_from, 0, NULL);
+}
+
 int ocd_nl_frame_summarize(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame,
                    size_t flen, ocw_header hdr, ocw_rbuf p) {
     (void)frame; (void)flen; (void)hdr;
@@ -125,6 +136,8 @@ int ocd_nl_frame_summarize(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, con
     j->sum_scope = sm.scope;
     j->sum_start = sm.start_ms;
     j->sum_end = sm.end_ms;
+    j->sum_root = sm.scope == OCW_SUM_THREAD ? sm.thread_root : 0;
+    j->sum_attachment = sm.scope == OCW_SUM_FILE ? sm.attachment_id : 0;
     /* While summaries come up there is no version yet: nothing stored
      * is found, and the request is queued for the worker. */
     j->sum_version = strdup(sw ? ocd_sum_worker_version(sw) : "");
@@ -176,12 +189,18 @@ void ocd_nl_result_summary(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r
     /* A cancelled request being made: the worker stops it. */
     if (r->sum_row) ocd_sum_worker_cancel(sum_worker(), r->sum_row);
     if (r->sum_notice) {
-        /* A request made: to the connection watching it, if it still is
-         * (and then seen); otherwise told to its person as a notice, on
-         * every connection they have. */
-        if (c && c->authed && c->user_id == r->sum_user) {
-            ocd_nl_send_summary(ep, conns, c, r->sum_req, r->sum_status, r->channel_id, r->sum_id, r->sum_start,
-                         r->sum_end, r->sum_version, r->sum_body ? r->sum_body : "");
+        /* A request made: to every connection watching it that still is (and
+         * then seen); with none, told to its person as a notice, on every
+         * connection they have. */
+        int given = 0;
+        for (size_t i = 0; i <= r->n_sum_also; i++) {
+            conn *to = i ? ocd_nl_find_by_id(conns, r->sum_also[i - 1].conn_id) : c;
+            if (!to || !to->authed || to->user_id != r->sum_user) continue;
+            ocd_nl_send_summary(ep, conns, to, i ? r->sum_also[i - 1].req_id : r->sum_req, r->sum_status, r->channel_id, r->sum_id,
+                         r->sum_start, r->sum_end, r->sum_version, r->sum_body ? r->sum_body : "");
+            given = 1;
+        }
+        if (given) {
             ocd_job *j = ocd_job_new(OCD_JOB_SUMMARY_SEEN, 0);
             if (j) { j->user_id = r->sum_user; j->sum_notice = r->sum_notice; ocd_dbwriter_submit(dbw, j); }
         } else {
@@ -225,6 +244,8 @@ void ocd_nl_result_summary_need(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbr
     j->sum_end = (uint64_t)r->sum_end;
     j->sum_tz = r->sum_tz;
     j->sum_scope = r->sum_scope;
+    j->sum_root = r->sum_root;
+    j->sum_attachment = r->sum_attachment;
     ocd_dbwriter_submit(dbw, j);
 }
 
@@ -282,4 +303,47 @@ void ocd_nl_send_summary(int ep, conn **conns, conn *c, uint32_t req, uint8_t st
     ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
     if (ocw_encode_summary(&w, OCW_PROTOCOL_VERSION, &sm) != OCW_OK) return;
     ocd_nl_send_bytes(ep, conns, c->fd, ocd_nl_enc, w.len);
+}
+
+/* ---- the daily recap (REQ-310) ---- */
+
+int ocd_nl_frame_recap_set(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame,
+                   size_t flen, ocw_header hdr, ocw_rbuf p) {
+    (void)ep; (void)conns; (void)frame; (void)flen; (void)hdr;
+    ocd_job *j = ocd_job_new(OCD_JOB_RECAP_SET, c->conn_id);
+    if (!j) return -1;
+    if (ocw_decode_recap(&p, &j->recap) != OCW_OK) { ocd_job_free(j); return -1; }
+    j->user_id = c->user_id;
+    ocd_dbwriter_submit(dbw, j);
+    return FRAME_NEXT;
+}
+
+/* RECAP: to every connection of its person after a change; at sign-in to the
+ * connection signing in, when its person has chosen channels. */
+void ocd_nl_result_recap(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r) {
+    (void)dbw;
+    ocw_wbuf w;
+    ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
+    if (ocw_encode_recap(&w, OCW_PROTOCOL_VERSION, OCW_MSG_RECAP, &r->recap) != OCW_OK) return;
+    if (r->recap_all) { ocd_nl_send_to_user(ep, conns, r->user_id, 0, ocd_nl_enc, w.len); return; }
+    if (!r->recap.count) return;    /* at sign-in, only to someone with channels chosen: else the defaults stand */
+    conn *c = ocd_nl_find_by_id(conns, r->conn_id);
+    if (c) ocd_nl_send_bytes(ep, conns, c->fd, ocd_nl_enc, w.len);
+}
+
+/* Recaps queued: the worker looks now. */
+void ocd_nl_result_recap_queued(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r) {
+    (void)ep; (void)conns; (void)dbw;
+    if (r->recap_queued) {
+        fprintf(stderr, "summary: %d daily recap request(s) queued\n", r->recap_queued);
+        ocd_sum_worker_wake(sum_worker());
+    }
+}
+
+/* As a connection signs in: its person's recap. */
+void ocd_nl_recap_signed_in(ocd_dbwriter *dbw, conn *c) {
+    ocd_job *j = ocd_job_new(OCD_JOB_RECAP_GET, c->conn_id);
+    if (!j) return;
+    j->user_id = c->user_id;
+    ocd_dbwriter_submit(dbw, j);
 }

@@ -8,12 +8,13 @@
 #include "ocg/field.h"
 #include "ocg/menu.h"
 #include "ocg/msgtext.h"
+#include "occ/share.h"
 
 #define OCG_ATOK(kind, payload) (((uint64_t)(kind) << 56) | (uint64_t)(payload))
 
 enum { OCG_VMC_OPEN = 1, OCG_VMC_RECORD, OCG_VMC_STOP, OCG_VMC_DISCARD, OCG_VMC_RETAKE, OCG_VMC_SEND,
        OCG_VMC_PRIVACY, OCG_VMC_PLAYPAUSE, OCG_VMC_MUTE, OCG_VMC_DOWNLOAD, OCG_VMC_EXPORT, OCG_VMC_CLOSE, OCG_VMC_CAMERA, OCG_VMC_MIC,
-       OCG_VMC_QUALITY, OCG_VMC_SOURCE, OCG_VMC_CORNER, OCG_VMC_SOUND };
+       OCG_VMC_QUALITY, OCG_VMC_SOURCE, OCG_VMC_CORNER, OCG_VMC_SOUND, OCG_VMC_OPEN_AUDIO, OCG_VMC_CAPTIONS };
 
 /* --- the accessibility tree's identifiers (REQ-290) ----------------
  *
@@ -68,7 +69,7 @@ enum {
     OCG_AT_STATUSEMOJI,   /* the status dialog's emoji button */
     OCG_AT_STATUSSUGG,    /* payload: status suggestion row index */
     OCG_AT_STATUSCHIP,    /* payload: status clear-after chip index */
-    OCG_AT_FORMSIDE,      /* payload: 0 = the form's upload photo, 1 = remove photo */
+    OCG_AT_FORMSIDE,      /* payload: 0 = the form's upload photo, 1 = remove photo, 2 = the action beside a field */
     OCG_AT_QUICKSLOT,     /* payload: slot index; +100 = that slot's clear */
     OCG_AT_SCHED,         /* payload: 1 prev month, 2 next, yyyymmdd a day, 10000+min a slot */
     OCG_AT_FSCOPE,        /* payload: Files ownership-scope index */
@@ -84,6 +85,7 @@ enum {
     OCG_AT_ALERTACK,      /* payload: Admin > Alerts hit-box index — acknowledge it (or all) */
     OCG_AT_AGENTBTN,      /* payload: Admin > Agents button index (agtbtns) — press it */
     OCG_AT_WEBHOOKBTN,    /* payload: Admin > Webhooks button index (whbtns) — press it */
+    OCG_AT_APPBTN,        /* payload: Admin > Apps button index (ocg_apps_btns) — press it */
     OCG_AT_PREFCAT,       /* payload: Preferences' category (PC_*) — show it */
     OCG_AT_SUMITEM,       /* payload: a citation's number (go to its message), or 100000 + a topic (show/hide its details) */
     OCG_AT_SUMCAL,        /* payload: 1 previous month, 2 next, else a day as YYYYMMDD — the summary range card */
@@ -106,7 +108,11 @@ enum {
     OCG_AT_TOPSEARCH,     /* the top bar's search field -- the keyboard to it */
     OCG_AT_TOPCLEAR,      /* the field's clear button */
     OCG_AT_TOPHELP,       /* the bar's help menu */
-    OCG_AT_SFILTER        /* payload: a filters-panel control (SF_*) -- do what it does */
+    OCG_AT_BANNER,        /* the banner's button (Retry now) */
+    OCG_AT_DRAWN,         /* payload: a drawn control's index (ocg_draw_control) -- pressed where it is */
+    OCG_AT_MENUSUB,       /* payload: a menu row's flyout, by its command negated -- opened */
+    OCG_AT_SFILTER,       /* payload: a filters-panel control (SF_*) -- do what it does */
+    OCG_AT_FTRAY_ALT      /* payload: upload-tray chip index -- ask for its image's description */
 };
 
 enum { OCG_REC_PREVIEW, OCG_REC_COUNTDOWN, OCG_REC_RECORDING, OCG_REC_FINISHING, OCG_REC_REVIEW, OCG_REC_ERROR };
@@ -132,8 +138,26 @@ int *ocg_bars_bar_hover(void);                       /* one a bar */
 void ocg_bars_shareborder_place(void);
 void ocg_bars_sharebar_open(ocg_window *owner);
 void ocg_bars_sharebar_close(void);
+/* The `n` strokes of `st`, each in its drawer's colour and as faded as it is at
+ * `now`, over the picture drawn at `pic`, `width` wide, in `rt`'s units. */
+void ocg_bars_strokes_draw(ocg_gfx *rt, const occ_stroke *st, int n, uint64_t now, ocg_gfx_rect pic, float width);
+/* The sharer's overlay (CALLS.md §6.10), once a tick while sharing: a window
+ * clicks pass through, over what is shared, with the strokes on it. Not `on`
+ * (drawing is off) closes it, as ocg_bars_sharebar_close does; where a window
+ * cannot be kept out of the capture it is not shown. */
+void ocg_bars_shareover_tick(int on, const occ_stroke *st, int n, uint64_t now);
+/* How many strokes are on it; -1 when it is not shown. */
+int  ocg_bars_shareover_strokes(void);
+#if defined(OC_HARNESS)
+/* It as last drawn, in RGBA, or NULL: what the harness's "shot" of it answers. */
+const SDL_Surface *ocg_bars_shareover_shot(void);
+#endif
 int ocg_bars_bar_ix(const ocg_window *w);
 void ocg_bars_recbar_paint(void);
+/* What the recording (0) or sharing (1) bar last published: its buttons into
+ * `items`, its line into `line`; how many buttons, 0 when the bar is not up.
+ * The harness's tree lists them beside the main window's. */
+int  ocg_bars_published(int ix, const ocg_acc_item **items, const char **line);
 void ocg_bars_sharebar_paint(void);
 void ocg_bars_recbar_open(ocg_window *owner);
 void ocg_bars_recbar_close(void);

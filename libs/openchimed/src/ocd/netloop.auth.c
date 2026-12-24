@@ -194,6 +194,12 @@ int ocd_nl_handle_hello(conn *c, ocw_rbuf *payload, ocd_dbwriter *dbw) {
     ocw_encode_welcome(&w, &wel);
     ocd_nl_out_append(c, tmp, w.len);
     c->version = chosen;   /* what every later frame on this connection must carry */
+    /* What the device calls itself, one line of it. */
+    size_t dl = h.client_info.len < sizeof c->device - 1 ? h.client_info.len : sizeof c->device - 1;
+    while (dl && dl < h.client_info.len && (h.client_info.ptr[dl] & 0xC0) == 0x80) dl--;
+    memcpy(c->device, h.client_info.ptr, dl);
+    c->device[dl] = '\0';
+    for (char *d = c->device; *d; d++) if ((unsigned char)*d < 0x20 || *d == 0x7F) *d = ' ';
 
     /* Immediately say which sources this deployment signs people in with
      * (AUTH.md §8.1). A client draws one control per entry; resuming a session is
@@ -424,6 +430,7 @@ void ocd_nl_handle_auth_direct(conn *c, const ocw_auth *a, int idx, ocd_dbwriter
     j->method = OCW_AUTH_OIDC;
     j->direct = d;
     memcpy(j->source, c->source, sizeof j->source);
+    memcpy(j->device, c->device, sizeof j->device);
     ocd_dbwriter_submit(dbw, j);
 }
 
@@ -696,6 +703,8 @@ static int pk_challenge(char out[48]);                                         /
 
 static int on_reset_page(conn *c, int post, const char *q, ocd_dbwriter *dbw);    /* fwd */
 
+int ocd_nl_query_get(const char *q, const char *key, char *out, size_t cap) { return field_get(q, key, out, cap); }
+
 int ocd_nl_on_web_page(conn *c, const ocd_http_req *req, ocd_dbwriter *dbw) {
     const char *qm = memchr(req->path, '?', req->path_len);
     size_t plen = qm ? (size_t)(qm - req->path) : req->path_len;
@@ -813,6 +822,12 @@ int ocd_nl_on_web_page(conn *c, const ocd_http_req *req, ocd_dbwriter *dbw) {
     int rc = -1;
     ocd_job *j = NULL;
     char norm[OCD_PW_NORM_MAX];
+    /* A demo's sign-up takes central's signed invitation and nothing else: one
+     * that is not one is refused as such, not asked for a password the demo's
+     * page has no field for. */
+    if (kind == OCD_PAGE_SIGNUP && !w->demo && ocd_config_get()->mode == OCD_MODE_DEMO) {
+        pg.err = OCD_PERR_INVITE_INVALID; goto show;
+    }
     if ((kind == OCD_PAGE_SIGNUP && !w->demo) || kind == OCD_PAGE_PASSWORD) {
         const char *np = pass;
         if (strcmp(np, confirm) != 0) { pg.err = OCD_PERR_PW_MISMATCH; goto show; }
@@ -874,6 +889,7 @@ int ocd_nl_on_web_page(conn *c, const ocd_http_req *req, ocd_dbwriter *dbw) {
         if (kind == OCD_PAGE_PASSWORD && !(j->pf_new_pw = strdup(pass))) goto fail;
     }
     memcpy(j->source, c->source, sizeof j->source);
+    memcpy(j->device, c->device, sizeof j->device);
     snprintf(j->web_nonce, sizeof j->web_nonce, "%s", w->nonce);
     ocd_dbwriter_submit(dbw, j);
     j = NULL;
@@ -963,6 +979,7 @@ static int on_device_page(conn *c, int post, const char *q, ocd_dbwriter *dbw) {
     j->web = OCD_WEB_SIGNIN;
     snprintf(j->wa_rp, sizeof j->wa_rp, "%s", g_req_rp);
     memcpy(j->source, c->source, sizeof j->source);
+    memcpy(j->device, c->device, sizeof j->device);
     snprintf(j->web_nonce, sizeof j->web_nonce, "%s", info.challenge);
     w->kind = OCD_PAGE_DEVICE;
     snprintf(w->nonce, sizeof w->nonce, "%s", info.challenge);   /* a second step binds to it */
@@ -1026,6 +1043,7 @@ static int on_step_page(conn *c, const char *q, ocd_dbwriter *dbw) {
         memcpy(j->pw_hash, t.pw_hash, sizeof j->pw_hash);
     }
     memcpy(j->source, c->source, sizeof j->source);
+    memcpy(j->device, c->device, sizeof j->device);
     w->kind = (ocd_page_kind)t.page;
     snprintf(w->redirect_uri, sizeof w->redirect_uri, "%s", t.redirect_uri);
     snprintf(w->nonce, sizeof w->nonce, "%s", t.nonce);
@@ -1117,6 +1135,7 @@ static int on_security_page(conn *c, int post, const char *q, ocd_dbwriter *dbw)
         j->web = OCD_WEB_SECURITY;
     }
     memcpy(j->source, c->source, sizeof j->source);
+    memcpy(j->device, c->device, sizeof j->device);
     ocd_dbwriter_submit(dbw, j);
     c->web = w;
     c->http_pending = 1;
@@ -1172,6 +1191,7 @@ static int on_reset_page(conn *c, int post, const char *q, ocd_dbwriter *dbw) {
         goto out;
     }
     memcpy(j->source, c->source, sizeof j->source);
+    memcpy(j->device, c->device, sizeof j->device);
     w->kind = OCD_PAGE_RESET;
     snprintf(w->invite, sizeof w->invite, "%s", t);   /* the token, for the form again */
     snprintf(w->redirect_uri, sizeof w->redirect_uri, "%s", redirect);
@@ -1526,6 +1546,7 @@ void ocd_nl_result_auth_ok(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r
     if (!c) return;
     ocd_nl_user_unlink(c);   /* a second sign-in on one connection moves it */
     c->authed = 1;
+    if (!c->busy) { c->busy = 1; ocd_activity_begin(OCD_BUSY_SESSIONS); }
     c->user_id = r->user_id;
     ocd_nl_user_link(c);
     c->session_id = r->session_id;   /* REQ-182 */
@@ -1719,11 +1740,17 @@ void ocd_nl_result_auth_ok(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r
             pf[npf].kind     = r->pfd[i].kind;
             pf[npf].position = r->pfd[i].position;
             pf[npf].label    = ocw_slice_str(r->pfd[i].label);
+            pf[npf].section  = ocw_slice_str(r->pfd[i].section);
         }
         ocw_profile_fields fl = { npf, pf };
         ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
         if (ocw_encode_profile_fields(&w, OCW_PROTOCOL_VERSION, &fl) == OCW_OK)
             ocd_nl_send_bytes(ep, conns, fd, ocd_nl_enc, w.len);
+        if (!conns[fd]) return;
+    }
+    {   /* The workspace's linkifiers (MARKDOWN.md §4), always, empty when none. */
+        size_t ll = ocd_nl_linkifiers_frame(r);
+        if (ll) ocd_nl_send_bytes(ep, conns, fd, ocd_nl_enc, ll);
         if (!conns[fd]) return;
     }
     /* Summaries made while they were away, not yet seen (REQ-310). */
@@ -1751,6 +1778,7 @@ void ocd_nl_result_auth_ok(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r
     /* Its private DMs, and the invitations still open to it (PRIVATE-DM.md). */
     ocd_nl_pdm_attach(ep, conns, conns[fd]);
     if (!conns[fd]) return;
+    ocd_nl_recap_signed_in(dbw, conns[fd]);   /* its daily recap (REQ-310) */
 
     /* Presence (REQ-120): send the new client a snapshot of who is currently
      * online/away, then — if this is the user's first connection — announce

@@ -9,8 +9,21 @@ oca_ev *oca_ev_new(int type) {
 }
 void oca_ev_free(oca_ev *e) {
     if (!e) return;
+    free(e->mail_allow);
+    for (uint16_t i = 0; e->bms && i < e->n_bms; i++) free(e->bms[i].address);
+    free(e->bms);
+    for (uint16_t i = 0; e->feeds && i < e->n_feeds; i++) free(e->feeds[i].url);
+    free(e->feeds);
+    free(e->app);
+    free(e->app_cmds);
+    free(e->blocks);
+    free(e->app_errors);
+    free(e->dels);
+    free(e->links);
+    free(e->grants);
     free(e->body);
     free(e->topic);
+    free(e->draft_name);
     free(e->preview);
     free(e->call);
     free(e->call_hist);
@@ -19,11 +32,24 @@ void oca_ev_free(oca_ev *e) {
     free(e->poll);
     oca_todo_view_free(e->todo);
     free(e->ids);
+    free(e->folders);
+    free(e->suggest);
+    free(e->starred);
     free(e->der);
     free(e->srvalert);
     free(e->usage);
     free(e->pfs);
+    oca_versions_free(e->versions);
+    free(e->rems);
+    free(e->dfiles);
+    free(e->lks);
     free(e);
+}
+
+void oca_versions_free(oca_versions *v) {
+    if (!v) return;
+    for (uint16_t i = 0; i < v->n; i++) free(v->body[i]);
+    free(v);
 }
 
 void oca_call_page_view_free(oca_call_page_view *p) {
@@ -54,5 +80,6 @@ void oca_cmd_free(oca_cmd *c) {
     free(c->blob);
     free(c->blob2);
     for (int i = 0; i < c->n_paths; i++) { free(c->paths[i]); free(c->mem[i]); }
+    for (int i = 0; i < (int)OCW_MAX_ATTACH; i++) free(c->alts[i]);
     free(c);
 }

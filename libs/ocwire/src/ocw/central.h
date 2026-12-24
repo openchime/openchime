@@ -18,7 +18,18 @@
 /* Signed machine requests: each signs the method and this path. */
 #define OCW_CENTRAL_ADDRESS        OCW_CENTRAL_WORKSPACE "/machine/address"
 #define OCW_CENTRAL_INVITE_NOTIFY  OCW_CENTRAL_WORKSPACE "/machine/invite/notify"
+/* A managed box's activity: whether it is idle, and when it is next due to work. */
+#define OCW_CENTRAL_ACTIVITY       OCW_CENTRAL_WORKSPACE "/machine/activity"
+/* A notification email to send (EMAIL.md): its kind and fields, never text. */
+#define OCW_CENTRAL_MAIL_NOTIFY    OCW_CENTRAL_WORKSPACE "/machine/mail/notify"
+/* Mail central received (EMAIL.md §10): the key it encrypts to, one message, and what became of it. */
+#define OCW_CENTRAL_MAIL_KEY      OCW_CENTRAL_WORKSPACE "/machine/mail/key"
+#define OCW_CENTRAL_MAIL_FETCH    OCW_CENTRAL_WORKSPACE "/machine/mail/fetch"
+#define OCW_CENTRAL_MAIL_ACK      OCW_CENTRAL_WORKSPACE "/machine/mail/ack"
 #define OCW_CENTRAL_PUSH_NOTIFY    OCW_CENTRAL_WORKSPACE "/machine/push/notify"
+/* Webhook forwarding (control plane's WEBHOOK-FORWARDING.md): the WebSocket a
+ * firewalled workspace holds open for central to hand its webhooks down. */
+#define OCW_CENTRAL_HOOKS_CONNECT  OCW_CENTRAL_WORKSPACE "/machine/hooks/connect"
 #define OCW_CENTRAL_TLS_NAMES      OCW_CENTRAL_WORKSPACE "/machine/tls/names"
 #define OCW_CENTRAL_TLS_CERTIFICATE OCW_CENTRAL_WORKSPACE "/machine/tls/certificate"
 /* The invitations central queued for this workspace (ARCH-85): taken on a

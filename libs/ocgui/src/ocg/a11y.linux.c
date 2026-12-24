@@ -387,6 +387,7 @@ static unsigned obj_role(obj o) {
         case OCG_ACC_COMPOSER: return ROLE_ENTRY;
         case OCG_ACC_BUTTON:   return ROLE_PUSH_BUTTON;
         case OCG_ACC_TAB:      return ROLE_PAGE_TAB;
+        case OCG_ACC_TEXT:     return ROLE_LABEL;
         default:              return ROLE_LIST_ITEM;    /* a conversation, message or pane row */
         }
     default:         return 0;
@@ -1359,6 +1360,14 @@ void ocg_a11y_publish(const ocg_acc_item *items, int n,
 
 static void announce(const char *utf8, int politeness) {
     g_announced++;
+#if defined(OC_HARNESS)
+    /* What a screen reader would say, for the driver (platform's events). */
+    if (utf8 && utf8[0]) {
+        char e[1024];
+        ocg_plat_harness_event("announce", "\"text\":\"%s\",\"assertive\":%d",
+                               ocg_plat_harness_esc(utf8, e, sizeof e), politeness == LIVE_ASSERTIVE);
+    }
+#endif
     if (!g_ready || !utf8 || !utf8[0]) return;
     /* An announcement is said for the window, which is always there to say
      * it; the politeness is what makes an assertive one interrupt. */

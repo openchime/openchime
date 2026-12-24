@@ -178,6 +178,17 @@ static void mark_active_day(sqlite3 *db, uint64_t user_id) {
     sqlite3_finalize(st);
 }
 
+/* What the device calls itself, for the list of one's sessions (REQ-182). */
+static void session_label(sqlite3 *db, uint64_t id, const char *label) {
+    sqlite3_stmt *st = NULL;
+    if (label[0] && sqlite3_prepare_v2(db, "UPDATE sessions SET device_label=?2 WHERE id=?1;", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)id);
+        sqlite3_bind_text(st, 2, label, -1, SQLITE_TRANSIENT);
+        sqlite3_step(st);
+    }
+    sqlite3_finalize(st);
+}
+
 /* Mint a session: random 32-byte token to the caller, only its SHA-256 stored
  * (AUTH.md §4). Returns 0 and fills token/expiry, or -1.
  *
@@ -443,6 +454,25 @@ static uint64_t create_oidc_user(sqlite3 *db, const char *legacy,
     return uid;
 }
 
+/* The account a workspace import made for a person nobody had here (wsimport.h), and which
+ * nobody has signed in to: whoever is let in at its address, verified, is that person. It is
+ * theirs from now on, with what it said and where it was, under `legacy`. 0 for none. */
+static uint64_t claim_imported(sqlite3 *db, const char *email, const char *legacy) {
+    sqlite3_stmt *st = NULL;
+    uint64_t uid = 0;
+    sqlite3_prepare_v2(db,
+        "UPDATE users SET subject=?2, disabled=0 WHERE id=(SELECT u.id FROM users u WHERE lower(u.email)=lower(?1) AND u.subject LIKE 'imported:%' "
+        "AND u.kind='human' AND NOT EXISTS (SELECT 1 FROM user_identities i WHERE i.user_id=u.id) ORDER BY u.id LIMIT 1) RETURNING id;", -1, &st, NULL);
+    sqlite3_bind_text(st, 1, email, -1, SQLITE_STATIC);
+    sqlite3_bind_text(st, 2, legacy, -1, SQLITE_STATIC);
+    if (sqlite3_step(st) == SQLITE_ROW) uid = (uint64_t)sqlite3_column_int64(st, 0);
+    sqlite3_finalize(st);
+    if (!uid) return 0;
+    ocd_dbw_joined_uid = uid;
+    ocd_dbw_audit_actor(db, OCD_AUDIT_SECURITY, "auth.import_bound", uid, uid, NULL, 1, NULL);
+    return uid;
+}
+
 ocd_dbres *ocd_dbw_process_register(ocd_dbwriter *w, const ocd_job *j) {
     sqlite3 *db = w->db;
     ocd_dbres *r = calloc(1, sizeof *r);
@@ -486,9 +516,31 @@ static int invite_for_email(sqlite3 *db, const char *email, uint8_t *role) {
     return found;
 }
 
-/* Every open invite for the address is spent at once: the person has joined. */
-static void consume_email_invite(sqlite3 *db, const char *email) {
+/* `uid` joined by `by`'s invitation: kept, so the inviter is told (writer_job). */
+static void mark_invited(sqlite3 *db, uint64_t uid, uint64_t by) {
+    if (!uid || !by || by == UINT64_MAX) return;
     sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(db, "UPDATE users SET invited_by=?2 WHERE id=?1 AND invited_by IS NULL;", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)uid);
+        sqlite3_bind_int64(st, 2, (sqlite3_int64)by);
+        sqlite3_step(st);
+    }
+    sqlite3_finalize(st);
+}
+
+/* Every open invite for the address is spent at once: the person has joined,
+ * by the invitation of whoever made the newest of them, if anyone did. */
+static void consume_email_invite(sqlite3 *db, const char *email, uint64_t uid) {
+    sqlite3_stmt *st = NULL;
+    uint64_t by = 0;
+    if (sqlite3_prepare_v2(db, "SELECT COALESCE(created_by,0) FROM invites WHERE email = lower(?1) AND consumed_at_ms IS NULL "
+                               "ORDER BY expires_at_ms DESC LIMIT 1;", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_text(st, 1, email, -1, SQLITE_STATIC);
+        if (sqlite3_step(st) == SQLITE_ROW) by = (uint64_t)sqlite3_column_int64(st, 0);
+    }
+    sqlite3_finalize(st);
+    mark_invited(db, uid, by);
+    st = NULL;
     sqlite3_prepare_v2(db,
         "UPDATE invites SET consumed_at_ms=?2 WHERE email = lower(?1) AND consumed_at_ms IS NULL;",
         -1, &st, NULL);
@@ -574,6 +626,14 @@ static ocd_dbres *oidc_admit(ocd_dbwriter *w, const ocd_job *j, ocd_dbres *r, co
      * filed under, and gets its row at this sign-in. */
     uint64_t uid = identity_user(db, issuer, person);
     if (!uid) uid = user_by_subject(db, subject);
+    /* An account an identity provider made for this verified address and
+     * nobody has signed in to (AUTH.md §8.14): this sign-in is its first, and
+     * binds this identity to it, as an invitation bound to the address would
+     * admit it. It joins now, as a new member does. */
+    if (!uid && claims->email_verified && claims->email[0] && (uid = ocd_dbw_scim_pending(db, claims->email)) != 0) {
+        ocd_dbw_joined_uid = uid;
+        ocd_dbw_audit_actor(db, OCD_AUDIT_SECURITY, "auth.scim_bound", uid, uid, NULL, 1, NULL);
+    }
     /* A new way in for someone already here: an identity not seen before,
      * whose provider verified an address a member's provider verified too, is
      * that member -- Google one day, an emailed code the next, one account.
@@ -627,7 +687,8 @@ static ocd_dbres *oidc_admit(ocd_dbwriter *w, const ocd_job *j, ocd_dbres *r, co
     if (!known && ocd_dbw_user_slots_full(db, subject, strlen(subject), w->max_users)) {
         r->type = OCD_RES_AUTH_ERR; r->err_code = OCW_ERR_USER_LIMIT; return r;
     }
-    if (!known) uid = create_oidc_user(db, subject, claims->email, claims->name);
+    if (!known && claims->email_verified && claims->email[0]) uid = claim_imported(db, claims->email, subject);
+    if (!uid) uid = create_oidc_user(db, subject, claims->email, claims->name);
     if (uid) identity_touch(db, uid, issuer, person, claims);
     if (linked) {
         char detail[OCD_JWT_MAX_FIELD + OCD_JWT_MAX_SHORT + 48];
@@ -635,7 +696,7 @@ static ocd_dbres *oidc_admit(ocd_dbwriter *w, const ocd_job *j, ocd_dbres *r, co
         ocd_dbw_audit_actor(db, OCD_AUDIT_SECURITY, "auth.subject_linked", uid, uid, NULL, 1, detail);
     }
     if (uid && invited) {
-        consume_email_invite(db, claims->email);
+        consume_email_invite(db, claims->email, uid);
         if (invited_role != OCW_ROLE_MEMBER) set_role(db, uid, invited_role);
     }
     if (uid && verdict == OCD_JOIN_OWNER && !ocd_dbw_user_disabled(db, uid) &&
@@ -834,6 +895,7 @@ static ocd_dbres *process_auth_job(ocd_dbwriter *w, const ocd_job *j) {
     alerts_on_auth(db, r);
     notices_on_auth(db, uid, r);
     ocd_dbw_load_profile_fields(db, r);   /* the workspace's own fields, told at sign-in */
+    ocd_dbw_load_linkifiers(db, r);       /* and its linkifiers (MARKDOWN.md §4) */
     /* Do-not-disturb rides along, BOTH halves: the net thread keeps the FACT in
      * memory so presence fan-out can carry it, and it has no database of its
      * own. The pause is an instant (REQ-278); the schedule is a rule the net
@@ -849,6 +911,8 @@ static ocd_dbres *process_auth_job(ocd_dbwriter *w, const ocd_job *j) {
         }
         memcpy(r->session_token, token, sizeof token);
         r->session_id = sess_id;    /* the row just made, not the none above */
+        session_label(db, sess_id, j->device);
+        ocd_dbw_email_signin(db, uid, j->device, j->source);
         r->has_session_token = 1;
         r->session_expiry = expiry;
         /* Only a fresh local/OIDC login, never a session reconnect (REQ-251):
@@ -1780,6 +1844,7 @@ static ocd_dbres *process_redeem_job(ocd_dbwriter *w, const ocd_job *j) {
      * signed in, with an ID token like a sign-in's. Two distinct actions
      * (REQ-251), not one "invite consumed": a bootstrap has no inviting actor
      * to name (mint_invite's created_by is NULL), an ordinary invite always does. */
+    mark_invited(db, uid, created_by);
     if (created_by) ocd_dbw_audit_actor(db, OCD_AUDIT_ACCOUNT, "invite.redeem", uid, 0, NULL, 1, "via=browser");
     else            ocd_dbw_audit_log(db, OCD_AUDIT_ACCOUNT, "user.bootstrap", 0, NULL, uid, user, 1, "via=browser");
     return web_finish(w, j, r, uid);
@@ -1828,16 +1893,19 @@ void ocd_dbw_load_profile_fields(sqlite3 *db, ocd_dbres *r) {
     r->pfd = calloc(OCW_MAX_PROFILE_FIELDS, sizeof *r->pfd);
     if (!r->pfd) return;
     sqlite3_stmt *st = NULL;
-    if (sqlite3_prepare_v2(db, "SELECT id, kind='link', position, label FROM profile_fields "
+    if (sqlite3_prepare_v2(db, "SELECT id, CASE kind WHEN 'link' THEN 1 WHEN 'date' THEN 2 WHEN 'person' THEN 3 ELSE 0 END, "
+                               "position, label, section FROM profile_fields "
                                "ORDER BY position, id LIMIT ?1;", -1, &st, NULL) != SQLITE_OK) return;
     sqlite3_bind_int(st, 1, (int)OCW_MAX_PROFILE_FIELDS);
     while (r->n_pfd < OCW_MAX_PROFILE_FIELDS && sqlite3_step(st) == SQLITE_ROW) {
         struct ocd_pfd_row *f = &r->pfd[r->n_pfd++];
         f->id       = (uint64_t)sqlite3_column_int64(st, 0);
-        f->kind     = sqlite3_column_int(st, 1) ? OCW_PROFILE_FIELD_LINK : OCW_PROFILE_FIELD_TEXT;
+        f->kind     = (uint8_t)sqlite3_column_int(st, 1);
         f->position = (uint16_t)sqlite3_column_int(st, 2);
         const unsigned char *l = sqlite3_column_text(st, 3);
         snprintf(f->label, sizeof f->label, "%s", l ? (const char *)l : "");
+        const unsigned char *sc = sqlite3_column_text(st, 4);
+        snprintf(f->section, sizeof f->section, "%s", sc ? (const char *)sc : "");
     }
     sqlite3_finalize(st);
 }

@@ -18,6 +18,9 @@ const ocg_wn_links *ocg_about_wn_links(void);     /* ocg_about_n_wn_links() of t
 int ocg_about_n_wn_links(void);
 int  ocg_about_whatsnew(void);
 void ocg_about_whatsnew_set(int on);
+/* A help article in the card (help.h): its index, or -1 for none. */
+int  ocg_about_article(void);
+void ocg_about_article_set(int i);
 void ocg_about_wn_set(int state);
 /* The About tab's scroll offset and the room it has to move (REQ-034/035/036):
  * its content is prose whose height follows the text scale, so at the larger
@@ -31,9 +34,28 @@ float ocg_about_max(void);
 ocg_rectf ocg_about_topic(void);
 ocg_rectf ocg_about_rename(void);
 ocg_rectf ocg_about_archive(void);
+ocg_rectf ocg_about_post_policy(void);   /* who may post: its button, for those who may change it */
 ocg_rectf ocg_about_hooks(void);
+ocg_rectf ocg_about_call_policy(void);   /* who may start calls: its button, for those who may change it */
 ocg_rectf ocg_about_desc(void);
 ocg_rectf ocg_about_visibility(void);
+ocg_rectf ocg_about_props(void);     /* "Channel properties…": opens the dialog (chprops.h) */
+
+/* The About tab's actions on `ac`, which Channel properties uses too: set the
+ * topic, the description, rename, open its webhooks, change its visibility,
+ * archive or unarchive it. Each asks what it must first (a form, a confirm). */
+enum { OCG_ABOUT_ACT_TOPIC = 1, OCG_ABOUT_ACT_DESC, OCG_ABOUT_ACT_RENAME, OCG_ABOUT_ACT_HOOKS,
+       OCG_ABOUT_ACT_VISIBILITY, OCG_ABOUT_ACT_ARCHIVE, OCG_ABOUT_ACT_POST_POLICY,
+       OCG_ABOUT_ACT_CALL_POLICY, OCG_ABOUT_ACT_FEED_ADD };
+void ocg_about_act(ocg_window *hwnd, const oca_channel *ac, int act);
+/* The channel's feeds (REQ-403): "Add a feed", for those who may; and a
+ * feed's "Remove" at (x, y) pressed -- 1 when one was. */
+ocg_rectf ocg_about_feed_add(void);
+int ocg_about_feed_remove_at(const oca_channel *ac, float x, float y);
+/* The channel's email address (REQ-177), for its managers, admins and owners:
+ * a press at (x, y) on Turn on, Copy, Make a new address, Turn off or who may
+ * write -- 1 when it was one of them. */
+int ocg_about_mail_at(ocg_window *hwnd, const oca_channel *ac, float x, float y);
 
 /* The one line Copy puts on the clipboard. */
 void ocg_about_text(const oca_model *m, char *out, size_t cap);

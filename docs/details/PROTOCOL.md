@@ -161,6 +161,13 @@ carrying the same frames:
 
 ---
 
+### 1.3 The web widget's endpoint
+
+The web widget ([WEB-WIDGET.md](./WEB-WIDGET.md)) is not this protocol: a site's visitor
+speaks JSON over `/widget/v1/` on the same port, HTTP or a WebSocket of text
+messages, and never signs in here. Its requests and frames are [WEB-WIDGET.md](./WEB-WIDGET.md)
+§4–§5; off (`OPENCHIME_WIDGET`), none of its paths is served.
+
 ## 2. Frame format
 
 Every frame on the wire is a fixed 8-byte header followed by a
@@ -221,8 +228,122 @@ type-specific payload. All multi-byte integers are **network byte order**
 > wrong, instead of connecting happily and then dropping the link on the first
 > undecodable frame.
 >
-> **The current version is 54** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
+> **The current version is 105** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
 > which is the authority; the per-version change notes live beside it). Version
+> 105 added the apps acting as a person (`APP_GRANTS_GET`, `APP_GRANTS`,
+> `APP_GRANT_REVOKE`) and `user_scope` on `APP_CODE_INFO`, all in §5.16t. Version
+> 104 added the name and icon an app posts under (`chat:write.customize`,
+> [APPS.md](./APPS.md) §7.3): `author_icon` on `BROADCAST` (§5.3), `author_name`
+> and `author_icon` on `THREAD_REPLY` (§5.10) and `EPHEMERAL` (§5.16t). Version
+> 103 added an external app's OAuth client secret (`client_secret` in
+> `APP_SECRETS`, `ROTATE_APP_CLIENT_SECRET`) and an external select's options
+> (`APP_OPTIONS_GET`, `APP_OPTIONS`), all in §5.16t. Version
+> 102 added apps, every frame of §5.16t, and `OCW_USER_BOT` in `USER_LIST`'s
+> `flags`. Version 101 added `PREVIEW_PAGE` and `PREVIEW_PAGE_INFO` (§5.14f);
+> 100, `MAIL_ADDRESS`, `MAIL_ADDRESS_INFO` and `OPEN_EMAIL_CONVERSATION`
+> (§5.9f); 99, `SET_EMAIL_PREFS` and `EMAIL_PREFS` (§5.9e). Version
+> 98 added `CALL_CAPTION`, a transcribed call's lines told to everyone in it as
+> they are heard (REQ-306, §5.17). Version
+> 97 added `GET_SIDEBAR_SUGGESTIONS` and `SIDEBAR_SUGGESTIONS`, the sections a
+> person's sidebar could have (REQ-234, §5.7e). Version
+> 96 added links as tabs: `as_tab` at the end of `SET_BOOKMARK` and of each
+> `BOOKMARKS` entry, `hidden_tabs` at the end of `CHANNEL_INFO` and of each
+> `CHANNEL_LIST` entry, and `UPDATE_CHANNEL` ops 12 to 15 (REQ-397, §5.7b). Version
+> 95 added starred and recent files: `kind` on each `FILE_FOLDERS` entry, the
+> files in Starred at the frame's end, and three `FILE_FOLDER_ITEM` ops (REQ-143,
+> §5.9b). Version
+> 94 added `EDIT_SNIPPET` and `SNIPPET_EDITED`, and appended `edited_at_ms` to a
+> snippet's attachment entry. Version
+> 93 added `INVITEE_JOINED`, telling an inviter that the person their invitation
+> brought in has joined. Version
+> 92 appended `member_count` to each `CHANNEL_LIST` entry, for the directory.
+> Version
+> 91 added `FILE_ACCESS` and `FILE_ACCESS_INFO`, who can see a file (REQ-143,
+> §5.9b). Version
+> 90 added `LIST_CHANNEL_FEEDS`, `SET_CHANNEL_FEED` and `CHANNEL_FEEDS`, a
+> channel's RSS and Atom feeds, with the errors `FEED_LIMIT` and `FEED_INVALID`
+> (REQ-403, §5.7d). Version
+> 89 added search channels: `CREATE_SEARCH_CHANNEL`, `SET_SEARCH_QUERY` and
+> `SEARCH_CHANNEL_INFO`, and a channel's kind `2` (§5.7c). Version
+> 88 appended `draft_id` and `name` to `SET_DRAFT`, and `name` to `DRAFT`: named
+> drafts beside the composer's, with the error `TOO_MANY_DRAFTS` (REQ-223). Version
+> 87 added `GET_CHANNEL_INFO`, one channel's `CHANNEL_INFO` read by the asker
+> alone (§5.4). Version
+> 86 appended `pronunciation` (str) to `SET_PROFILE`, `PROFILE_INFO` and each
+> `USER_LIST` entry, how a name is said, and `user_id` (u64) to
+> `VOICE_PREVIEW_GET`, which then speaks it (REQ-240). Version
+> 85 appended `uploader_id` to `LIST_FILES`: one person's shared files. Version
+> 84 added `CALL_TRANSCRIBE` and `CALL_TRANSCRIPTION`, a call's transcript, and
+> `STT_BEGIN`'s mode `3`, a consenting participant's speech for it (REQ-306,
+> §5.17). Version
+> 83 let several people share screens at once: `CALL_STATE` lists every sharer
+> after `rec_by`, `CALL_SHARE_SUB` chooses whose share a viewer is sent, and
+> `SHARE_LIMIT` refuses a fifth (REQ-161). Version
+> 82 put `transcript_id` after `poster_id` in a video's attachment entry and in
+> `ATTACH_MEDIA_SET`, with its text for search, and added the transcript mode of
+> `STT_BEGIN` ([VIDEO-MESSAGES.md](./VIDEO-MESSAGES.md) §10b). Version
+> 81 appended `folder_id` to `LIST_FILES` and added `LIST_FILE_FOLDERS`,
+> `SET_FILE_FOLDER`, `FILE_FOLDER_ITEM` and `FILE_FOLDERS`, a person's own file
+> folders, with the errors `FOLDER_LIMIT` and `UNKNOWN_FOLDER` (REQ-143). Version
+> 80 appended `call_policy` to `CHANNEL_INFO` and to each `CHANNEL_LIST` entry,
+> added `UPDATE_CHANNEL` ops 9 to 11 and the error `CALLS_RESTRICTED` (REQ-301). Version
+> 79 added `RECAP_SET` and `RECAP`, a person's daily recap (REQ-310, §5.16m). Version
+> 78 added `SUMMARIZE`'s scope 6, a text file's summary, with `attachment_id`
+> appended (REQ-310). Version
+> 77 added to-do: `SAVE_ITEM`'s ops done and not done, `done_at_ms` appended to
+> `SAVED_UPDATED` and `SAVED_MSG`, `SET_TODO`, `TODO_ITEM` and `TODOS`, and the
+> activity kind `OCW_ACT_TODO` (REQ-231, REQ-283). Version
+> 76 added `HEAVY_QUEUED`, a read-aloud render or an export waiting for the
+> daemon's memory, and appended the heavy work's memory to `USAGE` (§5.14d). Version
+> 75 added the audio clip, `media_kind` `3`, with its length alone on an
+> attachment entry and in `ATTACH_MEDIA_SET` (REQ-273, §5.14a). Version
+> 74 added `PROPOSE_DM_CONVERSION`, `ANSWER_DM_CONVERSION`,
+> `WITHDRAW_DM_CONVERSION` and `DM_CONVERSION`: a DM made a private channel when
+> everyone in it agrees (REQ-400, §5.12). Version
+> 73 added `SET_CLOSED` and `CONVERSATION_CLOSED` and appended `closed` to each
+> `CHANNEL_LIST` entry: a DM closed for one person (REQ-399, §5.12). Version
+> 72 added `SET_LINKIFIER` and `LINKIFIERS`, the workspace's linkifiers
+> ([MARKDOWN.md](./MARKDOWN.md) §4), `LINKIFIERS` sent after sign-in. Version
+> 71 appended `post_policy` to `CHANNEL_INFO` and to each `CHANNEL_LIST` entry,
+> added `UPDATE_CHANNEL` ops 7 and 8 and the error `POSTING_RESTRICTED` (REQ-398,
+> §5.7a). Version
+> 70 added `LIST_DELETED_FILES`, `DELETED_FILES` and `RESTORE_FILE`, files a
+> delete took away (REQ-052). Version
+> 69 appended `last_seen` to each `USER_LIST` entry, for owners and admins
+> alone. Version
+> 68 appended `thread_root` to `SUMMARIZE`, for the thread scope (REQ-310).
+> Version
+> 67 added `SET_REMINDER` and `REMINDERS`, reminders for people and channels
+> (REQ-283). Version
+> 66 appended `name` to `LIST_FILES`: a search over file names and types, for
+> search's Files tab (§5.9b). Version
+> 65 added `GET_MESSAGE_VERSIONS` and `MESSAGE_VERSIONS`, an edited message's
+> earlier versions (REQ-051). Version
+> 64 added a channel's bookmarks: `LIST_BOOKMARKS`, `BOOKMARKS`, `SET_BOOKMARK`,
+> `REMOVE_BOOKMARK`, `MOVE_BOOKMARK` and the error `INVALID_BOOKMARK` (REQ-397,
+> §5.7b). Version
+> 63 appended `topic` and `description` to `CREATE_CHANNEL`, so a channel is
+> made with them (REQ-396, §5.7). Version
+> 62 appended `last_visit` (u64) and `may_leave` (u8) to each `CHANNEL_LIST`
+> entry, and added `CHANNEL_VISITED` (REQ-031). Version
+> 61 appended `section` (str) to `SET_PROFILE_FIELD` and to each field in
+> `PROFILE_FIELDS`, after `label`, and added the `date` and `person` kinds
+> (REQ-240). Version
+> 60 added an image's description: `alt` ends each attachment entry for an image
+> and ends `UPLOAD_BEGIN`, and `SET_ALT_TEXT` and `ALT_TEXT` change it (REQ-395,
+> §5.14g). Version
+> 59 added `ADD_TO_DM`, people added to a DM in place, and the error
+> `DM_EXISTS`. Version
+> 58 put `from_thread` (u64) in `CALL_START` after `from_channel`, and `kind` (u8)
+> and `call_id` (u64) in `THREAD_REPLY` after `also_channel`: a call started from a
+> thread leaves its card there (REQ-304). Version
+> 57 gave `SEARCH`'s `has_mask` four more filters: a reaction, pinned, in a
+> thread, saved (REQ-081). Version
+> 56 added `SET_SEARCH_EXCLUDE` and `SEARCH_EXCLUDED`, the conversations a person
+> leaves out of their search. Version
+> 55 added `CLOCK_ADVANCE` and `CLOCK_ADVANCE_DONE`, a test harness's clock, and
+> made `SYNC` wait for the work done off the writer too, both answered only by
+> a daemon with its test hooks on (§5.16s). Version
 > 54 added `SYNC` and `SYNC_DONE`, a test harness's barrier, answered only by a
 > daemon with its test hooks on (§5.16s). Version
 > 53 appended `channel_id` (u64) to `SEARCH`, after `cursor_rank`: a search
@@ -270,6 +391,11 @@ type-specific payload. All multi-byte integers are **network byte order**
 > client and daemon ship together (ARCH-61) there is no compatibility window to
 > preserve — only a mismatch to detect loudly, which is why a frame *layout*
 > change moves the number even when it adds one byte.
+> Version 99 added `SET_EMAIL_PREFS` and `EMAIL_PREFS`, a person's email settings.
+> Version 101 added `PREVIEW_PAGE` and `PREVIEW_PAGE_INFO`, one page of a PDF.
+>
+> Version 100 added `MAIL_ADDRESS`, `MAIL_ADDRESS_INFO` and `OPEN_EMAIL_CONVERSATION`, email
+> into the workspace.
 
 ### 2.1 Size limits (ARCH-30, REQ-054)
 
@@ -632,6 +758,7 @@ tenant-monotonic (ARCH-43).
 | `parent_id`    | u64  | The thread root of a reply also posted to the channel (REQ-062, §5.10), which a replay of the main scroll carries with it; `0` for a message that is not a reply. Since version 36. |
 | `call_id`      | u64  | The call a call message is about (kind `1`, §5.17); `0` for any other message, and for a missed-call line from before version 49. Since version 49. |
 | `via`          | str  | The AI client a person posted the message through ([AUTH.md](./AUTH.md) §8.13), which a client shows as "via <client>" beside the author; empty for any other message. Since version 51. |
+| `author_icon`  | str  | The icon an app posted it under ([APPS.md](./APPS.md) §7.3): an emoji's `:name:` or an https address, at most 500 bytes (more is malformed); empty for none. A client draws the emoji in the avatar's place and never fetches an address. Since version 104. |
 | `body`         | lstr | Message body (§7).                           |
 
 `broadcast_stored` is the daemon's answer to whether a broadcast mention
@@ -688,6 +815,14 @@ nothing, so idle re-acks are silent. One naming the receiving user is that
 user's own position moved by `SET_READ_CURSOR` (REQ-235), from this device or
 another: the client puts its read position there, backwards included, and counts
 its unread badge again.
+
+**`GET_CHANNEL_INFO` (C → S), `0x0189`** `{ channel_id: u64 }` (since version
+87) — one channel's `CHANNEL_INFO`, as a change to it would send it, with its
+`creator_id` and `managers` (REQ-036b), which `CHANNEL_LIST` does not carry.
+It is answered to the asking connection alone, not the person's other devices,
+and gated as `GET_CHANNEL_DESCRIPTION` is below: a public channel's to anyone in
+the workspace, a private one's or a DM's to its members, and `UNKNOWN_CHANNEL`
+to anyone else. Asking changes nothing, a membership through a group included.
 
 **`GET_CHANNEL_DESCRIPTION` (C → S), `0x008C`** `{ channel_id: u64 }` and
 **`CHANNEL_DESCRIPTION` (S → C), `0x008D`** `{ channel_id: u64, description:
@@ -748,6 +883,20 @@ whose copy doubles as the acknowledgement:
 | `author_id`  | u64  | The message's author.                            |
 | `edited_at`  | u64  | Server edit time, ms since epoch UTC (REQ-051).  |
 | `body`       | lstr | The new body (§7).                               |
+
+A backfill or a page of history sends a `MSG_EDITED` for each edited message
+it carries, after its `BROADCAST`s, so the "edited" marker survives a reload.
+
+**Earlier versions (REQ-051).** Each edit keeps the body it replaced.
+**`GET_MESSAGE_VERSIONS` (client → server), msg_type `0x016D`** — `channel_id`
+(u64), `message_id` (u64) — is answered by **`MESSAGE_VERSIONS` (server →
+client), `0x016E`**: `channel_id` (u64), `message_id` (u64), `count` (u16, at
+most 20), then `count` × { `replaced_at` (u64, ms), `body` (lstr) }, newest
+first; as many of the newest as fit in a frame. A message never edited has
+none. Refused with `FORBIDDEN` to anyone who may not read the channel or from
+whom the message is withheld, and `UNKNOWN_MESSAGE` for a deleted or unknown
+message. In an encrypted DM each body is the ciphertext that was sent, and the
+client opens it as it does a body.
 
 An edit notifies nobody and stores no mentions: the message keeps those its
 send stored. So `MSG_EDITED` carries no `broadcast_stored` (§5.3) and a client
@@ -837,6 +986,9 @@ msg_type `0x0051`** describing the channel and the caller's membership:
 | `e2e`        | u8   | `1` for an encrypted DM (§5.19, [PRIVATE-DM.md](./PRIVATE-DM.md)), whose message bodies the daemon cannot read; `0` otherwise. |
 | `creator_id` | u64  | Who created the channel (since version 42); `0` when not known — every channel made before then, and every DM. |
 | `n_managers` | u16  | The channel's managers (since version 42, REQ-036b), then that many `u64` ids, at most 64. `0` when it has none. |
+| `post_policy` | u8  | Who may post (since version 71, REQ-398): `0` everyone, `1` its managers, admins and owners alone. `0` for a DM. |
+| `call_policy` | u8  | Who may start a call from it (since version 80, REQ-301): `0` everyone, `1` its managers and admins, `2` nobody. Always `0` for a DM. |
+| `hidden_tabs` | u8  | The tabs hidden in it (since version 96, REQ-397): `1` Files & links, `2` Pins, or both. Always `0` for a DM. |
 
 Failures are non-fatal `ERROR` frames carrying the `channel_id` (8 bytes,
 big-endian) in `context`: `UNKNOWN_CHANNEL`, `NOT_A_MEMBER`, `FORBIDDEN`,
@@ -850,6 +1002,8 @@ auto-joins; replies `CHANNEL_INFO`.
 |-------------|------|----------------------------------------------------------|
 | `name`      | str  | 1..64 bytes (`INVALID_CHANNEL` otherwise).               |
 | `is_public` | u8   | `1` public, `0` private.                                 |
+| `topic`     | str  | As of 63: at most 250 bytes, empty for none (`INVALID_CHANNEL` past it, and no channel is made). |
+| `description` | str | As of 63: at most 1,000 bytes, empty for none (the same). |
 
 **`LIST_CHANNELS` (client → server), msg_type `0x0052`** — empty payload;
 replies **`CHANNEL_LIST` (server → client), msg_type `0x0053`** with every
@@ -878,7 +1032,11 @@ Each entry, in wire order:
 `kind` (u8 — `0` channel, `1` DM) · `last_message_at` (u64) · `unread` (u32) ·
 `peer_id` (u64) · `topic` (str) · `archived` (u8) · `created_at` (u64) ·
 `preview` (str) · `preview_author` (u64) · `preview_action` (u8) · `n_peers` (u16)
-followed by `n_peers` × `u64` participant ids · `e2e` (u8, as `CHANNEL_INFO`'s).
+followed by `n_peers` × `u64` participant ids · `e2e` (u8, as `CHANNEL_INFO`'s) ·
+`post_policy` (u8, as `CHANNEL_INFO`'s, since version 71).
+`closed` (u8, since version 73: a DM this person closed, §5.12).
+`call_policy` (u8, as `CHANNEL_INFO`'s; since version 80), then
+`member_count` (u32, how many members the channel has; since version 92).
 `preview_action` is `1` when the
 newest message is an action (REQ-058, §5.16l): `preview` is then its action
 text, read beside `preview_author`. An encrypted DM's `preview` is always empty
@@ -899,7 +1057,13 @@ unless the caller was already invited. Replies `CHANNEL_INFO` (`joined=1`).
 **`LEAVE_CHANNEL` (client → server), msg_type `0x0055`** `{ channel_id: u64 }` —
 drops the caller's membership (idempotent); refused with `MEMBER_VIA_GROUP`
 when they are in only through a group (§5.16k). Replies `CHANNEL_INFO`
-(`joined=0`).
+(`joined=0`), to the caller's other connections too, and the remaining members
+are sent one with the people as they are now. On a DM it leaves a **group
+message** (three or more people, REQ-056): the conversation says "@name left.",
+and becomes the remaining people's, `OPEN_GROUP_DM` or `OPEN_DM` of them
+returning it unless they already had one. A DM of two, with oneself or
+end-to-end encrypted is `UNKNOWN_CHANNEL`: it is closed (§5.16), not left. A
+proposal to make it a channel is withdrawn (`DM_CONVERSION` with no proposer).
 
 **`INVITE_TO_CHANNEL` (client → server), msg_type `0x0056`**
 `{ channel_id: u64, user_id: u64 }` — any existing **member** may add another
@@ -942,7 +1106,7 @@ exists is never rewritten, and a self-hosted daemon creates it bare.
 | Field        | Type | Notes                                                    |
 |--------------|------|----------------------------------------------------------|
 | `channel_id` | u64  | The channel to change.                                   |
-| `op`         | u8   | `0` set-topic · `1` rename · `2` archive · `3` unarchive · `4` make private · `5` make public · `6` set description (§5.4). |
+| `op`         | u8   | `0` set-topic · `1` rename · `2` archive · `3` unarchive · `4` make private · `5` make public · `6` set description (§5.4) · `7` let only managers and admins post · `8` let everyone post (since version 71) · `9` calls by everyone · `10` calls by managers and admins · `11` calls by nobody (since version 80). |
 | `value`      | str  | The new topic (≤250 bytes, empty clears it), name (≤64) or description (≤1,000). Ignored for archive/unarchive and private/public. |
 
 One frame for every verb because they all mutate one row and all fan out the same
@@ -952,16 +1116,41 @@ state — the op *is* the difference.
 description** (already visible to the channel, corrected in seconds); **owner/admin,
 or a manager of the channel** (§5.7), for rename, archive and unarchive, and
 **owner/admin only** for a change of visibility: they change what people *not*
-looking at the channel see. On a public demo ([AUTH.md](./AUTH.md) §8.12) the topic
+looking at the channel see. Ops `9` to `11` set who may start a call from the
+channel (REQ-301, `call_policy`): owner/admin or a manager of the channel, as
+for a rename; the change is audited (`channel.call_policy`) and said in the
+channel. A `CALL_START` from a channel whose policy the starter does not meet
+is refused with the non-fatal `CALLS_RESTRICTED`; one from Calls home, a DM,
+and a `CALL_JOIN`, are untouched. On a public demo ([AUTH.md](./AUTH.md) §8.12) the topic
 and the description are an owner's or admin's too — a demo's channels say what the
 demo is — and a member's attempt is `FORBIDDEN`.
 
 On success the daemon replies **`CHANNEL_INFO`** to the actor and **fans the same
 frame to every other member** — a rename or archive changes what everyone's
 sidebar should say. `CHANNEL_INFO` therefore carries `topic` and `archived`.
+Ops `7` and `8` set who may post (REQ-398): its managers, admins and owners
+alone, or everyone again, the value ignored. They are a manager of the
+channel's, an admin's or an owner's, as a rename is (`FORBIDDEN` otherwise); a
+DM has none (`INVALID_CHANNEL`). Every member is told with `CHANNEL_INFO`, the
+channel says who changed it, and it is audited (`channel.post_policy`). While
+only managers and admins may post, anyone else's `SEND` (and so a poll),
+`SEND_REPLY`, and `MOVE_MESSAGE` into the channel is refused with the
+non-fatal **`POSTING_RESTRICTED` (3096)**; reactions, pins and the rest are not,
+and nor is a post through an incoming webhook, which no member makes.
+
 Op `6` is the exception: it sends **`CHANNEL_DESCRIPTION`** (§5.4), not
 `CHANNEL_INFO`, to the actor and every other member — the description does not
 ride the channel-state frame, so a sidebar has nothing to redraw.
+
+Each entry ends with **`last_visit`** (u64, ms): when I last opened the
+channel, as `CHANNEL_VISITED` stamped it, or when I joined it if never; 0 when
+I am not a member. Then **`may_leave`** (u8): 1 when I could leave it, 0 when
+I am not a member or am in only through a group. A client offers to tidy up
+joined channels not opened for 30 days from these two.
+
+**`CHANNEL_VISITED` (client → server), msg_type `0x0165`** — `channel_id`
+(u64): I opened this channel. The daemon stores the time for a member, at most
+once an hour a channel, and answers nothing; for anyone else it does nothing.
 
 `CHANNEL_LIST` entries also carry a **`preview`** (the newest top-level message,
 truncated to 120 bytes, tombstones skipped) and its **`preview_author`**. A client
@@ -999,6 +1188,91 @@ taken — the same unique-name rule as create, §5.7), or `INVALID_CHANNEL` (emp
 or oversized name, oversized topic, or **any of these attempted on a DM** — a DM
 has no name to rename and archiving one is a different feature).
 
+### 5.7b A channel's bookmarks (REQ-397)
+
+A channel's standing links, in order, shown beside its tabs. A bookmark is a
+title (1 to 80 bytes) and an address (at most 2048 bytes): an `http` or `https`
+address, the whole of it one link as [MARKDOWN.md](./MARKDOWN.md) §4 makes one, or an OpenChime
+permalink; a message or a file is bookmarked by its permalink. At most 32 a
+channel. Any member of the channel lists them; its managers, admins and owners
+change them; nobody does while it is archived; a DM has none.
+
+1. **`LIST_BOOKMARKS` (C → S), `0x0168`** `{ channel_id: u64 }` — answered by
+   `BOOKMARKS`. A non-member is refused `NOT_A_MEMBER`, a DM `INVALID_CHANNEL`.
+2. **`BOOKMARKS` (S → C), `0x0169`** `{ channel_id: u64, count: u16, count ×
+   (id: u64, title: str, address: str) }` — the whole list, in order: to whoever
+   listed it, and after every change to every connected member.
+3. **`SET_BOOKMARK` (C → S), `0x016A`** `{ channel_id: u64, bookmark_id: u64,
+   title: str, address: str }` — `bookmark_id` 0 adds one at the end; any other
+   edits that one.
+4. **`REMOVE_BOOKMARK` (C → S), `0x016B`** `{ channel_id: u64, bookmark_id: u64 }`
+   — the rest close the gap.
+5. **`MOVE_BOOKMARK` (C → S), `0x016C`** `{ channel_id: u64, bookmark_id: u64,
+   position: u16 }` — to `position`, counted from 0, past the end meaning last.
+
+   Since version 96 each entry and `SET_BOOKMARK` end with `as_tab` (u8): `1` for
+   one shown as a tab after the channel's own, at most 5 of them
+   (`OCW_MAX_TAB_BOOKMARKS`), a sixth refused `INVALID_BOOKMARK`, as is a tab
+   whose address is not a permalink to a message (a file's is its message's). The same people
+   hide Files & links or Pins for everyone in the channel, and show them again,
+   with `UPDATE_CHANNEL` ops `12` (hide Files), `13` (show Files), `14` (hide
+   Pins) and `15` (show Pins), answered with `CHANNEL_INFO` and audited as
+   `channel.tabs`; Messages and About are never hidden.
+
+A change by anyone but a manager of the channel, an admin or an owner is
+refused `FORBIDDEN`; in an archived channel `CHANNEL_ARCHIVED`; a title or
+address out of bounds, an address that is not one of the two kinds, a 33rd
+bookmark or one that is not there, `INVALID_BOOKMARK`. Each refusal's `context`
+is the channel id.
+
+### 5.7c Search channels (protocol 89, REQ-401, REQ-402)
+
+A channel whose contents are what its query finds ([SEARCH-CHANNELS.md](./SEARCH-CHANNELS.md)).
+Its `CHANNEL_INFO` and `CHANNEL_LIST` entry carry kind `2`; it is read through the
+history frames unchanged, each match sent as its own message at its top level.
+
+**`CREATE_SEARCH_CHANNEL` (C → S), `0x018A`** `{ name: str, query: str, scope: u8 }`
+— `scope` `0` public channels only, `1` also the maker's private channels and DMs;
+an empty name takes the query. Answered to every member with `CHANNEL_INFO` and
+`SEARCH_CHANNEL_INFO`; refused `SEARCH_QUERY` or `SEARCH_LIMIT`.
+
+**`SET_SEARCH_QUERY` (C → S), `0x018B`** `{ channel_id: u64, query: str }` — its
+maker only (else `FORBIDDEN`); a notice in it says so, and its members are sent
+`SEARCH_CHANNEL_INFO`.
+
+**`SEARCH_CHANNEL_INFO` (S → C), `0x018C`** `{ channel_id: u64, query: str, scope: u8,
+creator_id: u64 }` — when one is made or its query changes, and for each one a
+member holds after their `CHANNEL_LIST`.
+
+A message or reply stored that a query finds is sent into that search channel as a
+`BROADCAST`. Posting into one is refused `SEARCH_CHANNEL`, as are rename, topic,
+visibility and archive; inviting into a personal one is refused `SEARCH_PERSONAL`.
+
+### 5.7d A channel's feeds (REQ-403)
+
+The RSS and Atom feeds a channel follows: at most 10, each an `http` or `https`
+address of at most 2048 bytes, followed once. Any member of the channel lists
+them; its managers, admins and owners add and remove them; a DM has none. What
+a feed posts arrives as a `BROADCAST` whose `author_name` is the feed's title.
+
+1. **`LIST_CHANNEL_FEEDS` (C → S), `0x01C0`** `{ channel_id: u64 }` — answered
+   by `CHANNEL_FEEDS`. A non-member is refused `NOT_A_MEMBER`.
+2. **`SET_CHANNEL_FEED` (C → S), `0x01C1`** `{ op: u8, channel_id: u64,
+   feed_id: u64, url: str }` — `op` 1 adds `url` (`feed_id` ignored), 0 removes
+   `feed_id` (`url` ignored).
+3. **`CHANNEL_FEEDS` (S → C), `0x01C2`** `{ channel_id: u64, n: u16, n ×
+   (feed_id: u64, url: str, title: str, added_by: u64, paused: u8,
+   last_ok_ms: u64) }` — the whole list, in the order the feeds were added: to
+   whoever listed it, and to every connected member after a change, after a
+   fetch that titles a feed, and when a feed is paused or answers again.
+   `title` is empty until a fetch has given one; `last_ok_ms` is 0 until a
+   fetch has answered.
+
+A change by anyone but a manager of the channel, an admin or an owner, or in a
+DM, is refused `FORBIDDEN`; an address that is not `http`/`https` with a host,
+one the channel already follows, or a `feed_id` not in the channel,
+`FEED_INVALID`; an 11th feed, `FEED_LIMIT`.
+
 ### 5.8 Tenant administration (REQ-030, REQ-033)
 
 Managing the tenant's people: enumerating them, changing roles, and adding or
@@ -1021,7 +1295,13 @@ Each entry, in wire order:
 `status_emoji` (str) · `status_text` (str) · `full_name` (str) ·
 `pronouns` (str) · `voice_id` (str) · `flags` (u8, since version 30) ·
 `ooo_start` (u64) · `ooo_end` (u64) · `ooo_message` (str) (the three since
-version 41).
+version 41) · `last_seen` (u64, since version 69) · `pronunciation`
+(str, since version 86).
+
+`last_seen` is when the person last used any of their sessions, in ms since
+the epoch, in the list an owner or an admin asks for (`LIST_USERS`): when each
+member was last around is an administrative fact. Every other list, and every
+list sent to anyone else, carries `0`.
 
 `ooo_*` is the person's **out of office** (`SET_OUT_OF_OFFICE`, §5.21), as
 stored: in force while `ooo_start` ≤ now < `ooo_end`, which the client decides,
@@ -1041,6 +1321,10 @@ wherever a name appears, lists it below the people in a channel's member list,
 and shows no presence, status or local time for it. A new bit in the same byte,
 so the entry's layout and the version are unchanged; a client that does not
 know it shows the agent as a person.
+
+`flags` bit `0x04` (`OCW_USER_BOT`) marks **an app's bot** ([APPS.md](./APPS.md)
+§2): shown with the app's name and icon and an **App** mark, and opening its
+DM shows the app's Home tab beside the messages.
 
 A **phone number is deliberately absent**: it is contact detail rather than
 something drawn beside a name, and every member's number in every roster
@@ -1111,6 +1395,29 @@ account with the invite's role and ends with the token the client presents on
 expired or consumed token, or a taken username, shows the form again,
 non-disclosing by design. (`0x0047 REDEEM_INVITE` once carried this in a frame;
 the number is retired.)
+
+**The sidebar's suggestions** (REQ-234, §5.7e, since version 97). Sections a
+person could sort their channels into, for a client to offer; nothing is sorted
+by the daemon.
+
+- **`GET_SIDEBAR_SUGGESTIONS` (C → S), `0x01C8`** `{}`.
+- **`SIDEBAR_SUGGESTIONS` (S → C), `0x01C9`** `{ n: u8, n × { kind: u8,
+  count: u16, count × channel_id: u64 } }`, to the asker: at most three, each of
+  2 to 32 channels, by name. `kind` `0` is **Unread often**, channels with
+  messages on at least 8 of the last 14 days; `1` **Announcements**, at least 5
+  messages in the last 30 days, all by three people or fewer; `2` **Quiet**, at
+  least 30 days old with no message in the last 30. They are the person's joined
+  channels, archived ones and DMs left out; one that fits several is in the
+  first. Days are UTC, and the daemon's own notices do not count.
+
+**`INVITEE_JOINED` (server → client), msg_type `0x01C5`** (since version 93)
+`{ user_id: u64 }` — someone an invitation of this person's brought in has
+joined: an account made on the sign-up page with their invitation, or at a
+first sign-in by an invitation bound to the person's address. Sent to each of
+the inviter's connections, after the `USER_LIST` of one that tells everyone the
+newcomer's row. The daemon keeps who invited each account (`users.invited_by`,
+[SCHEMA.md](./SCHEMA.md) §3dg); the first-run setup token and every other way
+in invites nobody.
 
 **`RESET_CREDENTIAL` (client → server), msg_type `0x001D`** `{ user_id: u64, clear_factors: u8 }`
 — an owner or admin makes a one-time link for a local account ([AUTH.md](./AUTH.md) §2). Who
@@ -1287,9 +1594,14 @@ discover who is in a private channel you were never invited to
 (`NOT_A_MEMBER`). `LIST_FILES` and `LIST_PINS` follow the same rule.
 
 **`LIST_FILES` (client → server), msg_type `0x003D`**
-`{ channel_id: u64, before_ms: u64, before_id: u64 }` streams
+`{ channel_id: u64, before_ms: u64, before_id: u64, name: str, folder_id: u64, uploader_id: u64 }` streams
 **`FILE_ENTRY` (`0x003E`)** newest-first, then **`FILES` (`0x003F`)**
 `{ channel_id, count: u32, more: u8 }`.
+
+`name` (protocol 66, at most 128 bytes) narrows the list to files whose name
+or type holds it, ignoring case: what search's Files tab asks for, across every
+channel the asker reads (`channel_id` 0). Empty lists every file, as before.
+The same readability rules hold, and it pages as any list does.
 
 A page holds at most 200 rows (the most the frame budget allows; in development
 mode `OPENCHIME_DEV_FILE_PAGE` may shorten it). `before_ms`/`before_id` are the **keyset cursor**: the
@@ -1312,8 +1624,8 @@ not sending it. Search pages the same way (§5.11).
 | `reclaimed`     | u8   | `1` when the bytes are gone (REQ-215/217); the row is kept so the loss is visible, but there is nothing to download. |
 | `filename`      | str  | As uploaded.                                          |
 | `mime`          | str  | Declared type; **type filtering is client-side over this**. |
-| `media_kind`    | u8   | `1` for a video message (§5.14a), else `0` — so the view can list it as video. |
-| `duration_ms`   | u32  | A video message's length; `0` otherwise.              |
+| `media_kind`    | u8   | `1` for a video message, `3` for an audio clip (§5.14a), else `0` — so the view can list it as video or audio. |
+| `duration_ms`   | u32  | A video message's or an audio clip's length; `0` otherwise. |
 
 **`channel_id` 0 means "every channel I am a member of"** — the same query with a
 membership filter instead of a channel filter, which is what makes a
@@ -1322,8 +1634,64 @@ workspace-wide files view free rather than a second op.
 Pending uploads (`message_id` NULL, §5.14) are **excluded**: an upload that never
 reached a message was never shared with anyone.
 
+**`uploader_id`** (since version 85), when not `0`, lists only the files that
+person shared (a profile card's View files). **`folder_id`** (since version 81), when not `0`, lists the files in that folder
+of the asker's in place of a channel's (`channel_id` is then ignored), paged the
+same way and filtered as the workspace-wide form is: only files on a message, in
+a conversation the asker is in, not withheld from them. A folder that is not
+theirs is refused with the non-fatal `UNKNOWN_FOLDER`.
+
+**A person's own file folders** (REQ-143, since version 81). Personal: nobody
+else sees them. At most 50 folders (`OCW_MAX_FILE_FOLDERS`) of 500 files
+(`OCW_MAX_FOLDER_FILES`), each named in 1 to 64 bytes (`OCW_FOLDER_NAME_MAX`),
+not blank and without control characters.
+
+- **`LIST_FILE_FOLDERS` (C → S), `0x0182`** `{}`: answered with
+  `FILE_FOLDERS`, to the asker. A client asks at sign-in, as for drafts.
+- **`SET_FILE_FOLDER` (C → S), `0x0183`** `{ op: u8, folder_id: u64, name:
+  str, position: u16 }`. `op` `1` create (`name`; it goes last), `2` rename
+  (`folder_id`, `name`), `3` delete (`folder_id`; its files stay where they
+  were shared), `4` move (`folder_id` to `position`, `0` first; the rest keep
+  their order).
+- **`FILE_FOLDER_ITEM` (C → S), `0x0184`** `{ op: u8, folder_id: u64,
+  attachment_id: u64 }`. `op` `1` puts a file the person can read in the
+  folder (again is a no-op), `0` takes it out. Since version 95, three with
+  `folder_id` `0`: `2` stars the file, `3` unstars it, and `4` says it was
+  opened, which puts it at the top of Recent.
+- **`FILE_FOLDERS` (S → C), `0x0185`** `{ n: u16, n × { folder_id: u64,
+  name: str, position: u16, count: u16, kind: u8 }, n_starred: u16, n_starred ×
+  attachment_id: u64 }`: all the person's folders, in order; `count` is of the
+  files in each they can read now. `kind` is `0` one of their own, `1`
+  **Starred**, `2` **Recent**, and the frame ends with the files in Starred, so
+  a client knows which are; both since version 95. After any change, to every
+  connection of theirs, the asker's among them.
+
+Starred and Recent are reserved: each is made when it is first wanted and is
+listed before the rest; neither counts toward the 50, and renaming, moving or
+deleting one is refused with the non-fatal `FORBIDDEN`, as is putting a file in
+Recent with `op` `1`. Recent keeps the 20 files opened last
+(`OCW_RECENT_FILES`); `LIST_FILES` gives it newest opened first, in one page.
+
+Refusals are non-fatal `ERROR`s to the asker: `FOLDER_LIMIT` (a cap reached),
+`UNKNOWN_FOLDER` (no such folder of theirs, or a bad name) and
+`UNKNOWN_ATTACHMENT` (a file they cannot read).
+
 Both lists are refreshed on open and never cached — a client holds nothing on
 disk (ARCH-88), and both change from other clients.
+
+**Who can see a file** (REQ-143, since version 91): the members of the
+conversation it was posted in. A forward carries the message, not the file's
+sharing, so the conversations it was forwarded into are not counted.
+
+- **`FILE_ACCESS` (C → S), `0x01C3`** `{ attachment_id: u64 }`: answered with
+  `FILE_ACCESS_INFO`, to the asker.
+- **`FILE_ACCESS_INFO` (S → C), `0x01C4`** `{ attachment_id: u64, channel_id:
+  u64, kind: u8, name: str, members: u32 }`: the conversation it was posted in,
+  its kind (`0` a channel, `1` a DM) and name (`""` for a DM), and how many
+  people are members of it.
+
+A file the asker cannot read is refused with the non-fatal `FORBIDDEN`; one
+that is not on a message, or whose bytes are gone, `UNKNOWN_ATTACHMENT`.
 
 ### 5.9c Saved items and the activity feed (REQ-231, REQ-139, ARCH-95)
 
@@ -1332,7 +1700,10 @@ Both are **per-user** surfaces, and neither fans out to anyone else.
 **`SAVE_ITEM` (client → server), msg_type `0x0062`** `{ message_id: u64, op: u8, remind_at_ms: u64 }`
 (`1` save, `0` unsave). You may save anything in a channel you are a member of
 (`NOT_A_MEMBER` otherwise, even for a public channel you can read; `FORBIDDEN`
-in an encrypted DM); a tombstone cannot be saved. Replies **`SAVED_UPDATED` (`0x0063`)** `{ message_id, op, saved_at, remind_at_ms: u64 }` **to
+in an encrypted DM); a tombstone cannot be saved. Op `2` checks a saved message
+off as done and `3` makes it not done again (protocol 77, REQ-231): it stays
+saved, its reminder kept but not fired while done; a message not saved is
+refused `UNKNOWN_MESSAGE`. Replies **`SAVED_UPDATED` (`0x0063`)** `{ message_id, op, saved_at, remind_at_ms: u64, done_at_ms: u64 }` **to
 each of the actor's connections and nobody else's** — a personal bookmark has no
 one else to announce it to, and their other devices show it. Saving twice
 reports the **original** `saved_at`, so a list ordered by when you saved does not
@@ -1358,6 +1729,24 @@ attachment's name, like a pin — a saved message is
 usually far outside loaded history — and, last, an `action` byte (REQ-058,
 §5.16l): `1` when the message is an action, its body then being the action text, then its reminder, `0` for none. Entries whose channel you have since left are
 omitted: leaving a channel must stop it leaking through your saved list.
+Each entry ends with `done_at_ms: u64`, `0` when not done; one done more than
+30 days ago is no longer listed, though it stays saved.
+
+**To-do items (REQ-231, protocol 77).** A person's own, not messages, private as
+saved items are. **`SET_TODO` (C → S, `0x017D`)** `{ op: u8, id: u64, text: str,
+due_ms: u64, remind_at_ms: u64 }`: op `1` adds one (`id` 0), `2` edits its text,
+due time and reminder, `3` deletes it, `4` checks it off and `5` makes it not done.
+`text` is 1 to 500 bytes (`INVALID_MESSAGE` otherwise); `due_ms` and
+`remind_at_ms` are `0` for none; no more than 500 may be open (`TODO_FULL`);
+another person's id reads as not there (`UNKNOWN_MESSAGE`). Each change is told
+to **every connection of the person** as **`TODO_ITEM` (S → C, `0x017E`)** `{ id:
+u64, text: str, due_ms: u64, remind_at_ms: u64, done_at_ms: u64, created_at_ms:
+u64, deleted: u8 }`, `deleted` 1 for one gone. `LIST_SAVED` is answered, after
+`SAVED`, with a `TODO_ITEM` for each open one and each done in the last 30 days,
+newest first, then **`TODOS` (S → C, `0x017F`)** `{ count: u32 }`. A to-do's
+reminder fires as a saved item's does, once and not while done: an
+`ACTIVITY_ENTRY` of kind `6` (`OCW_ACT_TODO`: `message_id` the item's id,
+`channel_id` 0, `text` its text), push, and a row in `LIST_ACTIVITY`.
 
 **`SET_COLLAPSED` (client → server), msg_type `0x0117`** `{ message_id: u64, on: u8 }`
 folds a message away for you (`1`), or opens it again (`0`). A message in a
@@ -1495,6 +1884,8 @@ member of the channel:
 | `broadcast_stored` | u8 | As on `BROADCAST` (§5.3): `1` when the reply's send stored a broadcast mention (REQ-221). Since version 32. |
 | `also_channel` | u8  | `1` when the reply is also in the channel's main scroll (REQ-062): the client shows it there too, from this one frame. Since version 36. |
 | `via`         | str  | As on `BROADCAST` (§5.3): the AI client the reply came through, else empty. Since version 51. |
+| `author_name` | str  | The name an app posted it under ([APPS.md](./APPS.md) §7.3), else empty. Since version 104. |
+| `author_icon` | str  | As on `BROADCAST` (§5.3). Since version 104. |
 | `body`        | lstr | The reply body.                                          |
 
 `participant` is the only per-recipient field on a fan-out frame, so the daemon
@@ -1599,7 +1990,7 @@ Implemented with a SQLite FTS5 index over message bodies (ARCH-15, [SCHEMA.md](.
 | `before_id`   | u64  | **Keyset paging cursor** — the id of the last row of the page before; `0` for the first page. Newest first, the next page is the lower ids; oldest first, the higher ones; by relevance, the rows after (`cursor_rank`, `before_id`). Not an offset, so a message posted mid-paging cannot make a row repeat or vanish. |
 | `from_name`   | str  | `from:` — restrict to one author. Empty for no constraint. |
 | `in_channel`  | str  | `in:` — restrict to one channel. Empty for no constraint. |
-| `has_mask`    | u8   | `has:` — bitmask, `0x01` file, `0x02` link, `0x04` image, `0x08` video. `0` for no constraint. |
+| `has_mask`    | u8   | `has:` and `is:` — bitmask, `0x01` file, `0x02` link, `0x04` image, `0x08` video, and since version 57 `0x10` a reaction, `0x20` pinned, `0x40` in a thread (a reply, or a root with replies), `0x80` saved by the searcher. `0` for no constraint. |
 | `after_ms`    | u64  | `after:` — lower time bound, ms since epoch UTC. `0` for none. |
 | `before_ms`   | u64  | `before:` — upper time bound. `0` for none. |
 | `sort`        | u8   | `0` newest first (by id, descending), `1` oldest first (by id, ascending), `2` by relevance (best match first, ties by id ascending). Relevance with no `query` text falls back to newest first: nothing ranks a filters-only search. Since protocol 28. |
@@ -1648,6 +2039,39 @@ and reject a DM id with `UNKNOWN_CHANNEL`.
 
 ---
 
+
+**Closing a DM (REQ-399).** A DM or group DM can be put out of one person's
+sidebar until someone says something in it. **`SET_CLOSED` (C → S), `0x0176`**
+`{ channel_id: u64, closed: u8 }` closes it (`1`) or opens it again (`0`) for the
+sender alone, and is answered by **`CONVERSATION_CLOSED` (S → C), `0x0177`**
+`{ channel_id: u64, closed: u8 }` to every one of their connections; nobody else
+is told, and nothing changes for them. It holds across a reconnect, as
+`CHANNEL_LIST`'s `closed`. A channel is refused with `INVALID_CHANNEL` (leave or
+archive it), an end-to-end DM with `FORBIDDEN`, and one the sender is not in with
+`NOT_A_MEMBER`. Any new message in it, top-level or a thread reply, from anyone,
+opens it again for whoever had closed it: clients take the message itself as the
+word. `OPEN_DM` or `OPEN_GROUP_DM` for it opens it too, and its opener's other
+connections get `CONVERSATION_CLOSED` with `closed` 0.
+**Turning a DM into a private channel (REQ-400).** Any participant of a DM or
+group DM, not an end-to-end one nor a DM with oneself, may propose a name:
+**`PROPOSE_DM_CONVERSION` (C → S), `0x0178`** `{ channel_id: u64, name: str }`,
+a channel's name (1 to 64 bytes) not taken; the proposer counts as agreeing,
+and one proposal waits at a time (`FORBIDDEN` for a second). The others answer
+with **`ANSWER_DM_CONVERSION` (C → S), `0x0179`** `{ channel_id: u64, agree: u8 }`;
+the proposer may take it back with **`WITHDRAW_DM_CONVERSION` (C → S),
+`0x017A`** `{ channel_id: u64 }`. One decline, or a withdrawal, ends it. Each
+step is said in the conversation by the workspace's sender ("@ana proposed
+turning this into #name", "@ben agreed", "@cy declined, so the proposal is
+withdrawn", "@ana withdrew the proposal"), whatever its channel-change notices
+are set to. When everyone has agreed the conversation becomes, in one step, a
+private channel of that name: its history, pins and threads kept, its key as a
+DM cleared (the same people opening a DM again get a new one), its proposer its
+creator and first manager; "This conversation is now #name." is said and every
+member gets `CHANNEL_INFO`. A name taken meanwhile withdraws the proposal
+instead. What is waiting is told with **`DM_CONVERSION` (S → C), `0x017B`**
+`{ channel_id: u64, proposed_by: u64, name: str, count: u16, count × agreed: u64 }`
+(`proposed_by` 0: none) to every member on each change, and to a person for
+each one waiting after their `CHANNEL_LIST`.
 ### 5.13 Presence and typing (REQ-120, REQ-121)
 
 Presence and typing are **ephemeral real-time state**, never persisted. Presence
@@ -1734,9 +2158,12 @@ with `TRANSFER_CANCEL`. Chunk `data` is bounded so each frame stays
 **Upload (client → server bytes):**
 
 1. **`UPLOAD_BEGIN` (C → S), `0x0080`** `{ channel_id: u64, idempotency_token:
-   16B, filename: str, mime: str, total_size: u64, media_kind: u8 }` — the client
+   16B, filename: str, mime: str, total_size: u64, media_kind: u8, alt: str }` — the client
    declares an upload targeting a channel/DM it can post to. `media_kind` is 2 for
-   a snippet's text (§5.14e) and 0 otherwise (protocol 44). The server authorizes
+   a snippet's text (§5.14e) and 0 otherwise (protocol 44). `alt` is an image's
+   description, empty for none, and ignored for a file that is not an image
+   (protocol 60, §5.14g); past 1,000 bytes, or not UTF-8, the upload is refused
+   with `MEDIA_INVALID` before a byte moves. The server authorizes
    membership, checks `total_size <= MAX_ATTACHMENT_SIZE` (and, for a snippet,
    at most 1 MiB), allocates an
    `attachment_id` + opaque storage key, and opens a streaming write to object
@@ -1788,7 +2215,8 @@ media_kind }` — `reclaimed` is a `u8`, 1 when the blob has been reclaimed by a
 storage pressure so the row is a tombstone (REQ-215) and no download id is offered;
 `media_kind` is a `u8`, `0` for an ordinary file and `1` for a video message, in
 which case `{ duration_ms: u32, width: u16, height: u16, poster_id: u64 }` follow
-(§5.14a); any other kind is a malformed frame — so every
+(§5.14a); `2` a snippet, its title, language and `edited_at_ms` following (§5.14e); `3` an audio clip,
+`{ duration_ms: u32 }` alone following; any other kind is a malformed frame — so every
 reader — live or via backfill (§6) — sees the attachment through the one message
 model, with no attachment-specific delivery path. Thread replies work the same
 way: `SEND_REPLY` carries the id list and `THREAD_REPLY` the metadata, live and
@@ -1821,6 +2249,7 @@ finalize are swept by a time-gated cleanup (ARCH-70). A new transfer may begin
 at once, even while the cancelled one's `UPLOAD_BEGIN` or `DOWNLOAD_BEGIN` is still
 being answered: whatever that answer is — its attachment, or a refusal — it
 belongs to the cancelled transfer and is dropped, never taken for the new one's.
+A `PREVIEW_PAGE` is the exception: cancelled, it is answered (§5.14f).
 
 ---
 
@@ -1833,7 +2262,9 @@ poster. Posting it is four steps, all on frames that already exist but one:
 1. Upload the poster JPEG (`UPLOAD_BEGIN` … `UPLOAD_OK`).
 2. Upload the MP4, `mime` `video/mp4`.
 3. **`ATTACH_MEDIA_SET` (C → S), `0x00DA`** `{ attachment_id: u64, media_kind: u8,
-   duration_ms: u32, width: u16, height: u16, poster_id: u64 }`, answered by
+   duration_ms: u32, width: u16, height: u16, poster_id: u64, transcript_id: u64,
+   transcript: str }` (the last two as of protocol 82: the transcript's upload, `0`
+   for none, and its text for search, at most 65 535 bytes), answered by
    **`ATTACH_MEDIA_OK` (S → C), `0x00DB`** `{ attachment_id: u64 }`, or an `ERROR`.
 4. `SEND` (or `SEND_REPLY`) with the video's id in the attachment list. The poster
    is **not** listed; the media row names it.
@@ -1846,7 +2277,10 @@ most `MAX_ATTACHMENT_SIZE`, and sent to clients as `WORKSPACE_INFO`'s
 `1`; the duration is `0` or over 300 000 ms; either dimension is odd, under 2, or
 over 1920×1080; the video is not `video/mp4` or has already been sent; or the
 poster is not a finalized, unsent `image/jpeg` of at most 1 MiB uploaded by the
-same user **to the same channel**, or is itself a video message. A second
+same user **to the same channel**, or is itself a video message; or a
+transcript is not, by the same rules, a `text/plain` upload of at most 65 535
+bytes, or its text is not whole UTF-8. A video's attachment entry carries
+`transcript_id` after `poster_id` (protocol 82). A second
 `ATTACH_MEDIA_SET` before the `SEND` replaces the first.
 
 **The duration is the client's report.** The daemon links no codec and cannot
@@ -1863,6 +2297,14 @@ is deleted.
 The media row then rides every attachment entry — `BROADCAST`, `THREAD_REPLY`,
 backfill, history and `LIST_THREAD` — and `FILE_ENTRY` (§5.9b). Search matches any
 video attachment with `has:video` (§5.11).
+
+**An audio clip (REQ-273)** is the MP4 alone, `mime` `audio/mp4`, then
+`ATTACH_MEDIA_SET` with `media_kind` `3` and its `duration_ms`; `width`, `height`
+and `poster_id` are `0` and on the wire as for any kind, and anything else in
+them is `MEDIA_INVALID`. The rules are a video's otherwise: the caller's own
+finalized, unreclaimed, unsent upload (`UNKNOWN_ATTACHMENT`), a length of 1 ms
+to 300 000 ms, the workspace's video cap (`MEDIA_TOO_LARGE`). On an attachment
+entry its `duration_ms` alone follows the kind.
 
 ### 5.14b Capabilities, workspace settings and read-aloud (REQ-291–295, ARCH-111)
 
@@ -1962,8 +2404,11 @@ is full, or the connection has asked for more than 60 renderings in a minute,
 `FORBIDDEN` when the caller cannot read the channel, and
 `UNKNOWN_MESSAGE` for an id that is not there.
 
-**`VOICE_PREVIEW_GET` (C → S), `0x00E2`** `{ voice_id: str }` — "let me hear this
-voice before I choose it" (REQ-292). The daemon renders `TTS_INFO`'s `preview`
+**`VOICE_PREVIEW_GET` (C → S), `0x00E2`** `{ voice_id: str, user_id: u64 }` — "let me hear this
+voice before I choose it" (REQ-292), or, with `user_id` not 0 (since version 86),
+"let me hear how this person's name is said" (REQ-240): their `pronunciation`,
+in `voice_id` or the daemon's first voice when that is not one of its own, and
+`NOT_RENDERABLE` when they have given none. The daemon renders `TTS_INFO`'s `preview`
 sentence in that voice and answers with the same `AUDIO_INFO` / `AUDIO_CHUNK` /
 `AUDIO_END` sequence, carrying **`message_id` 0**, which no message has. There is
 no gate beyond being signed in: the sentence is the daemon's own, not anyone's
@@ -1996,7 +2441,13 @@ input is not offered, which is the `stt` capability's to say.
 
 1. **`STT_BEGIN` (C → S), `0x00E4`** `{ segment_id: u32, mode: u8, channel_id: u64,
    thread_root: u64, idempotency_token: 16B, sample_count: u32 }` — `mode` `0` push
-   to talk, `1` free talk; `thread_root` `0` for the channel itself. In free talk the
+   to talk, `1` free talk, `2` a video message's transcript (protocol 82,
+   [VIDEO-MESSAGES.md](./VIDEO-MESSAGES.md) §10b: the words come back as in push to talk and nothing is
+   posted); `thread_root` `0` for the channel itself. In free talk the
+   to talk, `1` free talk, `3` a call's transcript (protocol 84: `channel_id` is the
+   call's id, and only a participant consenting to its transcript may send one,
+   else `ERROR FORBIDDEN`; the words come back as push to talk's do); `thread_root`
+   `0` for the channel itself. In free talk the
    target is checked with the post access `SEND` uses once `STT_END` arrives, before
    recognition; `STT_BEGIN` itself checks no access.
    16 kHz mono signed 16-bit little-endian PCM follows.
@@ -2059,6 +2510,15 @@ its bytes have been reclaimed; `UNKNOWN_ATTACHMENT` for an id that is not there 
 not yet sent; and `INTERNAL` when the transcode failed. A client sends it only when
 `CAPABILITIES` lists `h264-export`.
 
+
+**Waiting for memory.** A read-aloud render and an export ask the daemon's
+memory budget for heavy work first (ARCH-111, ARCH-135); while one waits,
+whoever asked for it is told so with **`HEAVY_QUEUED` (S → C), `0x017C`**
+`{ kind: u8, id: u64 }`, `kind` 1 a render (`id` the message, as `AUDIO_GET`
+named it) or 2 an export (`id` the attachment). It is sent once to each
+connection waiting when the job starts to wait, and at once to one that asks
+for it while it waits; the answer itself follows when it is made, as without
+it. Nothing is sent for voice input, recordings or summaries.
 ### 5.14e Snippets (REQ-226)
 
 A snippet is an **ordinary attachment** too: a `text/plain` upload of at most
@@ -2071,15 +2531,16 @@ it is three steps:
 2. **`ATTACH_MEDIA_SET`** with `media_kind` `2` (protocol 39). After the kind
    byte come `{ title: str, language: str, text: str }` in place of a video's
    facts: the title (1 to 120 bytes), the language (at most 16 bytes of `a`–`z`,
-   `0`–`9`, `+`, `#`, `-`; empty for plain), and the text's first 64 KiB, for
-   search. Answered `ATTACH_MEDIA_OK`, or `UNKNOWN_ATTACHMENT` as for a video,
+   `0`–`9`, `+`, `#`, `-`; empty for plain), and the text's first 65,535
+   bytes (the most a `str` carries), for search. Answered `ATTACH_MEDIA_OK`, or `UNKNOWN_ATTACHMENT` as for a video,
    `MEDIA_TOO_LARGE` past 1 MiB, and `MEDIA_INVALID` for an upload that is not
    `text/plain`, already sent, untitled, a language outside those characters, or
    text that is not UTF-8.
 3. `SEND` (or `SEND_REPLY`) with its id in the attachment list.
 
-An attachment entry of kind `2` carries `{ title: str, language: str }` after the
-kind byte, where a video's carries its facts. Search (`SEARCH`) finds a
+An attachment entry of kind `2` carries `{ title: str, language: str,
+edited_at_ms: u64 }` after the kind byte, where a video's carries its facts;
+`edited_at_ms` (since version 94) is 0 for one never edited. Search (`SEARCH`) finds a
 message by its snippet's title or text: such hits follow the message hits on the
 first page of a search with words and no filters, newest first, under the same
 read gate, their excerpt "Snippet: <title>". Deleting the message, or the
@@ -2090,6 +2551,24 @@ is a snippet, before any of its bytes are sent (`ATTACHMENT_TOO_LARGE`), and aga
 at `ATTACH_MEDIA_SET` when it is marked. Clients refuse a longer
 text before uploading it, and offer a paste of more than 40 lines or 4 KiB as
 one.
+
+**Editing one** (since version 94). The uploader uploads the new text and marks
+it, steps 1 and 2 above, and then, in place of a message, sends:
+
+- **`EDIT_SNIPPET` (C → S), `0x01C6`** `{ message_id: u64, attachment_id: u64,
+  new_attachment_id: u64 }` -- the new text in the place of the snippet
+  `attachment_id` on that message. Refused `FORBIDDEN` to anyone but the
+  uploader, or outside the workspace's edit window (`OPENCHIME_EDIT_WINDOW`, as a
+  message's edit is); `UNKNOWN_ATTACHMENT` when that snippet is not on that
+  message, deleted ones included; and `MEDIA_INVALID` unless the new one is the
+  asker's own finished snippet, in the same conversation and on no message yet.
+- **`SNIPPET_EDITED` (S → C), `0x01C7`** `{ message_id: u64, channel_id: u64,
+  attachment_id: u64, entry }` -- to every member's connections: `entry`, an
+  attachment entry, now stands where `attachment_id` stood.
+
+The old text is on no message from then on: it is out of search, which finds the
+new text, and its bytes go with the sweep of unsent uploads. No earlier version
+is kept.
 
 ### 5.14f Image previews (ARCH-137)
 
@@ -2120,6 +2599,17 @@ because a preview shows the image. Then, in order:
 3. **`PREVIEW_END` (S → C), `0x0145`** `{ attachment_id: u64, rung: u8 }` —
    everything sent.
 
+**A PDF's pages (REQ-416).** A PDF has the two rungs of its first page, and any one page at the
+expanded size for the asking. **`PREVIEW_PAGE` (C → S), `0x01D0`** `{ attachment_id: u64, page:
+u32 }`, page 0 the first, under the same gate. The daemon draws it while it serves the
+connection's other frames, then: **`PREVIEW_PAGE_INFO` (S → C), `0x01D1`** `{ attachment_id: u64, page: u32, pages:
+u32, width: u32, height: u32, mime: str, total_size: u64 }`, `pages` being how many there are;
+`PREVIEW_CHUNK`s and `PREVIEW_END` at rung `3`, which `PREVIEW_BEGIN` never takes. There being
+no such page, or no PDF that can be drawn, is `PREVIEW_MISSING`; a client does not fetch the
+original in its place. Each is answered once, however long the drawing takes: with the page,
+or with an `ERROR` naming the attachment. A `TRANSFER_CANCEL` of one stops the drawing and is
+answered `PREVIEW_MISSING`, unless the page was sent already; the next waits for that.
+
 One transfer at a time per connection, as for a download: a `PREVIEW_BEGIN`
 while another transfer runs is refused `TRANSFER_PROTOCOL` and the running one is
 left alone.
@@ -2136,6 +2626,25 @@ A client asks for the rung matching the size it will draw the image at ([CLIENT.
 viewer, the original only to save or open the file.
 
 ---
+
+### 5.14g An image's description (REQ-395)
+
+An image (an attachment whose `mime` starts `image/`) carries a description for a
+reader who cannot see it: at most 1,000 bytes of UTF-8, empty for none. Its
+attachment entry, wherever one is sent (`BROADCAST`, `THREAD_REPLY`, backfill),
+ends with `alt: str` after the fields its `media_kind` adds; an entry for any
+other file has no such field. It is set at upload (`UPLOAD_BEGIN`'s `alt`) and
+changed later by its uploader alone:
+
+1. **`SET_ALT_TEXT` (C → S), `0x0163`** `{ attachment_id: u64, alt: str }` —
+   replaces the description. Refused with `FORBIDDEN` to anyone but the person
+   who uploaded it, with `MEDIA_INVALID` for a file that is not an image or a
+   description past its bound, and with `UNKNOWN_MESSAGE` for no such
+   attachment; the refusal's `context` is the attachment id.
+2. **`ALT_TEXT` (S → C), `0x0164`** `{ channel_id: u64, message_id: u64,
+   attachment_id: u64, alt: str }` — the description as it now is, to every
+   connected member of the channel once the image is in a message, and before
+   that to its uploader alone (`message_id` 0).
 
 ### 5.15 Incoming webhooks (REQ-170, ARCH-32/71)
 
@@ -2180,6 +2689,27 @@ read-only, REQ-035); `404` (unknown or disabled token); `405` (non-POST); `408`
 (the request did not arrive whole within 10 seconds); `413` (a declared
 `Content-Length` over `MAX_BODY_SIZE`, refused as soon as the headers are read,
 before the body is); `429` (per-token rate limit, 60/min).
+
+**Through central, for a box nothing outside can reach.** A self-hosted
+workspace connected to the OpenChime services, with
+`OPENCHIME_WEBHOOK_FORWARDING=on` ([CONFIG.md](./CONFIG.md)), also takes its
+webhooks through central. Its senders post to
+`https://<central>/v1/hooks/workspace/<audienceId>/webhook/<token>` instead,
+the token in hex as above. The daemon holds one WebSocket open to central at
+`/v1/workspace/machine/hooks/connect`, answers its challenge with the
+enrollment key (a signature over `openchime-hooks-v1|<audienceId>|<nonce>`),
+and from central's `ready` takes each request central hands down. A request
+for `/webhook/<token>` is handled exactly as the same POST made directly, with
+the same token lookup, payload, rate limit, fan-out and answers above; any
+other path, or another method, is `404`. Central answers the sender with what
+the daemon answered, or itself when the daemon cannot: `503` with no
+connection open, `504` after 10 seconds, `413` over 1 MiB. Nothing of a
+forwarded request is written down on the way: the daemon logs its status and
+its body's size only. The daemon answers pings and reconnects after a close
+with backoff, except after `4001` (replaced by a newer connection of its own)
+and `4002` (the enrollment was revoked or re-paired), after which it stops
+until it is enrolled again. The contract both sides build to is the control
+plane's webhook-forwarding document.
 
 ---
 
@@ -2284,7 +2814,8 @@ identity — there is nothing an add/remove pair could name. **`ALERT_PREFS`
 (S → C), `0x00D0`** `{ n_terms: u8, terms…, n_people: u8, people… }` returns both.
 
 *One request, all of it.* `LIST_NOTIFY_PREFS` answers with `NOTIFY_PREFS`, then
-`SNOOZE`, `SCHEDULE`, `ALERT_PREFS` and `MUTED_USERS`, in that order — so a client
+`SNOOZE`, `SCHEDULE`, `ALERT_PREFS`, `MUTED_USERS`, `BLOCKS` and (since version 56)
+`SEARCH_EXCLUDED`, in that order — so a client
 never has to assemble its notification settings from five round trips or decide
 what to show while half of them are outstanding. Both clients ask for it as soon
 as they are signed in.
@@ -2305,6 +2836,16 @@ The muted person is sent nothing and sees no change. **`MUTED_USERS` (S → C),
 and in the `LIST_NOTIFY_PREFS` answer. A client shows a muted person's messages,
 and their rows in a who-reacted list (`REACTIONS`, which still names them),
 folded to one line until revealed, one at a time, on that device alone.
+
+**`SET_SEARCH_EXCLUDE` (C → S), `0x0161`** `{ channel_id: u64, on: u8 }` (since
+version 56) — leave a conversation out of my search (`on` 1), or put it back
+(REQ-081). Only one I can read is left out, at most `OCW_MAX_SEARCH_EXCLUDED`
+(256); anything else changes nothing. Leaving a channel keeps it left out, so it
+holds again on rejoining. A search leaves these conversations out unless it
+names one with `in:` or is scoped to it with `channel_id`.
+**`SEARCH_EXCLUDED` (S → C), `0x0162`** `{ count: u16, count × u64 }` — every
+conversation I leave out: answering `SET_SEARCH_EXCLUDE`, to every connection of
+mine, and in the `LIST_NOTIFY_PREFS` answer.
 
 *Why separate frames.* `NOTIFY_PREFS` ends in a repeated list, so anything added
 to its fixed part shifts every entry after the first — the repeated-list trap that
@@ -2343,8 +2884,9 @@ anyone else it is refused `FORBIDDEN`. All are new frames, so no version bump.
 
 Refusals are `ERROR` frames: `FORBIDDEN` (not an owner or admin, or a DM or
 group DM named), **`WEBHOOK_URL` 3085** (not `https`), **`WEBHOOK_EVENT` 3086**
-(an event a plain webhook may not select), and **`WEBHOOK_UNVERIFIED` 3087**
-(the endpoint did not answer the check).
+(an event a plain webhook may not select), **`WEBHOOK_UNVERIFIED` 3087** (the
+endpoint did not answer the check), and **`WEBHOOK_LIMIT` 3154** (the workspace
+has 32 already, as many as the list carries; its endpoint is not asked).
 
 ### 5.16a Synced client settings
 
@@ -2432,6 +2974,11 @@ anyone wrote:
     n_weeks (u16), then per ISO week, oldest first: week (u32), active (u32),
     n_channels (u16), then per channel, busiest first:
         channel_id (u64), messages (u32), is_private (u8), name (str)
+    heavy_budget_mb (u32), heavy_held_mb (u32), 5 × heavy_waiting (u16)
+
+The last three are the daemon's memory budget for heavy work and what of it is
+held now, in MiB, and how many jobs wait for it: voice input, read-aloud,
+exports, call recordings, summaries, in that order (ARCH-135).
 
 A `day` is days since the epoch in UTC; a `week` is an ISO week written `yyyyww`
 (`202645`), its members counted once over the days of it inside the period.
@@ -2581,19 +3128,26 @@ they follow is [EMAIL.md](./EMAIL.md) §2.
 
 **`SET_PROFILE` (C → S), `0x00D8`** — Set my profile: full name, title, pronouns, phone, timezone and the voice I am read aloud in. (REQ-240, REQ-292)
 
-    full_name (str), title (str), pronouns (str), phone (str), timezone (str), voice_id (str)
+    full_name (str), title (str), pronouns (str), phone (str), timezone (str), voice_id (str),
+    pronunciation (str, since version 86)
 
 The whole profile in one frame, because it is edited on one screen and
 committed by one button — a field-at-a-time wire would let Cancel mean "some of
 it stuck". An empty field CLEARS that column (except `voice_id`, where empty keeps the
-stored voice, so a client that knows nothing of read-aloud cannot clear it): the user deleted it, which is a
+stored voice, so a client that knows nothing of read-aloud cannot clear it; a voice
+`TTS_INFO` does not list is stored as sent, never refused, so a choice outlives
+read-aloud being off: until it is listed the person is read in the voice the daemon
+would choose for them, and a client shows it as automatic): the user deleted it, which is a
 thing they did, and is a different fact from never having set it.
+`pronunciation` is how the name is said, written for a reader ("DAH-na LEE"),
+at most 100 bytes (`OCW_MAX_PRONUNCIATION`); longer is refused with
+`BODY_TOO_LARGE` and nothing is saved.
 
 **`SET_AVATAR` (C → S), `0x0078`** — Point my avatar at an already-uploaded attachment, or clear it. (REQ-240; the image travels via the REQ-140 upload path)
 
     attachment_id (u64)
 
-**`GET_PROFILE` (C → S), `0x0116`** — A member's whole profile, `user_id` 0 for mine; answered with `PROFILE_INFO` to this connection alone. Any member may ask for any member's (the roster is everyone's, REQ-030), but `phone`, the one field the roster does not carry, is filled only in one's own. `SET_PROFILE` replaces every field, so a client that changes one — the terminal client setting its voice — fetches first and sends the rest back as they were.
+**`GET_PROFILE` (C → S), `0x0116`** — A member's whole profile, `user_id` 0 for mine; answered with `PROFILE_INFO` to this connection alone. Any member may ask for any member's (the roster is everyone's, REQ-030), `phone` with it, the one field the roster does not carry. `SET_PROFILE` replaces every field, so a client that changes one — the terminal client setting its voice — fetches first and sends the rest back as they were.
 
     user_id (u64)
 
@@ -2601,7 +3155,8 @@ thing they did, and is a different fact from never having set it.
 
     user_id (u64), display_name (str), email (str), status_emoji (str), status_text (str), status_expires (u64), title (str), timezone (str), avatar_id (u64), role (u8), full_name (str), pronouns (str), phone (str), voice_id (str),
     n_fields (u8), n_fields × { field_id (u64), value (str) },
-    ooo_start (u64), ooo_end (u64), ooo_message (str)
+    ooo_start (u64), ooo_end (u64), ooo_message (str),
+    pronunciation (str, since version 86)
 
 The list (protocol 40) is the person's values for the workspace's own
 profile fields, those they filled, at most 20; a client shows them in the order
@@ -2611,28 +3166,31 @@ three after it (protocol 41) are as on `USER_LIST`.
 **`SET_PROFILE_FIELD` (C → S), `0x0137`** — An owner or admin adds, renames or
 deletes one of the workspace's profile fields (department, location, manager).
 
-    field_id (u64), op (u8: 0 set, 1 delete), kind (u8: 0 text, 1 link), position (u16), label (str)
+    field_id (u64), op (u8: 0 set, 1 delete), kind (u8: 0 text, 1 link, 2 date, 3 person), position (u16), label (str), section (str)
 
 `field_id` 0 with op 0 adds a field; otherwise op 0 renames it, and moves it when
 `position` is not 0. Its kind stays what it was made, because the values already
 given were checked against it. Op 1 deletes it with every value anyone gave it.
 `position` 0 puts a new field last. A label is 1–64
-bytes; a workspace has at most 20 fields. Refused with `FORBIDDEN` to a member,
-and `INVALID_PROFILE_FIELD` for a missing label, a kind outside the two, a
-twenty-first field, or an unknown id. On success every signed-in connection is
+bytes; `section` 0–32 bytes, the heading the profile groups it under (empty for
+none), set on a rename too. A workspace has at most 20 fields. Refused with `FORBIDDEN` to a member,
+and `INVALID_PROFILE_FIELD` for a missing label, a kind outside the four, a
+section too long, a twenty-first field, or an unknown id. On success every signed-in connection is
 sent `PROFILE_FIELDS`.
 
 **`PROFILE_FIELDS` (S → C), `0x0138`** — The workspace's profile fields, in
 `position` order: sent after sign-in, and to everyone when one changes.
 
-    count (u8), count × { field_id (u64), kind (u8), position (u16), label (str) }
+    count (u8), count × { field_id (u64), kind (u8), position (u16), label (str), section (str) }
 
 **`SET_PROFILE_FIELD_VALUE` (C → S), `0x0139`** — My value for one field; empty
 clears it.
 
     field_id (u64), value (str)
 
-At most 200 bytes, and a `link` field's value starts `https://`; anything else,
+At most 200 bytes; a `link` field's value starts `https://`, a `date` field's is
+a real day as `YYYY-MM-DD`, and a `person` field's is the decimal id of someone
+in the workspace who is not removed or a visitor; anything else,
 or a field the workspace does not have, is refused with
 `INVALID_PROFILE_FIELD`. Answered with `PROFILE_INFO` to each of my connections.
 A client shows a link's real address, as [MARKDOWN.md](./MARKDOWN.md) has it for every link.
@@ -2771,6 +3329,10 @@ in a message or a reaction to the emoji the alias belongs to.
 **`OPEN_GROUP_DM` (C → S), `0x0079`** — Open — or reopen — the group DM whose participant set is the caller plus the named users. (REQ-056)
 
     count (u16), then count repetitions of: user_id (u64)
+
+**`ADD_TO_DM` (C → S), `0x0160`** — Add people to a DM the caller is in, **in place**: it keeps its id and history, and its participant set (its key) grows. `history` says what the new people read: `0` everything, `1` only what comes after they were added (their **history floor**, [SCHEMA.md](./SCHEMA.md) §3ci, which every read path honours: history, backfill, search, threads, activity, pins, files, unread counts, push and MCP reads). At most `OCW_MAX_GROUP_DM` others in all. Answered with `CHANNEL_INFO` to everyone in it, the new people among them; a notice from the workspace says who added whom. Refused for an encrypted DM (`FORBIDDEN`), for someone not in it (`NOT_A_MEMBER`), past the cap (`MALFORMED_FRAME`), and with `DM_EXISTS`, its context the existing conversation's id, when the new set of people already has a conversation of its own, for the client to open that instead. (Since protocol 59.)
+
+    channel_id (u64), history (u8), count (u16), then count repetitions of: user_id (u64)
 
 **`MENTION_UNRESOLVED` (S → C), `0x00B3`** — Tell the sender alone which names in a just-sent message resolved to real people who are not in this channel, so the mention notified nobody. (REQ-287)
 
@@ -3042,14 +3604,26 @@ UNAVAILABLE.
 
 **`SUMMARIZE` (C → S), `0x00FD`** — summarize a channel or DM the person can read.
 
-    req_id (u32), channel_id (u64), scope (u8), start_ms (u64), end_ms (u64)
+    req_id (u32), channel_id (u64), scope (u8), start_ms (u64), end_ms (u64), thread_root (u64), attachment_id (u64)
 
-`scope` 0 **unread** (from the message last read to now), 4 **today** (the
+`scope` 5 **thread** (protocol 68): the thread `thread_root` starts, its root
+and every reply, and nothing else of the conversation; refused `FAILED` for a
+root that is not a top-level message the reader can read, or one with no
+replies. Its stored summary is the thread's own, never the answer to a span,
+and spans from the root to the newest reply, so a new reply makes it again.
+`thread_root` is 0 for the other scopes. `scope` 0 **unread** (from the message last read to now), 4 **today** (the
 reader's today, up to now), 3 **since yesterday** (the reader's yesterday and
 today, up to now), 1 **last 7 days** (the reader's last seven days, today
 included), 2 **custom range** (`[start_ms, end_ms)`; ignored otherwise). Days
 are the reader's, by their time-zone offset. A daemon reads a scope it does not
-know as unread.
+know as unread. Scope 6 **a file** (protocol 78) summarizes the text of
+`attachment_id`, a text file (`text/*`) or snippet of up to 1 MiB in a
+conversation the person can read, its message not deleted and its bytes kept;
+`start_ms` and `end_ms` are 0. Anything else is answered `UNAVAILABLE` with the
+reason in `body` ("Only a text file of up to 1 MB can be summarized.", "That
+file is no longer here."), or `FORBIDDEN`. A file's summary is stored under the
+file and answered from there to anyone who can read it. `attachment_id` is 0 for
+the other scopes.
 
 **`SUMMARY` (S → C), `0x00FE`** — the answer, once, to one `SUMMARIZE`.
 
@@ -3068,12 +3642,14 @@ span is sent, edited, deleted or restored — and never names another.
 4 **cancelled**: the asker cancelled it (`SUMMARY_CANCEL`); `body` says so.
 
 A request is its asker's, not their connection's: it outlives the connection and
-the daemon. Its `SUMMARY` goes to the connection that asked while that
-connection still watches it; a request nobody watches — its asker detached
+the daemon. Its `SUMMARY` goes to each connection that asked for it and still
+watches it; a request nobody watches — its asker detached
 (`SUMMARY_DETACH`), or their connection closed, or the daemon restarted — is
 made all the same and told as a notice (`SUMMARY_READY`). The same span asked
-for again by the same person joins the request already waiting, and the new
-asker watches it.
+for again by the same person joins the request already waiting: it is made once,
+and every connection that asked is told its place (`SUMMARY_QUEUED`) and sent the
+`SUMMARY`, each by its own `req_id`. Asked again on the same connection, the
+request is watched there once, by the newer `req_id`.
 
 **`SUMMARY_QUEUED` (S → C), `0x0100`** — where a `SUMMARIZE` that is being made
 is in the daemon's queue.
@@ -3093,7 +3669,9 @@ while it was made). It goes on, and is told as a notice when made.
 
 **`SUMMARY_CANCEL` (C → S), `0x0102`** `{ req_id: u32 }` — cancel this
 connection's request `req_id`: out of the queue, or, being made, stopped at its
-next pause. Answered `SUMMARY` status 4; nothing of it is kept or told. One
+next pause. Answered `SUMMARY` status 4; nothing of it is kept or told. When
+another of the person's connections watches the same request, only this one's
+watch ends: it is answered the same, and the summary is made for the other. One
 already answered is left as it was.
 
 **`SUMMARY_READY` (S → C), `0x0103`** — a summary made while its asker was not
@@ -3121,6 +3699,41 @@ status. The five frames are new, so no version bump; kind 4 is a new value in an
 existing field, which a client that does not know it shows as it shows any
 unknown kind.
 
+
+**Email settings** (REQ-365 to REQ-367, §5.9e). **`SET_EMAIL_PREFS` (C → S), `0x01CB`** and
+**`EMAIL_PREFS` (S → C), `0x01CC`** carry the same fields: `{ levels: u8,
+mentions: u8, delay_min: u16, digest: u8, digest_days: u8, digest_min: u16,
+new_signin: u8 }`. `delay_min` is 10, 30, 60 or 240; `digest_days` is bits, bit 0
+Sunday, at least one set; `digest_min` is minutes of the person's own day.
+`levels` is the server's to say and ignored when set: 1 this server sends email, 2
+the workspace sends mention email, 4 the workspace sends digests; a client says
+which is off in place of the choices. `EMAIL_PREFS` follows every `NOTIFY_PREFS`
+and answers `SET_EMAIL_PREFS`, to every connection the person has. A value out
+of range is `ERROR` `MALFORMED_FRAME`, and nothing changes.
+
+**Email in** (§5.9f; [EMAIL.md](./EMAIL.md) §10). **`MAIL_ADDRESS` (C → S), `0x01CD`** `{ op: u8,
+channel_id: u64, policy: u8, allow: str }`: `op` 0 shows, 1 turns on or changes who may
+write, 2 makes a new address, 3 turns off; `channel_id` 0 is one's own. `policy` is 0
+anyone, 1 members, 2 the addresses and `@domain`s in `allow` (at most 2000 bytes), 3
+oneself. Answered **`MAIL_ADDRESS_INFO` (S → C), `0x01CE`** `{ channel_id: u64, sources:
+u8, on: u8, policy: u8, address: str, allow: str }`, `sources` 0 where the server
+receives no email; one's own goes to every device. A channel's is its managers',
+admins' and owners': anyone else is answered `ERROR` `FORBIDDEN`. **`OPEN_EMAIL_CONVERSATION`
+(C → S), `0x01CF`** `{ address: str }` is answered `CHANNEL_INFO`, the private channel of
+the conversation; `ERROR` `FORBIDDEN` where the workspace has none, and
+`SEND_RATE_LIMITED` past 20. A message there past 50 a day is refused
+`SEND_RATE_LIMITED`.
+
+**The daily recap.** **`RECAP_SET` (C → S), `0x0180`** and **`RECAP` (S → C),
+`0x0181`** share one layout `{ time_min: u16, days: u8, tz_offset_min: i16,
+count: u8, count × channel_id: u64 }`: the minute of the day (0–1439) on the days
+whose bits are set (bit 0 Sunday to bit 6 Saturday), in the person's local time
+by `tz_offset_min` (minutes east of UTC), for up to 20 channels. `RECAP_SET`
+replaces what was kept; a channel that is not a channel, or one the person
+cannot read, is refused (`ERROR` `INVALID_CHANNEL` or `FORBIDDEN`, naming it)
+and what was kept stands. `RECAP` answers it to every connection of the person,
+and is sent at sign-in to someone who has channels chosen
+([SUMMARIES.md](./SUMMARIES.md) §7a).
 ### 5.16n Polls (REQ-225, ARCH-119)
 
 A poll is a message whose **body is its question**, with two to ten options fixed
@@ -3282,7 +3895,7 @@ version bump.
 A token is 32 random bytes, sent as `ocpt_` and the bytes in base64url. It is
 **sent once**, in `AGENT_TOKEN` to the connection that minted it, and stored only
 as its SHA-256: no frame lists it again. `scopes` is names from the scope
-catalog (`libs/ocwire/src/ocw/scopes.c`, [docs/plans/APPS.md](../plans/APPS.md) §4) separated by single spaces;
+catalog (`libs/ocwire/src/ocw/scopes.c`, [docs/details/APPS.md](./APPS.md) §4) separated by single spaces;
 the daemon keeps them in the catalog's order. An agent holds at most 10 tokens.
 
 - **`CREATE_AGENT` (C → S), `0x0146`** `{ name: str, token_name: str, scopes:
@@ -3355,6 +3968,149 @@ carries a token.
 
 ---
 
+### 5.16t Apps ([APPS.md](./APPS.md))
+
+An app's install, its bot's commands, its blocks and views, and an
+in-workspace app's secrets, address and people's connected accounts. Frames
+that manage installs (`APP_UPLOAD` to `APP_CODE`, `SET_APP_SECRET` to
+`APP_HOOK`, `APP_LINKS_GET` with `all` 1, `APP_LINK_REVOKE` of another's) are
+an owner's or an admin's; from anyone else they are refused `FORBIDDEN`, but
+`APP_CODE` for a request that asks only to act as the person approving
+([APPS.md](./APPS.md) §9.2), which is anyone's. A
+refusal with a reason is `APP_REFUSED`, or `ERROR` `APP_REFUSED` (3155).
+
+**Installs.**
+
+- **`APP_UPLOAD` (C → S), `0x01D2`** `{ total: u32, offset: u32, data: bytes }`
+  — a package (a signed `.tar.gz`, at most 16 MiB) in pieces of at most 60 000
+  bytes, in order. When the last arrives it is checked ([APPS.md](./APPS.md)
+  §8) and waits for approval, and every owner and admin is sent the list again.
+- **`LIST_APPS` (C → S), `0x01D3`** `{}` — answered `APP_INFO` for each
+  install and each upload waiting, then `APPS_END`.
+- **`APP_INFO` (S → C), `0x01D4`** `{ id: u64, pending: u8, update: u8,
+  runtime_on: u8, app_key: str, name: str, version: str, installed_version:
+  str, manifest: str, signer: str, bot_user_id: u64, by: u64, at_ms: u64,
+  quarantined_at_ms: u64, secrets_set: str, hook_set: u8 }` — `secrets_set`
+  the declared secrets that have a value, space-separated; `hook_set` 1 when
+  the inbound webhook address exists.
+- **`APPS_END` (S → C), `0x01D5`** `{ count: u16 }`.
+- **`DECIDE_APP` (C → S), `0x01D6`** `{ pending_id: u64, approve: u8 }` — an
+  upload approved (installed, or the install updated) or declined. The
+  approver of a new install is sent `APP_SECRETS`.
+- **`UNINSTALL_APP` (C → S), `0x01D7`** `{ install_id: u64 }` ([APPS.md](./APPS.md) §9.4).
+- **`APP_SECRETS` (S → C), `0x01D8`** `{ install_id: u64, bot_token: str,
+  app_level_token: str, signing_secret: str, client_secret: str }` — the only
+  time they are sent. `client_secret` is an external app's OAuth client secret
+  ([APPS.md](./APPS.md) §9.2), sent at its first upload and when made anew;
+  empty otherwise.
+- **`SET_APP_RUNTIME` (C → S), `0x01D9`** `{ install_id: u64, on: u8 }` — an
+  in-workspace app's runtime on or off; on again ends a quarantine.
+- **`APP_DELEGATE` (C → S), `0x01DA`** `{ op: u8, text: str }` — `op` 0 lists,
+  1 adds the PEM public key in `text`, 2 removes the key whose fingerprint is
+  `text`; answered `APP_DELEGATES`.
+- **`APP_DELEGATES` (S → C), `0x01DB`** `{ count: u16, entries: [ {
+  fingerprint: str, added_ms: u64, trusted: u8 } ] }` — `trusted` 0 for a key
+  added since the daemon started.
+- **`APP_REFUSED` (S → C), `0x01DC`** `{ reason: str }`.
+- **`APP_CODE` (C → S), `0x01DD`** `{ op: u8, code: str }` — an install by
+  OAuth, by the code its page shows: `op` 0 looks it up (answered
+  `APP_CODE_INFO`), 1 approves (answered `APP_SECRETS`, with no bot token),
+  2 declines.
+- **`APP_CODE_INFO` (S → C), `0x01DE`** `{ code: str, redirect: str, app:
+  APP_INFO, user_scope: str }` — `user_scope`, since version 105, the scopes
+  an installed app asks of the person approving when it asks only that,
+  space-separated; empty for an install. Approving such a request installs
+  nothing; it is answered `APPS_END` alone to a member.
+- **`ROTATE_APP_CLIENT_SECRET` (C → S), `0x01F0`** `{ install_id: u64 }` — an
+  external app's OAuth client secret made anew; the old one stops at once.
+  Answered `APP_SECRETS` with only `client_secret` set; audited
+  `app.client_secret.rotate`. An app with none, or not external, is refused
+  `APP_REFUSED`.
+
+**Commands, blocks and views.**
+
+- **`EPHEMERAL` (S → C), `0x01DF`** `{ ephemeral_id: u64, channel_id: u64,
+  author_id: u64, server_time: u64, thread_root: u64, author_name: str,
+  author_icon: str, body: str, blocks: str }` — a message only this person
+  sees: `chat.postEphemeral`, an app's answer, or what the daemon tells them of
+  a run. Never stored. `author_name` and `author_icon` (version 104) the name
+  and icon the app posted it under, as on `BROADCAST` (§5.3), else empty.
+- **`APP_COMMANDS_GET` (C → S), `0x01E0`** `{ channel_id: u64 }`, answered
+- **`APP_COMMANDS` (S → C), `0x01E1`** `{ channel_id: u64, count: u16,
+  entries: [ { install_id: u64, bot_user_id: u64, kind: u8, alias: u8,
+  channel_scoped: u8, app_key: str, app_name: str, name: str, callback_id: str,
+  description: str, usage_hint: str } ] }` — at most 64; `kind` 0 a command,
+  1 a global shortcut, 2 a message shortcut; `alias` 1 when `/name` alone is
+  this one here.
+- **`APP_RUN` (C → S), `0x01E2`** `{ channel_id: u64, thread_root: u64,
+  message_id: u64, install_id: u64, kind: u8, text: str }` — a command's whole
+  line (`/standup/today notes` or `/today notes`), or a shortcut (`install_id`,
+  and `text` its `callback_id`; `message_id` a message shortcut's message). What
+  the app answers, or why nothing came, is an `EPHEMERAL` from its bot.
+- **`MESSAGE_BLOCKS` (S → C), `0x01E3`** `{ channel_id: u64, message_id: u64,
+  blocks: str }` — a message's Block Kit JSON (at most 65 536 bytes), sent right
+  behind the message, live and in history; empty when an edit took them away.
+- **`APP_ACTION` (C → S), `0x01E4`** `{ surface: u8, channel_id: u64,
+  message_id: u64, view_id: u64, block: u16, el: i16, value: str }` — an
+  interaction: `surface` 0 a message's blocks, 1 a view's; `block` the block's
+  index, `el` the element's in it (−1 the block's accessory); `value` what was
+  chosen or set: an option's value (several, one a line), a date, a time, Unix
+  seconds, text; empty for a button.
+- **`APP_VIEW` (S → C), `0x01E5`** `{ op: u8, view_id: u64, install_id: u64,
+  bot_user_id: u64, app_name: str, view: str, errors: str }` — `op` 1 open,
+  2 push, 3 update, 4 close, 5 clear, 6 errors (`errors` a JSON object of
+  `block_id` to what is wrong), 7 the Home tab.
+- **`APP_VIEW_SUBMIT` (C → S), `0x01E6`** `{ view_id: u64, closed: u8,
+  values: str }` — a modal submitted, or closed (`closed` 1); `values` each
+  input as `<block>` `0x1F` `<el>` `0x1F` `<value>`, the inputs joined by
+  `0x1E`.
+- **`APP_HOME_GET` (C → S), `0x01E7`** `{ bot_user_id: u64 }` — the Home tab
+  opened, answered `APP_VIEW` op 7.
+- **`APP_OPTIONS_GET` (C → S), `0x01EE`** `{ request: u32, surface: u8,
+  channel_id: u64, message_id: u64, view_id: u64, block: u16, el: i16, query:
+  str (≤ 2000) }` — an external select's options asked of its app for what
+  was typed ([APPS.md](./APPS.md) §7.4); the element is named as in
+  `APP_ACTION`, `request` the client's own number for the answer. A query
+  shorter than the element's `min_query_length` (3 unless it says), or an
+  element that is no external select, is answered at once with `error`.
+- **`APP_OPTIONS` (S → C), `0x01EF`** `{ request: u32, options: lstr, error:
+  str (≤ 400) }` — the answer, to the connection that asked alone: `options`
+  the app's `{"options": …}` or `{"option_groups": …}` JSON as it sent it
+  (checked first; `{"options":[]}` for a bare acknowledgement), or empty with
+  `error` saying why there are none.
+
+**An in-workspace app's secrets, address and connected accounts.**
+
+- **`SET_APP_SECRET` (C → S), `0x01E8`** `{ install_id: u64, name: str (≤ 64),
+  value: str (≤ 4096) }` — a secret its manifest declares, or a declared
+  provider's `<ID>_CLIENT_ID` or `<ID>_CLIENT_SECRET`, set; empty removes it.
+  Answered with the list again.
+- **`ROTATE_APP_HOOK` (C → S), `0x01E9`** `{ install_id: u64 }` — a new
+  inbound webhook address; the old one stops. Answered
+- **`APP_HOOK` (S → C), `0x01EA`** `{ install_id: u64, url: str }` — the only
+  time the address is sent.
+- **`APP_LINKS_GET` (C → S), `0x01EB`** `{ all: u8 }` — one's own connected
+  accounts, or with `all` everyone's; answered
+- **`APP_LINKS` (S → C), `0x01EC`** `{ all: u8, count: u16, entries: [ {
+  install_id: u64, user_id: u64, at_ms: u64, provider: str, app_name: str,
+  user_name: str } ] }` — at most 200.
+- **`APP_LINK_REVOKE` (C → S), `0x01ED`** `{ install_id: u64, user_id: u64,
+  provider: str }` — one ended: one's own, or anyone's by an owner or admin;
+  answered `APP_LINKS`.
+
+**Apps acting as me** (since version 105, [APPS.md](./APPS.md) §4): anyone's,
+each about their own user tokens.
+
+- **`APP_GRANTS_GET` (C → S), `0x01F1`** `{}` — the apps acting as me;
+  answered
+- **`APP_GRANTS` (S → C), `0x01F2`** `{ count: u16, entries: [ { install_id:
+  u64, granted_ms: u64, used_ms: u64, app_name: str, scopes: str } ] }` — at
+  most 100; `scopes` space-separated, `used_ms` 0 when never used. Sent to all
+  of my connections.
+- **`APP_GRANT_REVOKE` (C → S), `0x01F3`** `{ install_id: u64 }` — that app's
+  user token for me ended at once, audited `app.user_token.revoke`; answered
+  `APP_GRANTS`. An install id of 0 is malformed.
+
 ### 5.17 Calls (REQ-150-152, REQ-160, REQ-161, REQ-301-306, ARCH-73, ARCH-86/87, ARCH-113)
 
 Audio is **server-relayed** (no P2P/ICE, ARCH-18): the media flows over UDP to
@@ -3386,14 +4142,18 @@ ten (`OCD_CALL_MAX`; in development mode `OPENCHIME_DEV_CALL_MAX` sets it, 2 to
 32), announced on `WORKSPACE_INFO` as `call_max`, and counts participants plus
 invitations not yet taken or declined.
 
-**`CALL_START` (C → S), `0x00AE`** `{ from_channel: u64, subject: str,
+**`CALL_START` (C → S), `0x00AE`** `{ from_channel: u64, from_thread: u64 (since version 58), subject: str,
 device_key: 32 bytes, codecs: u8, n: u16, n × { user_id: u64 } }` — start a call
 and join it. `subject` is required: blank, or longer than 200 bytes, is refused
 with `ERROR CALL_SUBJECT` (3075). `from_channel` is the conversation the call is
 started from, `0` for none; the starter must be able to read it (else
 `ERROR NOT_A_MEMBER`), and it then gets **one message** about the call — a
 `BROADCAST` of kind `1` with the call's `call_id`, authored by the starter, whose
-body reads "alice started a call: Q3 pricing review" — which notifies nobody;
+body reads "alice started a call: Q3 pricing review" — which notifies nobody.
+With `from_thread` (a top-level message of `from_channel`; anything else is
+refused with `UNKNOWN_MESSAGE` and no call is made) that message is a reply to it
+instead, sent as a `THREAD_REPLY` with `kind` 1 and the `call_id`, and nothing is
+put in the main scroll;
 when the call is renamed or ends the daemon rewrites that body (a `MSG_EDITED`
 to the conversation's members) and once it is over it says how long the call
 lasted. The users named are asked, those of them with an account that is on and
@@ -3475,12 +4235,13 @@ and every invitee is told by `CALL_STATE`. A blank subject, or one longer than
 
 **`CALL_STATE` (S → C), `0x00A7`** `{ call_id: u64, subject: str, starter: u64,
 started_at: u64, from_channel: u64, chat_channel: u64, flags: u8, ended: u8, np:
-u16, np × { user_id: u64 }, ni: u16, ni × { user_id: u64 }, sharer: u64, rec_by: u64 }` — a call
+u16, np × { user_id: u64 }, ni: u16, ni × { user_id: u64 }, sharer: u64, rec_by: u64,
+ns: u8, ns × { user_id: u64 } }` (the sharers as of protocol 83) — a call
 as Calls home lists it: its subject, the conversation it was started from (`0`
 none), its own chat (below), `flags` bit 0 set while it is being recorded, who is
 in it (the people: never the Recorder), who
-is asked and has not yet joined or declined, who is sharing a screen (`0`
-nobody), and who started the recording going on (`0` while it is not recorded). Sent to the call's **invitees — the starter and every participant among
+is asked and has not yet joined or declined, who began sharing a screen last (`0`
+nobody), everyone sharing in the order they began (at most four), and who started the recording going on (`0` while it is not recorded). Sent to the call's **invitees — the starter and every participant among
 them — and to nobody else**, on every change to its subject, participants,
 invitations or sharer, and at sign-in, after `SNOOZE`, once for each running
 call the user is asked to. `ended = 1` is the last word on a call.
@@ -3624,17 +4385,21 @@ lose their connection at once is therefore still there when they come back. A
 sharer that disconnects stops sharing at once.
 
 A participant whose connection goes, who leaves or who rejoins has its camera
-off; a rejoin turns it on again with `CALL_CAMERA`.
+off; a rejoin turns it on again with `CALL_CAMERA`, as a client does by itself when
+its camera was on.
 
-A client rejoins by itself ([CALLS.md](./CALLS.md) §4); a rejoin is an ordinary `CALL_JOIN`,
+A client rejoins by itself ([CALLS.md](./CALLS.md) §4): at once, then on a backoff
+doubling from 1 s to 30 s with no overall limit, retrying `ERROR CALL_FULL`
+since a seat can open and giving up on any other refusal or the call ending. A
+rejoin is an ordinary `CALL_JOIN`,
 and a client closing on purpose sends `CALL_LEAVE` first so no seat is held for
 it.
 
 **`CALL_SHARE` (C → S), `0x00AA`** `{ call_id: u64, on: u8 }` — start
-(`on = 1`) or stop sharing a screen in the call (REQ-161). **One sharer per
-call**: a start takes over from whoever was sharing, who learns it from the
-`CALL_STATE` that follows and stops. A stop from someone not sharing changes
-nothing. Not a participant: `ERROR NOT_IN_CALL`. A sharer who leaves,
+(`on = 1`) or stop sharing a screen in the call (REQ-161). **Up to four
+share at once**, in the order they began; a start past them is refused with
+`ERROR SHARE_LIMIT`. A second start, or a stop from someone not sharing,
+changes nothing. Not a participant: `ERROR NOT_IN_CALL`. A sharer who leaves,
 disconnects, is swept by the relay or rejoins is no longer the sharer. Each
 change is a `CALL_STATE`, and on the call's timeline.
 
@@ -3664,6 +4429,30 @@ participant's camera on (`on = 1`) or off in the call (REQ-160). The relay
 carries its camera stream only while it is on, and a change is a `CALL_ROSTER`
 to every participant, marking it `CAMERA`, in the same epoch, and on the call's
 timeline. Not a participant: `ERROR NOT_IN_CALL`.
+
+**`CALL_SHARE_SUB` (C → S), `0x0186`** `{ call_id: u64, sharer: u64 }` (protocol
+56) — whose shared screen the relay sends this participant: `sharer`'s alone,
+or every one with `0`, where a participant starts, and starts again on a
+rejoin. A client sends the share it shows ([CALLS.md](./CALLS.md) §6). Not a participant:
+`ERROR NOT_IN_CALL`.
+**`CALL_TRANSCRIBE` (C → S), `0x0187`** `{ call_id: u64, action: u8 }` (protocol
+56) — a call's transcript (REQ-306, [CALLS.md](./CALLS.md) §8.5): `action` `1` starts
+it, consenting for the sender; `0` stops it for everyone; `2` allows the sender's own
+speech to be taken; `3` refuses it. A start where voice input is off is refused
+`STT_UNAVAILABLE`; in an encrypted conversation's call, `FORBIDDEN`. Not a
+participant: `ERROR NOT_IN_CALL`.
+
+**`CALL_TRANSCRIPTION` (S → C), `0x0188`** `{ call_id: u64, on: u8, by: u64, n: u16,
+n × { user_id: u64 } }` (protocol 84) — whether the call is transcribed, who started
+it, and whose speech is taken; to every participant on each change, to a joiner
+while it is on, and once with `on = 0` when it stops.
+
+**`CALL_CAPTION` (S → C), `0x01CA`** (since version 98) `{ call_id: u64, speaker:
+u64, at_ms: u32, text: lstr }`: one line of the call's transcript, to every
+connection in the call, the speaker's among them, as the recognizer answers.
+`at_ms` is when it was said, from the call's start. Sent only while
+`CALL_TRANSCRIPTION` says the transcript is on, and so only ever of someone who
+consents.
 
 **`CALL_VIDEO_SUB` (C → S), `0x00AD`** `{ call_id: u64, all: u8, n: u16,
 n × { user_id: u64 } }` — whose cameras the relay sends this participant: every
@@ -3841,7 +4630,7 @@ OpenChime services, or one central did not answer, gets
 **`RELEASE_NOTES_UNAVAILABLE` 3088**; the client then offers the notes page.
 New frames: no version bump.
 
-### 5.16s A test harness's barrier ([TESTING.md](./TESTING.md) §2.2c)
+### 5.16s A test harness's barrier and clock ([TESTING.md](./TESTING.md) §2.2c)
 
 A test that drives a client against a real daemon ends each step on the
 daemon's word that it has finished, never on a time.
@@ -3863,12 +4652,51 @@ next. Work the daemon starts on its own -- the timed sweeps a test runs with
 answered only once it is done. A second `SYNC` before the first is answered
 replaces it: only the later token is answered.
 
-It is answered only by the harness and test builds of the daemon, with their
-test hooks on (`OPENCHIME_DEV_TEST_HOOKS`, off by default, [CONFIG.md](./CONFIG.md)); the
-daemon that ships has no such setting, and to it, as to a daemon with the hooks
-off, `SYNC` is a type it does not know, and refused as one (§8).
-Work done off the writer -- a link's preview, a push to a phone -- is not
-waited for.
+From version 55, `SYNC` also waits for the work done off the writer: a
+transfer, a link's preview, a push to a phone, an export, a rendering, a
+summary, a recording's transcript. The daemon counts each such piece of work
+from when it is handed over until its result is taken in (or it ends with
+none), across all connections, and `SYNC_DONE` follows once the count is zero
+as well. Work that waits for a time on the clock is not counted while it
+waits: the `CLOCK_ADVANCE` that brings its time starts it again.
+
+The daemon's clocks are the harness's too. A harness daemon holds both its
+clocks, the wall clock and the monotonic one, from its start
+(`OPENCHIME_HARNESS_WALL_MS`), so nothing it times moves unless a test moves
+it:
+
+```
+CLOCK_ADVANCE (0x015E), C → S
+  token  u64     non-zero, the test's name for this step
+  ms     u64     how far to move both clocks
+
+CLOCK_ADVANCE_DONE (0x015F), S → C
+  token  u64     as sent
+```
+
+On `CLOCK_ADVANCE` the daemon moves both clocks by `ms`, then at once runs
+every timed sweep whose interval has passed on the moved clock, and none whose
+interval has not, and wakes every thread asleep until a time the clock has now
+passed (the certificate worker, the address report, the invitation fetch, the
+invitation mail, the export, speech, summary and recording workers, the relay
+keys' refresh, the blob cache, the sign-in providers' refresh). It answers
+`CLOCK_ADVANCE_DONE` once each woken thread has looked at the clock again and
+everything that started is done: writer jobs, the work off the writer, and
+the frames they send and fan out, as `SYNC` counts them. A worker whose
+work dials back into the daemon itself -- the certificate worker, which a CA
+validates by connecting to the daemon's own listener -- is not counted, so the
+answer cannot wait on the loop that sends it; a test that needs its result
+follows with a further `SYNC` or `CLOCK_ADVANCE` until it shows. A test moves
+the clock in steps chosen for what it asserts: past a timer to see it fire,
+short of it to see that it does not. A zero `ms` moves nothing, runs any
+sweep already due, and is answered as a barrier, as `SYNC` is. It is taken
+before the connection signs in, so a test's clock connection never signs in.
+
+Both frames are answered only by the harness and test builds of the daemon,
+with their test hooks on (`OPENCHIME_DEV_TEST_HOOKS`, off by default, and
+read only in development mode, [CONFIG.md](./CONFIG.md)). The daemon that ships has no such setting, and to it, as to
+a daemon with the hooks off, `SYNC` and `CLOCK_ADVANCE` are types it does not
+know, and refused as such (§8).
 
 ## 6. Reconnect backfill (resolves REQ-101)
 
@@ -4079,7 +4907,7 @@ Codes are grouped by range so a client can categorize an unrecognized code.
 | `3017` | `CHANNEL_EXISTS`      | channel    | no    | `CREATE_CHANNEL` name already taken, compared case-insensitively (REQ-040). |
 | `3018` | `TOO_MANY_PINS`       | channel    | no    | The channel already holds 100 pins (REQ-230, ARCH-90). |
 | `3019` | `CHANNEL_ARCHIVED`    | channel    | no    | The channel is archived and read-only (REQ-035). Returned by `SEND`, `SEND_REPLY`, `UPLOAD_BEGIN`, `CREATE_WEBHOOK`, `EDIT_POLL` and free-talk voice input, and by `EDIT`, `DELETE`, `REACT` and a vote in a closed encrypted DM. A webhook post into an archived channel is refused with HTTP `403`, not an `ERROR` frame. |
-| `3020` | `INVALID_MESSAGE`     | messaging  | no    | Nothing to send — an empty body on a scheduled message (REQ-224). |
+| `3020` | `INVALID_MESSAGE`     | messaging  | no    | Nothing to send — an empty or blank body on a send or reply with no files, forward or poll, on an edit, or on a scheduled message (REQ-224). |
 | `3021` | `MEDIA_INVALID`       | attachment | no    | `ATTACH_MEDIA_SET` refused: kind, bounds, type, already sent, or poster (§5.14a). |
 | `3022` | `MEDIA_TOO_LARGE`     | attachment | no    | The video exceeds the workspace's video cap, `WORKSPACE_INFO`'s `max_video_size` (§5.14a). |
 | `3023` | `NOT_RENDERABLE`      | read-aloud | no    | The message has nothing to say aloud (§5.14b, REQ-294). |
@@ -4126,6 +4954,24 @@ Codes are grouped by range so a client can categorize an unrecognized code.
 | `3086` | `WEBHOOK_EVENT` | admin | no    | An outgoing webhook named an event it may not select (§5.15a). |
 | `3087` | `WEBHOOK_UNVERIFIED` | admin | no    | The endpoint did not answer the `url_verification` check (§5.15a). |
 | `3088` | `RELEASE_NOTES_UNAVAILABLE` | client | no | The box is not connected to the OpenChime services, or central did not answer (§5.16r). |
+| `3089` | `EMOJI_LIMIT` | emoji | no | An `ADD_EMOJI` when the workspace already holds 512 custom emoji. |
+| `3091` | `DM_EXISTS` | messaging | no | An `ADD_TO_DM` whose new set of people already has a conversation; the context is its id (u64), to open instead. |
+| `3095` | `INVALID_BOOKMARK` | channel | no | A bookmark's title or address out of bounds or not a link, a 33rd, or one not there (§5.7b). |
+| `3096` | `POSTING_RESTRICTED` | messaging | no | A post where only the channel's managers and admins may post (§5.7a). |
+| `3097` | `CALLS_RESTRICTED` | calls | no | A `CALL_START` from a channel whose call policy the starter does not meet (REQ-301). |
+| `3098` | `FOLDER_LIMIT` | files | no | A 51st file folder, or a 501st file in one (REQ-143). |
+| `3099` | `UNKNOWN_FOLDER` | files | no | No such file folder of the asker's, or a folder name blank or over 64 bytes (REQ-143). |
+| `3100` | `SHARE_LIMIT` | calls | no | A `CALL_SHARE` start when four people in the call are sharing already (REQ-161). |
+| `3101` | `SEARCH_CHANNEL` | messaging | no | A post, reply, rename, topic, visibility change or archive in a search channel (§5.7c). |
+| `3102` | `SEARCH_PERSONAL` | messaging | no | `INVITE_TO_CHANNEL` into a personal search channel (§5.7c). |
+| `3103` | `SEARCH_LIMIT` | messaging | no | `CREATE_SEARCH_CHANNEL` when its maker holds 20 already (§5.7c). |
+| `3104` | `SEARCH_QUERY` | messaging | no | A search channel's query empty, over 512 bytes, finding no words, or a scope not known (§5.7c). |
+| `3150` | `FEED_LIMIT` | channel | no | An 11th feed for a channel (§5.7d). |
+| `3151` | `FEED_INVALID` | channel | no | A feed address that is not http(s) with a host, one already followed, or a feed not in the channel (§5.7d). |
+| `3152` | `DLP_BLOCKED` | the send's idempotency token, or the upload's id | no | The workspace's content check refused it ([DLP.md](./DLP.md)); the message is the check's reason, shown as "Not sent: <reason>". Nothing was stored; the client keeps the text. |
+| `3153` | `DLP_UNAVAILABLE` | as `DLP_BLOCKED` | no | Content checking could not be done, so it was not sent ([DLP.md](./DLP.md) §5); a resend with the same token is one message. |
+| `3154` | `WEBHOOK_LIMIT` | admin | no | A 33rd outgoing webhook: a workspace has at most 32 (§5.15a). |
+| `3155` | `APP_REFUSED` | admin | no | An app's package or its install refused; the message says why (§5.16t). |
 | `9001` | `INTERNAL`            | any        | maybe | Server-side failure; `fatal` indicates whether the connection survives. |
 
 Handshake-stage codes (`1001`/`1002`, and `1003`/`1005` for a bad or missing
@@ -4195,7 +5041,7 @@ message type takes a value this table does not hold.
 | `0x003A` | `LIST_MEMBERS` | C → S | (REQ-031), a channel's members |
 | `0x003B` | `MEMBER_ENTRY` | S → C | one channel member (streamed) |
 | `0x003C` | `MEMBERS` | S → C | terminator of a LIST_MEMBERS response |
-| `0x003D` | `LIST_FILES` | C → S | (REQ-143), files in a channel (0 = everywhere) |
+| `0x003D` | `LIST_FILES` | C → S | (REQ-143), files in a channel (0 = everywhere), or in a folder of mine |
 | `0x003E` | `FILE_ENTRY` | S → C | one shared file (streamed) |
 | `0x003F` | `FILES` | S → C | terminator of a LIST_FILES response, saying whether more remain |
 | `0x0040` | `LIST_USERS` | C → S | tenant user enumeration |
@@ -4298,10 +5144,13 @@ message type takes a value this table does not hold.
 | `0x00A7` | `CALL_STATE` | S → C | a call as Calls home lists it, to its invitees, on every change and at sign-in (REQ-303) |
 | `0x00A8` | `CALL_KEY` | C → S | a participant's media key, sealed to each other participant (ARCH-113) |
 | `0x00A9` | `CALL_KEY_FOR` | S → C | one sealed media key, from its sender |
-| `0x00AA` | `CALL_SHARE` | C → S | start or stop sharing a screen in the call; a start takes over (REQ-161) |
+| `0x00AA` | `CALL_SHARE` | C → S | start or stop sharing a screen in the call; up to four at once (REQ-161) |
 | `0x00AB` | `CALL_MEDIA` | both | call media over the connection when UDP cannot reach the relay (`calls-tcp`) |
 | `0x00AC` | `CALL_CAMERA` | C → S | turn this participant's camera on or off in the call (REQ-160) |
 | `0x00AD` | `CALL_VIDEO_SUB` | C → S | whose cameras the relay sends this participant (REQ-160) |
+| `0x0186` | `CALL_SHARE_SUB` | C → S | whose shared screen the relay sends this participant (REQ-161) |
+| `0x0187` | `CALL_TRANSCRIBE` | C → S | start, stop, allow or refuse a call's transcript (REQ-306) |
+| `0x0188` | `CALL_TRANSCRIPTION` | S → C | whether a call is transcribed, by whom, and whose speech is taken (REQ-306) |
 | `0x00AE` | `CALL_START` | C → S | start a call with a subject and invitees, from a conversation or none, and join it ([CALLS.md](./CALLS.md) §1) |
 | `0x00AF` | `CALL_SUBJECT` | C → S | rename the call ([CALLS.md](./CALLS.md) §1) |
 | `0x00B0` | `REGISTER_DEVICE_TOKEN` | C → S | register a mobile push token (REQ-132) |
@@ -4401,7 +5250,7 @@ message type takes a value this table does not hold.
 | `0x0113` | `POLL_VOTERS` | S → C | the answer; refused for an anonymous poll |
 | `0x0114` | `EDIT_POLL` | C → S | the author changes a poll: options and settings until the first vote, the deadline always |
 | `0x0115` | `DEACTIVATE_SELF` | C → S | deactivate my own account, as a removal does (REQ-033) |
-| `0x0116` | `GET_PROFILE` | C → S | a member's whole profile, 0 for mine; answered with `PROFILE_INFO`, the phone in one's own only |
+| `0x0116` | `GET_PROFILE` | C → S | a member's whole profile, 0 for mine; answered with `PROFILE_INFO` |
 | `0x0117` | `SET_COLLAPSED` | C → S | fold a message away for me, or open it again |
 | `0x0118` | `COLLAPSED_UPDATED` | S → C | to each of my connections: a message folded or opened; replayed in backfill |
 | `0x0119` | `WORKSPACE_SETTINGS` | S → C | read-only: the workspace's settings clients act on, after `WORKSPACE_INFO` |
@@ -4455,6 +5304,148 @@ message type takes a value this table does not hold.
 | `0x015B` | `RELEASE_NOTES` | S → C | central's answer: status and body (§5.16r) |
 | `0x015C` | `SYNC` | C → S | a test harness's barrier, test hooks only (§5.16s) |
 | `0x015D` | `SYNC_DONE` | S → C | everything sent before it is done (§5.16s) |
+| `0x015E` | `CLOCK_ADVANCE` | C → S | a test harness's clock step, test hooks only (§5.16s) |
+| `0x015F` | `CLOCK_ADVANCE_DONE` | S → C | the step taken and everything it started done (§5.16s) |
+| `0x0160` | `ADD_TO_DM` | C → S | add people to a DM in place, with or without its history |
+| `0x0161` | `SET_SEARCH_EXCLUDE` | C → S | leave a conversation out of my search, or put it back (REQ-081) |
+| `0x0162` | `SEARCH_EXCLUDED` | S → C | to my connections: what I leave out of search, on change and with `LIST_NOTIFY_PREFS` |
+| `0x0163` | `SET_ALT_TEXT` | C → S | an image's description, changed by its uploader (§5.14g) |
+| `0x0164` | `ALT_TEXT` | S → C | an image's description as it now is, to the message's readers (§5.14g) |
+| `0x0165` | `CHANNEL_VISITED` | C → S | I opened this channel: its last visit, for tidying up |
+| `0x0168` | `LIST_BOOKMARKS` | C → S | a channel's bookmarks, asked for (§5.7b) |
+| `0x0169` | `BOOKMARKS` | S → C | a channel's bookmarks, the whole list in order (§5.7b) |
+| `0x016A` | `SET_BOOKMARK` | C → S | a bookmark added or edited (§5.7b) |
+| `0x016B` | `REMOVE_BOOKMARK` | C → S | a bookmark removed (§5.7b) |
+| `0x016C` | `MOVE_BOOKMARK` | C → S | a bookmark moved (§5.7b) |
+| `0x016D` | `GET_MESSAGE_VERSIONS` | C → S | an edited message's earlier versions (REQ-051) |
+| `0x016E` | `MESSAGE_VERSIONS` | S → C | those versions, newest first |
+| `0x016F` | `SET_REMINDER` | C → S | add, change, delete or list one's reminders (REQ-283) |
+| `0x0170` | `REMINDERS` | S → C | the creator's reminders, whole |
+| `0x0171` | `LIST_DELETED_FILES` | C → S | the files a delete took away that I may restore (REQ-052) |
+| `0x0172` | `DELETED_FILES` | S → C | those files, newest deletion first |
+| `0x0173` | `RESTORE_FILE` | C → S | one of them, posted again in its channel |
+| `0x0174` | `SET_LINKIFIER` | C → S | owner or admin: add, change or delete a linkifier |
+| `0x0175` | `LINKIFIERS` | S → C | the workspace's linkifiers, in order: after sign-in, and to everyone on a change |
+| `0x0176` | `SET_CLOSED` | C → S | a DM closed for the sender, or opened again (§5.12) |
+| `0x0177` | `CONVERSATION_CLOSED` | S → C | that, to every connection of theirs (§5.12) |
+| `0x0178` | `PROPOSE_DM_CONVERSION` | C → S | a DM proposed to become a private channel (§5.12) |
+| `0x0179` | `ANSWER_DM_CONVERSION` | C → S | agreed or declined (§5.12) |
+| `0x017A` | `WITHDRAW_DM_CONVERSION` | C → S | taken back by its proposer (§5.12) |
+| `0x017B` | `DM_CONVERSION` | S → C | the proposal waiting, or none (§5.12) |
+| `0x017C` | `HEAVY_QUEUED` | S → C | a render or export waiting for the daemon's memory (§5.14d) |
+| `0x017D` | `SET_TODO` | C → S | add, edit, delete, done or not done one of my to-dos |
+| `0x017E` | `TODO_ITEM` | S → C | one of my to-dos: listed, or changed on any device |
+| `0x017F` | `TODOS` | S → C | the end of my to-dos, and their number |
+| `0x0180` | `RECAP_SET` | C → S | a person's daily recap, whole (§5.16m) |
+| `0x0181` | `RECAP` | S → C | the same, as kept (§5.16m) |
+| `0x0182` | `LIST_FILE_FOLDERS` | C → S | (REQ-143), my file folders |
+| `0x0183` | `SET_FILE_FOLDER` | C → S | (REQ-143), make, rename, delete or move one |
+| `0x0184` | `FILE_FOLDER_ITEM` | C → S | (REQ-143), a file put in a folder or taken out |
+| `0x0185` | `FILE_FOLDERS` | S → C | (REQ-143), all my folders, to every connection of mine |
+| `0x0189` | `GET_CHANNEL_INFO` | C → S | one channel's `CHANNEL_INFO`, to the asker alone (§5.4) |
+| `0x018A` | `CREATE_SEARCH_CHANNEL` | C → S | a search channel: a name, a query and a scope (§5.7c) |
+| `0x018B` | `SET_SEARCH_QUERY` | C → S | a search channel's new query, by its maker (§5.7c) |
+| `0x018C` | `SEARCH_CHANNEL_INFO` | S → C | a search channel's query, scope and maker (§5.7c) |
+| `0x01C0` | `LIST_CHANNEL_FEEDS` | C → S | a channel's feeds (§5.7d) |
+| `0x01C1` | `SET_CHANNEL_FEED` | C → S | a feed added or removed (§5.7d) |
+| `0x01C2` | `CHANNEL_FEEDS` | S → C | a channel's feeds, whole: to the asker, and on a change to its members (§5.7d) |
+| `0x01C3` | `FILE_ACCESS` | C → S | (REQ-143), who can see a file |
+| `0x01C4` | `FILE_ACCESS_INFO` | S → C | (REQ-143), where it was posted and how many people are there |
+| `0x01C5` | `INVITEE_JOINED` | S → C | someone your invitation brought in has joined |
+| `0x01C6` | `EDIT_SNIPPET` | C → S | a snippet's new text put on its message (§5.14e) |
+| `0x01C7` | `SNIPPET_EDITED` | S → C | a snippet as it is now, to its conversation (§5.14e) |
+| `0x01C8` | `GET_SIDEBAR_SUGGESTIONS` | C → S | the sections my sidebar could have, asked for (§5.7e) |
+| `0x01C9` | `SIDEBAR_SUGGESTIONS` | S → C | them, at most three (§5.7e) |
+| `0x01CA` | `CALL_CAPTION` | S → C | a line of a call's transcript as it is heard, to the call (§5.17) |
+| `0x01CB` | `SET_EMAIL_PREFS` | C → S | a person's email settings, whole (§5.9e) |
+| `0x01CC` | `EMAIL_PREFS` | S → C | them, and what the server and the workspace allow (§5.9e) |
+| `0x01CD` | `MAIL_ADDRESS` | C → S | show, turn on, renew or turn off an email address (§5.9f) |
+| `0x01CE` | `MAIL_ADDRESS_INFO` | S → C | it as it is (§5.9f) |
+| `0x01CF` | `OPEN_EMAIL_CONVERSATION` | C → S | write to somebody outside by email (§5.9f) |
+| `0x01D0` | `PREVIEW_PAGE` | C → S | one page of a PDF (§5.14f) |
+| `0x01D1` | `PREVIEW_PAGE_INFO` | S → C | that page's size, and how many there are (§5.14f) |
+| `0x01D2` | `APP_UPLOAD` | C → S | a piece of an app's package (§5.16t) |
+| `0x01D3` | `LIST_APPS` | C → S | the installs and uploads waiting (§5.16t) |
+| `0x01D4` | `APP_INFO` | S → C | one of them (§5.16t) |
+| `0x01D5` | `APPS_END` | S → C | the list is whole (§5.16t) |
+| `0x01D6` | `DECIDE_APP` | C → S | an upload approved or declined (§5.16t) |
+| `0x01D7` | `UNINSTALL_APP` | C → S | an install ended (§5.16t) |
+| `0x01D8` | `APP_SECRETS` | S → C | an install's tokens and secret, once (§5.16t) |
+| `0x01D9` | `SET_APP_RUNTIME` | C → S | an in-workspace app on or off (§5.16t) |
+| `0x01DA` | `APP_DELEGATE` | C → S | delegate keys listed, added or removed (§5.16t) |
+| `0x01DB` | `APP_DELEGATES` | S → C | the delegate keys (§5.16t) |
+| `0x01DC` | `APP_REFUSED` | S → C | why an app or a key was refused (§5.16t) |
+| `0x01DD` | `APP_CODE` | C → S | an OAuth install by its code (§5.16t) |
+| `0x01DE` | `APP_CODE_INFO` | S → C | the app that code names (§5.16t) |
+| `0x01DF` | `EPHEMERAL` | S → C | a message one person sees, never stored (§5.16t) |
+| `0x01E0` | `APP_COMMANDS_GET` | C → S | the commands usable in a conversation (§5.16t) |
+| `0x01E1` | `APP_COMMANDS` | S → C | those (§5.16t) |
+| `0x01E2` | `APP_RUN` | C → S | a command or shortcut run (§5.16t) |
+| `0x01E3` | `MESSAGE_BLOCKS` | S → C | a message's blocks, behind it (§5.16t) |
+| `0x01E4` | `APP_ACTION` | C → S | an interaction with an app's blocks (§5.16t) |
+| `0x01E5` | `APP_VIEW` | S → C | a modal, its errors, or the Home tab (§5.16t) |
+| `0x01E6` | `APP_VIEW_SUBMIT` | C → S | a modal submitted or closed (§5.16t) |
+| `0x01E7` | `APP_HOME_GET` | C → S | an app's Home tab opened (§5.16t) |
+| `0x01E8` | `SET_APP_SECRET` | C → S | an in-workspace app's secret set or removed (§5.16t) |
+| `0x01E9` | `ROTATE_APP_HOOK` | C → S | its inbound webhook address made anew (§5.16t) |
+| `0x01EA` | `APP_HOOK` | S → C | that address, once (§5.16t) |
+| `0x01EB` | `APP_LINKS_GET` | C → S | accounts connected to apps (§5.16t) |
+| `0x01EC` | `APP_LINKS` | S → C | those (§5.16t) |
+| `0x01ED` | `APP_LINK_REVOKE` | C → S | one ended (§5.16t) |
+| `0x01EE` | `APP_OPTIONS_GET` | C → S | an external select's options asked for (§5.16t) |
+| `0x01EF` | `APP_OPTIONS` | S → C | those options, or why none (§5.16t) |
+| `0x01F0` | `ROTATE_APP_CLIENT_SECRET` | C → S | an external app's OAuth client secret made anew (§5.16t) |
+| `0x01F1` | `APP_GRANTS_GET` | C → S | the apps acting as me (§5.16t) |
+| `0x01F2` | `APP_GRANTS` | S → C | those (§5.16t) |
+| `0x01F3` | `APP_GRANT_REVOKE` | C → S | one ended (§5.16t) |
+
+### Reminders for people and channels (REQ-283)
+
+**`SET_REMINDER` (C → S), `0x016F`** — `reminder_id` (u64; 0 adds), `op` (u8:
+0 set, 1 delete, 2 list), `target_user_id` (u64), `target_channel_id` (u64),
+`message_id` (u64, the message it is about, 0 none), `at_ms` (u64), `repeat`
+(u8: 0 once, 1 daily, 2 weekdays, 3 weekly, 4 monthly), `text` (lstr, 1–500
+bytes). Exactly one target: a member of the workspace (oneself included), or
+a channel the sender may post in. Refused with `INVALID_REMINDER` (3092) for
+no text or time, two targets or none, one that cannot be reminded, a repeat
+past 4, a reminder that is not the sender's, or a 101st.
+
+**`REMINDERS` (S → C), `0x0170`** — `count` (u16, at most 100), then `count` ×
+{ `reminder_id` (u64), `target_user_id` (u64), `target_channel_id` (u64),
+`message_id` (u64), `next_at_ms` (u64), `repeat` (u8), `text` (lstr) },
+soonest first: the creator's own, sent to each of their connections after
+every `SET_REMINDER` and whenever the sweep moves or removes one.
+
+### Recently deleted files (REQ-052)
+
+**`LIST_DELETED_FILES` (C → S), `0x0171`** — empty. Answered by
+**`DELETED_FILES` (S → C), `0x0172`**: `count` (u16, at most 200), then `count`
+× { `attachment_id` (u64), `channel_id` (u64), `filename` (str), `size` (u64),
+`deleted_at` (u64, ms), `deleted_by` (u64), `uploader_id` (u64) }, newest
+deletion first. These are the files a person's `DELETE` detached, still within
+`OPENCHIME_FILE_RECOVERY_DAYS`, that the asker uploaded or deleted (or any, for
+an owner or admin), in channels they can read.
+
+**`RESTORE_FILE` (C → S), `0x0173`** — `attachment_id` (u64), one of those:
+posted again in its channel as a new message by the person restoring it,
+answered as a `SEND` is (`SEND_ACK`, and the `BROADCAST` to the channel), with
+the send's own refusals. One they may not restore, or no longer kept, is
+refused `UNKNOWN_ATTACHMENT`.
+
+### Linkifiers ([MARKDOWN.md](./MARKDOWN.md) §4)
+
+**`SET_LINKIFIER` (C → S), `0x0174`** — `linkifier_id` (u64; 0 adds), `op`
+(u8: 0 set, 1 delete), `position` (u16; 0 keeps its place, or puts a new one
+last), `pattern` (str, at most 200 bytes), `address` (str, at most 300). An
+owner's or admin's; anyone else is refused `FORBIDDEN`. Refused
+`INVALID_LINKIFIER` (3093) for a pattern that does not compile, an address
+that does not start `https://` or names a group the pattern lacks, a 51st, or
+an unknown id. On success every signed-in connection is sent `LINKIFIERS`.
+
+**`LINKIFIERS` (S → C), `0x0175`** — `count` (u16, at most 50), then `count` ×
+{ `linkifier_id` (u64), `position` (u16), `pattern` (str), `address` (str) }, in
+order: after sign-in, after `PROFILE_FIELDS`, always (empty when there are
+none), and to everyone on a change.
 
 ## 10. Connection state machine
 

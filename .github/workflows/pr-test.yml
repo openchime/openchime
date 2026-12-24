@@ -1,0 +1,76 @@
+# Every test on a pull request (docs/details/TESTING.md), on its merge with
+# staging: suite.yml, the parts the release-candidate runs, with each end-to-end
+# flow's frames captured on two runners, which must match. A change is proved here
+# before it reaches staging. A pull request whose every change is documentation
+# (tools/policy/docs_only.sh, the one rule) runs none of it; the required check,
+# `pr test`, still reports, so it is never left waiting.
+#
+# Billed minutes: every push to a pull request runs it, so work is pushed once,
+# when it is done.
+name: pr-test
+
+on:
+  pull_request:
+    # Not 'edited': a new title changes no code. Not 'reopened': its commit
+    # was tested when it was opened or pushed.
+    types: [opened, synchronize]
+    branches: [staging]
+
+# No concurrency group, for pr-policy's reason: a cancelled run leaves a
+# cancelled check on its commit beside the passing one, which keeps the pull
+# request from merging.
+
+permissions:
+  contents: read
+
+env:
+  # Every bash step, and every script it runs, retries what fails in a call to
+  # GitHub's network and gives up on a dead connection (.github/net-retry.bash).
+  BASH_ENV: ${{ github.workspace }}/.github/net-retry.bash
+
+jobs:
+  docs:
+    name: documentation only
+    runs-on: ubuntu-24.04
+    outputs:
+      only: ${{ steps.docs.outputs.only }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: docs
+        name: Documentation only
+        env:
+          BASE: ${{ github.base_ref }}
+        run: |
+          set -uo pipefail
+          base=$(git merge-base "origin/${BASE}" HEAD)
+          if tools/policy/docs_only.sh "$base" HEAD > /dev/null; then
+            echo "only=true" >> "$GITHUB_OUTPUT"
+            echo "documentation only: no test is run"
+          else
+            echo "only=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  suite:
+    needs: docs
+    if: needs.docs.outputs.only == 'false'
+    uses: ./.github/workflows/suite.yml
+    with:
+      frames: twice
+
+  test:
+    name: pr test
+    needs: [docs, suite]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Every part passed
+        env:
+          DOCS: ${{ needs.docs.result }}
+          ONLY: ${{ needs.docs.outputs.only }}
+          SUITE: ${{ needs.suite.result }}
+        run: |
+          echo "documentation only: ${ONLY}; the suite: ${SUITE}"
+          [ "$DOCS" = success ] || exit 1
+          [ "$ONLY" = true ] || [ "$SUITE" = success ]

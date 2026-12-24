@@ -113,7 +113,7 @@ static ocp_secret *secret_open_mem(void) {
                 const p = _malloc(bin.length + 1);
                 for (let j = 0; j < bin.length; j++) HEAPU8[p + j] = bin.charCodeAt(j);
                 const a = stringToNewUTF8(k.slice(10));
-                _oc_web_secret_load(a, p, bin.length);
+                _ocp_web_secret_load(a, p, bin.length);
                 _free(a); _free(p);
             }
         } catch (e) {}

@@ -46,5 +46,10 @@ typedef enum {
 ocd_idt_result ocd_idtoken_verify(const char *token, size_t tlen, const char *jwks, size_t jwks_len,
                                 const char *issuer, const char *client_id, const char *nonce,
                                 uint64_t now_s, ocd_idt_claims *out);
+/* The same for a token the daemon did not ask for, and so sent no nonce: a
+ * website's word for who its signed-in visitor is (WEB-WIDGET.md §3c). Every
+ * other check is made as above; a `nonce` in it is not looked at. */
+ocd_idt_result ocd_idtoken_verify_unasked(const char *token, size_t tlen, const char *jwks, size_t jwks_len,
+                                        const char *issuer, const char *audience, uint64_t now_s, ocd_idt_claims *out);
 
 #endif /* OCD_IDTOKEN_H */

@@ -27,10 +27,12 @@ build/win/openchime.res.o: libs/ocgui/data/openchime.rc libs/ocplat/src/ocp/open
 WIN_SYS     := -lws2_32 -ldnsapi -lbcrypt -lcrypt32 -lole32 -ladvapi32 -lshell32
 WIN_GUI_SYS := -lcomdlg32 -ld2d1 -ldwrite -lwindowscodecs -ldwmapi -limm32 -lmfplat -lmfreadwrite -lmf -lmfuuid \
                -luuid -lpthread -lm -lkernel32 -luser32 -lgdi32 -lwinmm -loleaut32 -lversion -lsetupapi -ldinput8
+# What the terminal client's read-aloud adds (ocav, miniaudio, libvpx's threads).
+WIN_TUI_SYS := -lpthread -lwinmm -luuid -lm -lmfplat -lmfreadwrite -lmf -lmfuuid
 # No timestamp in the header: the same source makes the same executable.
 WIN_LDFLAGS := -static -Wl,--no-insert-timestamp
 
-$(eval $(call oc_link_rule,build/openchime-tui.exe,win,octui,ocui,$(filter-out ext_termbox2,$(TUI_LINK)),$(WIN_LIBS) build/win/openchime_tui.res.o,build/win/openchime_tui.res.o $(WIN_LIBS) $(WIN_SYS) $(WIN_LDFLAGS)))
+$(eval $(call oc_link_rule,build/openchime-tui.exe,win,octui,ocui,$(filter-out ext_termbox2,$(TUI_LINK)),$(WIN_LIBS) build/win/openchime_tui.res.o,build/win/openchime_tui.res.o $(WIN_LIBS) $(WIN_SYS) $(WIN_TUI_SYS) $(WIN_LDFLAGS)))
 $(eval $(call oc_link_rule,build/win/openchime.exe,win,ocgui,ocg,$(GUI_LINK),$(WIN_LIBS) build/win/openchime.res.o,-mwindows build/win/openchime.res.o $(WIN_LIBS) -L$(WIN_SDL3)/lib -lSDL3 $(WIN_SYS) $(WIN_GUI_SYS) $(WIN_LDFLAGS)))
 
 # The graphical client with its debug information apart, linked to it.

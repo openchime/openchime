@@ -2,6 +2,7 @@
  * testing in it. */
 
 #include "ocg/transcript.h"
+#include "oct/richtext.h"
 #include "ocg/activity.h"
 #include "ocg/composer.h"
 #include "ocg/draw.h"
@@ -9,6 +10,7 @@
 #include "ocg/history.h"
 #include "ocg/modal.h"
 #include "ocg/msgtext.h"
+#include "ocg/platform.h"
 #include "ocg/ui.h"
 
 static uint64_t   g_sv_aid;
@@ -17,7 +19,13 @@ static char       g_sv_title[OCW_SNIPPET_TITLE_MAX + 1];
 
 static char       g_sv_file[128];
 
+static int        g_sv_is_file;   /* the viewer shows a shared text file, not a snippet (View raw) */
+
 static int        g_sv_lang;
+
+static uint64_t   g_sv_mid;       /* the message the snippet is on, 0 for a file */
+
+static int        g_sv_edited;
 
 static oct_lex_tok *g_sv_toks;
 
@@ -29,23 +37,44 @@ static ocg_rectf g_src_rect;    /* where its text was drawn, for assistive techn
 
 static char     g_confirm_url[OCG_TRANSCRIPT_CONFIRM_URL_CAP]; /* OCG_CONF_LINK_OPEN: the address, as the parser found it */
 
-void ocg_transcript_snippet_view_open(ocg_window *hwnd, const oca_attachment *at) {
+void ocg_transcript_snippet_view_open(ocg_window *hwnd, const oca_attachment *at, uint64_t mid) {
     if (!at) return;
+    g_sv_mid = mid;
+    g_sv_edited = at->edited_at != 0;
     g_sv_aid = at->id;
     snprintf(g_sv_title, sizeof g_sv_title, "%s", at->title[0] ? at->title : at->filename);
     snprintf(g_sv_file, sizeof g_sv_file, "%s", at->filename);
     g_sv_lang = oct_lex_language(at->language);
+    g_sv_is_file = 0;
     free(g_sv_toks); g_sv_toks = NULL; g_sv_ntoks = 0;
     ocg_msgtext_snip_want(at->id);
     ocg_ui_modal_enter(hwnd, ocg_ui_sv_open_ref());
     ocg_draw_ovl_use(OCG_OVL_SNIPPET);
 }
 
+void ocg_transcript_file_view_open(ocg_window *hwnd, const oca_attachment *at) {
+    if (!at) return;
+    /* The snippet's viewer, on a file: its whole text, plain, under its name,
+     * fetched into memory as a snippet's is. */
+    oca_attachment a = *at;
+    a.title[0] = '\0';
+    a.language[0] = '\0';
+    ocg_transcript_snippet_view_open(hwnd, &a, 0);
+    g_sv_is_file = 1;
+    oca_client_file_opened(ocg_ui_client(), at->id);
+}
+
+int ocg_transcript_file_viewable(const char *mime, uint64_t size, int reclaimed) {
+    if (reclaimed || !mime || size > OCG_TRANSCRIPT_VIEW_RAW_MAX) return 0;
+    return !strncmp(mime, "text/", 5) || !strcmp(mime, "application/json") || !strcmp(mime, "application/xml");
+}
+
 void ocg_transcript_draw_snippet_view(ocg_gfx *rt, ocg_rectf body) {
     size_t len = 0;
     const char *text = ocg_msgtext_snip_text(g_sv_aid, &len);
     if (!text) {
-        ocg_draw_text(rt, ocg_app_snip_failed(g_sv_aid) ? "This snippet could not be loaded." : "Loading\xE2\x80\xA6",
+        ocg_draw_text(rt, ocg_app_snip_failed(g_sv_aid) ? (g_sv_is_file ? "This file could not be loaded." : "This snippet could not be loaded.")
+                                                    : "Loading\xE2\x80\xA6",
                   ocg_draw_ui(), ocg_draw_rf(body.left + 16, body.top + 8, body.right - 16, body.top + 32), OCG_COL_MUTED);
         return;
     }
@@ -229,12 +258,11 @@ static int link_at(int ri, int x, int y, char *out, size_t cap) {
             for (i = 0; i < n; i++) {
                 size_t off, tl;
                 if (pos < sp[i].start || pos >= sp[i].start + sp[i].len) continue;
-                if (sp[i].style == OCT_RT_LABELLED && oct_rt_target(u8, blen, &sp[i], &off, &tl)) {
-                    if (out && cap) {
-                        size_t nb = tl < cap - 1 ? tl : cap - 1;
-                        memcpy(out, u8 + off, nb);
-                        out[nb] = 0;
-                    }
+                (void)off; (void)tl;
+                if (sp[i].style == OCT_RT_LABELLED) {   /* labelled, or a linkifier's: its address */
+                    char url[1024];
+                    if (!oct_rt_target_url(u8, blen, &sp[i], url, sizeof url)) continue;
+                    if (out && cap) snprintf(out, cap, "%s", url);
                     return 2;
                 }
                 if (sp[i].style == OCT_RT_LINK) {
@@ -264,14 +292,13 @@ static int link_at(int ri, int x, int y, char *out, size_t cap) {
     if (n > OCT_RT_MAX) n = OCT_RT_MAX;
     for (i = 0; i < n; i++) {
         size_t off, tl;
+        (void)off; (void)tl;
+        char url[1024];
         if (sp[i].style == OCT_RT_LABELLED && pos >= sp[i].start && pos < sp[i].start + sp[i].len &&
-            oct_rt_target(u8, blen, &sp[i], &off, &tl)) {
-            /* A labelled link: what it OPENS is the address, not the label. */
-            if (out && cap) {
-                size_t nb = tl < cap - 1 ? tl : cap - 1;
-                memcpy(out, u8 + off, nb);
-                out[nb] = 0;
-            }
+            oct_rt_target_url(u8, blen, &sp[i], url, sizeof url)) {
+            /* A labelled link, or a workspace linkifier's (MARKDOWN.md §4):
+             * what it OPENS is the address, not the text. */
+            if (out && cap) snprintf(out, cap, "%s", url);
             return 2;
         }
         if (!(sp[i].style & OCT_RT_LINK)) continue;
@@ -355,6 +382,65 @@ uint64_t ocg_transcript_chanref_under(int x, int y) {
     return r < 0 ? 0 : chanref_at(r, x, y);
 }
 
+/* One link of a message row, published where its first character is drawn
+ * (body bytes `start`, `len`, the text before `lead` being an action's name). */
+static void publish_link(const ocg_msgrow *row, ocg_mlay_ent *l, size_t lead, size_t start, size_t len,
+                         const char *name, int k, ocg_rectf vis) {
+    st_rect a = st_hit_pos(l->lay, lead + start, false), b = st_hit_pos(l->lay, lead + start + len - 1, true);
+    float x0 = row->bx + a.x, y0 = row->by + a.y, x1 = row->bx + (b.y == a.y ? b.x + b.w : a.x + a.w);
+    ocg_rectf r = ocg_draw_rf(x0, y0, x1 > x0 + 1 ? x1 : x0 + a.w, y0 + a.h);
+    float cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
+    if (cx < vis.left || cx > vis.right || cy < vis.top || cy > vis.bottom) return;
+    char aid[64];
+    snprintf(aid, sizeof aid, "message.%llu.link.%d", (unsigned long long)row->mid, k);
+    ocg_draw_control(aid, name, r);
+}
+
+void ocg_transcript_publish_links(ocg_rectf vis) {
+    const oca_model *m = ocg_ui_model();
+    if (!m || !ocg_ui_sel() || ocg_ui_any_overlay(m) || !ocg_ui_transcript_shell()) return;
+    const oca_channel *c = oca_model_channel((oca_model *)m, ocg_ui_sel());
+    for (int ri = 0; c && ri < ocg_history_n_msgrows(); ri++) {
+        const ocg_msgrow *row = &ocg_history_msgrows()[ri];
+        const oca_msg *msg = ocg_ui_find_msg(c, row->mid);
+        if (!msg || msg->deleted) continue;
+        const char *u8 = ocg_msgtext_body_text(msg);
+        size_t blen = u8 ? strlen(u8) : 0, lead = ocg_msgtext_body_lead(msg);
+        if (!blen || lead > blen) continue;
+        ocg_mlay_ent *l = ocg_msgtext_body_layout(msg, row->cw);
+        if (!l || l->ntab) continue;      /* a table's cells are hit through the pointer alone */
+        const char *t = u8 + lead;
+        size_t tl = blen - lead;
+        int k = 0;
+        oct_rt_span sp[OCT_RT_MAX];
+        size_t n = oct_rt_scan(t, tl, sp, OCT_RT_MAX);
+        if (n > OCT_RT_MAX) n = OCT_RT_MAX;
+        for (size_t i = 0; i < n; i++) {
+            size_t off, al;
+            char name[300];
+            char url[1024];
+            (void)off; (void)al;
+            if (sp[i].style == OCT_RT_LABELLED && oct_rt_target_url(t, tl, &sp[i], url, sizeof url))
+                snprintf(name, sizeof name, "Link to %.240s", url);
+            else if (sp[i].style & OCT_RT_LINK)
+                snprintf(name, sizeof name, "Link to %.*s", (int)(sp[i].len < 240 ? sp[i].len : 240), t + sp[i].start);
+            else continue;
+            if (ocg_msgtext_pos_covered(msg, lead + sp[i].start)) continue;
+            publish_link(row, l, lead, sp[i].start, sp[i].len, name, k++, vis);
+        }
+        oct_chanref cr[OCT_CHANREF_MAX];
+        n = oct_chanref_scan(t, tl, cr, OCT_CHANREF_MAX);
+        if (n > OCT_CHANREF_MAX) n = OCT_CHANREF_MAX;
+        for (size_t i = 0; i < n; i++) {
+            if (ocg_msgtext_pos_in_link(t, tl, cr[i].start) || !ocg_msgtext_chanref_resolve(cr[i].name)) continue;
+            if (ocg_msgtext_pos_covered(msg, lead + cr[i].start)) continue;
+            char name[120];
+            snprintf(name, sizeof name, "Channel #%s", cr[i].name);
+            publish_link(row, l, lead, cr[i].start, cr[i].len, name, k++, vis);
+        }
+    }
+}
+
 int ocg_transcript_link_under(int x, int y, char *out, size_t cap) {
     int r;
     if (out && cap) out[0] = 0;
@@ -370,7 +456,7 @@ void ocg_transcript_link_open(const char *url) {
      * the system: it names a message, not a page (MARKDOWN.md §4, ARCH-96). */
     if (!SDL_strncasecmp(url, "openchime://", 12)) { ocg_ui_permalink_follow(ocg_bars_main(), url); return; }
     if (SDL_strncasecmp(url, "http://", 7) && SDL_strncasecmp(url, "https://", 8)) return;
-    SDL_OpenURL(url);
+    ocg_plat_open_link(url);
 }
 
 void ocg_transcript_link_open_labelled(ocg_window *hwnd, const char *url) {
@@ -503,9 +589,12 @@ void ocg_transcript_copy_selection(ocg_window *hwnd) {
 
 /* This component's state, as the other components reach it. */
 uint64_t   ocg_transcript_sv_aid(void) { return g_sv_aid; }
+int        ocg_transcript_sv_is_file(void) { return g_sv_is_file; }
 char      *ocg_transcript_sv_title(void) { return g_sv_title; }
 char      *ocg_transcript_sv_file(void) { return g_sv_file; }
 int        ocg_transcript_sv_lang(void) { return g_sv_lang; }
+uint64_t   ocg_transcript_sv_mid(void) { return g_sv_mid; }
+int        ocg_transcript_sv_edited(void) { return g_sv_edited; }
 char *ocg_transcript_src_text(void) { return g_src_text; }
 void  ocg_transcript_src_text_set(char *text) { g_src_text = text; }
 ocg_rectf ocg_transcript_src_rect(void) { return g_src_rect; }

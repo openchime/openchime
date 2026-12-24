@@ -2,7 +2,9 @@
  * the push emitter's (push.h's ocd_push_sign) and the transport https_client.h's;
  * this file is the take, the report, and the waits between them. */
 #include "ocs/clock.h"
+#include "oct/json.h"
 #include "ocd/central_invites.h"
+#include "ocd/harness.h"
 #include "ocw/central.h"
 #include "ocd/https_client.h"
 #define JSMN_HEADER
@@ -43,6 +45,7 @@ struct ocd_central_invites {
     pthread_cond_t            cv;
     onode                    *outcomes;        /* waiting to be reported */
     int                       n_outcomes;
+    int                       told;          /* an outcome counted until a step looks (harness.h) */
     uint64_t                  take_due_ms;     /* monotonic */
     uint64_t                  report_due_ms;   /* monotonic; a failed report waits */
     int                       take_failures, report_failures;
@@ -97,7 +100,7 @@ int ocd_central_invites_parse(const char *body, size_t len,
     jsmntok_t t[512];
     jsmn_init(&p);
     int n = jsmn_parse(&p, body, len, t, (unsigned)(sizeof t / sizeof t[0]));
-    if (n <= 0 || t[0].type != JSMN_OBJECT) return -1;
+    if (n <= 0 || oct_json_well_formed(t, n) != 0 || t[0].type != JSMN_OBJECT) return -1;
     /* Find "invitations", an array of objects. */
     int arr = -1;
     for (int i = 1, k = 0; i < n && k < t[0].size; k++) {
@@ -260,9 +263,7 @@ static void report(ocd_central_invites *ci, uint64_t now_ms) {
 static void wait_until(ocd_central_invites *ci, uint64_t due_ms) {
     uint64_t now = mono_ms();
     if (due_ms <= now) return;
-    struct timespec until;
-    ocs_clock_deadline(&until, CLOCK_MONOTONIC, due_ms - now);
-    pthread_cond_timedwait(&ci->cv, &ci->mu, &until);
+    ocs_clock_wait_until(&ci->cv, &ci->mu, CLOCK_MONOTONIC, ocs_clock_mono_ms() + (due_ms - now));
 }
 
 uint64_t ocd_central_invites_step(ocd_central_invites *ci, uint64_t now_ms) {
@@ -292,17 +293,23 @@ uint64_t ocd_central_invites_step(ocd_central_invites *ci, uint64_t now_ms) {
  * outcome comes in. */
 static void *worker(void *arg) {
     ocd_central_invites *ci = arg;
+    int counted = 1;                         /* the start's step, by who started it (harness.h) */
     pthread_mutex_lock(&ci->mu);
     while (!ci->stopping) {
         pthread_mutex_unlock(&ci->mu);
         ocd_central_invites_step(ci, mono_ms());
+        if (counted) { counted = 0; OCD_HARNESS_WORK_END(); }
         pthread_mutex_lock(&ci->mu);
         if (ci->stopping) break;
         uint64_t due = ci->take_due_ms;
         if (ci->outcomes && ci->report_due_ms < due) due = ci->report_due_ms;
-        wait_until(ci, due);
+        if (!ci->told) wait_until(ci, due);
+        counted = ci->told;
+        ci->told = 0;
     }
+    if (ci->told) { ci->told = 0; OCD_HARNESS_WORK_END(); }
     pthread_mutex_unlock(&ci->mu);
+    if (counted) OCD_HARNESS_WORK_END();
     return NULL;
 }
 
@@ -342,7 +349,9 @@ ocd_central_invites *ocd_central_invites_start_timed(const char *enroll_url, con
                                                    const ocd_central_invites_timing *timing) {
     ocd_central_invites *ci = ocd_central_invites_new(enroll_url, audience, privkey_pem, make, ctx, timing);
     if (!ci) return NULL;
+    OCD_HARNESS_WORK_BEGIN();                /* until its first step is done (harness.h) */
     if (pthread_create(&ci->thread, NULL, worker, ci) != 0) {
+        OCD_HARNESS_WORK_END();
         ocd_central_invites_stop(ci);
         return NULL;
     }
@@ -373,6 +382,7 @@ void ocd_central_invites_outcome(ocd_central_invites *ci, const char *id, int ma
     o->next = ci->outcomes;
     ci->outcomes = o;
     ci->n_outcomes++;
+    if (ci->threaded && !ci->told) { ci->told = 1; OCD_HARNESS_WORK_BEGIN(); }   /* until a step has looked (harness.h) */
     pthread_cond_signal(&ci->cv);
     pthread_mutex_unlock(&ci->mu);
 }

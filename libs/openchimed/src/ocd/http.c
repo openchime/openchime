@@ -49,12 +49,12 @@ int ocd_http_parse_head(const char *buf, size_t len, ocd_http_req *req) {
         }
         if (!h[i].name) continue;                       /* a folded continuation line */
         {
-            static const char *const XH[4] = { "authorization", "mcp-protocol-version", "mcp-method", "mcp-name" };
-            const char **xv[4] = { &req->authorization, &req->mcp_version, &req->mcp_method, &req->mcp_name };
-            size_t *xl[4] = { &req->authorization_len, &req->mcp_version_len, &req->mcp_method_len, &req->mcp_name_len };
+            static const char *const XH[7] = { "authorization", "mcp-protocol-version", "mcp-method", "mcp-name", "x-openchime-timestamp", "x-openchime-signature", "idempotency-key" };
+            const char **xv[7] = { &req->authorization, &req->mcp_version, &req->mcp_method, &req->mcp_name, &req->hook_time, &req->hook_sig, &req->idem_key };
+            size_t *xl[7] = { &req->authorization_len, &req->mcp_version_len, &req->mcp_method_len, &req->mcp_name_len, &req->hook_time_len, &req->hook_sig_len, &req->idem_key_len };
             int k = 0;
-            while (k < 4 && !ci_eq(h[i].name, h[i].name_len, XH[k])) k++;
-            if (k < 4) {
+            while (k < 7 && !ci_eq(h[i].name, h[i].name_len, XH[k])) k++;
+            if (k < 7) {
                 if (*xv[k]) return -1;                  /* one of each */
                 *xv[k] = h[i].value; *xl[k] = h[i].value_len;
                 continue;
@@ -444,9 +444,13 @@ const ocd_http_route *ocd_http_route_find(const ocd_http_site *site, const ocd_h
 static const char *reason(int status) {
     switch (status) {
     case 200: return "OK";
+    case 201: return "Created";
+    case 202: return "Accepted";
+    case 204: return "No Content";
     case 302: return "Found";
     case 303: return "See Other";
     case 400: return "Bad Request";
+    case 401: return "Unauthorized";
     case 403: return "Forbidden";
     case 404: return "Not Found";
     case 405: return "Method Not Allowed";

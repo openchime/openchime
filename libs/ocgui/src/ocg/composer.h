@@ -58,12 +58,32 @@ enum { OCG_CONF_NONE = 0, OCG_CONF_WEBHOOK_DELETE, OCG_CONF_WEBHOOK_ROTATE, OCG_
        /* A call started in a channel asks first, saying how many it will ring;
         * End for everyone asks before it ends the call (CALLS.md §2). */
        OCG_CONF_CALL_START, OCG_CONF_CALL_END,
+       /* Someone started transcribing the call: allow your speech, or don't (REQ-306). */
+       OCG_CONF_CALL_TRANSCRIBE,
        OCG_CONF_MESSAGE_MOVE,
        OCG_CONF_SNIPPET_PASTE,
        OCG_CONF_PFIELD_DELETE,
        OCG_CONF_WS_FORGET_SET,
+       /* Mark all read, asked first (Preferences > Messages). */
+       OCG_CONF_MARK_ALL,
+       /* Leave several channels at once (the sidebar's selection). */
+       OCG_CONF_LEAVE_MANY,
        /* Admin > Agents: remove an agent, revoke one of its tokens. */
-       OCG_CONF_AGENT_REMOVE, OCG_CONF_AGENT_REVOKE, OCG_CONF_CONN_REVOKE, OCG_CONF_CONN_REVOKE_ALL, OCG_CONF_OUTWH_DELETE };
+       OCG_CONF_AGENT_REMOVE, OCG_CONF_AGENT_REVOKE, OCG_CONF_CONN_REVOKE, OCG_CONF_CONN_REVOKE_ALL, OCG_CONF_OUTWH_DELETE,
+       /* Admin > Apps: uninstall an app, remove a delegate key. */
+       OCG_CONF_APP_UNINSTALL, OCG_CONF_APP_KEY_REMOVE,
+       /* An account connected to an app ended (Preferences, Admin > Apps): the model's app_links[id]. */
+       OCG_CONF_APP_LINK_END,
+       /* An app acting as me ended (Preferences): its install, the token stopping at once. */
+       OCG_CONF_APP_GRANT_END,
+       /* Channels not visited in a while: Tidy up, or Later (a month's snooze). */
+       OCG_CONF_TIDY,
+       /* An edited message's earlier versions (REQ-051): shown, nothing to do. */
+       OCG_CONF_VERSIONS,
+       OCG_CONF_LINKIFIER_DELETE,
+       OCG_CONF_FOLDER_DELETE,
+       /* An app's button that asks first (its confirm object). */
+       OCG_CONF_APP_ACTION };
 
 /* A send the broadcast check holds (REQ-221, ocg_composer_bc_gate), by the path it came
  * from: the composer, its Send later, the New message pane into a conversation
@@ -99,7 +119,7 @@ enum {
 
 /* The ACTION row's tooltips, on the same dwell: which button the pointer rests
  * on (ACT_*, -1 none) and since when. */
-enum { OCG_ACT_ATTACH = 0, OCG_ACT_VIDEO, OCG_ACT_EMOJI, OCG_ACT_MENTION, OCG_ACT_MIC, OCG_ACT_FREETALK, OCG_ACT_SEND,
+enum { OCG_ACT_ATTACH = 0, OCG_ACT_VIDEO, OCG_ACT_AUDIO, OCG_ACT_EMOJI, OCG_ACT_MENTION, OCG_ACT_MIC, OCG_ACT_FREETALK, OCG_ACT_SEND,
        OCG_ACT_SCHEDULE, OCG_ACT_NM_ATTACH, OCG_ACT_NM_EMOJI, OCG_ACT_NM_MENTION, OCG_ACT_NM_SEND, OCG_ACT_NM_SCHEDULE,
        OCG_ACT_TIME,
        OCG_ACT_COUNT };
@@ -120,6 +140,9 @@ typedef struct {
     float     shown;        /* the bar as drawn, easing toward the real fraction */
     uint64_t done_at;
     ocg_rectf     r, x;         /* the chip, and its remove / cancel button */
+    /* An image's description, sent with it, and the link that edits it. */
+    char      alt[OCW_ALT_TEXT_MAX + 1];
+    ocg_rectf a;
 } ocg_ftray_chip;
 
 typedef struct { ocg_rectf r; int min, on; } ocg_sch_times;
@@ -185,7 +208,24 @@ void ocg_composer_pref_enter_newline_set(int v);
 /* Typed emoticons become emoji as a space follows them and on send
  * (compose.emoticons, a setting of its own: the terminal client reads it too). */
 int ocg_composer_pref_emoticons(void);
+/* Smart punctuation as typed (Preferences > Messages; smartpunct.h). */
+int  ocg_composer_pref_smart_punct(void);
+void ocg_composer_pref_smart_punct_set(int v);
 void ocg_composer_pref_emoticons_set(int v);
+
+/* Spellcheck (CLIENT.md, "Spelling"): the message box underlines each unknown
+ * word once the caret has left it; right-clicking one offers its suggestions,
+ * "Add to dictionary" and "Ignore". On unless "Check spelling" is turned off
+ * (the client setting `spell`). The person's own dictionary is the settings
+ * spell.words.0 to .19, its words one to a line: _load reads them, and adding
+ * a word writes them. */
+enum { OCG_SPELL_WORDS_KEYS = 20 };
+int  ocg_composer_pref_spell(void);
+void ocg_composer_pref_spell_set(int v);
+void ocg_composer_spell_load(const oca_model *m);
+/* A right-click at (x, y): 1 when it was on an underlined word, whose menu is open. */
+int  ocg_composer_spell_menu(ocg_window *hwnd, float x, float y);
+void ocg_composer_spell_menu_run(ocg_window *hwnd, int cmd);
 void ocg_composer_draft_sent_cid_set(uint64_t v);
 ocg_wch *ocg_composer_draft_sent(void);
 int ocg_composer_draft_dirty(void);
@@ -402,6 +442,17 @@ int ocg_composer_dict_hold(void);
 int ocg_composer_vm_quality(void);
 void ocg_composer_vm_quality_set(int v);
 ocg_rectf ocg_composer_video_btn(void);
+/* An audio clip played in its message (REQ-273): a press on its play button
+ * (seek < 0) or along its scrubber (seek 0..1); the tick that tells msgtext
+ * what it is doing; stopping it. */
+/* What the box held was sent: it, and the conversation's draft, are emptied. */
+void ocg_composer_sent_clear(void);
+void ocg_composer_clip_press(uint64_t aid, float seek);
+void ocg_composer_clip_tick(void);
+void ocg_composer_clip_stop(void);
+ocg_rectf ocg_composer_audio_btn(void);
+ocg_rectf *ocg_composer_audio_btn_ref(void);
+void ocg_composer_audio_btn_set(ocg_rectf r);
 ocg_rectf *ocg_composer_video_btn_ref(void);
 void ocg_composer_video_btn_set(ocg_rectf r);
 /* Voice input (REQ-296-300, ARCH-112): the microphone button (hold to talk), the
@@ -522,6 +573,9 @@ void ocg_composer_draw_pastechoice(ocg_gfx *rt, float W, float H);
 /* Ask for a snippet's title and language, then post `text` as one into the
  * open conversation, where a file would go. */
 void ocg_composer_snippet_compose(ocg_window *hwnd, const char *text);
+/* Edit message `mid`'s snippet `aid`, the person's own: its title, language
+ * and text, or, for a long one, its text replaced by the clipboard's. */
+void ocg_composer_snippet_edit(ocg_window *hwnd, uint64_t mid, uint64_t aid);
 /* Open the editor: a new table when `ch` is 0, else a copy of that card's. Not
  * through ocg_ui_modal_enter: that closes the overlays, the open thread among them,
  * and a reply being written in a thread would then go to the channel instead.
@@ -563,6 +617,10 @@ int ocg_composer_ed_ime(ocg_window *hwnd, const char *comp);
  * by an automation invoke, because two copies of a menu's items are two things
  * to keep in step — and the automation route exists to exercise the real one. */
 void ocg_composer_sched_menu_open(float x, float y);
+/* How many named drafts (REQ-223) the conversation on screen keeps, when its
+ * own composer is the one in use (not a thread, New message or an encrypted
+ * DM); 0 otherwise. The send button's menu offers them. */
+int  ocg_composer_named_here(void);
 void ocg_composer_ac_close(void);
 /* Composer autocomplete. The candidate list is rebuilt from the text up
  * to the caret on every change; the popover renders above the composer and the
@@ -637,6 +695,8 @@ void ocg_composer_rec_open_devices(ocg_window *hwnd);
 void ocg_composer_vm_open_player(ocg_window *hwnd, const oca_attachment *at);
 /* A fetched attachment arrived. Returns 1 if it was the video being opened. */
 int ocg_composer_vm_take_bytes(uint64_t id, uint8_t *d, size_t n);
+/* The fetch of `id` ended with nothing: 1 when it was the video or clip being opened, which says so. */
+int ocg_composer_vm_missed(uint64_t id);
 /* Reopen the recorder after a choice on the card changed what it records. */
 void ocg_composer_vm_reopen(ocg_window *hwnd);
 /* A device chosen from a dropdown: reopen the recorder on it. */
@@ -767,6 +827,8 @@ void ocg_composer_newmsg_restore(void);
  * list's pencil, the Drafts pane's New) so they cannot come to mean different
  * things. */
 void ocg_composer_open_new_message(ocg_window *hwnd);
+/* Whether New message has someone to send to, and words or a file to send. */
+int  ocg_composer_nm_ready(void);
 /* Resolve the chips into a conversation and post. A channel goes straight
  * there; people need a DM opened first, which is asynchronous — so the body is
  * held and sent when the channel arrives (the tick watches for it). */
@@ -775,6 +837,7 @@ void ocg_composer_newmsg_deliver(uint64_t cid, const char *body, uint64_t at);
 /* Send the pane's message, or -- when `at` is non-zero -- schedule it for then.
  * Both need the same conversation, and when that conversation does not exist yet
  * both wait for the daemon to create it (REQ-224, REQ-229). */
+void ocg_composer_newmsg_email_tick(const oca_model *m);   /* the conversation by email asked for has come: open it */
 void ocg_composer_newmsg_send_at(ocg_window *hwnd, uint64_t at);
 /* A reply typed into a notification, into the channel it is about: checked as
  * a send from that channel's composer is (ocg_composer_bc_gate, REQ-221). */
@@ -799,7 +862,15 @@ int ocg_composer_bc_gate(int path, uint64_t cid, uint64_t at, const char *text);
 void ocg_composer_bc_drop_box(void);
 /* Is chip `c` in the conversation on screen? */
 int ocg_composer_ftray_here(const ocg_ftray_chip *c);
-/* Add a local file (UTF-8 path) to the tray of the open conversation. */
+/* A message that did not go, its text back: into the box when it is the one of
+ * that conversation, or of its thread `root`, and empty; otherwise as its
+ * draft, unless it already has one. */
+void ocg_composer_text_back(ocg_window *hwnd, oca_client *cl, uint64_t cid, uint64_t root, const char *t);
+/* New message's held files (composer.priv.h, ocg_composer_ftray_nm_hold). */
+void ocg_composer_ftray_nm_opened(uint64_t cid);
+void ocg_composer_ftray_nm_back(uint64_t held, uint64_t to);
+/* Add a local file (UTF-8 path) to the tray of the open conversation, or of New
+ * message once someone is chosen. */
 void ocg_composer_ftray_add(ocg_window *hwnd, const char *path);
 /* The chip's × : a waiting file leaves the tray; a file on its way cancels its
  * whole post, since a message is posted whole or not at all, and the rest of
@@ -814,6 +885,24 @@ void ocg_composer_ftray_tick(ocg_window *hwnd);
 void ocg_composer_ftray_forget(oca_client *cl);
 /* A press on a chip's × . Returns 1 if it took the click. */
 int ocg_composer_ftray_click(ocg_window *hwnd, float x, float y);
+/* Ask for the description of the image chip `i` (its "Add description"). */
+void ocg_composer_ftray_describe(ocg_window *hwnd, int i);
+/* Whether chip `c` is an image, which alone carries a description. */
+int ocg_composer_ftray_is_image(const ocg_ftray_chip *c);
+/* The reminder under the tray, or NULL when there is nothing to remind of. */
+const char *ocg_composer_ftray_reminder(void);
+ocg_rectf ocg_composer_ftray_reminder_rect(void);
+
+/* Hold the people picker's list back until something is typed (1), or not. */
+void ocg_composer_tgt_quiet_set(int v);
+
+/* A DM's waiting proposal to become a private channel, above the composer,
+ * with Agree and Decline, or Withdraw for its proposer; and their clicks. */
+void ocg_composer_dmconv_draw(ocg_gfx *rt);
+int  ocg_composer_dmconv_click(float x, float y);
+/* A message only you see (chat.postEphemeral), above the composer, until put away. */
+void ocg_composer_ephemeral_draw(ocg_gfx *rt);
+int  ocg_composer_ephemeral_click(float x, float y);
 /* The option's words: the channel by name, or "this conversation" for a DM. */
 void ocg_composer_also_label(const oca_model *m, char *out, size_t cap);
 void ocg_composer_draw_composer(ocg_gfx *rt, float x0, float w, float h);

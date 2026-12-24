@@ -22,9 +22,17 @@ enum { OCG_SF_FROM = 0, OCG_SF_IN, OCG_SF_FILE, OCG_SF_LINK, OCG_SF_IMAGE, OCG_S
 
 const ocg_searchrows *ocg_search_searchrows(void);  /* ocg_search_n_searchrows() of them */
 int ocg_search_n_searchrows(void);
+/* Search's tabs: Messages, Files, Channels, People (OCG_STAB_*), one query
+ * filling all four. A click on a tab, or on a Files, Channels or People row:
+ * 1 when it was one. */
+enum { OCG_STAB_MESSAGES = 0, OCG_STAB_FILES, OCG_STAB_CHANNELS, OCG_STAB_PEOPLE, OCG_STAB_COUNT };
+int  ocg_search_tab(void);
+int  ocg_search_click(ocg_window *hwnd, float x, float y);
 /* Webhook-overlay row hit-boxes (row -> webhook id, for delete). */
 /* Per-row action buttons: enable/disable, rotate, delete. */
 ocg_rectf ocg_search_srch_more_btn(void);
+ocg_rectf ocg_search_excluded_btn(void);              /* "N conversations left out of search" */
+void      ocg_search_excluded_open(ocg_window *hwnd);   /* the list, to put them back */
 /* The order search results come in (OC_SEARCH_*), chosen in the search pane and
  * kept for the next search; the three choices' hit-boxes, as drawn. */
 uint8_t ocg_search_sort(void);
@@ -38,6 +46,8 @@ uint8_t  ocg_search_top_kind(void);
 void     ocg_search_top_kind_set(uint8_t kind);
 void     ocg_search_top_scope_set(uint64_t scope);
 ocg_rectf ocg_search_srch_widen(void);
+/* "Save as channel" (0, public scope) and "Save for me" (1, personal). */
+ocg_rectf ocg_search_srch_save(int k);
 const ocg_rectf *ocg_search_sf_r(void);             /* OCG_SF_N of them */
 int  ocg_search_sf_focus(void);
 void ocg_search_sf_focus_set(int i);

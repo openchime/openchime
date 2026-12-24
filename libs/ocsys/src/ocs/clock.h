@@ -27,10 +27,16 @@
  *     is on SDL's own timeline, SDL_GetTicksNS, as SDL's events are;
  *   - ocs_clock_deadline(), the absolute deadline a pthread_cond_timedwait
  *     takes, `in_ms` from now on the real clock the condition variable was
- *     made with: the kernel waits in real time by its nature. A wait for a
- *     time on the held clock takes the difference: ocs_clock_deadline(&ts, c,
- *     due - ocs_clock_mono_ms()). Waking such waits when a test advances the
- *     clock is the next step (TESTING.md §2.3). */
+ *     made with: the kernel waits in real time by its nature.
+ *
+ * A wait for a time on the monotonic clock is ocs_clock_wait_until: a
+ * pthread_cond_timedwait on the real clock, but with the clock held, in the
+ * harness and test builds, it ends only when the held clock reaches the time
+ * or the condition is signalled, and ocs_clock_advance wakes it at once, so a
+ * worker asleep until a held time wakes when a test moves the clock past it
+ * (TESTING.md §2.3). A `due_mono_ms` of UINT64_MAX waits for a signal alone,
+ * and is still woken by an advance. ocs_clock_sleep_ms is the same wait with
+ * nothing to be signalled by. */
 #ifndef OCS_CLOCK_H
 #define OCS_CLOCK_H
 
@@ -45,6 +51,28 @@ uint64_t ocs_clock_cpu_ns(void);
 #ifndef _WIN32
 void ocs_clock_real_ts(struct timespec *ts);
 void ocs_clock_deadline(struct timespec *ts, clockid_t clock, uint64_t in_ms);
+#endif
+#if !defined(_WIN32)
+#include <pthread.h>
+/* With `mu` held, wait on `cv` -- made on `cv_clock` -- until it is signalled
+ * or the monotonic clock reads `due_mono_ms`. 0 when signalled (or woken
+ * early: the caller looks at its state again, as after any condition wait),
+ * ETIMEDOUT once the time has come. `mu` is held again on return. */
+int  ocs_clock_wait_until(pthread_cond_t *cv, pthread_mutex_t *mu, clockid_t cv_clock, uint64_t due_mono_ms);
+/* Sleep `ms` on the monotonic clock: held, until a test moves it that far. */
+void ocs_clock_sleep_ms(uint64_t ms);
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+/* The harness and test builds: on, each ocs_clock_advance returns only once
+ * every thread it woke from ocs_clock_wait_until is waiting in it again (or has
+ * ended), so what came due has been done when it returns. Off by default. */
+void ocs_clock_settle_harness(int on);
+/* This thread is never waited for: an advance that wakes it returns without
+ * it, for a thread whose step may need the very loop that is advancing the
+ * clock (the certificate worker, whose CA dials back into the listener). Its
+ * work is counted instead (harness.h): `begin` is called before the advance
+ * that brings its time returns, and `end` once it waits again or has ended. Its first step is begun by who started it. */
+void ocs_clock_settle_exempt_harness(void (*begin)(void), void (*end)(void));
+#endif
 #endif
 
 void ocs_clock_hold(uint64_t mono_ms, uint64_t wall_ms);

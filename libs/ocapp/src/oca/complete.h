@@ -72,6 +72,17 @@ size_t oca_emoji_with_tone(const oca_emoji *e, uint8_t tone, char *out, size_t c
  * showing the first N and dropping whole categories off the end. */
 #define OCA_EMOJI_MAX 1024
 
+/* A message of nothing but emoji (and white space): how many, catalogue emoji
+ * with or without a skin tone, so it can be shown large; 0 for anything else,
+ * and for more than OCA_EMOJI_ONLY_MAX. */
+#define OCA_EMOJI_ONLY_MAX 23
+size_t oca_emoji_only(const char *text, size_t len);
+
+/* `text` with every catalogue emoji written as its name, `:tada:`, then
+ * `:skin-tone-N:` (2..6) for a tone, and all else as it was, into `out`
+ * (NUL-terminated, cut to fit). Returns the length written. */
+size_t oca_emoji_text(const char *text, size_t len, char *out, size_t cap);
+
 /* The whole catalogue, and the display name of a category. */
 const oca_emoji *oca_emoji_all(size_t *count);
 const char     *oca_emoji_category_name(uint8_t category);
@@ -80,6 +91,12 @@ const char     *oca_emoji_category_name(uint8_t category);
  * older spellings that shipped before the catalogue was expanded, so a message
  * already stored with `:sweat_smile:` keeps rendering. */
 const char     *oca_emoji_by_name(const char *name);
+/* What stands for a message's author (docs/details/APPS.md §7.3): 1 when the
+ * emoji an app posted it under does, as a catalogue emoji in `*glyph` or a
+ * workspace's own in `*custom` (its image's attachment id); 0 when the
+ * author's own avatar does -- for no icon, an emoji nobody knows, and an
+ * address, which a client never fetches (§7.1). */
+int oca_msg_face(const oca_model *m, const oca_msg *msg, const char **glyph, uint64_t *custom);
 
 /* Fill `out` with catalogue entries matching `query` (matched against the
  * shortcode and the keywords; an empty or NULL query matches everything, in
@@ -125,10 +142,16 @@ enum {
     OCA_AC_NONE = 0,
     OCA_AC_EMOJI,     /* :short   */
     OCA_AC_MENTION,   /* @user    */
-    OCA_AC_CHANNEL    /* #channel */
+    OCA_AC_CHANNEL,   /* #channel */
+    OCA_AC_COMMAND    /* /command, an app's, at the very start (docs/details/APPS.md §6) */
 };
 
 /* Completions for the trailing token of `text` (the text up to the caret).
+ *
+ * A `/` that begins the text completes to the apps' commands the model holds
+ * for the conversation it last asked about (oca_client_app_commands): one an
+ * app alone has as "/name", one more than one app has as "/app/name", each
+ * shown with its usage hint, what it does and its app.
  *
  * Returns the number written to `out`. `*repl_start` receives the byte offset in
  * `text` where the replacement begins, and `*kind` the OCA_AC_* that matched — a

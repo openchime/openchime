@@ -350,6 +350,25 @@ static void test_emoji_usage(void) {
     CHECK(back.n == 0);
 }
 
+/* A message of only emoji: counted, with tones and variation selectors; text,
+ * a mix or too many is not. As text: each by its name, the rest as it was. */
+static void test_emoji_only(void) {
+    CHECK(oca_emoji_only("\xf0\x9f\x8e\x89\xf0\x9f\x8e\x89", 8) == 2);                 /* 🎉🎉 */
+    CHECK(oca_emoji_only(" \xf0\x9f\x8e\x89 \n", 7) == 1);
+    CHECK(oca_emoji_only("\xf0\x9f\x91\x8d\xf0\x9f\x8f\xbd", 8) == 1);                 /* 👍🏽 */
+    CHECK(oca_emoji_only("\xe2\x9d\xa4", 3) == 1);                                        /* ❤ without FE0F */
+    CHECK(oca_emoji_only("\xe2\x9d\xa4\xef\xb8\x8f", 6) == 1);
+    CHECK(oca_emoji_only("\xf0\x9f\x8e\x89 done", 9) == 0);
+    CHECK(oca_emoji_only("", 0) == 0 && oca_emoji_only("hello", 5) == 0);
+    char many[24 * 4 + 1]; size_t at = 0;
+    for (int i = 0; i < 24; i++) { memcpy(many + at, "\xf0\x9f\x8e\x89", 4); at += 4; }
+    CHECK(oca_emoji_only(many, 23 * 4) == 23 && oca_emoji_only(many, 24 * 4) == 0);
+    char out[128];
+    CHECK(oca_emoji_text("\xf0\x9f\x8e\x89 done", 9, out, sizeof out) > 0 && !strcmp(out, ":tada: done"));
+    CHECK(oca_emoji_text("ok \xf0\x9f\x91\x8d\xf0\x9f\x8f\xbd!", 12, out, sizeof out) > 0 && !strcmp(out, "ok :thumbsup::skin-tone-4:!"));
+    CHECK(oca_emoji_text("plain", 5, out, sizeof out) == 5 && !strcmp(out, "plain"));
+}
+
 int run_emoji_tests(void) {
     printf("test_emoji: catalogue integrity (names, UTF-8, categories, duplicates),\n");
     printf("            shipped shortcodes still resolve, skin tones, search, usage\n");
@@ -358,5 +377,6 @@ int run_emoji_tests(void) {
     test_skin_tones();
     test_search();
     test_emoji_usage();
+    test_emoji_only();
     return failures;
 }

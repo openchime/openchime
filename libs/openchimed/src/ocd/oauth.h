@@ -46,6 +46,18 @@
 #define OCD_OAUTH_TOKEN_PATH      "/oauth/token"
 #define OCD_OAUTH_REGISTER_PATH   "/oauth/register"
 
+/* An app installed by OAuth (docs/details/APPS.md §9.2): the authorize page an
+ * owner or admin is sent to, the method a service exchanges the code at, and
+ * a rotating bot token's life and the refresh token that renews it. */
+#define OCD_APP_AUTHORIZE_PATH    "/oauth/v2/authorize"
+#define OCD_APP_ACCESS_METHOD     "oauth.v2.access"
+#define OCD_APP_REFRESH_PREFIX    "ocar_"
+#define OCD_APP_TOKEN_TTL_S       43200u          /* twelve hours */
+/* A user token: an app acting as the person who approved it (APPS.md §4,
+ * API.md §2), one per person per install, kept as its SHA-256; with
+ * `token_rotation`, it lives as a bot token does and is renewed the same way. */
+#define OCD_APP_USER_PREFIX       "ocpu_"
+
 /* The workspace's origin from a request's Host: "https://<host>". 0, or -1
  * when the host holds anything a host name or an address with a port cannot. */
 int ocd_oauth_base(const char *host, size_t len, char *out, size_t cap);
@@ -83,6 +95,15 @@ void ocd_oauth_uris_join(const ocd_oauth_client_meta *m, char *out, size_t cap);
 int ocd_oauth_parse_registration(const char *body, size_t len, ocd_oauth_client_meta *out, char *err, size_t errcap);
 int ocd_oauth_parse_document(const char *body, size_t len, const char *url, int allow_http_loopback,
                             ocd_oauth_client_meta *out, char *err, size_t errcap);
+/* The log line for a metadata document from `url` that was not fetched, into
+ * `out`: "oauth: client metadata document <url> not fetched: <reason>". The
+ * reason is `herr` when the request failed, "HTTP <status>" when the reply was
+ * not 200, `parse_err` when the parser refused the document, and, with none of
+ * those, "not on a public address": the address check is the only other way a
+ * fetch fails. The URL is cut to OCD_OAUTH_URI_MAX bytes, and a control
+ * character anywhere is written as '?', so a URL or a reply cannot write lines
+ * of its own into the log. */
+void ocd_oauth_fetch_failure(const char *url, const char *herr, int status, const char *parse_err, char *out, size_t cap);
 /* A registration's answer. */
 void ocd_oauth_registered(ocd_mcp_buf *b, const char *client_id, const ocd_oauth_client_meta *m, uint64_t issued_s);
 
@@ -102,6 +123,7 @@ typedef struct {
     char resource[OCD_OAUTH_URI_MAX + 1];
     char request[OCD_OAUTH_TOKEN_MAX];
     char code[OCD_OAUTH_CODE_LEN + 1];   /* the reload's: the code the page shows */
+    char user_scope[OCD_OAUTH_URI_MAX + 1];   /* an app's: what it asks of the person approving, space-separated */
 } ocd_oauth_authorize;
 
 /* Read and check an authorize request against this workspace's resource
@@ -120,6 +142,15 @@ typedef struct {
     char refresh[OCD_OAUTH_TOKEN_MAX];
 } ocd_oauth_token_req;
 
+/* An app's authorize request (GET /oauth/v2/authorize's query): `client_id`
+ * the app's id, a `redirect_uri`, an S256 `code_challenge`, a `state`, and
+ * optionally `scope`, the scopes asked for, comma- or space-separated, into
+ * `resource` (the app's manifest decides which it gets; asking for another is
+ * refused when the request begins), and `user_scope`, the scopes asked of the
+ * person who approves it, into `user_scope` the same way. A reload carries `request` and `code` as
+ * ocd_oauth_parse_authorize's does. 0, or -1 with the page's sentence. */
+int ocd_oauth_parse_app_authorize(const char *query, size_t len, ocd_oauth_authorize *out, char *err, size_t errcap);
+
 /* Read a token request's form body. NULL, or the OAuth error code to answer
  * ("invalid_request", "unsupported_grant_type"). */
 const char *ocd_oauth_parse_token(const char *form, size_t len, ocd_oauth_token_req *out);
@@ -133,7 +164,9 @@ int ocd_oauth_mint(const char *prefix, char *out, size_t cap);
 /* The SHA-256 a secret is stored as: of the whole string, prefix and all. */
 int ocd_oauth_hash(const char *secret, size_t len, uint8_t out[32]);
 
-typedef enum { OCD_OAUTH_TOKEN_OTHER = 0, OCD_OAUTH_TOKEN_AGENT, OCD_OAUTH_TOKEN_PERSON } ocd_oauth_token_kind;
+/* AGENT an agent's or an app's bot token; PERSON a person's AI client's
+ * access token; USER an app's user token. */
+typedef enum { OCD_OAUTH_TOKEN_OTHER = 0, OCD_OAUTH_TOKEN_AGENT, OCD_OAUTH_TOKEN_PERSON, OCD_OAUTH_TOKEN_USER } ocd_oauth_token_kind;
 /* Which a bearer token is, by its prefix. */
 ocd_oauth_token_kind ocd_oauth_token_of(const char *tok, size_t len);
 
@@ -154,7 +187,10 @@ typedef enum {
     OCD_OAUTH_PAGE_PENDING = 1,   /* name the client, show the code, reload itself */
     OCD_OAUTH_PAGE_EXPIRED,       /* the request waited too long */
     OCD_OAUTH_PAGE_REFUSED,       /* `message` says why */
-    OCD_OAUTH_PAGE_OFF            /* connections are off on this workspace */
+    OCD_OAUTH_PAGE_OFF,           /* connections are off on this workspace */
+    OCD_OAUTH_PAGE_APP_PENDING,   /* an app's install: name it, show the code, reload itself */
+    OCD_OAUTH_PAGE_APP_EXPIRED,   /* ...and waited too long */
+    OCD_OAUTH_PAGE_APP_AS_YOU     /* an installed app asking to act as the person: theirs to approve */
 } ocd_oauth_page_kind;
 /* `reload` is the path and query the pending page reloads to. */
 void ocd_oauth_page(ocd_mcp_buf *b, ocd_oauth_page_kind kind, const char *client_name, const char *code,

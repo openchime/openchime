@@ -44,6 +44,34 @@ The daemon applies its own database migrations at start ([SCHEMA.md](./SCHEMA.md
 "The migration mechanism"). Take a backup first (below): a migrated database
 cannot be opened by an older daemon.
 
+## From a package to the container image
+
+The packages and the tarball need glibc 2.39: Ubuntu 24.04, Debian 13
+(trixie), Fedora 40, RHEL 10 or newer ([INSTALLING.md](./INSTALLING.md)). On
+an older system (Ubuntu 22.04, Debian 12, RHEL 9 and the like) apt and dnf
+refuse the new package and keep the installed one, and a new tarball's
+daemon does not start. Move to the container image, which carries its own
+glibc, or move the machine to a supported release.
+
+To move to the image, on the same machine:
+
+1. Stop the daemon and take a backup (below): `systemctl stop openchimed`,
+   then copy `/var/lib/openchime` whole.
+2. Build the new release's image ([INSTALLING.md](./INSTALLING.md), "Container").
+3. Give it the data: a host directory in place of a volume,
+   `-v /var/lib/openchime:/data`, or a new volume with the directory's
+   contents copied in. The container takes the files over for its own
+   account at the first start.
+4. Carry the settings across: copy `/etc/openchime/openchimed.env` to your
+   own `openchime.env` and delete its `OPENCHIME_DATA_DIR` line, which would
+   move the data off `/data`; pass it with `--env-file openchime.env`. A
+   secret named by path (`secret_file`, `OPENCHIME_S3_FILE`) must be mounted
+   into the container at that path.
+5. Start the container with the same ports, check `/healthz` and sign in,
+   then disable the package's unit (`systemctl disable openchimed`) or remove
+   the package (`apt remove openchimed`, `dnf remove openchimed`), which
+   leaves `/var/lib/openchime` in place.
+
 ## Backing up
 
 Everything the daemon keeps is in its data directory (`/var/lib/openchime` for

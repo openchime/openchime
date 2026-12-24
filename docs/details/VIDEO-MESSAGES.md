@@ -10,7 +10,8 @@ REQ-162–166), [PROTOCOL.md](./PROTOCOL.md) (§5.14a), [SCHEMA.md](./SCHEMA.md)
 A video message is **a file, not a stream.** Nothing here involves a call, the
 audio relay or any real-time path; screenshare in a call is a different design
 ([CALLS.md](./CALLS.md) §6), and a recorded screen is a video message like any other. A camera in a call is a stream, not a file
-([CALLS.md](./CALLS.md) §7, REQ-160); an audio-only clip stays excluded (REQ-273).
+([CALLS.md](./CALLS.md) §7, REQ-160). An **audio clip** (REQ-273) is the same
+recorder with no camera: §1a.
 
 ---
 
@@ -33,10 +34,30 @@ audio relay or any real-time path; screenshare in a call is a different design
 - **Watch** from a card in the conversation — poster, play mark, duration — that
   opens a player: play and pause, seek, volume, mute, download, close.
 - **Find** it: previews say "🎥 Video message (m:ss)"; the Files view lists it as
-  video; search matches it with `has:video`.
+  video; search matches it with `has:video`, and by any word in its transcript
+  (§10b).
+- **Read** it: where the workspace offers voice input, it has a transcript, under
+  the card and as captions while it plays (§10b).
 
 The text-only client shows `[video message m:ss, open in the desktop client]` and the download action; it never
 plays media (ARCH-75).
+
+## 1a. Audio clips
+
+- **Record** from the composer's voicemail button, beside the camera's, where
+  there is a microphone. The card shows the microphone picker, a level meter
+  and, recording, the time against the same 5:00 cap; there is no preview, size
+  or source to choose.
+- **Review** as for a video: play, retake, discard, send; the composer's text is
+  the caption. Sending says "Sending audio clip…", then "Audio clip sent.".
+- **The file** is the recorder's audio-only mode (`ocv_recorder_opts.audio_only`):
+  Opus in the §5 profile with one audio track and no video track, no poster,
+  uploaded as `audio/mp4` named `<Name>-audio-<YYYYMMDDHHMMSS>.m4a`, then
+  marked with `ATTACH_MEDIA_SET` kind `3` and its length alone ([PROTOCOL.md](./PROTOCOL.md) §5.14a).
+- **Play** from a compact player in the message: play and pause, a scrubber, the
+  time and its length; one clip plays at a time, and recording stops it.
+- **Find** it: previews say "🎙 Audio clip (m:ss)"; the Files view badges it
+  `AUD`. The text-only client shows `🎙 Audio clip, m:ss #id` and the download action.
 
 ## 2. Format
 
@@ -415,6 +436,38 @@ frame rate, MP3 at 48 kHz mono and 96 kbit/s, in an MP4.
   the transcode peaks under 96 MB. The copy is stored as a blob and recorded in
   `exported_video`, so the next request is served from it; it is reclaimed first
   under storage pressure and deleted with its video.
+
+## 10b. Transcripts and captions
+
+A video message recorded where the workspace offers voice input (the daemon
+sends `STT_INFO`) gets a **transcript**, made through the workspace's own
+recognizer before the message is sent, so the daemon never parses MP4 or
+decodes Opus.
+
+- **Making it.** The recorder keeps the microphone alone, at 16 kHz mono, on the
+  video's timeline (`ocv_rec_result.speech`; the computer's sound is not in it).
+  While the take is reviewed, voice input's segmenter cuts it into segments of
+  speech, each with where it began, and the client sends each through the STT
+  frames in **transcript mode** (`OCW_STT_MODE_TRANSCRIPT`): the words come back,
+  for no composer, and nothing is posted. **Send** waits for the words, up to 15
+  seconds ("Transcribing…"), then posts with what came back. With no recognizer,
+  nothing is sent and the message has no transcript.
+- **What it is.** Lines of `<start ms>` TAB `<text>`, in time order, at most 64
+  KiB (`oca_transcript_build`). It is uploaded after the video as a `text/plain`
+  file, named by `ATTACH_MEDIA_SET`'s `transcript_id`, which also carries its
+  text. The daemon holds the upload to the poster's rules (§6.1) and keeps it
+  as it keeps the poster: shared while its video is, collected with it. It
+  indexes the words, without the times, for search under the video's id,
+  as a snippet's are; a hit reads "Video message, in transcript: …". Deleting
+  the message removes them.
+- **Reading it.** The attachment entry carries `transcript_id`. Under the video
+  a **Transcript** row opens its lines, each with when it is said. While the
+  video plays, the line being said shows as a **caption** over the bottom of
+  the picture, for up to six seconds after it began. **CC** beside the volume
+  turns captions off and on; they are on at first, and the choice is the client
+  setting `vm_captions`.
+
+The terminal client shows neither: it never plays media (ARCH-75).
 
 ## 11. Tests
 

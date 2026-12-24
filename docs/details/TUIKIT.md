@@ -80,6 +80,66 @@ supplies a function that formats item *i* into a styled string. This is the rule
 `tuikit` free of app types: e.g. the TUI's action menu is a `tk_list` whose delegate
 (`menu_text`) reads the app's menu array, but `tk_list` itself never sees it.
 
+## Blocks
+
+An app's blocks ([APPS.md](./APPS.md) §7) are not a `tuikit` widget: they are
+chat, so they live in the app (`libs/octui/src/ocui/blocks.c`), drawn with the widgets
+above. One parser (`libs/octext/src/oct/blocks.c`) reads them for the daemon and both
+clients, and gives every block a text form: what the terminal client shows in the place
+of the message's text, and what a notification or a search says. Each block is one line
+or more:
+
+| Block or element | Text form |
+|---|---|
+| `header` | its text |
+| `divider` | `----` |
+| `section` | its text, then its fields, then its accessory, a line each |
+| `context` | its elements joined ` \| ` |
+| `actions` | its elements, space-separated |
+| `input` | `Label: ` (`Label (optional): `), its element, then its hint on a line of its own |
+| `image` | `[image: <alt>] <title>` |
+| `rich_text` | its words, with `<@U…>`, `<#C…>`, `:emoji:`, `1. ` and `- ` lists and `> ` quotes |
+| `markdown` | its text |
+| `table` | a line a row, its cells joined ` \| ` |
+| `file` | `[file]` |
+| `video` | `[video: <title>] <address>` |
+| `alert` | its words, after `Info: `, `Warning: `, `Error: ` or `Success: ` for those levels |
+| `card` | `[image: <alt>]`, title, subtitle, body, subtext, a line each, then its buttons |
+| `carousel` | each card's, in order |
+| `container` | its title, subtitle, then what it holds; collapsed, its title only |
+| `layout` | its label when shown, then each item's in reading order |
+| `context_actions` | its elements, space-separated |
+| `data_table` | its caption, then a line a row, its cells joined ` \| ` |
+| `data_visualization` | its title; a pie a line a segment, `<label>: <value> (<share>%)`; else `<y> by <x>` and a line a series, `<name>: <category> <value>, …` |
+| `plan`, `task_card` | the plan's title; each task `[<status>] <title>`, its details, output and sources indented |
+| a block the client does not know | its words, else `[<type> block]` |
+| `button` | `[<label>]` |
+| a select (static, external, users, conversations, channels, single or multi) | `[<chosen, or the placeholder> v]` |
+| `overflow` | `[...]` |
+| `datepicker`, `timepicker`, `datetimepicker` | `[date: <YYYY-MM-DD>]`, `[time: <HH:MM>]`, `[date and time: <YYYY-MM-DD HH:MM> UTC]` |
+| `checkboxes` | a line an option, `[x] ` checked, `[ ] ` not |
+| `radio_buttons` | a line an option, `(*) ` chosen, `( ) ` not |
+| `plain_text_input`, `email_text_input`, `url_text_input`, `number_input` | `[<value, or the placeholder>]` |
+| `file_input` | `[file]` |
+| `feedback_buttons` | `[+ <positive>] [- <negative>]` |
+| `icon_button` | `[<label>]` |
+| `rich_text_input` | `[<words, or the placeholder>]` |
+| `url_source` | `<words> (<address>)` |
+
+What can be acted on is offered as a list of choices, in order (`ocui_blocks_choices`): a
+button is pressed, and one with a link opens it too; an overflow is one choice per option; a
+static select opens a menu of its options, `(*)` chosen, or `[x]` for a multi-select; a
+checkbox is toggled and a radio button chosen, one choice per option; the other selects,
+the pickers, the inputs and a file are typed at a prompt that says what it wants
+(a rich text input's words too, its spaces kept; `Date (YYYY-MM-DD)`, `Time (HH:MM)`, `Date and time (YYYY-MM-DD HH:MM)`, `Email address`,
+`Address (https://...)`, `Number`, `Person's name`, `Path of the file`, `Text`), the
+typed value checked before it is sent: a real date, a time within the day, a number
+within its bounds, an address that starts `https://`, text within its lengths. A date
+and time is read in the reader's zone and sent as Unix seconds. Feedback buttons are two
+choices, 👍 and 👎; an icon button is a choice only for the people it is shown to. Inside a
+container, a carousel or a layout, the elements of the blocks it holds are offered in
+reading order, a card's buttons among them.
+
 ## Dependencies & boundaries
 
 - `tuikit` depends **only** on `external/termbox2`, `external/utf8proc` and

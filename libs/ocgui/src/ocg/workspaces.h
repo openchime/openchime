@@ -45,7 +45,7 @@ enum { OCG_ABOUT_CMD_WHATSNEW = 2704, OCG_WN_CMD_OPEN = 2705 };
 
 /* ...its Remove unused (the day dialog), and that dialog's Continue; its
  * Remove unreachable. */
-enum { OCG_WSM_CMD_UNUSED = 2720, OCG_WSM_CMD_UNUSED_GO = 2721, OCG_WSM_CMD_UNREACH = 2722 };
+enum { OCG_WSM_CMD_UNUSED = 2720, OCG_WSM_CMD_UNUSED_GO = 2721, OCG_WSM_CMD_UNREACH = 2722, OCG_WSM_CMD_UNREACH_GO = 2723 };
 
 enum { OCG_WS_OPEN_MAX = 8 };
 
@@ -133,6 +133,21 @@ void ocg_workspaces_si_remember_set(int on);
  * dotted name or an explicit :port passes through suffixing untouched. */
 int  ocg_workspaces_si_advanced(void);
 ocg_rectf ocg_workspaces_si_adv_link(void);
+/* The workspace input as drawn: a press anywhere on it focuses the field,
+ * the part beside the service's suffix included. */
+ocg_rectf ocg_workspaces_si_ws_box(void);
+/* Give up what the card waits for, as its Cancel does: the server, back to the
+ * address as typed; or the browser, for which the core has an answer still to
+ * give -- whether that one is still under way, its answer not yet in. */
+void ocg_workspaces_si_cancel_wait(ocg_window *hwnd);
+int  ocg_workspaces_si_cancel_pending(void);
+void ocg_workspaces_si_cancel_forget(void);
+/* The card is finding the workspace, or asking how it signs people in; and that
+ * given up without a word (the app closing). */
+int  ocg_workspaces_si_looking(void);
+void ocg_workspaces_si_lookup_drop(void);
+/* When the browser was given the link the attempt waits on. */
+uint64_t ocg_workspaces_si_link_opened_ms(void);
 int  ocg_workspaces_si_connecting(void);
 ocg_rectf ocg_workspaces_si_btn(void);
 ocg_rectf ocg_workspaces_si_remember_box(void);
@@ -223,6 +238,7 @@ void ocg_workspaces_show_secret(ocg_window *owner, const char *title, const char
  * from, and already on the clipboard, as ocg_workspaces_show_secret does for a bare token. The
  * clipboard gets CRLF line ends, which is what a Windows paste target expects. */
 void ocg_workspaces_show_invitation(ocg_window *owner, const oca_model *m);
+void ocg_workspaces_show_invitations(ocg_window *owner, const oca_model *m);   /* several at once */
 /* A reset, to send its person: the workspace and the code they enter in their
  * own app, which opens the page through its own connection -- and the page's
  * link too where a browser anywhere can reach it. A link through this client's
@@ -259,6 +275,11 @@ int ocg_workspaces_have_stored_token(const char *ws);
 /* The account a browser sign-in ended in, into the book: the roster's name for
  * the signed-in user, once the roster has come. */
 void ocg_workspaces_remember_tick(const oca_model *m);
+/* The workspace on screen said it is under another address now: its slot,
+ * and its entry in the book (whenever the sign-in wrote it), filed there. */
+void ocg_workspaces_moved_tick(const oca_model *m);
+/* The workspace now in front, said to a screen reader, as a switch is. */
+void ocg_workspaces_announce_current(void);
 /* Unread across every workspace that is NOT the one on screen — the number the
  * rail badge exists to show. */
 /* What ONE workspace contributes to a badge.
@@ -312,10 +333,25 @@ void ocg_workspaces_wsu_open(ocg_window *hwnd);
 void ocg_workspaces_draw_wsunused(ocg_gfx *rt, ocg_rectf body);
 /* Continue: the workspaces last used before the day, to be confirmed. */
 void ocg_workspaces_wsu_continue(ocg_window *hwnd);
-int ocg_workspaces_wsp_busy(void);
-/* Remove unreachable, pressed. */
+/* Remove unreachable: every remembered workspace not connected is checked at
+ * once, with no time limit (wsp_on while the check is shown). Each is
+ * checking until it answers or cannot be reached; the person picks which to
+ * remove, any of them at any moment, and one not reachable is picked as found.
+ * Closing the dialog, or removing, ends it. */
+enum { OCG_WSP_CHECKING = 0, OCG_WSP_ANSWERED, OCG_WSP_GONE };
+int  ocg_workspaces_wsp_on(void);
+int  ocg_workspaces_wsp_checking(void);        /* how many have yet to answer */
 void ocg_workspaces_wsp_start(void);
 void ocg_workspaces_wsp_tick(ocg_window *hwnd);
+void ocg_workspaces_wsp_stop(void);
+/* `ws`'s state in the check (OCG_WSP_*), or -1 when it is not being checked. */
+int  ocg_workspaces_wsp_state(const char *ws);
+int  ocg_workspaces_wsp_picked(const char *ws);
+/* `ws` picked to be removed, or no longer. */
+void ocg_workspaces_wsp_pick(const char *ws);
+int  ocg_workspaces_wsp_n_picked(void);
+/* Remove N, pressed: the picked ones, to be confirmed. */
+void ocg_workspaces_wsp_remove(ocg_window *hwnd);
 /* Remove a workspace from this device entirely (REQ-012): credential, trusted fingerprint
  * and book entry in one delete, so "forget" leaves nothing behind. */
 void ocg_workspaces_ws_forget(const char *ws);
@@ -337,15 +373,18 @@ void ocg_workspaces_ws_save_active(void);
 int ocg_workspaces_ws_go(ocg_window *hwnd, int i);
 /* Make slot `i` the one on screen. */
 void ocg_workspaces_ws_load(int i);
-/* Returns 0 when the workspace does not resolve, having started nothing. The
- * caller must SAY so: this used to return void, leaving client NULL, and on the
- * command-line path that meant a window created hidden and never shown -- a live
- * process, no window, no error, indistinguishable from a client that failed to
- * start at all. */
+/* Open a workspace with the session stored for it. Its server is found by the
+ * client's own thread; ocg_workspaces_found_tick says so when there is none.
+ * Returns 0 when `ws` is no workspace at all, having started nothing, which the
+ * caller must SAY. */
 int ocg_workspaces_connect_start(const char *ws, const char *cred);
 /* Connect every remembered workspace except `skip`, which is already up. Only
  * those with a stored session token: one without a credential would sit at a
  * failed connection with nothing to offer, and boot is not the place to ask. */
 void ocg_workspaces_boot_other_workspaces(const char *skip);
+/* What the opened workspaces' clients found: each server's address kept with
+ * its workspace. One with no server to be found is closed; the one in front
+ * opens its sign-in, saying why. */
+void ocg_workspaces_found_tick(ocg_window *hwnd);
 
 #endif /* OCG_WORKSPACES_H */

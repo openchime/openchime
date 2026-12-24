@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <sqlite3.h>
 #include "check.h"
+#include "ocd/apprt.h"
 #include "ocd/config.h"
 #include "ocd/migrate.h"
 
@@ -124,17 +125,15 @@ static void crash_report_install(void) {
     for (size_t i = 0; i < sizeof sigs / sizeof sigs[0]; i++) sigaction(sigs[i], &sa, NULL);
 }
 
-/* OC_TEST_ONLY: a comma-separated list of suite names to run ("media,audio"),
- * empty or unset for every suite. A name matches whole. */
-static const char *g_only;
+/* The suites a run names as its arguments, none for every suite. A name
+ * matches whole, and one that is no suite is refused before anything runs. */
+static char **g_only;
+static int g_nonly;
 
 static int suite_wanted(const char *name) {
-    if (!g_only || !*g_only) return 1;
-    for (const char *p = g_only; *p; ) {
-        size_t n = strcspn(p, ",");
-        if (n == strlen(name) && !memcmp(p, name, n)) return 1;
-        p += n + (p[n] == ',');
-    }
+    if (g_nonly == 0) return 1;
+    for (int i = 0; i < g_nonly; i++)
+        if (!strcmp(g_only[i], name)) return 1;
     return 0;
 }
 
@@ -194,19 +193,25 @@ static int run_here(const struct suite *su) {
 }
 
 int main(int argc, char **argv) {
-    (void)argv;
-    if (argc > 1) {
-        fprintf(stderr, "usage: OC_TEST_ONLY=<suite,...> %s\n", argv[0]);
-        return 2;
+    for (int a = 1; a < argc; a++) {
+        int known = 0;
+        for (int i = 0; i < N_SUITES && !known; i++) known = !strcmp(SUITES[i].name, argv[a]);
+        if (!known) {
+            fprintf(stderr, "%s: %s is not a suite; the suites are:\n", argv[0], argv[a]);
+            for (int i = 0; i < N_SUITES; i++) fprintf(stderr, "  %s\n", SUITES[i].name);
+            return 2;
+        }
     }
+    g_only = argv + 1;
+    g_nonly = argc - 1;
     crash_report_install();
+    ocd_apprt_cpu_harness(0);      /* an app uses no CPU but what a test says */
     sqlite3_auto_extension((void (*)(void))test_sql_functions_ext);
     /* The suites run in development mode (CONFIG.md "Mode"): the daemon's
      * OPENCHIME_DEV_* rows and the clients' inputs are read. Not overwritten,
      * so a run may try another mode. */
     setenv("OPENCHIME_MODE", "development", 0);
     ocd_config_load(NULL, 0);   /* the writer reads its configuration */
-    g_only = getenv("OC_TEST_ONLY");
     int total = 0;
     for (int i = 0; i < N_SUITES; i++)
         if (suite_wanted(SUITES[i].name)) { g_ran++; total += run_here(&SUITES[i]); }

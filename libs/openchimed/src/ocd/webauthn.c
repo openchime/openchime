@@ -1,6 +1,7 @@
 /* Passkeys -- see webauthn.h. */
 
 #include "ocd/webauthn.h"
+#include "oct/json.h"
 #include "ocd/cbor.h"
 
 #define JSMN_HEADER
@@ -32,7 +33,7 @@ static int client_ok(const uint8_t *cd, size_t cdl, const char *type, const char
     jsmntok_t t[64];
     jsmn_init(&p);
     int n = jsmn_parse(&p, (const char *)cd, cdl, t, 64);
-    if (n < 1 || t[0].type != JSMN_OBJECT) return 0;
+    if (oct_json_well_formed(t, n) != 0 || t[0].type != JSMN_OBJECT) return 0;
     int got = 0, i = 1;
     for (int k = 0; k < t[0].size && i + 1 < n; k++) {
         const char *key = (const char *)cd + t[i].start;

@@ -16,11 +16,13 @@ static int g_act_filter;
 
 static ocg_rectf g_act_filters[OCG_AF_COUNT];
 
+static int g_act_from;                            /* OCA_ACT_FROM_* */
+
+static ocg_rectf g_act_from_r[OCA_ACT_FROM_COUNT];
+
 static uint64_t g_act_selected;
 
-static ocg_browse_rows g_browse_rows[64];
 
-static int       g_n_browse_rows;
 
 uint8_t ocg_activity_act_wire_filter(void) {
     switch (g_act_filter) {
@@ -32,7 +34,8 @@ uint8_t ocg_activity_act_wire_filter(void) {
 }
 
 static uint64_t act_key(const oca_activity_view *a) {
-    return a->kind == OCW_ACT_SUMMARY ? (a->message_id | OCG_ACT_NOTICE_BIT) : a->message_id;
+    return a->kind == OCW_ACT_SUMMARY ? (a->message_id | OCG_ACT_NOTICE_BIT)
+         : a->kind == OCW_ACT_TODO    ? (a->message_id | OCG_ACT_TODO_BIT) : a->message_id;
 }
 
 static int act_passes(const oca_activity_view *a) {
@@ -73,6 +76,26 @@ void ocg_activity_draw_activity_list(ocg_gfx *rt, const oca_model *m, float h) {
         g_act_filters[i] = b;
         fx = b.right + 3;
     }
+    /* From: who caused it, on a row of its own under the kinds. */
+    {
+        static const char *F[OCA_ACT_FROM_COUNT] = { "Anyone", "People", "Agents" };
+        fy += 26;
+        ocg_draw_text(rt, "From", ocg_draw_meta(), ocg_draw_rf(x0 + 12, fy, x0 + 56, fy + 22), OCG_COL_FAINT);
+        fx = x0 + 12 + ocg_draw_text_width("From", ocg_draw_meta()) + 8;
+        for (int i = 0; i < OCA_ACT_FROM_COUNT; i++) {
+            float fw = ocg_draw_text_width(F[i], ocg_draw_meta()) + 12;
+            ocg_rectf b = ocg_draw_rf(fx, fy, fx + fw, fy + 22);
+            int on = (g_act_from == i);
+            int hover = !on && ocg_draw_in_rect(b, ocg_draw_mouse_x(), ocg_draw_mouse_y());
+            if (on) ocg_draw_fill_round(rt, b, OCG_R_CONTROL, OCG_COL_ACCENT);
+            else if (hover) ocg_draw_fill_round(rt, b, OCG_R_CONTROL, OCG_COL_HOVER);
+            ocg_draw_meta()->align = ST_ALIGN_CENTER;
+            ocg_draw_text(rt, F[i], ocg_draw_meta(), b, on ? OCG_COL_ON_ACCENT : hover ? OCG_COL_TEXT : OCG_COL_MUTED);
+            ocg_draw_meta()->align = ST_ALIGN_LEFT;
+            g_act_from_r[i] = b;
+            fx = b.right + 3;
+        }
+    }
 
     g_n_listrows = 0;
     float y = fy + OCG_UIS(30);
@@ -80,10 +103,12 @@ void ocg_activity_draw_activity_list(ocg_gfx *rt, const oca_model *m, float h) {
         ocg_draw_text(rt, "Loading\u2026", ocg_draw_meta(), ocg_draw_rf(x0 + 16, y + 8, x1 - 12, y + 30), OCG_COL_FAINT);
         return;
     }
-    int shown = 0;
+    int shown = 0, of_kind = 0;
+    for (size_t i = 0; i < m->n_activity; i++)
+        if (act_passes(&m->activity[i])) of_kind++;
     for (size_t i = 0; i < m->n_activity && y < h - 40; i++) {
         const oca_activity_view *a = &m->activity[i];
-        if (!act_passes(a)) continue;
+        if (!act_passes(a) || !oca_model_activity_from(m, a, g_act_from)) continue;
         shown++;
         ocg_rectf row = ocg_draw_rf(x0 + 6, y, x1 - 6, y + OCG_UIS(74));
         uint64_t key = act_key(a);
@@ -93,6 +118,31 @@ void ocg_activity_draw_activity_list(ocg_gfx *rt, const oca_model *m, float h) {
         if (a->at > m->activity_seen)
             ocg_draw_fill(rt, ocg_draw_rf(row.left, row.top + 6, row.left + 3, row.bottom - 6), OCG_COL_ACCENT);
 
+        if (a->kind == OCW_ACT_TODO) {
+            /* A reminder on one of my to-dos (REQ-231): the bell, and its text;
+             * clicking opens To-do. */
+            char when[24];
+            ocg_ui_rel_time(a->at, when, sizeof when);
+            ocg_draw_lucide(rt, OCP_ICON_BELL, ocg_draw_rf(row.left + 16, y + 10, row.left + 36, y + 30), OCG_COL_ACCENT);
+            ocg_draw_text(rt, "To-do reminder", ocg_draw_ui_b(), ocg_draw_rf(row.left + 46, y + 4, row.right - 56, y + 24), OCG_COL_TEXT);
+            ocg_draw_meta()->align = ST_ALIGN_RIGHT;
+            ocg_draw_text(rt, when, ocg_draw_meta(), ocg_draw_rf(row.left + 46, y + 6, row.right - 8, y + 24), OCG_COL_FAINT);
+            ocg_draw_meta()->align = ST_ALIGN_LEFT;
+            ocg_draw_text(rt, a->text ? a->text : "", ocg_draw_meta_w(), ocg_draw_rf(row.left + 46, y + 26, row.right - 8, y + 72), OCG_COL_MUTED);
+            if (g_n_listrows < (int)(sizeof g_listrows / sizeof g_listrows[0])) {
+                g_listrows[g_n_listrows].row = row;
+                g_listrows[g_n_listrows].act = ocg_draw_rf(0, 0, 0, 0);
+                g_listrows[g_n_listrows].mid = a->message_id | OCG_ACT_TODO_BIT;
+                g_listrows[g_n_listrows].cid = 0;
+                g_n_listrows++;
+            }
+            char aid[48], an[OCW_TODO_TEXT_MAX + 40];
+            snprintf(aid, sizeof aid, "activity.item.%llu.%d", (unsigned long long)a->message_id, (int)a->kind);
+            snprintf(an, sizeof an, "To-do reminder: %s", a->text ? a->text : "");
+            ocg_draw_control(aid, an, row);
+            y += OCG_UIS(78);
+            continue;
+        }
         if (a->kind == OCW_ACT_SUMMARY) {
             /* A summary the reader asked for, made while they were away: the
              * sparkles, where, and which span; clicking opens it. */
@@ -172,13 +222,23 @@ void ocg_activity_draw_activity_list(ocg_gfx *rt, const oca_model *m, float h) {
             g_listrows[g_n_listrows].cid = a->channel_id;
             g_n_listrows++;
         }
+        {   /* The entry, as a control (REQ-290): who, what kind and where, and what was said. */
+            char aid[48], an[300];
+            snprintf(aid, sizeof aid, "activity.item.%llu.%d", (unsigned long long)a->message_id, (int)a->kind);
+            snprintf(an, sizeof an, "%s: %s: %s", (who && who[0]) ? who : "someone", whereline, said);
+            ocg_draw_control(aid, an, row);
+        }
         y += OCG_UIS(78);
     }
     if (!shown) {
         /* MEASURED, not a fixed 72 DIP: that was three lines at 100% and not two
          * at the largest text size on a scaled display, so the sentence lost its
          * last word inside a box every rect-based check called correct. */
-        const char *none = (g_act_filter == OCG_AF_UNREADS || g_act_filter == OCG_AF_DMS ||
+        /* The kind shows something and From hides it all: say so, not that
+         * nothing of the kind exists. */
+        const char *none = (of_kind && g_act_from == OCA_ACT_FROM_PEOPLE) ? "Nothing here from people."
+                         : (of_kind && g_act_from == OCA_ACT_FROM_AGENTS) ? "Nothing here from agents."
+                         : (g_act_filter == OCG_AF_UNREADS || g_act_filter == OCG_AF_DMS ||
                             g_act_filter == OCG_AF_CHANNELS)
                              ? "Nothing unread here. You are all caught up."
                          : m->n_activity ? "Nothing of that kind."
@@ -190,55 +250,6 @@ void ocg_activity_draw_activity_list(ocg_gfx *rt, const oca_model *m, float h) {
     }
 }
 
-void ocg_activity_draw_browse(ocg_gfx *rt, const oca_model *m, ocg_rectf body) {
-    g_n_browse_rows = 0;
-    if (!m) return;
-    int n_public = 0;
-    for (size_t i = 0; i < m->n_channels; i++)
-        if (m->channels[i].kind != OCW_CHANNEL_KIND_DM && m->channels[i].is_public) n_public++;
-    if (!n_public) {
-        ocg_draw_overlay_empty(rt, body, "No public channels yet.");
-        return;
-    }
-    float rowh = OCG_UIS(54.0f);
-    ocg_draw_ovl_use(OCG_OVL_BROWSE);
-    float y = ocg_draw_ovl_begin(rt, body, (float)n_public * rowh + 12);
-    for (int pass = 0; pass < 2; pass++) {
-        for (size_t i = 0; i < m->n_channels; i++) {
-            const oca_channel *c = &m->channels[i];
-            if (c->kind == OCW_CHANNEL_KIND_DM || !c->is_public) continue;
-            if ((pass == 0) == (c->joined != 0)) continue;    /* unjoined first */
-            if (y + rowh < body.top) { y += rowh; continue; }
-            if (y > body.bottom) break;
-            char nm[128]; snprintf(nm, sizeof nm, "#%s", c->name[0] ? c->name : "channel");
-            ocg_draw_text(rt, nm, ocg_draw_ui_b(), ocg_draw_rf(body.left + 8, y + 6, body.right - 130, y + 26),
-                      OCG_COL_TEXT);
-            ocg_draw_text(rt, (c->topic && c->topic[0]) ? c->topic : "No topic set.", ocg_draw_meta(),
-                      ocg_draw_rf(body.left + 8, y + 26, body.right - 130, y + 46), OCG_COL_FAINT);
-            ocg_rectf b = ocg_draw_rf(body.right - 110, y + 12, body.right - 8, y + 40);
-            int hot = ocg_draw_in_rect(b, ocg_draw_mouse_x(), ocg_draw_mouse_y());
-            if (c->joined) {
-                ocg_draw_fill_round(rt, b, OCG_R_CONTROL, hot ? OCG_COL_HOVER : OCG_COL_INPUT);
-                ocg_draw_stroke_round(rt, b, OCG_R_CONTROL, OCG_COL_BORDER, 1.0f);
-            } else {
-                ocg_draw_fill_round(rt, b, OCG_R_CONTROL, hot ? OCG_COL_ACCENT_DIM : OCG_COL_ACCENT);
-            }
-            ocg_draw_ui()->align = ST_ALIGN_CENTER;
-            ocg_draw_text(rt, c->joined ? "Open" : "Join", ocg_draw_ui(), ocg_draw_rf(b.left, b.top + 1, b.right, b.bottom),
-                      c->joined ? OCG_COL_TEXT : OCG_COL_ON_ACCENT);
-            ocg_draw_ui()->align = ST_ALIGN_LEFT;
-            if (g_n_browse_rows < 64) {
-                g_browse_rows[g_n_browse_rows].r = b;
-                g_browse_rows[g_n_browse_rows].cid = c->channel_id;
-                g_n_browse_rows++;
-            }
-            ocg_draw_fill(rt, ocg_draw_rf(body.left + 8, y + rowh - 1, body.right - 8, y + rowh), OCG_COL_BORDER);
-            y += rowh;
-        }
-    }
-    ocg_draw_ovl_end(rt, body);
-}
-
 /* This component's state, as the other components reach it. */
 ocg_listrows *ocg_activity_listrows(void) { return g_listrows; }
 int  ocg_activity_n_listrows(void) { return g_n_listrows; }
@@ -246,7 +257,8 @@ void ocg_activity_n_listrows_set(int n) { g_n_listrows = n; }
 uint64_t ocg_activity_listrow_hover(void) { return g_listrow_hover; }
 void     ocg_activity_listrow_hover_set(uint64_t id) { g_listrow_hover = id; }
 void ocg_activity_act_filter_set(int filter) { g_act_filter = filter; }
+void ocg_activity_act_from_set(int from) { if (from >= 0 && from < OCA_ACT_FROM_COUNT) g_act_from = from; }
+int  ocg_activity_act_from(void) { return g_act_from; }
+const ocg_rectf *ocg_activity_act_from_r(void) { return g_act_from_r; }
 const ocg_rectf *ocg_activity_act_filters(void) { return g_act_filters; }
 void ocg_activity_act_selected_set(uint64_t id) { g_act_selected = id; }
-const ocg_browse_rows *ocg_activity_browse_rows(void) { return g_browse_rows; }
-int ocg_activity_n_browse_rows(void) { return g_n_browse_rows; }

@@ -382,6 +382,7 @@ jobs:
             candidate/linux-amd64
             candidate/linux-arm64
             candidate/windows-x64
+            candidate/api
           retention-days: 1
           if-no-files-found: error
 
@@ -540,6 +541,9 @@ jobs:
                "build/dist/linux-${arch}"/openchime-"${VERSION}"-1."${a}".rpm \
                "build/dist/linux-${arch}"/io.openchime.OpenChime-"${VERSION}"-"${a}".flatpak >/dev/null
           done
+          # The API's description (API.md §12), as the release-candidate wrote it.
+          mkdir -p build/dist/api
+          cp candidate/api/openapi.json candidate/api/asyncapi.json build/dist/api/
 
       # --- The Windows installers ---------------------------------------------------
       # The Windows client, from the candidate's binaries: signed here, since only
@@ -914,7 +918,11 @@ jobs:
             unsigned="**The Windows installer in this release is not code-signed.** Windows SmartScreen will warn that the publisher is unrecognised; the download is still the artifact this workflow built, and its checksum is in the release assets."
             notes="${notes}"$'\n\n'"${unsigned}"
           fi
-          files=(build/dist/linux-*/*.tar.gz build/dist/linux-*/*.sha256 build/dist/linux-*/*.flatpak build/dist/windows-x64/*-setup.exe build/dist/windows-x64/openchime.debug)
+          # openapi.json and asyncapi.json are attached under those names, so
+          # releases/latest/download/openapi.json is always the newest
+          # (docs/details/API.md §12).
+          files=(build/dist/linux-*/*.tar.gz build/dist/linux-*/*.sha256 build/dist/linux-*/*.flatpak build/dist/windows-x64/*-setup.exe build/dist/windows-x64/openchime.debug
+                 build/dist/api/openapi.json build/dist/api/asyncapi.json)
           # A re-run finds the release an earlier attempt made, perhaps with only
           # some of its files: it is completed in place, never created twice.
           if gh release view "release-${VERSION}" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
@@ -991,9 +999,8 @@ jobs:
       # and leaves nothing to repair by hand. The release's verification of
       # what it published (tools/release/smoke.sh, every check in
       # tools/release/smoke/): the apt repository installs the daemon, and
-      # the client on ubuntu:24.04; the dnf repository installs the daemon on
-      # rockylinux:9 (the oldest RHEL the glibc 2.34 floor exists to
-      # support), and the client on rockylinux:10, the oldest its floor
+      # the client on ubuntu:24.04; the dnf repository installs the daemon and
+      # the client on rockylinux:10, the oldest RHEL their glibc 2.39 floor
       # supports; each index lists this release once more, and the Flatpak
       # repository this release's client, signed; the Flatpak repository adds
       # from its .flatpakrepo and lists the client for both architectures;

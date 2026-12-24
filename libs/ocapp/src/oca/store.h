@@ -56,7 +56,9 @@ void      oca_store_set_secret(oca_store *s, ocp_secret *secret);
 int  oca_store_load_session(oca_store *s, const char *workspace,
                            uint8_t token[OCW_SESSION_TOKEN_LEN], uint64_t *expiry,
                            uint64_t now_ms);
-void oca_store_save_session(oca_store *s, const char *workspace,
+/* 1 when it was kept (or there is no keyring to keep it in), 0 when the
+ * keyring refused the write. */
+int  oca_store_save_session(oca_store *s, const char *workspace,
                            const uint8_t token[OCW_SESSION_TOKEN_LEN], uint64_t expiry,
                            const char *account);
 void oca_store_clear_session(oca_store *s, const char *workspace);
@@ -73,7 +75,9 @@ int  oca_store_session_user(oca_store *s, const char *workspace, char *out, size
  * load returns 1 and fills `pin` iff one is stored. */
 int  oca_store_load_pin(oca_store *s, const char *workspace,
                        uint8_t pin[OCN_TLS_FINGERPRINT_LEN]);
-void oca_store_save_pin(oca_store *s, const char *workspace,
+/* 1 when it was kept (with no keyring, kept for this run), 0 when the keyring
+ * refused the write. */
+int  oca_store_save_pin(oca_store *s, const char *workspace,
                        const uint8_t pin[OCN_TLS_FINGERPRINT_LEN]);
 void oca_store_clear_pin(oca_store *s, const char *workspace);
 

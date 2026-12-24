@@ -94,7 +94,13 @@ enum { OCG_PC_APPEARANCE = 0, OCG_PC_MESSAGES, OCG_PC_NOTIFICATIONS, OCG_PC_SYST
  * agtbtns, so a click and the keyboard's invoke press the same thing. */
 enum { OCG_AGB_NEW = 1, OCG_AGB_TOKENS, OCG_AGB_REMOVE, OCG_AGB_BACK, OCG_AGB_MINT, OCG_AGB_REVOKE, OCG_AGB_COPY, OCG_AGB_DONE,
        /* AI clients (AUTH.md §8.13), in Preferences and on Admin's tab: the same buttons. */
-       OCG_AGB_CN_APPROVE, OCG_AGB_CN_LIFE, OCG_AGB_CN_ALLOW, OCG_AGB_CN_DECLINE, OCG_AGB_CN_REVOKE, OCG_AGB_CN_REVOKE_ALL };
+       OCG_AGB_CN_APPROVE, OCG_AGB_CN_LIFE, OCG_AGB_CN_ALLOW, OCG_AGB_CN_DECLINE, OCG_AGB_CN_REVOKE, OCG_AGB_CN_REVOKE_ALL,
+       /* An account connected to an app, ended: `id` its index in the model's app_links. */
+       OCG_AGB_APP_LINK_END,
+       /* An app acting as me, ended: `id` its index in the model's app_grants. */
+       OCG_AGB_APP_GRANT_END,
+       /* An app asking to act as me: its page's code entered, then approved or declined. */
+       OCG_AGB_APP_GRANT_CODE, OCG_AGB_APP_GRANT_ALLOW, OCG_AGB_APP_GRANT_DECLINE };
 
 /* What each message says to a screen reader (REQ-269, ARCH-99): which of its
  * parts are read and in what order (oca/spoken.h), and whether a new
@@ -149,8 +155,16 @@ void     ocg_prefs_calls_seen_ms_set(uint64_t ms);
  * 2 hidden; kept with the preferences (S:). */
 int  ocg_prefs_selfview(void);
 void ocg_prefs_selfview_set(int v);
+int  ocg_prefs_call_captions(void);
+void ocg_prefs_call_captions_set(int v);
 int  ocg_prefs_call_ns(void);
 void ocg_prefs_call_ns_set(int v);
+/* The blur of this device's camera's background in calls (REQ-428, CALLS.md §7.9), an
+ * OCC_BLUR_*, off by default; kept with the preferences (B:). The call's engine follows it
+ * (ocg_calls_call_tick). */
+int  ocg_prefs_call_blur(void);
+void ocg_prefs_call_blur_set(int v);
+extern const char *const ocg_prefs_blur_name[OCC_BLUR_COUNT];   /* "Off", "Light", ... */
 uint32_t ocg_prefs_call_mic_h(void);
 void     ocg_prefs_call_mic_h_set(uint32_t hash);
 uint32_t ocg_prefs_call_spk_h(void);
@@ -166,6 +180,17 @@ int  ocg_prefs_pref_min_tray(void);
 int  ocg_prefs_close_to_tray_told(void);
 void ocg_prefs_close_to_tray_told_set(int v);
 int  ocg_prefs_snd_muted(void);
+/* The sound each event plays (REQ-138), OCG_OCSND_COUNT of them, OCG_SNDV_*:
+ * chosen in Preferences, read by the notifications and the call ring. A
+ * sound's name as offered, the system sound it is (NULL: Silent), and each
+ * event's own before anyone chooses. */
+int        *ocg_prefs_snd_choice(void);
+const char *ocg_prefs_sound_label(int v);
+const char *ocg_prefs_sound_alias(int v);
+int         ocg_prefs_snd_default(int event);
+/* A sound row's Play pressed at (x, y): its chosen sound played once. 1 when
+ * it was one. */
+int         ocg_prefs_snd_play_click(float x, float y);
 int  ocg_prefs_pref_flash(void);
 /* SYSTEM is where the application behaves as an application rather than as a
  * chat surface: what the close button does, whether it starts with Windows.
@@ -189,12 +214,18 @@ const ocg_rectf *ocg_prefs_nav_up(void);
  * and not movable; Admin is listed only for an admin. Changes apply to the rail
  * at once and, like every row here, persist on Save and revert on Cancel. */
 const ocg_rectf *ocg_prefs_nav_dn(void);
+/* Whether each drawn Move up / Move down can move (OCA_RAIL_MAX of them). */
+const int *ocg_prefs_nav_up_on(void);
+const int *ocg_prefs_nav_dn_on(void);
 void ocg_prefs_nav_jump_set(int v);
 const ocg_notify_hits *ocg_prefs_notify_hits(void);    /* ocg_prefs_n_notify_hits() of them */
 /* The two Edit buttons on the notifications overlay (REQ-135). */
 ocg_rectf ocg_prefs_notify_kw_btn(void);
 ocg_rectf ocg_prefs_notify_vip_btn(void);
 ocg_rectf ocg_prefs_notify_mute_btn(void);
+/* The daily recap's Edit (REQ-310), and its time and days said: "Weekdays at 08:00". */
+ocg_rectf ocg_prefs_notify_recap_btn(void);
+void ocg_prefs_recap_when(uint16_t time_min, uint8_t days, char *out, size_t cap);
 ocg_rectf ocg_prefs_notify_block_btn(void);
 /* The two Edit buttons on the notifications overlay (REQ-135). */
 ocg_rectf ocg_prefs_notify_dmpriv_btn(void);
@@ -244,6 +275,20 @@ void ocg_prefs_contrast_apply(void);
  * so a terminal and a window can keep different sidebar shapes. */
 void ocg_prefs_save(void);
 void ocg_prefs_load(const oca_model *m);
+/* The preferred microphone (capture 1) or speaker (0): a hash of its
+ * id (0 for none) and its name; set, it is saved at once. */
+void ocg_prefs_audio_pref(int capture, uint32_t *hash, const char **name);
+void ocg_prefs_audio_pref_set(int capture, uint32_t hash, const char *name);
+void ocg_prefs_load_audio_prefs(const oca_model *m);
+void ocg_prefs_load_sidebar(const oca_model *m);   /* the sidebar's width alone */
+void ocg_prefs_load_read(const oca_model *m);   /* read_mode and confirm_mark_all alone */
+int  ocg_prefs_read_mode(void);       /* 1: opening leaves what has not been on screen unread */
+int  ocg_prefs_confirm_all(void);     /* 1: Mark all read asks first */
+void ocg_prefs_load_status_call(const oca_model *m);   /* status_in_call alone */
+int  ocg_prefs_status_in_call(void);   /* 1: a call shows "In a call" as your status */
+void     ocg_prefs_load_away_idle(const oca_model *m);   /* away_idle_min alone */
+unsigned ocg_prefs_away_idle_min(void);                  /* 0: off */
+void ocg_prefs_load_emoji_text(const oca_model *m);   /* emoji_text alone */
 void ocg_prefs_snapshot(void);
 void ocg_prefs_restore(void);
 /* The seven days as the model holds them, with the ones it has no row for filled

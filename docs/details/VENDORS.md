@@ -38,13 +38,23 @@ CI builds share byte-identical sources with zero transitive dependencies
 | **qrcodegen** | v1.8.0 | QR codes: the device-code sign-in's URL, for a phone's camera ([AUTH.md](./AUTH.md) §8.11); a second step's setup key, for an authenticator app ([AUTH.md](./AUTH.md) §8.6) | tuikit `tk_qr` (→ TUI); the daemon's setup page | https://github.com/nayuki/QR-Code-generator | MIT |
 | **Argon2** | 20190702 (the reference implementation) | Password hashing, Argon2id ([AUTH.md](./AUTH.md) §2): `argon2.c`, `core.c`, `encoding.c`, `ref.c`, `thread.c`, `blake2/`, as released, each compiled with its own flags (`tools/make/deps.mk`) | Daemon | https://github.com/P-H-C/phc-winner-argon2 | CC0-1.0 or Apache-2.0 |
 | **Common passwords** | SecLists, `xato-net-10-million-passwords-1000000.txt` at commit `c205c36`, as published (`external/pwlist/`) | The passwords of 15 to 128 characters a new one may not be, lowercased: derived by the build (`tools/make/programs.mk`) and compiled in by `tools/build/pw_common.sh` | Daemon | https://github.com/danielmiessler/SecLists | MIT |
+| **EFF large wordlist** | as published at https://www.eff.org/dice (`eff_large_wordlist.txt`, 7,776 words, SHA-256 `addd35536511597a02fa0a9ff1e5284677b8883b83e986e43f15a3db996b903e`; `external/eff-wordlist/`) | The safety words of an encrypted DM ([PRIVATE-DM.md](./PRIVATE-DM.md) §5): compiled into the client core by `tools/build/eff_words.sh`, in its published order | Client core (→ every client) | https://www.eff.org/dice | CC BY 3.0 US |
+| **SCOWL** | 2020.12.07, its English, American and British lists to size 60, as published (`external/scowl/`, with its `Copyright` and `README`) | The words spellcheck knows and how common each is: derived by `tools/build/spell_words.sh` and compiled in by `tools/build/embed_res.sh` | Clients (`libs/octext/src/oct/spell.c`); not the daemon, which does not link it | http://wordlist.aspell.net/ | SCOWL's own permissive licence (copyright and permission notice, MIT-like), with public-domain sources |
 | **jsmn** | commit-pinned (upstream has no release tags) | Minimal JSON tokenizer | Daemon (OIDC/webhook JSON); client app-core (`libs/ocapp/src/oca/summary.c`) | https://github.com/zserge/jsmn | MIT |
 | **picohttpparser** | commit-pinned | HTTP/1.1 request line and header parsing for the daemon's one HTTP stack (ARCH-32) | Daemon (`libs/openchimed/src/ocd/http.c`) | https://github.com/h2o/picohttpparser | MIT (or the Perl licence; we use it under MIT) |
 | **miniaudio** | 0.11.25 | Audio device I/O — capture and playback over WASAPI, CoreAudio, ALSA/PulseAudio/PipeWire on the desktops (the browser's is `libs/ocav/src/ocv/audio_dev.backend.web.c`, not miniaudio) | Client media library (`libs/ocav/src/ocv/audio_dev.backend.native.c`, the desktop backend under `audio_dev.c`): video messages and the audio client ([AUDIO.md](./AUDIO.md) §3.2) | https://github.com/mackron/miniaudio | Public Domain (Unlicense) **or** MIT-0, at our choice |
 | **stb_image_write**, **stb_image**, **stb_truetype** | commit-pinned (stb_truetype v1.28) | JPEG encode of a video message's poster, and PNG encode in the app (stb_image_write); decoding avatars (PNG and JPEG only) and drawing names in a call's recording (stb_image, stb_truetype, [CALLS.md](./CALLS.md) §8); GIF and BMP in the Linux GUI's image decoding (stb_image, behind ARCH-137's caps) | Client media library (`libs/ocav/src/ocv/recorder.c`), `libs/ocgui/src/ocg/composer.c`, `libs/ocgui/src/ocg/platform.linux.c`, and the daemon's `libs/openchimed/src/ocd/callrec_render.c` | https://github.com/nothings/stb | Public Domain **or** MIT, at our choice |
 | **Noto Sans** Regular | commit-pinned (unhinted TTF, SHA-256 `f3961a9cde016d41a4879aecda1474d3a36d6bf54fa0e4643de029cc2248b0e8`) | The font a call's recording names people in: Latin, Greek and Cyrillic; compiled into the daemon as data (`build/gen/callrec_font.c`) | `libs/openchimed/src/ocd/callrec_render.c` | https://github.com/notofonts/latin-greek-cyrillic | SIL Open Font License 1.1 (`external/fonts/OFL.txt`) |
+| **Liberation** Sans, Serif and Mono, four faces each | 2.1.5 (the release's `liberation-fonts-ttf-2.1.5.tar.gz`) | What stands in for a PDF's standard 14 fonts when they are not in the file; compiled into pdfkit as data ([PDFKIT.md](./PDFKIT.md) §6) | pdfkit | https://github.com/liberationfonts/liberation-fonts | SIL OFL 1.1 |
+| **Noto Sans Symbols 2** Regular | unhinted TTF, SHA-256 `c4a0a80f0041ce4be81e2478faad22776d23edb98ae3f0d19bd37044820ecf9d` | The same, for Symbol and ZapfDingbats | pdfkit | https://github.com/notofonts/symbols | SIL OFL 1.1 |
+| **Noto Sans CJK JP** Regular | OTF, SHA-256 `68a3fc98800b2a27b371f2fb79991daf3633bd89309d4ffaa6946fd587f375b5` | The same, for a Chinese, Japanese or Korean font; a data file, `libs/pdfkit/data/`, too large to compile in | pdfkit | https://github.com/notofonts/noto-cjk | SIL OFL 1.1 |
+| **cmap-resources** (Adobe) | the CMaps ISO 32000-2 names, packed | What the codes of a CJK font mean, when a PDF names a CMap without carrying it: `libs/pdfkit/data/cmaps.bin`, made by `tools/gen/pdfcmaps.c`; compiled in | pdfkit | https://github.com/adobe-type-tools/cmap-resources | BSD-3-Clause |
+| **agl-aglfn** and the Core 14 metrics (Adobe) | the Adobe Glyph List, `zapfdingbats.txt`, `Symbol.afm` and `ZapfDingbats.afm` | What a glyph's name is in Unicode, and the two symbol fonts' encodings and widths: `libs/pdfkit/src/pk/pdfkit.glyphs.c`, made by `tools/gen/pdfnames.sh` | pdfkit | https://github.com/adobe-type-tools/agl-aglfn | BSD-3-Clause; the metrics under Adobe's notice in each file |
 | **libfvad** | commit `532ab666` (2024-02-07; upstream has no release tags) | Voice-activity detection: where an utterance ends (the WebRTC detector as a C library on its own) | Voice input in the graphical clients, Win32 and web (`libs/ocvoice/src/ocvo/segmenter.c`, ARCH-112); never the daemon | https://github.com/dpirch/libfvad | BSD-3-Clause |
 | **Mozilla CA roots** | curl's extract, dated (see `tools/gen/ca_roots.sh`) | The roots every outbound HTTPS client verifies against (ARCH-10): S3, central, unfurls, the client's `.well-known` fetch | Daemon + every client (`build/gen/ca_roots.c`, generated from `external/ca-roots/cacert.pem`) | https://curl.se/docs/caextract.html | MPL-2.0 (the certificate data) |
+| **quickjs-ng** | 0.18.0 (the release tarball, SHA-256 `28bcd89aa3683fd2a946537e5ce3f11cc46b5cbf3383c7561aaef3df5ff9f1dd`) | The in-workspace apps' JavaScript engine ([APPS.md](./APPS.md) §10): `quickjs.c`, `libregexp.c`, `libunicode.c`, `dtoa.c` and their headers, as released, compiled with `-D_GNU_SOURCE` (`tools/make/deps.mk`). `quickjs-libc`, its file, process and socket modules, is not vendored | Daemon | https://github.com/quickjs-ng/quickjs | MIT |
+| **WAMR** (WebAssembly Micro Runtime) | 2.4.6 (the release tarball, SHA-256 `6a8de3f74671a72698b4bd61a96c1ce8966db077b2adad7b720757cfd9caff62`) | The in-workspace apps' WebAssembly host ([APPS.md](./APPS.md) §10): the runtime's common code, the fast interpreter and its loader, the thread manager (which is what lets a loop that calls nothing be stopped), the memory allocator and the Linux platform layer, as released, compiled with the definitions in `tools/make/deps.mk`. No AOT or JIT compiler, no WASI, no libc of its own and no SIMD, threads, reference types, exceptions or GC. **No assembly, and no code for one CPU:** the daemon's two imports are WAMR's raw natives, called from C, so none of WAMR's per-CPU call trampolines is vendored (its pure-C one stands in, unused), no target is named, and its one inline instruction (`wrgsbase`) is switched off. UndefinedBehaviorSanitizer's alignment and pointer-overflow checks are off for WAMR's files, for what it does by design (`tools/make/deps.mk`). Its security releases are taken promptly | Daemon | https://github.com/bytecodealliance/wasm-micro-runtime | Apache-2.0 WITH LLVM-exception |
+| **MicroPython** | 1.29.0 (the release tarball, SHA-256 `d925a7c664e79a2bdf3dfcb285ba5e2237041cc35a0bd4ee573b6c5711efeca0`) | The in-workspace apps' Python interpreter ([APPS.md](./APPS.md) §10): its core (`py/`), the modules `json`, `re`, `binascii` and `hashlib` from `extmod/` with the regular-expression and SHA-256 code they use (`lib/re1.5`, `lib/crypto-algorithms`), and its embedding port's common header (`ports/embed`), as released, none of it changed. Built by `libs/pykit`'s configuration, with a header of pykit's included before each source (`tools/make/deps.mk`), which is what gives each app an interpreter state of its own; the one file that would define the shared one, `py/mpstate.c`, is not compiled. No file system, operating system, socket, thread or machine module, no native code emitter, and no code for one CPU. Its generated headers are built into `build/gen/micropython` by its own makefile and Python scripts, with the release's version and date. An update is a new copy of these files | Daemon | https://github.com/micropython/micropython | MIT (`lib/re1.5` BSD-3-Clause, its text, which the release leaves out, in `external/re15`; `lib/crypto-algorithms` public domain) |
 | **SQLite** (amalgamation) | 3.53.4 | The daemon's database (ARCH-2), compiled in with `SQLITE_ENABLE_FTS5`. **Not linked by any client** (ARCH-88) | Daemon + tests (`external/sqlite/sqlite3.c`) | https://sqlite.org | Public Domain |
 | **speexdsp** | 1.2.1 | The acoustic echo canceller (`speex_echo_state`), behind the processor seam ([AUDIO.md](./AUDIO.md) §3.3) | Client media library (`libs/ocav/src/ocv/processor.c`) — voice input (ARCH-112) and the audio client; never the daemon | https://www.speex.org | BSD-3-Clause |
 | **libopus** | 1.6.1 | Opus encode and decode | Client media library — video messages (ARCH-110) and the audio client (ARCH-73); the daemon, to encode read-aloud (ARCH-111) | https://opus-codec.org | BSD-3-Clause |
@@ -55,7 +65,7 @@ CI builds share byte-identical sources with zero transitive dependencies
 | **SDL3** | 3.4.14 | Windowing, input, GPU-accelerated 2D renderer for the graphical clients | GUI client (`libs/ocgui/src/ocg/`, oc_gfx), Windows, Linux and web | https://github.com/libsdl-org/SDL | zlib (no notice required in binary distributions) |
 | **libjpeg-turbo** | 3.2.1 | JPEG decode and encode, the libjpeg API alone, for image previews (ARCH-137) | Daemon (`libs/openchimed/src/ocd/preview.c`); the Linux GUI's image decoding (`libs/ocgui/src/ocg/platform.linux.c`) | https://github.com/libjpeg-turbo/libjpeg-turbo | IJG, BSD-3-Clause and zlib (`LICENSE.md`) |
 | **libspng** | 0.7.4 | PNG decode and encode, for image previews (ARCH-137) | Daemon (`libs/openchimed/src/ocd/preview.c`); the Linux GUI's image decoding (`libs/ocgui/src/ocg/platform.linux.c`) | https://github.com/randy408/libspng | BSD-2-Clause |
-| **miniz** | 3.1.2 | The zlib libspng inflates and deflates with (`SPNG_USE_MINIZ`), so no system zlib is linked | Daemon and the Linux GUI, inside libspng | https://github.com/richgel999/miniz | MIT |
+| **miniz** | 3.1.2 | The zlib libspng inflates and deflates with (`SPNG_USE_MINIZ`), so no system zlib is linked; and pdfkit's | Daemon and the Linux GUI, inside libspng; the daemon's pdfkit | https://github.com/richgel999/miniz | MIT |
 | **libwebp** | 1.6.0 | WebP decode and encode (libwebp and libsharpyuv), for image previews (ARCH-137) | Daemon (`libs/openchimed/src/ocd/preview.c`); the Linux GUI's image decoding (`libs/ocgui/src/ocg/platform.linux.c`) | https://chromium.googlesource.com/webm/libwebp | BSD-3-Clause (with a separate patent grant) |
 
 **speexdsp** is committed in `external/speexdsp/` as Xiph's 1.2.1 release
@@ -193,7 +203,7 @@ daemon provably does not use.
 **Attribution when shipping binaries.** Building from source never triggered the
 vendored licences' notice requirements; distributing packages does. `openchimed`
 links **mbedTLS** (Apache-2.0), **Argon2**, **jsmn**, **picohttpparser**,
-utf8proc, qrcodegen, SecLists' list, SQLite and the CA roots, and libopus built
+utf8proc, qrcodegen, SecLists' list, SQLite, WAMR, MicroPython and the CA roots, and libopus built
 with read-aloud,
 beside the models' data; every channel ships their texts in full — `/usr/share/doc/openchimed/copyright` on Debian,
 `/usr/share/licenses/openchimed/copyright` on RHEL, `COPYRIGHT` in the tarball.
@@ -254,7 +264,7 @@ and puts it first on `PATH` for every recipe and vendor script, so nothing
 depends on what a machine or a runner image happens to have installed.
 `make build` needs only cc and c++ (C++17), make, cmake, python3, git, curl, xz, bzip2 and nasm beyond them.
 The release's Linux daemon is the exception: it compiles with the build
-machine's own gcc 12, on Ubuntu 22.04 so that its glibc 2.35 is the binary's floor
+machine's own gcc 12, on Ubuntu 24.04 so that its glibc 2.39 is the binary's floor
 ([ARCHITECTURE.md](../ARCHITECTURE.md), ARCH-20), and the arm64 daemon with Ubuntu's cross packages,
 installed from the distribution, not fetched.
 A bump is the version and the sum in one script and a pull request, built and
@@ -263,12 +273,29 @@ has moved.
 
 | Toolchain | Version | Script | Builds | License |
 |-----------|---------|--------|--------|---------|
-| **gcc 12** (Ubuntu 22.04's `gcc-12` and `g++-12`, with `gcc-12-aarch64-linux-gnu`, `g++-12-aarch64-linux-gnu` and `libc6-dev-arm64-cross` for arm64; not the default gcc 11, which leaves read-aloud's kernels unvectorised; the same packages of Ubuntu 24.04 for the Linux client) | the distribution's 12.3 (22.04), 12.4 (24.04) | none: installed from Ubuntu's packages on the runner (`release-candidate.yml`, `stage`; `test.yml` for the Linux client) | the release's Linux daemon against glibc 2.35 and the arm64 daemon cross-built from x86 (`make dist PART=packages`, `ARCH=x86_64` or `aarch64`); the Linux client's packages (`make dist PART=linux-client`), against the sysroots below | GPL-3.0 with the GCC Runtime Library Exception |
+| **gcc 12** (Ubuntu 24.04's `gcc-12` and `g++-12`, with `gcc-12-aarch64-linux-gnu`, `g++-12-aarch64-linux-gnu` and `libc6-dev-arm64-cross` for arm64; not gcc 11, which leaves read-aloud's kernels unvectorised; the same packages for the daemon and the Linux client) | the distribution's 12.4 | none: installed from Ubuntu's packages on the runner (`release-candidate.yml`, `stage`; `test.yml` for the Linux client) | the release's Linux daemon against glibc 2.39 and the arm64 daemon cross-built from x86 (`make dist PART=packages`, `ARCH=x86_64` or `aarch64`); the Linux client's packages (`make dist PART=linux-client`), against the sysroots below | GPL-3.0 with the GCC Runtime Library Exception |
 | **Emscripten** (emsdk) | 6.0.13 | `tools/build/emsdk.sh` | the web client (`make build-web`) and the loader compiled into the daemon | MIT / NCSA |
+| **esbuild** | 0.28.2 | `tools/build/widget_deps.sh` | the web widget (`tools/build/widget.sh`), a native program from its own npm package | MIT |
 | **llvm-mingw** (clang, lld, LLVM binutils, mingw-w64 headers and CRT) | 20261020 | `tools/build/llvm_mingw.sh` | the Windows GUI and TUI and their libraries (`make build`), through the `x86_64-w64-mingw32-*` names | Apache-2.0 with LLVM exception; mingw-w64 under its own permissive terms |
 | **makemsix** (Microsoft msix-packaging, with CMake 3.31.6 to build it) | commit `25a65f5` | `tools/build/makemsix.sh` | the Windows client's MSIX, on Linux (`tools/packaging/build_windows.sh`); built from source because no release compiles with a current clang | MIT (makemsix); BSD-3-Clause (CMake) |
 | **WinShell** (NSIS plugin) | the NSIS wiki's `WinShell.zip`, SHA-256 pinned | `tools/build/nsis_plugins.sh` | the installer's Start-menu shortcut AppUserModelID (`tools/packaging/windows/openchime.nsi`); `makensis` itself is Ubuntu's `nsis` | zlib |
 | **jsign** | 7.6 | `tools/build/jsign.sh` | Authenticode signing of the Windows binaries and installer against Azure Trusted Signing, on Linux (`tools/release/sign_windows.sh`) | Apache-2.0 |
+
+**The web widget's packages** ([WEB-WIDGET.md](./WEB-WIDGET.md) §8) are fetched by
+`tools/build/widget_deps.sh` from the npm registry, each pinned by version and
+SHA-512 in `tools/build/widget_deps.sha512`, into `build/deps/widget/`
+(gitignored). No package manager runs, and none of their scripts. They are
+bundled into the daemon, which serves their notices beside the widget
+(`/widget/v1/licenses.txt`):
+
+| Package | Version | License |
+|---|---|---|
+| **React** (`react`, `react-dom`, `scheduler`) | 18.3.1, 18.3.1, 0.23.2 | MIT |
+| **Cloudscape** (`@cloudscape-design/components`, `component-toolkit`) | 3.0.1440, 1.0.0-beta.202 | Apache-2.0 |
+| **FormatJS** (`intl-messageformat`; `@formatjs/fast-memoize`, `icu-messageformat-parser`, `icu-skeleton-parser`), which Cloudscape uses | 10.7.18; 2.2.7, 2.11.4, 1.8.16 | BSD-3-Clause; MIT |
+| **react-transition-group**, which Cloudscape uses | 4.4.5 | BSD-3-Clause |
+| `@babel/runtime`, `clsx`, `dom-helpers`, `prop-types`, which they use | 7.29.20, 1.2.1, 5.2.1, 15.8.1 | MIT |
+| `tslib`, which they use | 2.9.1 | 0BSD |
 
 **The Linux client's sysroots** are fetched this way too, pinned, into
 `build/deps/` (gitignored), by a script each, and never installed on the
@@ -308,6 +335,7 @@ one cache each (`test.yml`).
 | **Qwen3.5 2B** (Qwen) | commit `15852e8c` | The summary model: its configuration, tokenizer, licence and weights, **fetched by the daemon on first start** at the pinned commit, each checked against a pinned SHA-256, converted by `openchimed --summary-pack` into `summary.bin` (its SHA-256 pinned too) and run by sumkit in plain C. Never shipped; not fetched at build. The pinned files and the commands that recreate it are below | Daemon (summaries, ARCH-116) | https://huggingface.co/Qwen/Qwen3.5-2B | Apache-2.0 |
 | **Kitten TTS mini** (KittenML) | 0.8 | The read-aloud voice model: `kitten_tts_mini_v0_8.onnx` and `voices.npz`, converted by `openchimed --voice-pack` and **committed** as `libs/ttskit/data/voice.bin` (its licence `libs/ttskit/data/voice_license`), run by ttskit in plain C and **shipped beside the daemon** as data. Not fetched at build; the pinned files and the commands that recreate it are below | Daemon (read-aloud, ARCH-111) | https://huggingface.co/KittenML/kitten-tts-mini-0.8 | Apache-2.0 |
 | **Moonshine Tiny Streaming (English)** (Moonshine AI) | CDN directory `quantized_26_08_21` | The voice-input recognizer: its six published int8 graphs, `tokenizer.bin` and `streaming_config.json`, converted by `openchimed --recognizer-pack` and **committed** as `libs/sttkit/data/recognizer.bin` (its licence `libs/sttkit/data/recognizer_license`), run by sttkit in plain C and **shipped beside the daemon** as data in `stt/`. Not fetched at build; the pinned files and the commands that recreate it are below | Daemon (voice input, ARCH-112) | https://github.com/moonshine-ai/moonshine | MIT (English models; the legacy non-streaming models for other languages are under a non-commercial licence and are not used) |
+| **MediaPipe Selfie Segmentation, landscape** (Google) | `float16/latest`, SHA-256 `490e9ea7…` | The camera's background blur: `selfie_segmenter_landscape.tflite`, converted by `tools/manual/seg_pack.c` and **committed** as `libs/segkit/data/segment.bin` (its licence `libs/segkit/data/segment_license`), run by segkit in plain C and **compiled into the clients**. Not fetched at build; the pinned file and the commands that recreate it are below | Clients (background blur, ARCH-145) | https://ai.google.dev/edge/mediapipe/solutions/vision/image_segmenter | Apache-2.0 |
 | **Phonetisaurus** (+ OpenFst, MITLM in its wheel) | 0.3.0 | Trains ttskit's guesser. **Build tool for maintainers only**: never linked, never shipped, not needed to build OpenChime | `tools/build/ttskit_data.sh` | https://github.com/AdolfVonKleist/Phonetisaurus | BSD-3-Clause (OpenFst Apache-2.0, MITLM MIT) |
 | **CMUdict** | commit `74790861` | Source of ttskit's pronunciation data, which is generated from it and **committed** (`libs/ttskit/data/en-US/`, its notice in `libs/ttskit/data/cmudict_license`) | Daemon (read-aloud) | https://github.com/cmusphinx/cmudict | BSD-style (two clauses) |
 
@@ -371,6 +399,44 @@ model or revision is a change to OpenChime ([TTSKIT.md](./TTSKIT.md) §8), not a
 **The reference renderings** the C forward pass is tested against (`tests/test/data/voice/`)
 were made once from the files above, before the engine they were made with was withdrawn.
 They cannot be made again; the committed files are the reference ([TTSKIT.md](./TTSKIT.md) §9).
+
+**The camera's background blur** (ARCH-145) runs Google's **MediaPipe Selfie Segmentation**,
+its landscape model (256×144), published under Apache-2.0. segkit runs it in plain C on nnkit
+([CALLS.md](./CALLS.md) §7.9); nothing of MediaPipe's code is used or linked, only the model's
+weights. They are converted once into segkit's own format and **committed**:
+`libs/segkit/data/segment.bin` (213,258 bytes, SHA-256
+`6e62a1b1c5ca3a5bb73191c840dee9f79252a10b88d16de920cc7bd8425dd5b3`), with the model's
+licence beside it as `libs/segkit/data/segment_license`. The build compiles it into the
+clients (`tools/build/embed_res.sh`); the daemon has none of it.
+
+| File | SHA-256 |
+|---|---|
+| [`selfie_segmenter_landscape.tflite`](https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_segmenter_landscape/float16/latest/selfie_segmenter_landscape.tflite) (the model, float16) | `490e9ea734313e0de10fa0cd9e3c6133e36ea4db2b7a49bde9ef019f72796b8e` |
+| `segment.bin`, converted | `6e62a1b1c5ca3a5bb73191c840dee9f79252a10b88d16de920cc7bd8425dd5b3` |
+
+The model is also committed as segkit's test data
+(`libs/segkit/tests/test/data/selfie_segmenter_landscape.tflite`), so the converter's test
+converts it and compares the result with the committed pack. To recreate `segment.bin`:
+
+    make build/manual/seg_pack
+    build/manual/seg_pack libs/segkit/tests/test/data/selfie_segmenter_landscape.tflite build/segment.bin
+    cmp build/segment.bin libs/segkit/data/segment.bin
+
+The converter (`libs/segkit/src/sg/segkit.pack.c`) reads the `.tflite` file (FlatBuffers) with
+no library, and refuses a model whose operators, options or tensor shapes are not the ones
+segkit runs. A different model or revision is a change to OpenChime, not a rebuild.
+
+**Its test pictures and references** (`libs/segkit/tests/test/data/`, with
+`tests/test/data/camera_blur.rgb` and `.hand` a copy of one) are five photographs from
+**Open Images V7**'s validation set, each **CC BY 2.0** by its Flickr author, named with its
+source in `libs/segkit/tests/test/data/manifest`, with the person mask Open Images'
+annotators drew for it (**CC BY 4.0**, Google LLC); each is cropped to 16:9 and resized to
+256×144. Beside each is the mask **Google's own runtime** computes for it: MediaPipe 1.5.0's
+image segmenter, through its C library (`tools/manual/seg_refs.c`), run in a throwaway
+`ubuntu:24.04` container. `tools/manual/seg_refs.sh OUT_DIR` makes all three files a
+picture again, from the pinned photographs, masks, model and MediaPipe package (its SHA-256
+in the manifest), and its output matches the committed files byte for byte. It is run by
+hand; no test or build runs it, and none of it ships.
 
 **Voice input's recognizer** (ARCH-112) is **Moonshine Tiny Streaming (English)**, published
 by Moonshine AI under MIT. sttkit runs it in plain C ([STTKIT.md](./STTKIT.md) §3–§4); nothing of it is
@@ -548,7 +614,7 @@ development headers are needed, to build it.
 
 | Image / tool | Version | Purpose | License | Source |
 |--------------|---------|---------|---------|--------|
-| **Debian** | `bookworm-slim` | Runtime base of the container image (glibc 2.36, above the binary's 2.35 floor) | mixed (base OS) | https://www.debian.org |
+| **Debian** | `trixie-slim` | Runtime base of the container image (glibc 2.41, above the binary's 2.39 floor) | mixed (base OS) | https://www.debian.org |
 | **Litestream** | 0.5.17 | In the image only: streams `openchime.db` and the identity to the deployment's bucket, each to `<prefix>/db` under its own prefix, and restores each onto a box that has none, when the deployment writes its `replica-*` files (ARCH-3, ARCH-39; [CONFIG.md](./CONFIG.md)); a separate program, not linked into the daemon | Apache-2.0 (its `LICENSE` ships in the image at `/usr/share/doc/litestream/LICENSE`) | https://github.com/benbjohnson/litestream |
 
 One image, and it is an **output** rather than a tool: the OCI image the staging
@@ -579,8 +645,8 @@ use the runner's Ubuntu `rclone` package, installed through `tools/build/apt.sh`
 
 The project runs no containers for development or testing (ARCH-36), so this
 table holds exactly one image. The sole image the repo builds on is the
-`FROM debian:bookworm-slim` in `Dockerfile` (the only other image named is
-`rockylinux:9`, which the release's dnf smoke runs under podman) — a tag rather than a digest, which
+`FROM debian:trixie-slim` in `Dockerfile` (the only other images named are
+`ubuntu:24.04` and `rockylinux:10`, which the release's apt and dnf smoke checks run under podman) — a tag rather than a digest, which
 is the upstream's own stability contract for a base OS.
 
 ## 5. Build & dev tooling (not linked into the product)
@@ -590,13 +656,14 @@ is the upstream's own stability contract for a base OS.
 - **make** — the only build system (no CMake/autotools for OpenChime itself).
 - **bash, curl, tar, bzip2, xz, unzip, git, cmake** — used by the
   `tools/build/*.sh` fetch scripts; cmake by SDL3's own builds too.
-- **python3** — by SDL3's own builds and by Emscripten, which is written in
-  it. Nothing of OpenChime's own is.
+- **python3** — by SDL3's own builds, by Emscripten, which is written in it,
+  and by the scripts that make MicroPython's generated headers. Nothing of
+  OpenChime's own is.
 - **pkg-config** — detects libsecret for the TUI, and finds the Linux GUI's
   packages (§3).
 - **Emscripten, llvm-mingw** — fetched by make, pinned (§2, "Toolchains").
   `make build` uses the system cc;
-  the release uses Ubuntu 22.04's `gcc-12`, and for arm64 Ubuntu's
+  the release uses Ubuntu 24.04's `gcc-12`, and for arm64 Ubuntu's
   `gcc-12-aarch64-linux-gnu`, `g++-12-aarch64-linux-gnu` and `libc6-dev-arm64-cross`.
 - **age** (BSD-3-Clause, https://github.com/FiloSottile/age) — Ubuntu's
   package, never fetched or shipped. The nightly suite seals what it finds
@@ -605,6 +672,13 @@ is the upstream's own stability contract for a base OS.
 - **clang with libFuzzer and the sanitizer runtimes** (`libclang-rt-18-dev`)
   — **the nightly suite only**: the fuzzing harnesses and the ThreadSanitizer
   test binary ([TESTING.md](./TESTING.md) §2.2b).
+- **Chrome or Chromium** — **the nightly suite only**, the machine's own, never
+  fetched or shipped: it runs the web client
+  ([TESTING.md](./TESTING.md) §2.2c).
+- **"Copyright Basics"**, the U.S. Copyright Office's Circular 1 as published
+  (https://www.copyright.gov/circs/circ01.pdf, SHA-256 `a37450360b4b…`,
+  `tests/nightly/data/copyright_basics.pdf`) — a real document for the nightly
+  suite to open; public domain, never shipped.
 - **buildah / podman / skopeo** — **release-candidate and release only**.
   Build, start and push the OCI image, check its digest and copy it to
   `:N-rcK` and `:rc` (the release-candidate),
@@ -663,24 +737,35 @@ paths ship; nothing is fetched at runtime.
 | License | Packages | Notes |
 |---------|----------|-------|
 | **MIT** | termbox2, utf8proc, qrcodegen, jsmn, picohttpparser, SecLists' common passwords | Vendored, committed |
+| **MIT** | quickjs-ng | Vendored, committed; compiled in, **daemon only** |
+| **MIT** | MicroPython | Vendored, committed; compiled in, **daemon only**. Its regular-expression code is BSD-3-Clause, its SHA-256 code public domain |
+| **Apache-2.0 WITH LLVM-exception** | WAMR | Vendored, committed; compiled in, **daemon only** |
 | **CC0-1.0 or Apache-2.0** | Argon2 (reference) | Vendored, committed |
+| **MIT, Apache-2.0, BSD-3-Clause and 0BSD** | The web widget's packages: React, Cloudscape and what they use | Fetched pinned and bundled; compiled into the daemon as data, for a website to load (ARCH-144). Their notices are served beside it and travel with the daemon |
 | **MIT** | Moonshine Tiny Streaming (the recognizer) | Converted and committed (`libs/sttkit/data/`), shipped as data, **daemon only** (ARCH-112) |
 | **Apache-2.0** | Qwen3.5 2B (the summary model) | Fetched from Qwen and converted by the daemon on first start, never shipped; its licence kept beside it (ARCH-116) |
 | **MIT-0 / Public Domain** | miniaudio | Vendored, committed; client only |
 | **MIT / Public Domain** | stb_image_write, stb_image, stb_truetype | Vendored, committed; stb_image_write in the client, stb_image in the Linux GUI (GIF and BMP), stb_image and stb_truetype in the daemon's call recordings |
+| **CC BY 3.0 US** | The EFF large wordlist | Committed as published (`external/eff-wordlist/`, its licence and attribution beside it); compiled into the client core as data, for the safety words. Its attribution is in the generated table's header and here |
 | **SIL OFL 1.1** | Noto Sans Regular | Vendored, committed; compiled into the daemon as data, for a call recording's names |
+| **SIL OFL 1.1** | Liberation 2.1.5, Noto Sans Symbols 2, Noto Sans CJK JP | Vendored, committed (`external/fonts/`, `libs/pdfkit/data/`), each with its licence; the daemon's, for PDFs: all but Noto Sans CJK compiled in, that one shipped as data in `pdf/` (ARCH-137) |
+| **BSD-3-Clause** | Adobe's CMaps and glyph list | Converted and committed (`libs/pdfkit/data/cmaps.bin` with `cmaps_license` beside it; `pdfkit.glyphs.c`); compiled into the daemon, for PDFs |
+| **AGPL-3.0** and **BSD-3-Clause / Apache-2.0** | MuPDF; PDFium | Neither vendored nor linked: the nightly suite fetches both, checks them against the hashes in `tools/nightly/pdf_refs.sh` and runs them to compare pictures with |
 | **ISC** | Lucide (icon path data) | Baked into libs/ocplat/src/ocp/icons.c; 41 SVGs + LICENSE vendored. The other 4 icons in that file are our own work (`libs/ocplat/data/icons/`), not ISC-licensed material |
 | **Apache-2.0** | Mbed TLS (chosen from its dual license) | Static-linked |
 | **BSD-3-Clause** | libvpx (VP9), libopus | Committed and static-linked: both into the graphical clients, Win32 and web (ARCH-110); libopus into the daemon to encode read-aloud renders (ARCH-111); both into the daemon for the export and call recording (ARCH-135, ARCH-136). Permissive, within this repo's posture (mbedTLS is already Apache-2.0, not MIT) |
 | **BSD-3-Clause** | speexdsp, libfvad | Voice input in the graphical clients, Win32 and web (ARCH-112): speexdsp committed and static-linked, libfvad vendored and compiled in; **client only** |
 | **BSD-2-style** | CMUdict (ttskit's pronunciation data) | Generated data, committed with its notice; daemon only |
 | **Apache-2.0** | Kitten TTS mini (data) | Converted and committed (`libs/ttskit/data/voice.bin`, its licence `libs/ttskit/data/voice_license`), shipped beside the daemon |
+| **Apache-2.0** | MediaPipe Selfie Segmentation (data) | Converted and committed (`libs/segkit/data/segment.bin`, its licence `libs/segkit/data/segment_license`), compiled into the clients; **client only** (ARCH-145) |
+| **CC BY 2.0** and **CC BY 4.0** | Open Images photographs and their person masks | Committed, segkit's test data, each author named in its manifest; never shipped |
 | **zlib** | SDL3 | Vendored, committed; static-linked; graphical clients only (Windows, Linux and web) |
 | **IJG, BSD-3-Clause and zlib** | libjpeg-turbo | Committed and static-linked: the daemon's image previews (ARCH-137) and the Linux GUI's image decoding. Its notices travel with the daemon |
 | **BSD-2-Clause** | libspng | Committed and static-linked: the daemon's image previews (ARCH-137) and the Linux GUI's image decoding |
 | **MIT** | miniz | Committed, compiled into libspng: the daemon and the Linux GUI |
 | **BSD-3-Clause** | libwebp (and libsharpyuv) | Committed and static-linked: the daemon's image previews (ARCH-137) and the Linux GUI's image decoding; its patent grant beside its licence |
 | **MPL-2.0** | Mozilla CA roots (data) | Generated, compiled in; daemon and every client. File-level copyleft |
+| **Public Domain** | The U.S. Copyright Office's Circular 1 (a PDF) | Committed, the nightly suite's test data; never shipped |
 | **Public Domain** | SQLite | Compiled in, **daemon only** — no client links it (ARCH-88) |
 | **LGPL-2.1** | libsecret, glib (GIO), glibc (resolv/pthreads) | Dynamically linked; libsecret and GIO required by the Linux GUI, optional for the TUI — LGPL satisfied by dynamic linking |
 | **FreeType License (BSD-style)** | FreeType | System package, dynamically linked; Linux GUI only (dual-licensed with GPL-2.0; we use the FTL) |
@@ -695,3 +780,9 @@ permissively licensed (MIT, BSD, Apache-2.0, CC0, ISC, zlib, the FreeType
 License, Public Domain, plus dynamic LGPL), except the CA roots' data under MPL-2.0, a file-level
 copyleft; all of them are compatible with the AGPL-3.0-or-later terms our own code carries.
 No third-party AGPL code exists anywhere in the build.
+
+## Read, not vendored
+
+OpenSMTPD and Mox were read while the mail code was written (`mime.c`, `imap.c`,
+`email.smtp.c`), as references for how real mail is malformed. No code of theirs is in
+the tree.

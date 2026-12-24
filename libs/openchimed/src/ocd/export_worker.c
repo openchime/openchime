@@ -3,7 +3,10 @@
 #define _GNU_SOURCE
 #endif
 #include "ocs/clock.h"
+#include "ocd/activity.h"
 #include "ocd/export_worker.h"
+#include "ocd/harness.h"
+#include "ocd/heavy_budget.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -33,6 +36,9 @@ typedef struct job {
     req        *reqs;           /* every request waiting on this export */
     size_t      n_reqs;
     struct job *next;
+    uint32_t    width, height;
+    ocd_heavy_ask ask;          /* its memory (heavy_budget.h) */
+    int         told;           /* its requests were told it waits */
 } job;
 
 typedef struct result_node {
@@ -58,6 +64,7 @@ struct ocd_export_worker {
     volatile int            stopping;
     uint64_t                started;
     uint64_t                seq;        /* names temporary files */
+    int                     mem_wait;   /* under mu: the next export waits for memory */
 
     int                     evfd;
 };
@@ -75,6 +82,8 @@ void ocd_export_copy_key(const ocd_export_codecs *codecs, uint64_t attachment_id
 
 static void free_job(job *j) {
     if (!j) return;
+    ocd_activity_end(OCD_BUSY_EXPORTS);                 /* every job freed here was queued */
+    ocd_heavy_release(ocd_heavy_global(), &j->ask);   /* every path: done with its memory */
     for (req *r = j->reqs, *n; r; r = n) { n = r->next; free(r); }
     free(j->src_key);
     free(j);
@@ -162,9 +171,7 @@ static void post(ocd_export_worker *w, result_node *n) {
 }
 
 static void wait_ms(ocd_export_worker *w, unsigned ms) {
-    struct timespec until;
-    ocs_clock_deadline(&until, CLOCK_MONOTONIC, ms);
-    pthread_cond_timedwait(&w->cv, &w->mu, &until);
+    ocs_clock_wait_until(&w->cv, &w->mu, CLOCK_MONOTONIC, ocs_clock_mono_ms() + ms);
 }
 
 /* The oldest export waiting, taken off the queue and made the running one;
@@ -181,6 +188,51 @@ static job *take(ocd_export_worker *w, uint64_t *seq) {
     *seq = ++w->seq;
     return j;
 }
+
+static uint64_t estimate(const job *j) {
+    return ocd_heavy_est_export(j->width ? j->width : 1920, j->height ? j->height : 1080);
+}
+
+/* Under mu: a QUEUED notice to the requests of `j`, once, onto the results;
+ * 1 when one was added (the caller wakes the net loop once the lock is let go).
+ * A request that joins it later is told by the net loop, which remembers. */
+static int queue_told_locked(ocd_export_worker *w, job *j) {
+    if (j->told) return 0;
+    result_node *n = calloc(1, sizeof *n);
+    if (!n) return 0;
+    j->told = 1;
+    n->r.attachment_id = j->attachment_id;
+    n->r.status = OCD_EXPORT_QUEUED;
+    n->r.req_ids = malloc((j->n_reqs ? j->n_reqs : 1) * sizeof *n->r.req_ids);
+    for (req *r = j->reqs; n->r.req_ids && r; r = r->next) n->r.req_ids[n->r.n_req++] = r->req_id;
+    OCD_HARNESS_WORK_BEGIN();                /* until it is taken, as a result is */
+    if (w->out_tail) w->out_tail->next = n; else w->out_head = n;
+    w->out_tail = n;
+    return 1;
+}
+
+static void wake_net(ocd_export_worker *w) {
+    uint64_t one = 1;
+    ssize_t rc = write(w->evfd, &one, sizeof one);
+    (void)rc;
+}
+
+/* The next export waits for memory (`j`, taken or at the head), or no longer
+ * does: waiting, its requests and every export queued behind it are told, as
+ * is a new one meanwhile (ocd_export_worker_submit). */
+static void set_mem_wait(ocd_export_worker *w, job *j, int waiting) {
+    int told = 0;
+    pthread_mutex_lock(&w->mu);
+    w->mem_wait = waiting;
+    if (waiting) {
+        if (j) told |= queue_told_locked(w, j);
+        for (job *q = w->in_head; q; q = q->next) told |= queue_told_locked(w, q);
+    }
+    pthread_mutex_unlock(&w->mu);
+    if (told) wake_net(w);
+}
+
+static int quit(void *ctx) { return ((ocd_export_worker *)ctx)->stopping; }
 
 /* Make the copy `take` handed out and post its result, to every request that
  * joined it. */
@@ -200,8 +252,9 @@ static void export_one(ocd_export_worker *w, job *j, uint64_t seq) {
     }
     pthread_mutex_unlock(&w->mu);
     free_job(j);
-    if (n && w->stopping) { ocd_export_result_free(&n->r); free(n); return; }
+    if (n && w->stopping) { ocd_export_result_free(&n->r); free(n); OCD_HARNESS_WORK_END(); return; }
     if (n) post(w, n);
+    else OCD_HARNESS_WORK_END();
 }
 
 static void *run(void *arg) {
@@ -213,7 +266,7 @@ static void *run(void *arg) {
         pthread_mutex_lock(&w->mu);
         for (;;) {
             if (w->stopping) break;
-            if (!w->in_head) { pthread_cond_wait(&w->cv, &w->mu); continue; }
+            if (!w->in_head) { ocs_clock_wait_until(&w->cv, &w->mu, CLOCK_MONOTONIC, UINT64_MAX); continue; }
             /* Work is waiting: not while a read-aloud rendering holds the memory. */
             if (w->gate && w->gate(w->gate_ctx)) { wait_ms(w, GATE_POLL_MS); continue; }
             break;
@@ -222,6 +275,21 @@ static void *run(void *arg) {
         uint64_t seq;
         job *j = take(w, &seq);
         pthread_mutex_unlock(&w->mu);
+        /* Its memory first: waiting, its requests are told so. */
+        ocd_heavy *hb = ocd_heavy_global();
+        if (!ocd_heavy_ask_for(hb, &j->ask, OCD_HEAVY_EXPORT, estimate(j))) {
+            set_mem_wait(w, j, 1);
+            int got = ocd_heavy_wait(hb, &j->ask, quit, w);
+            set_mem_wait(w, NULL, 0);
+            if (!got) {
+                pthread_mutex_lock(&w->mu);
+                w->running = NULL;
+                pthread_mutex_unlock(&w->mu);
+                free_job(j);
+                OCD_HARNESS_WORK_END();
+                break;
+            }
+        }
         export_one(w, j, seq);
     }
     return NULL;
@@ -235,9 +303,19 @@ size_t ocd_export_worker_step(ocd_export_worker *w, uint64_t now) {
         pthread_mutex_lock(&w->mu);
         /* Work is waiting: not while a read-aloud rendering holds the memory. */
         int go = w->in_head && !w->stopping && !(w->gate && w->gate(w->gate_ctx));
+        /* Its memory: asked the first time it is looked at; not granted, it
+         * stays queued and its requests are told. */
+        job *head = go ? w->in_head : NULL;
+        if (head) {
+            ocd_heavy *hb = ocd_heavy_global();
+            go = head->ask.state ? ocd_heavy_granted(hb, &head->ask)
+                                 : ocd_heavy_ask_for(hb, &head->ask, OCD_HEAVY_EXPORT, estimate(head));
+        }
         uint64_t seq = 0;
         job *j = go ? take(w, &seq) : NULL;
         pthread_mutex_unlock(&w->mu);
+        if (head && !j) { set_mem_wait(w, head, 1); break; }
+        if (j) set_mem_wait(w, NULL, 0);
         if (!j) break;
         export_one(w, j, seq);
         done++;
@@ -307,9 +385,10 @@ void ocd_export_worker_stop(ocd_export_worker *w) {
     w->stopping = 1;
     pthread_cond_broadcast(&w->cv);
     pthread_mutex_unlock(&w->mu);
+    ocd_heavy_wake(ocd_heavy_global());      /* an export waiting for memory stops waiting */
     if (w->threaded) pthread_join(w->thread, NULL);
-    for (job *j = w->in_head, *next; j; j = next) { next = j->next; free_job(j); }
-    for (result_node *n = w->out_head, *next; n; n = next) { next = n->next; ocd_export_result_free(&n->r); free(n); }
+    for (job *j = w->in_head, *next; j; j = next) { next = j->next; free_job(j); OCD_HARNESS_WORK_END(); }
+    for (result_node *n = w->out_head, *next; n; n = next) { next = n->next; ocd_export_result_free(&n->r); free(n); OCD_HARNESS_WORK_END(); }
     pthread_cond_destroy(&w->cv);
     pthread_mutex_destroy(&w->mu);
     close(w->evfd);
@@ -320,7 +399,7 @@ void ocd_export_worker_stop(ocd_export_worker *w) {
 int ocd_export_worker_eventfd(ocd_export_worker *w) { return w ? w->evfd : -1; }
 
 int ocd_export_worker_submit(ocd_export_worker *w, uint64_t req_id, uint64_t user_id, uint64_t attachment_id,
-                            const char *src_key, uint64_t src_size) {
+                            const char *src_key, uint64_t src_size, uint32_t width, uint32_t height) {
     if (!w || !src_key) return -1;
     req *r = calloc(1, sizeof *r);
     if (!r) return -1;
@@ -344,13 +423,18 @@ int ocd_export_worker_submit(ocd_export_worker *w, uint64_t req_id, uint64_t use
     if (!j || !(j->src_key = strdup(src_key))) { pthread_mutex_unlock(&w->mu); free(j); free(r); return -1; }
     j->attachment_id = attachment_id;
     j->src_size = src_size;
+    j->width = width; j->height = height;
     j->reqs = r;
     j->n_reqs = 1;
     if (w->in_tail) w->in_tail->next = j; else w->in_head = j;
     w->in_tail = j;
+    OCD_HARNESS_WORK_BEGIN();                /* until its result is taken (harness.h) */
+    ocd_activity_begin(OCD_BUSY_EXPORTS);    /* until the job is freed (activity.h) */
     w->queued++;
+    int told = w->mem_wait && queue_told_locked(w, j);   /* asked while exports wait for memory */
     pthread_cond_signal(&w->cv);
     pthread_mutex_unlock(&w->mu);
+    if (told) wake_net(w);
     return 0;
 }
 
@@ -365,6 +449,7 @@ int ocd_export_worker_next_result(ocd_export_worker *w, ocd_export_result *out) 
     if (!n) return 0;
     *out = n->r;
     free(n);
+    OCD_HARNESS_WORK_END();
     return 1;
 }
 

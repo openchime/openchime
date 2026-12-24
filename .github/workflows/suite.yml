@@ -1,0 +1,476 @@
+name: suite
+
+# The tests, every one on a runner (docs/details/TESTING.md): the commit built
+# once, then each part of `make test-rc` (tools/make/tests.mk) over that build on
+# a runner of its own. The end-to-end flows run in groups, since a flow's ports
+# are its machine's. No step here has a time limit: a test that waits for what
+# never comes waits, and is read where it stands.
+#
+# Called, never triggered:
+#   pr-test.yml        frames: twice    every part; each flow's frames captured on
+#                                       two runners, which must match exactly
+#   test.yml           frames: compare  every part; the frames against the
+#                                       baseline captured for the commit
+#   test-baseline.yml  frames: capture  the flows alone, their frames uploaded as
+#                                       the commit's baseline
+
+on:
+  workflow_call:
+    inputs:
+      frames:
+        description: twice, compare or capture
+        required: true
+        type: string
+      build_id:
+        description: The build id the programs say, when not the build's own
+        type: string
+        default: ''
+    # The bucket's baseline/: a read-only key for compare, a writing one for
+    # capture, none for twice.
+    secrets:
+      BASELINE_S3_ACCESS_KEY:
+        required: false
+      BASELINE_S3_SECRET_KEY:
+        required: false
+
+permissions:
+  contents: read
+
+env:
+  # Every bash step, and every script it runs, retries what fails in a call to
+  # GitHub's network and gives up on a dead connection (.github/net-retry.bash).
+  BASH_ENV: ${{ github.workspace }}/.github/net-retry.bash
+
+jobs:
+  build:
+    name: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      # What `make build` needs: the libraries' own builds (nasm, cmake), the
+      # GUI's development packages, and clang's runtime for the harnesses.
+      - name: Install build deps
+        run: |
+          tools/build/apt.sh bzip2 nasm gdb xz-utils ffmpeg \
+            libfreetype-dev libharfbuzz-dev libfontconfig-dev libglib2.0-dev libsecret-1-dev libpipewire-0.3-dev \
+            fonts-dejavu-core dbus pipewire wireplumber cmake \
+            libx11-dev libxext-dev libxcursor-dev libxfixes-dev libxi-dev libxrandr-dev libxss-dev \
+            libwayland-dev libxkbcommon-dev libegl-dev libgl-dev libdecor-0-dev \
+            libclang-rt-18-dev
+      # Restored here and saved, each only when it missed, as soon as
+      # `make build` has built it: a cache saved at the end of
+      # the job would be lost to any later failure.
+      #
+      # The toolchain make fetches pinned (tools/make/deps.mk): Emscripten for
+      # the web client the daemon embeds, and the web widget's packages. Keyed by
+      # what pins their versions and checksums.
+      - id: c-toolchains
+        name: Restore the toolchains
+        uses: actions/cache/restore@v6
+        with:
+          path: &toolchains-path |
+            build/deps/emsdk-6.0.13
+            build/deps/widget
+          key: &toolchains-key toolchains-${{ runner.os }}-24.04-${{ hashFiles('tools/build/emsdk.sh', 'tools/build/widget_deps.sh', 'tools/build/widget_deps.sha512') }}
+      # The vendored native libraries, one cache each: each script builds only
+      # what is missing, so a hit skips the download and the build. Each is
+      # keyed by its version, its own script, which pins the version and the
+      # checksum, and the compiler that builds it (the runner's gcc), so a
+      # change to one script rebuilds that library alone. The host's mbedTLS
+      # is the same build release-candidate.yml's `stage` restores for the
+      # arm64 build's host daemon, under the same key.
+      - id: c-mbedtls
+        name: Restore mbedTLS
+        uses: actions/cache/restore@v6
+        with:
+          path: &mbedtls-path build/deps/mbedtls-3.6.7
+          key: &mbedtls-key mbedtls-3.6.7-${{ runner.os }}-24.04-${{ runner.arch }}-gcc-${{ hashFiles('tools/build/mbedtls.sh') }}
+      - id: c-libvpx
+        name: Restore libvpx
+        uses: actions/cache/restore@v6
+        with:
+          path: &libvpx-path build/deps/libvpx-1.17.0
+          key: &libvpx-key libvpx-1.17.0-${{ runner.os }}-24.04-${{ runner.arch }}-gcc-${{ hashFiles('tools/build/libvpx.sh') }}
+      - id: c-opus
+        name: Restore opus
+        uses: actions/cache/restore@v6
+        with:
+          path: &opus-path build/deps/opus-1.6.1
+          key: &opus-key opus-1.6.1-${{ runner.os }}-24.04-${{ runner.arch }}-gcc-${{ hashFiles('tools/build/opus.sh') }}
+      - id: c-speexdsp
+        name: Restore speexdsp
+        uses: actions/cache/restore@v6
+        with:
+          path: &speexdsp-path build/deps/speexdsp-1.2.1
+          key: &speexdsp-key speexdsp-1.2.1-${{ runner.os }}-24.04-${{ runner.arch }}-gcc-${{ hashFiles('tools/build/speexdsp.sh') }}
+      # SDL3 for the Linux GUI, built natively from the committed tree
+      # (tools/build/sdl3_linux.sh), keyed as the native libraries are. Only
+      # what the build installs is kept, the library and its headers, not
+      # CMake's build tree beside them.
+      - id: c-linux-sdl3
+        name: Restore SDL3 for Linux
+        uses: actions/cache/restore@v6
+        with:
+          path: &linux-sdl3-path |
+            build/deps/sdl3-3.4.14/lib
+            build/deps/sdl3-3.4.14/include
+          key: &linux-sdl3-key linux-sdl3-3.4.14-${{ runner.os }}-24.04-${{ runner.arch }}-gcc-${{ hashFiles('tools/build/sdl3_linux.sh') }}
+      # The web client's libraries (docs/details/WEB.md): the release daemon carries the
+      # client, so this job builds it too. One cache each, keyed by the
+      # pinned Emscripten, the script that builds it for wasm and the native
+      # script that pins its version; the same keys as release-candidate.yml's
+      # `stage`, which builds the same libraries. tools/build/media_wasm.sh
+      # builds whichever of libvpx, opus and speexdsp is missing, alone.
+      - id: c-wasm-mbedtls
+        name: Restore mbedTLS for wasm
+        uses: actions/cache/restore@v6
+        with:
+          path: &wasm-mbedtls-path build/deps/wasm/mbedtls
+          key: &wasm-mbedtls-key wasm-mbedtls-3.6.7-emsdk6.0.13-${{ hashFiles('tools/build/mbedtls_wasm.sh', 'tools/build/mbedtls.sh') }}
+      - id: c-wasm-sdl3
+        name: Restore SDL3 for wasm
+        uses: actions/cache/restore@v6
+        with:
+          path: &wasm-sdl3-path build/deps/wasm/sdl3
+          key: &wasm-sdl3-key wasm-sdl3-3.4.14-emsdk6.0.13-${{ hashFiles('tools/build/sdl3_wasm.sh') }}
+      - id: c-wasm-libvpx
+        name: Restore libvpx for wasm
+        uses: actions/cache/restore@v6
+        with:
+          path: &wasm-libvpx-path build/deps/wasm/libvpx
+          key: &wasm-libvpx-key wasm-libvpx-1.17.0-emsdk6.0.13-${{ hashFiles('tools/build/media_wasm.sh', 'tools/build/libvpx.sh') }}
+      - id: c-wasm-opus
+        name: Restore opus for wasm
+        uses: actions/cache/restore@v6
+        with:
+          path: &wasm-opus-path build/deps/wasm/opus
+          key: &wasm-opus-key wasm-opus-1.6.1-emsdk6.0.13-${{ hashFiles('tools/build/media_wasm.sh', 'tools/build/opus.sh') }}
+      - id: c-wasm-speexdsp
+        name: Restore speexdsp for wasm
+        uses: actions/cache/restore@v6
+        with:
+          path: &wasm-speexdsp-path build/deps/wasm/speexdsp
+          key: &wasm-speexdsp-key wasm-speexdsp-1.2.1-emsdk6.0.13-${{ hashFiles('tools/build/media_wasm.sh', 'tools/build/speexdsp.sh') }}
+
+      - name: make build
+        env:
+          OC_BUILD_ID: ${{ inputs.build_id }}
+        run: |
+          [ -n "$OC_BUILD_ID" ] || unset OC_BUILD_ID
+          make build build/tests-tsan
+      - name: Save the toolchains
+        if: steps.c-toolchains.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: *toolchains-path
+          key: *toolchains-key
+      - name: Save mbedTLS
+        if: steps.c-mbedtls.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: *mbedtls-path
+          key: *mbedtls-key
+      - name: Save libvpx
+        if: steps.c-libvpx.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: *libvpx-path
+          key: *libvpx-key
+      - name: Save opus
+        if: steps.c-opus.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: *opus-path
+          key: *opus-key
+      - name: Save speexdsp
+        if: steps.c-speexdsp.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: *speexdsp-path
+          key: *speexdsp-key
+      - name: Save SDL3 for Linux
+        if: steps.c-linux-sdl3.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: *linux-sdl3-path
+          key: *linux-sdl3-key
+      - name: Save mbedTLS for wasm
+        if: steps.c-wasm-mbedtls.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: *wasm-mbedtls-path
+          key: *wasm-mbedtls-key
+      - name: Save SDL3 for wasm
+        if: steps.c-wasm-sdl3.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: *wasm-sdl3-path
+          key: *wasm-sdl3-key
+      - name: Save libvpx for wasm
+        if: steps.c-wasm-libvpx.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: *wasm-libvpx-path
+          key: *wasm-libvpx-key
+      - name: Save opus for wasm
+        if: steps.c-wasm-opus.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: *wasm-opus-path
+          key: *wasm-opus-key
+      - name: Save speexdsp for wasm
+        if: steps.c-wasm-speexdsp.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: *wasm-speexdsp-path
+          key: *wasm-speexdsp-key
+      # The build and the suite write nothing outside build/ (docs/STRUCTURE.md §7).
+      - name: Nothing written outside build/
+        run: |
+          set -euo pipefail
+          out=$(git status --porcelain --untracked-files=all)
+          [ -z "$out" ] || { echo "::error::the build or the suite wrote outside build/:"; echo "$out"; exit 1; }
+
+      # What the parts run, and nothing they are made from.
+      - name: Keep the build for the parts
+        run: |
+          tar -C build -cf suite-build.tar tests tests-nightly tests-tsan openchimed openchime-gui \
+            harness/openchimed harness/openchime-gui web-harness pdf-compare fuzz stt tts
+          mv suite-build.tar build/
+      - uses: actions/upload-artifact@v7
+        with:
+          name: suite-build
+          path: build/suite-build.tar
+          if-no-files-found: error
+          compression-level: 1
+          retention-days: 1
+
+  part:
+    name: ${{ matrix.part }}
+    if: inputs.frames != 'capture'
+    needs: build
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [unit, pdf, replay, threads]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0   # a baseline is its newest captured ancestor's
+      - name: Install what the programs run with
+        run: |
+          tools/build/apt.sh bzip2 nasm gdb xz-utils ffmpeg \
+            libfreetype-dev libharfbuzz-dev libfontconfig-dev libglib2.0-dev libsecret-1-dev libpipewire-0.3-dev \
+            fonts-dejavu-core dbus pipewire wireplumber cmake \
+            libx11-dev libxext-dev libxcursor-dev libxfixes-dev libxi-dev libxrandr-dev libxss-dev \
+            libwayland-dev libxkbcommon-dev libegl-dev libgl-dev libdecor-0-dev
+      - uses: actions/download-artifact@v8
+        with:
+          name: suite-build
+          path: build
+      - name: The build, as it was made
+        run: tar -C build -xf build/suite-build.tar
+      - name: make test-rc PART=${{ matrix.part }}
+        env:
+          GH_TOKEN: ${{ github.token }}   # the public nightly's corpora, for the replay
+          PART: ${{ matrix.part }}
+        run: make test-rc PART="$PART"
+      # The build and the suite write nothing outside build/ (docs/STRUCTURE.md §7).
+      - name: Nothing written outside build/
+        run: |
+          set -euo pipefail
+          out=$(git status --porcelain --untracked-files=all)
+          [ -z "$out" ] || { echo "::error::the build or the suite wrote outside build/:"; echo "$out"; exit 1; }
+
+
+  flows:
+    name: flows ${{ matrix.group }}${{ inputs.frames == 'twice' && format(' ({0} of 2)', matrix.capture) || '' }}
+    needs: build
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [1, 2, 3, 4, 5, 6, 7, 8]
+        capture: ${{ fromJSON(inputs.frames == 'twice' && '[1, 2]' || '[1]') }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0   # a baseline is its newest captured ancestor's
+      - name: Install what the programs run with
+        run: |
+          tools/build/apt.sh bzip2 nasm gdb xz-utils ffmpeg \
+            libfreetype-dev libharfbuzz-dev libfontconfig-dev libglib2.0-dev libsecret-1-dev libpipewire-0.3-dev \
+            fonts-dejavu-core dbus pipewire wireplumber cmake \
+            libx11-dev libxext-dev libxcursor-dev libxfixes-dev libxi-dev libxrandr-dev libxss-dev \
+            libwayland-dev libxkbcommon-dev libegl-dev libgl-dev libdecor-0-dev
+          tools/build/rclone.sh
+      - uses: actions/download-artifact@v8
+        with:
+          name: suite-build
+          path: build
+      - name: The build, as it was made
+        run: tar -C build -xf build/suite-build.tar
+      # The baseline's remote, as tools/nightly/baseline.sh reads it: its own bucket,
+      # through a read-only key.
+      - name: Configure the baseline's remote
+        if: inputs.frames == 'compare'
+        env:
+          ACCESS: ${{ secrets.BASELINE_S3_ACCESS_KEY }}
+          SECRET: ${{ secrets.BASELINE_S3_SECRET_KEY }}
+          ENDPOINT: ${{ vars.DIST_S3_ENDPOINT }}
+          REGION: ${{ vars.DIST_S3_REGION || 'auto' }}
+          BUCKET: ${{ vars.BASELINE_BUCKET }}
+        run: |
+          set -euo pipefail
+          for v in ACCESS SECRET ENDPOINT BUCKET; do
+            [ -n "${!v}" ] || { echo "::error::the baseline's remote needs ${v} (BASELINE_S3_ACCESS_KEY, BASELINE_S3_SECRET_KEY, DIST_S3_ENDPOINT, BASELINE_BUCKET)"; exit 1; }
+          done
+          mkdir -p ~/.config/rclone
+          cat > ~/.config/rclone/rclone.conf <<EOF
+          [baseline-s3]
+          type = s3
+          provider = Other
+          access_key_id = ${ACCESS}
+          secret_access_key = ${SECRET}
+          endpoint = ${ENDPOINT}
+          region = ${REGION}
+
+          [oc-baseline]
+          type = alias
+          remote = baseline-s3:${BUCKET}
+          EOF
+      - name: The flows
+        env:
+          GROUP: ${{ matrix.group }}
+          FRAMES: ${{ inputs.frames }}
+        run: |
+          if [ "$FRAMES" = compare ]; then make test-rc PART="flows-$GROUP"
+          else make test-baseline PART="flows-$GROUP"; fi
+      - name: Keep the frames
+        if: inputs.frames != 'compare'
+        uses: actions/upload-artifact@v7
+        with:
+          name: frames-${{ matrix.capture }}-${{ matrix.group }}
+          path: build/nightly-store/baseline
+          if-no-files-found: ignore   # a group may take none
+          retention-days: 7
+      # What was drawn, a frame that differs beside its baseline under changed/
+      # with their trees, and the trace: read from the run, never drawn again
+      # anywhere else. Kept too when the run is cancelled, so a flow that waits
+      # for what never comes says where.
+      - name: Keep what the flows drew and did
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ui-out-${{ matrix.capture }}-${{ matrix.group }}
+          path: build/ui-out/
+          if-no-files-found: ignore
+          retention-days: 30
+      # The build and the suite write nothing outside build/ (docs/STRUCTURE.md §7).
+      - name: Nothing written outside build/
+        run: |
+          set -euo pipefail
+          out=$(git status --porcelain --untracked-files=all)
+          [ -z "$out" ] || { echo "::error::the build or the suite wrote outside build/:"; echo "$out"; exit 1; }
+
+
+  # The two captures of a pull request's commit, each file of one against the
+  # other's: a frame that differs is a flow that is not deterministic.
+  same:
+    name: the two captures match
+    if: inputs.frames == 'twice'
+    needs: flows
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: frames-1-*
+          merge-multiple: true
+          path: build/one/baseline
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: frames-2-*
+          merge-multiple: true
+          path: build/two/baseline
+      - name: Compare them
+        run: |
+          set -euo pipefail
+          tools/nightly/baseline.sh manifest build/one
+          tools/nightly/baseline.sh manifest build/two
+          diff build/one/baseline.manifest build/two/baseline.manifest || {
+            echo "::error::the two captures of this commit differ: a flow is not deterministic (the files above)"; exit 1; }
+          echo "the two captures are the same, file for file"
+
+  # The groups' frames put together, uploaded as the commit's baseline.
+  capture:
+    name: baseline
+    if: inputs.frames == 'capture'
+    needs: flows
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: frames-1-*
+          merge-multiple: true
+          path: build/nightly-store/baseline
+      - name: Install rclone
+        run: tools/build/rclone.sh
+      # The baseline's remote, as tools/nightly/baseline.sh reads it: its own bucket,
+      # through a read-only key.
+      - name: Configure the baseline's remote
+        env:
+          ACCESS: ${{ secrets.BASELINE_S3_ACCESS_KEY }}
+          SECRET: ${{ secrets.BASELINE_S3_SECRET_KEY }}
+          ENDPOINT: ${{ vars.DIST_S3_ENDPOINT }}
+          REGION: ${{ vars.DIST_S3_REGION || 'auto' }}
+          BUCKET: ${{ vars.BASELINE_BUCKET }}
+        run: |
+          set -euo pipefail
+          for v in ACCESS SECRET ENDPOINT BUCKET; do
+            [ -n "${!v}" ] || { echo "::error::the baseline's remote needs ${v} (BASELINE_S3_ACCESS_KEY, BASELINE_S3_SECRET_KEY, DIST_S3_ENDPOINT, BASELINE_BUCKET)"; exit 1; }
+          done
+          mkdir -p ~/.config/rclone
+          cat > ~/.config/rclone/rclone.conf <<EOF
+          [baseline-s3]
+          type = s3
+          provider = Other
+          access_key_id = ${ACCESS}
+          secret_access_key = ${SECRET}
+          endpoint = ${ENDPOINT}
+          region = ${REGION}
+
+          [oc-baseline]
+          type = alias
+          remote = baseline-s3:${BUCKET}
+          EOF
+      - name: What changed since the capture this commit would use
+        run: |
+          set -uo pipefail
+          if tools/nightly/baseline.sh fetch build/before "$GITHUB_SHA"; then
+            tools/nightly/baseline.sh manifest build/nightly-store
+            diff build/before/baseline.manifest build/nightly-store/baseline.manifest | grep '^[<>]' > build/changed.txt || true
+            sed 's/^</before:/; s/^>/after: /' build/changed.txt
+            mkdir -p build/changed/before build/changed/after
+            awk '$1 == "<" { print $3 }' build/changed.txt | while read -r f; do (cd build/before/baseline && cp --parents "$f" ../../changed/before/); done
+            awk '$1 == ">" { print $3 }' build/changed.txt | while read -r f; do (cd build/nightly-store/baseline && cp --parents "$f" ../../changed/after/); done
+          fi
+      - name: make test-baseline PART=merge
+        run: make test-baseline PART=merge
+      # For review: the frames, their manifest, and the before and after of
+      # every one that changed.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: baseline-${{ github.sha }}
+          path: |
+            build/nightly-store/baseline
+            build/nightly-store/baseline.manifest
+            build/changed
+          if-no-files-found: error
+          retention-days: 30

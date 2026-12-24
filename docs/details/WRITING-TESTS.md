@@ -16,11 +16,13 @@ So a test in the test suite does not:
 
 - sleep, nap, poll, retry, or wait on a condition (`usleep`, `nanosleep`,
   `sleep`, a loop around a read with a timeout, a "wait until");
-- read the real clock, or depend on the date it runs on (the clock's own
-  suite, `clock`, is the one test that compares `ocs/clock.h` with the
-  system's);
+- read the real clock, or depend on the date it runs on;
+- stop waiting after a time or a number of tries, or accept a range where the
+  value is known;
 - start a thread or a process (`pthread_create`, `ocs_thread_create`, `fork`,
-  `system`), or a worker, a writer or a loop that starts one;
+  `system`), or a worker, a writer or a loop that starts one (the clock's own
+  suite, `clock`, is again the exception: settling an advance waits for the
+  threads it woke, which only a second thread can show);
 - open a network connection, except a socket pair it holds both ends of, or a
   loopback socket that is itself under test (the connect, a listener) or that
   the test pumps on its own thread (the call relay's UDP);
@@ -88,7 +90,7 @@ is only for tests, and both run the same code. Use the seam that exists; add one
 | Password checks | `ocd_authpool_start(0, ...)` + `ocd_authpool_seam_step`; the inline writer uses it. Tests sign up accounts at the lowest Argon2id memory | `ocd/authpool.h` |
 | The daemon's loop | The netloop seam: `ocd_netloop_seam_open` (many connections), `_feed_to`, `_output_of`, `_take_of`, `_hangup`, `_tick` (the timed sweeps on the held clock), `_relay` (the call relay pumped), `_open_http` (raw HTTP), `_connect` (a source address through admission), `_hold_written` | `ocd/netloop.h` |
 | Signing in | `ocd_dbwriter_seam_mint_token` (a sign-in's token without the page or the password); `oc_test_mint_signin` in `testsignin.h` | `ocd/dbwriter.h` |
-| A background worker | `<worker>_new(...)` makes it without its thread; `<worker>_step(w, now)` does its due work and says when it is next due. Certificates, invite mail, central invites, address report, release notes, relay keys, push, outgoing webhooks, summaries, speech, read-aloud, export, call recording | each worker's header |
+| A background worker | `<worker>_new(...)` makes it without its thread; `<worker>_step(w, now)` does its due work and says when it is next due. Certificates, invite mail, central invites, address report, release notes, relay keys, push, outgoing webhooks, summaries, speech, read-aloud, export, call recording, link previews | each worker's header |
 | The transfer pool, previews | `ocd_xferpool_start(bs, 0)` + `ocd_xferpool_step` | `ocd/xferpool.h` |
 | The blob cache | `ocd_blobstore_open_stepped` + `ocd_blobstore_cache_step(bs, now)` | `ocd/blobstore.h` |
 | Outgoing HTTPS | `ocd_https_seam_set_hook(fn, ctx)` answers every request the daemon makes; `tests/test/fakehttp.h` records them and gives canned answers. The client's reading of a response: `ocd_https_resp_complete`, `ocd_https_resp_parse` | `ocd/https_client.h` |
@@ -142,12 +144,14 @@ When the code under test has no seam, add one rather than wait for it:
 
 | The test | Suite |
 |---|---|
-| Any behaviour of the code, driven as above | `tests/test/` (`make test`, before every push) |
-| The programs as a person runs them: the harness builds of the daemon and the graphical client, driven through a session, their frames compared with goldens | `tests/nightly/` (`make nightly`, [TESTING.md](./TESTING.md) §2.2c) |
-| Coverage-guided input to a decoder or a state machine; the test suite under the sanitizers | `tests/fuzzing/` (`make fuzzing`) |
+| Any behaviour of the code, driven as above | `tests/test/` (`make test`, on every pull request) |
+| The programs as a person runs them: the harness builds of the daemon and the graphical client, driven through a session, their frames compared with baseline frames | `tests/nightly/` (`make test-rc`, [TESTING.md](./TESTING.md) §2.2c) |
+| Coverage-guided input to a decoder or a state machine; the test suite under the sanitizers | `tests/fuzzing/` (`make test-nightly`; their known inputs in `make test-rc`) |
 
 A nightly test drives programs, so it waits on what they say -- a readiness
-word, a command's answer, the daemon's barrier -- and never on a time.
+word, a command's answer, the daemon's barrier -- and never on a time. It waits
+once, with no limit, and looks once ([TESTING.md](./TESTING.md) §2.3a, "One
+wait, one look").
 
 ## 6. What the guard checks
 
@@ -158,6 +162,15 @@ word, a command's answer, the daemon's barrier -- and never on a time.
   calls a function that checks and is not a test;
 - a suite calls `sleep`, `usleep`, `nanosleep`, `pthread_create`,
   `ocs_thread_create`, `fork`, `system` or `popen`.
+
+And when, in a file of the test or the nightly suite or of a library's:
+
+- a time limit is set (`SO_RCVTIMEO`, `SO_SNDTIMEO`, `sqlite3_busy_timeout`,
+  `pthread_cond_timedwait`, `alarm`), or `poll`, `select` or `epoll_wait` is
+  given a time;
+- a real clock is read (`time`, `gettimeofday`, `clock_gettime`,
+  `ocs_clock_real_ns`), but for a runner's own progress lines;
+- a loop repeats a step or a barrier up to a count until something is so.
 
 ## 7. Review checklist
 

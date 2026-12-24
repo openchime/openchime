@@ -163,6 +163,26 @@ ocd_dbres *ocd_dbw_process_call_start(sqlite3 *db, const ocd_job *j) {
         r->err_code = OCW_ERR_NOT_A_MEMBER;
         return r;
     }
+    /* From a thread (REQ-304): its root, a top-level message of that
+     * conversation and not deleted; anything else is no thread to call from. */
+    if (j->parent_id) {
+        sqlite3_stmt *rs = NULL;
+        int root_ok = 0;
+        if (sqlite3_prepare_v2(db, "SELECT 1 FROM messages WHERE id=?1 AND channel_id=?2 AND parent_id IS NULL "
+                                   "AND deleted_at_ms IS NULL;", -1, &rs, NULL) == SQLITE_OK) {
+            sqlite3_bind_int64(rs, 1, (sqlite3_int64)j->parent_id);
+            sqlite3_bind_int64(rs, 2, (sqlite3_int64)j->channel_id);
+            root_ok = sqlite3_step(rs) == SQLITE_ROW;
+        }
+        sqlite3_finalize(rs);
+        if (!root_ok) { r->err_code = OCW_ERR_UNKNOWN_MESSAGE; return r; }
+    }
+
+    /* A channel may keep starting calls from it to some, or to nobody (REQ-301). */
+    if (j->channel_id && !ocd_dbw_may_call(db, j->channel_id, j->user_id)) {
+        r->err_code = OCW_ERR_CALLS_RESTRICTED;
+        return r;
+    }
     r->err_code = OCW_ERR_INTERNAL;
     uint64_t ts = dbw_now_ms();
     if (sqlite3_exec(db, "BEGIN IMMEDIATE;", NULL, NULL, NULL) != SQLITE_OK) return r;
@@ -216,7 +236,8 @@ ocd_dbres *ocd_dbw_process_call_start(sqlite3 *db, const ocd_job *j) {
     if (ok && j->channel_id) {
         st = NULL;
         ok = text && sqlite3_prepare_v2(db,
-            "INSERT INTO messages(channel_id, author_id, body, created_at_ms, kind, call_id) VALUES(?1, ?2, ?3, ?4, ?5, ?6);",
+            "INSERT INTO messages(channel_id, author_id, body, created_at_ms, kind, call_id, parent_id) "
+            "VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7);",
             -1, &st, NULL) == SQLITE_OK;
         if (ok) {
             sqlite3_bind_int64(st, 1, (sqlite3_int64)j->channel_id);
@@ -225,6 +246,8 @@ ocd_dbres *ocd_dbw_process_call_start(sqlite3 *db, const ocd_job *j) {
             sqlite3_bind_int64(st, 4, (sqlite3_int64)ts);
             sqlite3_bind_int  (st, 5, (int)OCW_MSG_KIND_CALL);
             sqlite3_bind_int64(st, 6, (sqlite3_int64)call);
+            if (j->parent_id) sqlite3_bind_int64(st, 7, (sqlite3_int64)j->parent_id);   /* a reply in that thread */
+            else              sqlite3_bind_null (st, 7);
             ok = sqlite3_step(st) == SQLITE_DONE;
         }
         sqlite3_finalize(st);
@@ -252,6 +275,16 @@ ocd_dbres *ocd_dbw_process_call_start(sqlite3 *db, const ocd_job *j) {
          * message frame does (ARCH-115). */
         ocd_dbw_append_action(db, r, r->message_id, j->channel_id, 1);
         ocd_dbw_load_members(db, j->channel_id, r);
+        if (j->parent_id) {   /* a reply: its thread, and how many replies it has now */
+            r->parent_id = j->parent_id;
+            sqlite3_stmt *cs = NULL;
+            if (sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM messages WHERE parent_id=?1 AND deleted_at_ms IS NULL;",
+                                   -1, &cs, NULL) == SQLITE_OK) {
+                sqlite3_bind_int64(cs, 1, (sqlite3_int64)j->parent_id);
+                if (sqlite3_step(cs) == SQLITE_ROW) r->reply_count = (uint32_t)sqlite3_column_int(cs, 0);
+            }
+            sqlite3_finalize(cs);
+        }
     }
     free(text);
     return r;
@@ -837,7 +870,7 @@ ocd_dbres *ocd_dbw_process_recording_done(sqlite3 *db, const ocd_job *j) {
     if (j->rec_failed) {
         char why[200];
         snprintf(why, sizeof why, "%.*s", (int)(j->body_len < 190 ? j->body_len : 190), j->body ? (const char *)j->body : "");
-        ocd_dbw_call_exec(db, "UPDATE call_recordings SET state='failed', spool=NULL, error=?2 WHERE id=?1;", 1, v, 2, why);
+        ocd_dbw_call_exec(db, "UPDATE call_recordings SET state='failed', spool=NULL, error=?2 WHERE id=?1 AND state='processing';", 1, v, 2, why);
         return r;
     }
     uint64_t call = 0, by = 0, chat = 0;
@@ -900,7 +933,7 @@ ocd_dbres *ocd_dbw_process_recording_done(sqlite3 *db, const ocd_job *j) {
         sqlite3_int64 u[4] = { (sqlite3_int64)j->rec_id, (sqlite3_int64)aid, (sqlite3_int64)j->exp_bytes,
                                (sqlite3_int64)j->exp_duration_ms };
         ok = ocd_dbw_call_exec(db, "UPDATE call_recordings SET state='ready', spool=NULL, attachment_id=?2, bytes=?3, "
-                           "duration_ms=?4 WHERE id=?1;", 4, u, 0, NULL) == 0;
+                           "duration_ms=?4 WHERE id=?1 AND state='processing';", 4, u, 0, NULL) == 0;
     }
     if (!ok || sqlite3_exec(db, "COMMIT;", NULL, NULL, NULL) != SQLITE_OK) {
         sqlite3_exec(db, "ROLLBACK;", NULL, NULL, NULL);
@@ -923,20 +956,174 @@ ocd_dbres *ocd_dbw_process_recording_done(sqlite3 *db, const ocd_job *j) {
     return r;
 }
 
-int ocd_dbwriter_call_transcript(ocd_dbwriter *w, uint64_t call_id, const char *language,
-                                const ocd_transcript_line *lines, size_t n) {
+ocd_job *ocd_dbwriter_call_transcript_job(uint64_t call_id, const char *language,
+                                         const ocd_transcript_line *lines, size_t n) {
     ocd_job *j = ocd_job_new(OCD_JOB_CALL_TRANSCRIPT, 0);
-    if (!j) return -1;
+    if (!j) return NULL;
     j->call_id = call_id;
     j->tr_lang = strdup(language ? language : "");
     j->tr_lines = n ? calloc(n, sizeof *j->tr_lines) : NULL;
-    if (!j->tr_lang || (n && !j->tr_lines)) { ocd_job_free(j); return -1; }
+    if (!j->tr_lang || (n && !j->tr_lines)) { ocd_job_free(j); return NULL; }
     for (size_t i = 0; i < n; i++) {
         j->tr_lines[i] = lines[i];
         j->tr_lines[i].text = strdup(lines[i].text ? lines[i].text : "");
         j->n_tr_lines = i + 1;
-        if (!j->tr_lines[i].text) { ocd_job_free(j); return -1; }
+        if (!j->tr_lines[i].text) { ocd_job_free(j); return NULL; }
     }
+    return j;
+}
+
+int ocd_dbwriter_call_transcript(ocd_dbwriter *w, uint64_t call_id, const char *language,
+                                const ocd_transcript_line *lines, size_t n) {
+    ocd_job *j = ocd_dbwriter_call_transcript_job(call_id, language, lines, n);
+    if (!j) return -1;
     ocd_dbwriter_submit(w, j);
     return 0;
+}
+
+ocd_job *ocd_dbwriter_transcript_post_job(uint64_t call_id, uint64_t by, uint32_t from_ms, int want_notes,
+                                         const char *notes) {
+    ocd_job *j = ocd_job_new(OCD_JOB_TRANSCRIPT_POST, 0);
+    if (!j) return NULL;
+    j->call_id = call_id;
+    j->user_id = by;
+    j->tr_from = from_ms;
+    j->tr_want_notes = want_notes ? 1 : 0;
+    j->tr_notes = notes && *notes ? strdup(notes) : NULL;
+    return j;
+}
+
+int ocd_dbwriter_transcript_post(ocd_dbwriter *w, uint64_t call_id, uint64_t by, uint32_t from_ms, int want_notes,
+                                const char *notes) {
+    ocd_job *j = ocd_dbwriter_transcript_post_job(call_id, by, from_ms, want_notes, notes);
+    if (!j) return -1;
+    ocd_dbwriter_submit(w, j);
+    return 0;
+}
+
+/* A growing string for a told transcript; `oom` once anything failed. */
+typedef struct { char *p; size_t n, cap; int oom; } tr_buf;
+
+static void tr_add(tr_buf *b, const char *s, size_t n) {
+    if (b->oom) return;
+    if (b->n + n + 1 > b->cap) {
+        size_t c = b->cap ? b->cap * 2 : 1024;
+        while (c < b->n + n + 1) c *= 2;
+        char *g = realloc(b->p, c);
+        if (!g) { b->oom = 1; return; }
+        b->p = g; b->cap = c;
+    }
+    memcpy(b->p + b->n, s, n);
+    b->n += n;
+    b->p[b->n] = '\0';
+}
+
+static void tr_puts(tr_buf *b, const char *s) { tr_add(b, s, strlen(s)); }
+
+/* The message a transcript is told in (CALLS.md §8.5): a title, the notes when
+ * there are any, then each line "m:ss Name: text", cut at a line before the
+ * body's cap with a word that it was. */
+#define TR_TOLD_MAX (OCW_MAX_BODY_SIZE - 256u)
+
+ocd_dbres *ocd_dbw_process_transcript_post(sqlite3 *db, const ocd_job *j) {
+    ocd_dbres *r = calloc(1, sizeof *r);
+    if (!r) return NULL;
+    r->conn_id = 0;
+    r->type = OCD_RES_OK;
+    uint64_t chat = 0;
+    char subject[OCW_CALL_SUBJECT_MAX + 1] = "";
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(db, "SELECT c.subject, (SELECT id FROM channels WHERE call_id=c.id) FROM calls c WHERE c.id=?1;",
+                           -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)j->call_id);
+        if (sqlite3_step(st) == SQLITE_ROW) {
+            snprintf(subject, sizeof subject, "%s", sqlite3_column_text(st, 0) ? (const char *)sqlite3_column_text(st, 0) : "");
+            chat = (uint64_t)sqlite3_column_int64(st, 1);
+        }
+    }
+    sqlite3_finalize(st); st = NULL;
+    if (!chat) return r;
+    /* The lines told, with who said each. */
+    tr_buf lines = {0};
+    int n = 0, cut = 0;
+    size_t notes_n = j->tr_notes ? strlen(j->tr_notes) : 0;
+    if (notes_n > TR_TOLD_MAX / 2) notes_n = TR_TOLD_MAX / 2;
+    while (notes_n && ((unsigned char)j->tr_notes[notes_n] & 0xC0) == 0x80) notes_n--;   /* not inside a character */
+    size_t budget = TR_TOLD_MAX - notes_n;
+    if (sqlite3_prepare_v2(db, "SELECT l.start_ms, COALESCE(NULLIF(u.display_name,''), 'Someone'), l.text "
+                               "FROM call_transcript_lines l JOIN call_transcripts t ON t.id=l.transcript_id "
+                               "LEFT JOIN users u ON u.id=l.speaker WHERE t.call_id=?1 AND l.start_ms>=?2 "
+                               "ORDER BY l.start_ms, l.id;", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)j->call_id);
+        sqlite3_bind_int64(st, 2, (sqlite3_int64)j->tr_from);
+        while (sqlite3_step(st) == SQLITE_ROW) {
+            uint64_t at = (uint64_t)sqlite3_column_int64(st, 0) / 1000u;
+            const char *who = (const char *)sqlite3_column_text(st, 1);
+            const char *text = (const char *)sqlite3_column_text(st, 2);
+            char line[96];
+            if (j->tr_want_notes) snprintf(line, sizeof line, "%s: ", who ? who : "Someone");
+            else snprintf(line, sizeof line, "%llu:%02llu %s: ", (unsigned long long)(at / 60u), (unsigned long long)(at % 60u),
+                          who ? who : "Someone");
+            size_t need = strlen(line) + strlen(text ? text : "") + 1;
+            if (!j->tr_want_notes && lines.n + need > budget) { cut = 1; break; }
+            tr_puts(&lines, line);
+            tr_puts(&lines, text ? text : "");
+            tr_puts(&lines, "\n");
+            n++;
+        }
+    }
+    sqlite3_finalize(st); st = NULL;
+    if (lines.oom || n == 0) { free(lines.p); return r; }
+    if (j->tr_want_notes) {
+        r->type = OCD_RES_TRANSCRIPT_LINES;
+        r->call_id = j->call_id;
+        r->author_id = j->user_id;
+        r->tr_from = j->tr_from;
+        r->body = (uint8_t *)lines.p;
+        r->body_len = lines.n;
+        return r;
+    }
+    tr_buf body = {0};
+    tr_puts(&body, "**Notes and transcript of ");
+    tr_puts(&body, subject[0] ? subject : "the call");
+    tr_puts(&body, "**\n\n");
+    if (notes_n) {
+        tr_puts(&body, "**Notes**\n");
+        tr_add(&body, j->tr_notes, notes_n);
+        tr_puts(&body, "\n\n**Transcript**\n");
+    }
+    tr_add(&body, lines.p, lines.n);
+    if (cut) tr_puts(&body, "\u2026 The transcript goes on past what one message holds; search finds all of it.\n");
+    free(lines.p);
+    if (body.oom) { free(body.p); return r; }
+    uint64_t ts = dbw_now_ms();
+    if (sqlite3_exec(db, "BEGIN IMMEDIATE;", NULL, NULL, NULL) != SQLITE_OK) { free(body.p); return r; }
+    int ok = sqlite3_prepare_v2(db, "INSERT INTO messages(channel_id, author_id, body, created_at_ms) VALUES(?1, ?2, ?3, ?4);",
+                                -1, &st, NULL) == SQLITE_OK;
+    if (ok) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)chat);
+        sqlite3_bind_int64(st, 2, (sqlite3_int64)j->user_id);
+        sqlite3_bind_blob (st, 3, body.p, (int)body.n, SQLITE_TRANSIENT);
+        sqlite3_bind_int64(st, 4, (sqlite3_int64)ts);
+        ok = sqlite3_step(st) == SQLITE_DONE;
+    }
+    sqlite3_finalize(st);
+    uint64_t mid = ok ? (uint64_t)sqlite3_last_insert_rowid(db) : 0;
+    if (!ok || sqlite3_exec(db, "COMMIT;", NULL, NULL, NULL) != SQLITE_OK) {
+        sqlite3_exec(db, "ROLLBACK;", NULL, NULL, NULL);
+        free(body.p);
+        return r;
+    }
+    /* Told to the call's people as any message in its chat is. */
+    r->type = OCD_RES_TRANSCRIPT_POSTED;
+    r->message_id = mid;
+    r->channel_id = chat;
+    r->author_id = j->user_id;
+    r->server_time = ts;
+    r->call_id = j->call_id;
+    r->body = (uint8_t *)body.p;
+    r->body_len = body.n;
+    ocd_dbw_append_action(db, r, mid, chat, 1);
+    ocd_dbw_load_members(db, chat, r);
+    return r;
 }

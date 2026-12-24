@@ -72,6 +72,7 @@ static void build_notify_prefs(sqlite3 *db, uint64_t user_id, ocd_dbres *r) {
     r->snooze_until_ms = ocd_dbw_snooze_until(db, user_id);       /* REQ-278 */
     ocd_dbw_fill_schedule(db, user_id, r);                        /* REQ-136 */
     fill_alert_prefs(db, user_id, r);                     /* REQ-135 */
+    ocd_dbw_email_prefs(db, user_id, &r->email_prefs);    /* REQ-367 */
     sqlite3_stmt *st = NULL;
     sqlite3_prepare_v2(db, "SELECT notify_default FROM users WHERE id=?;", -1, &st, NULL);
     sqlite3_bind_int64(st, 1, (sqlite3_int64)user_id);
@@ -253,13 +254,14 @@ void ocd_dbw_build_thread_one(sqlite3 *db, uint64_t uid, uint64_t root_id, ocd_d
         "SELECT r.id, r.channel_id, r.author_id, r.created_at_ms, "
         "       COALESCE((SELECT MAX(x.created_at_ms) FROM messages x "
         "         WHERE x.parent_id = r.id AND x.deleted_at_ms IS NULL),0), "
+        /* Every reply, a deleted one too, as the THREADS list and THREAD_META count. */
         "       (SELECT COUNT(*) FROM messages x "
-        "         WHERE x.parent_id = r.id AND x.deleted_at_ms IS NULL), "
+        "         WHERE x.parent_id = r.id), "
         "       (SELECT COUNT(*) FROM messages x "
         "         WHERE x.parent_id = r.id AND x.deleted_at_ms IS NULL "
         "           AND x.author_id <> ?1 "
         "           AND NOT EXISTS(SELECT 1 FROM muted_users mu WHERE mu.user_id = ?1 AND mu.muted_id = x.author_id) "
-        "           AND NOT EXISTS(SELECT 1 FROM withheld_messages wm WHERE wm.user_id = ?1 AND wm.message_id = x.id) "
+        "           AND NOT EXISTS(SELECT 1 FROM withheld_messages wm WHERE wm.user_id = ?1 AND wm.message_id = x.id)" " AND" OCD_SQL_ABOVE_FLOOR("?1", "x.id") " "
         "           AND x.id > COALESCE((SELECT tr.last_read_reply_id FROM thread_reads tr "
         "                                 WHERE tr.user_id = ?1 AND tr.root_id = r.id), 0)), "
         "       COALESCE((SELECT tf.state FROM thread_follows tf "
@@ -365,6 +367,53 @@ static void fill_muted_users(sqlite3 *db, uint64_t uid, ocd_dbres *r) {
     r->mu_have = 1;
 }
 
+/* The conversations `uid` leaves out of their search (REQ-081), as
+ * SEARCH_EXCLUDED carries them: read with the alert preferences at sign-in, as
+ * the muted people are. */
+static void fill_search_excluded(sqlite3 *db, uint64_t uid, ocd_dbres *r) {
+    sqlite3_stmt *st = NULL;
+    r->se_ids = calloc(OCW_MAX_SEARCH_EXCLUDED, sizeof *r->se_ids);
+    if (!r->se_ids) return;
+    sqlite3_prepare_v2(db, "SELECT channel_id FROM search_excluded WHERE user_id=? ORDER BY channel_id;", -1, &st, NULL);
+    sqlite3_bind_int64(st, 1, (sqlite3_int64)uid);
+    while (r->se_n < OCW_MAX_SEARCH_EXCLUDED && sqlite3_step(st) == SQLITE_ROW)
+        r->se_ids[r->se_n++] = (uint64_t)sqlite3_column_int64(st, 0);
+    sqlite3_finalize(st);
+    r->se_have = 1;
+}
+
+/* Leave a conversation out of the asker's search, or put it back
+ * (SET_SEARCH_EXCLUDE): one they can read, at most OCW_MAX_SEARCH_EXCLUDED.
+ * Anything else changes nothing. Answered with the whole list, to every
+ * connection of theirs. */
+ocd_dbres *ocd_dbw_process_set_search_exclude(sqlite3 *db, const ocd_job *j) {
+    ocd_dbres *r = calloc(1, sizeof *r);
+    if (!r) return NULL;
+    r->conn_id = j->conn_id;
+    r->type = OCD_RES_SEARCH_EXCLUDED;
+    r->user_id = j->user_id;
+    sqlite3_stmt *st = NULL;
+    if (j->mute_on && j->channel_id && ocd_dbw_channel_read_access(db, j->channel_id, j->user_id)) {
+        sqlite3_prepare_v2(db,
+            "INSERT OR IGNORE INTO search_excluded(user_id, channel_id, created_at_ms) "
+            "SELECT ?1, ?2, ?3 WHERE (SELECT COUNT(*) FROM search_excluded WHERE user_id=?1) < ?4;", -1, &st, NULL);
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)j->user_id);
+        sqlite3_bind_int64(st, 2, (sqlite3_int64)j->channel_id);
+        sqlite3_bind_int64(st, 3, (sqlite3_int64)dbw_now_ms());
+        sqlite3_bind_int(st, 4, (int)OCW_MAX_SEARCH_EXCLUDED);
+        sqlite3_step(st);
+        sqlite3_finalize(st);
+    } else if (!j->mute_on && j->channel_id) {
+        sqlite3_prepare_v2(db, "DELETE FROM search_excluded WHERE user_id=?1 AND channel_id=?2;", -1, &st, NULL);
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)j->user_id);
+        sqlite3_bind_int64(st, 2, (sqlite3_int64)j->channel_id);
+        sqlite3_step(st);
+        sqlite3_finalize(st);
+    }
+    fill_search_excluded(db, j->user_id, r);
+    return r;
+}
+
 /* Mute or unmute one person, for the asker alone (SET_USER_MUTE). Muting
  * yourself, the workspace's own sender or nobody is refused by doing nothing;
  * the muted person is told nothing. Answered with the whole list, to every
@@ -381,13 +430,16 @@ ocd_dbres *ocd_dbw_process_set_user_mute(sqlite3 *db, const ocd_job *j) {
         if (j->mute_on)
             sqlite3_prepare_v2(db,
                 "INSERT OR IGNORE INTO muted_users(user_id, muted_id, created_at_ms) "
-                "SELECT ?1, ?2, ?3 WHERE EXISTS(SELECT 1 FROM users WHERE id=?2 AND is_system=0);",
+                "SELECT ?1, ?2, ?3 WHERE EXISTS(SELECT 1 FROM users WHERE id=?2 AND is_system=0) "
+                /* At most what MUTED_USERS carries: past it, a person was muted
+                 * here and missing from the list every device was told. */
+                "  AND (SELECT COUNT(*) FROM muted_users WHERE user_id=?1) < ?4;",
                 -1, &st, NULL);
         else
             sqlite3_prepare_v2(db, "DELETE FROM muted_users WHERE user_id=?1 AND muted_id=?2;", -1, &st, NULL);
         sqlite3_bind_int64(st, 1, (sqlite3_int64)j->user_id);
         sqlite3_bind_int64(st, 2, (sqlite3_int64)who);
-        if (j->mute_on) sqlite3_bind_int64(st, 3, (sqlite3_int64)dbw_now_ms());
+        if (j->mute_on) { sqlite3_bind_int64(st, 3, (sqlite3_int64)dbw_now_ms()); sqlite3_bind_int(st, 4, (int)OCW_MAX_MUTED_USERS); }
         sqlite3_step(st);
         sqlite3_finalize(st);
     }
@@ -417,6 +469,7 @@ static void fill_alert_prefs(sqlite3 *db, uint64_t uid, ocd_dbres *r) {
         r->al_people[r->al_n_people++] = (uint64_t)sqlite3_column_int64(st, 0);
     sqlite3_finalize(st);
     fill_muted_users(db, uid, r);
+    fill_search_excluded(db, uid, r);   /* the conversations left out of their search */
     ocd_dbw_fill_blocks(db, uid, r);   /* whom I block, and who may start a DM with me */
 }
 
@@ -542,4 +595,41 @@ ocd_dbres *ocd_dbw_process_prune_device_token(sqlite3 *db, const ocd_job *j) {
         sqlite3_finalize(st);
     }
     return NULL;   /* push_result_done queues nothing for NULL */
+}
+
+/* Close a DM or group DM for the caller alone, or open it again: it leaves
+ * their sidebar until a message comes or they open it. Not a channel (leave or
+ * archive it), not an end-to-end DM, and only one they are in. */
+ocd_dbres *ocd_dbw_process_set_closed(sqlite3 *db, const ocd_job *j) {
+    ocd_dbres *r = calloc(1, sizeof *r);
+    if (!r) return NULL;
+    r->conn_id = j->conn_id;
+    r->user_id = j->user_id;
+    r->channel_id = j->channel_id;
+    r->type = OCD_RES_CHANNEL_ERR;
+    if (!ocd_dbw_channel_exists(db, j->channel_id, NULL) || !ocd_dbw_is_member(db, j->channel_id, j->user_id)) {
+        r->err_code = OCW_ERR_NOT_A_MEMBER; return r;
+    }
+    if (ocd_dbw_named_channel_exists(db, j->channel_id, NULL)) { r->err_code = OCW_ERR_INVALID_CHANNEL; return r; }
+    if (ocd_dbw_channel_is_e2e(db, j->channel_id)) { r->err_code = OCW_ERR_FORBIDDEN; return r; }
+    sqlite3_stmt *st = NULL;
+    sqlite3_prepare_v2(db, "UPDATE channel_members SET closed=?3 WHERE channel_id=?1 AND user_id=?2;", -1, &st, NULL);
+    sqlite3_bind_int64(st, 1, (sqlite3_int64)j->channel_id);
+    sqlite3_bind_int64(st, 2, (sqlite3_int64)j->user_id);
+    sqlite3_bind_int  (st, 3, j->conv_close ? 1 : 0);
+    int rc = sqlite3_step(st);
+    sqlite3_finalize(st);
+    if (rc != SQLITE_DONE) { r->err_code = OCW_ERR_INTERNAL; return r; }
+    r->type = OCD_RES_CONV_CLOSED;
+    r->conv_close = j->conv_close ? 1 : 0;
+    return r;
+}
+
+void ocd_dbw_reopen_closed(sqlite3 *db, uint64_t channel_id) {
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(db, "UPDATE channel_members SET closed=0 WHERE channel_id=?1 AND closed=1;", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)channel_id);
+        sqlite3_step(st);
+    }
+    sqlite3_finalize(st);
 }

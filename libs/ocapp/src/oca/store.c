@@ -19,6 +19,7 @@
  */
 
 #include "ocs/clock.h"
+#include "ocs/thread.h"
 #include "oca/store.h"
 #include "oca/resolve.h"
 
@@ -100,6 +101,16 @@ enum { SEC_HAS_TOKEN = 1, SEC_HAS_PIN = 2, SEC_HAS_BOOK = 4, SEC_HAS_OWNER = 8, 
 #define SEC_PEER(b, i) (SEC_DEVKEY(b) + OCX_X25519_LEN + (size_t)(i) * SEC_PEER_LEN)
 #define SEC_AUD(b)    ((char *)SEC_PEER(b, SEC_PEER_N))
 
+/* One read-modify-write of a workspace's entry at a time, across threads: the
+ * net thread files a session or moves an entry while the UI thread records a
+ * use, each reading the whole entry and writing it back -- and the later write
+ * dropped what the earlier had stored (a session lost to a move). */
+static ocs_mutex g_rmw_mu;
+static ocs_once  g_rmw_once = OCS_ONCE_INIT;
+static void rmw_init(void) { ocs_mutex_init(&g_rmw_mu); }
+static void rmw_lock(void) { ocs_once_run(&g_rmw_once, rmw_init); ocs_mutex_lock(&g_rmw_mu); }
+static void rmw_unlock(void) { ocs_mutex_unlock(&g_rmw_mu); }
+
 static int sec_load(oca_store *s, const char *ws, uint8_t *blob) {
     size_t got = 0;
     memset(blob, 0, SEC_BLOB);
@@ -139,7 +150,7 @@ static int sec_store(oca_store *s, const char *ws, uint8_t *blob) {
     return ocp_secret_put(s->secret, ws, blob, SEC_BLOB);
 }
 
-int oca_store_adopt(oca_store *s, const char *key, const char *legacy) {
+static int adopt_unlocked(oca_store *s, const char *key, const char *legacy) {
     if (!s || !s->secret || !key || !legacy || !key[0] || !legacy[0] || strcmp(key, legacy) == 0) return 0;
     uint8_t from[SEC_BLOB], to[SEC_BLOB];
     if (!sec_load(s, legacy, from)) return 0;
@@ -174,6 +185,13 @@ int oca_store_adopt(oca_store *s, const char *key, const char *legacy) {
     memset(from, 0, sizeof from);
     memset(to, 0, sizeof to);
     return ok;
+}
+
+int oca_store_adopt(oca_store *s, const char *key, const char *legacy) {
+    rmw_lock();
+    int r = adopt_unlocked(s, key, legacy);
+    rmw_unlock();
+    return r;
 }
 
 int oca_workspace_move(oca_store *s, const char *from_key, const char *address,
@@ -224,10 +242,10 @@ int oca_store_load_session(oca_store *s, const char *workspace,
     return 1;
 }
 
-void oca_store_save_session(oca_store *s, const char *workspace,
+static int save_session_unlocked(oca_store *s, const char *workspace,
                            const uint8_t token[OCW_SESSION_TOKEN_LEN], uint64_t expiry,
                            const char *account) {
-    if (!s || !workspace || !s->secret) return;     /* never persisted elsewhere */
+    if (!s || !workspace || !s->secret) return 1;   /* never persisted elsewhere: nothing refused */
     uint8_t b[SEC_BLOB];
     sec_load(s, workspace, b);                      /* keep any pin already stored */
     b[1] |= SEC_HAS_TOKEN;
@@ -241,10 +259,19 @@ void oca_store_save_session(oca_store *s, const char *workspace,
         b[1] |= SEC_HAS_OWNER;
         snprintf(SEC_OWN(b), SEC_OWNER, "%s", account);
     }
-    sec_store(s, workspace, b);
+    return sec_store(s, workspace, b);
 }
 
-void oca_store_clear_session(oca_store *s, const char *workspace) {
+int oca_store_save_session(oca_store *s, const char *workspace,
+                          const uint8_t token[OCW_SESSION_TOKEN_LEN], uint64_t expiry,
+                          const char *account) {
+    rmw_lock();
+    int ok = save_session_unlocked(s, workspace, token, expiry, account);
+    rmw_unlock();
+    return ok;
+}
+
+static void clear_session_unlocked(oca_store *s, const char *workspace) {
     if (!s || !workspace || !s->secret) return;
     uint8_t b[SEC_BLOB];
     if (!sec_load(s, workspace, b)) { ocp_secret_del(s->secret, workspace); return; }
@@ -261,6 +288,12 @@ void oca_store_clear_session(oca_store *s, const char *workspace) {
     ocx_e2e_wipe(b, sizeof b);
 }
 
+void oca_store_clear_session(oca_store *s, const char *workspace) {
+    rmw_lock();
+    clear_session_unlocked(s, workspace);
+    rmw_unlock();
+}
+
 int oca_store_session_user(oca_store *s, const char *workspace, char *out, size_t cap) {
     if (!out || cap == 0) return 0;
     out[0] = '\0';
@@ -275,8 +308,41 @@ int oca_store_session_user(oca_store *s, const char *workspace, char *out, size_
     return 1;
 }
 
+/* With no credential store, a certificate the person trusted is held in
+ * memory for as long as the app runs: nothing is kept past it (the next launch
+ * asks again), but one sign-in's several connections -- the question, the
+ * sign-in, the workspace -- do not each ask anew, which left a server of its
+ * own certificate out of reach altogether. */
+#define MEM_PINS 32
+static struct { char ws[288]; uint8_t pin[OCN_TLS_FINGERPRINT_LEN]; } g_mem_pins[MEM_PINS];
+static ocs_mutex g_mem_mu;
+static ocs_once  g_mem_once = OCS_ONCE_INIT;
+static void mem_init(void) { ocs_mutex_init(&g_mem_mu); }
+
+static int mem_pin(const char *ws, uint8_t pin[OCN_TLS_FINGERPRINT_LEN], int put, int del) {
+    ocs_once_run(&g_mem_once, mem_init);
+    ocs_mutex_lock(&g_mem_mu);
+    int found = 0, free_slot = -1;
+    for (int i = 0; i < MEM_PINS; i++) {
+        if (!g_mem_pins[i].ws[0]) { if (free_slot < 0) free_slot = i; continue; }
+        if (strcmp(g_mem_pins[i].ws, ws) != 0) continue;
+        found = 1;
+        if (del) g_mem_pins[i].ws[0] = '\0';
+        else if (put) memcpy(g_mem_pins[i].pin, pin, OCN_TLS_FINGERPRINT_LEN);
+        else memcpy(pin, g_mem_pins[i].pin, OCN_TLS_FINGERPRINT_LEN);
+        break;
+    }
+    if (!found && put && free_slot >= 0) {
+        snprintf(g_mem_pins[free_slot].ws, sizeof g_mem_pins[free_slot].ws, "%s", ws);
+        memcpy(g_mem_pins[free_slot].pin, pin, OCN_TLS_FINGERPRINT_LEN);
+    }
+    ocs_mutex_unlock(&g_mem_mu);
+    return found;
+}
+
 int oca_store_load_pin(oca_store *s, const char *workspace,
                       uint8_t pin[OCN_TLS_FINGERPRINT_LEN]) {
+    if (s && workspace && !s->secret) return mem_pin(workspace, pin, 0, 0);
     if (!s || !workspace || !s->secret) return 0;
     uint8_t b[SEC_BLOB];
     if (!sec_load(s, workspace, b) || !(b[1] & SEC_HAS_PIN)) return 0;
@@ -284,17 +350,27 @@ int oca_store_load_pin(oca_store *s, const char *workspace,
     return 1;
 }
 
-void oca_store_save_pin(oca_store *s, const char *workspace,
+static int save_pin_unlocked(oca_store *s, const char *workspace,
                        const uint8_t pin[OCN_TLS_FINGERPRINT_LEN]) {
-    if (!s || !workspace || !s->secret) return;
+    if (s && workspace && !s->secret) { uint8_t p[OCN_TLS_FINGERPRINT_LEN]; memcpy(p, pin, sizeof p); mem_pin(workspace, p, 1, 0); return 1; }
+    if (!s || !workspace || !s->secret) return 1;
     uint8_t b[SEC_BLOB];
     sec_load(s, workspace, b);
     b[1] |= SEC_HAS_PIN;
     memcpy(SEC_PIN(b), pin, OCN_TLS_FINGERPRINT_LEN);
-    sec_store(s, workspace, b);
+    return sec_store(s, workspace, b);
 }
 
-void oca_store_clear_pin(oca_store *s, const char *workspace) {
+int oca_store_save_pin(oca_store *s, const char *workspace,
+                      const uint8_t pin[OCN_TLS_FINGERPRINT_LEN]) {
+    rmw_lock();
+    int ok = save_pin_unlocked(s, workspace, pin);
+    rmw_unlock();
+    return ok;
+}
+
+static void clear_pin_unlocked(oca_store *s, const char *workspace) {
+    if (s && workspace && !s->secret) { uint8_t p[OCN_TLS_FINGERPRINT_LEN]; mem_pin(workspace, p, 0, 1); return; }
     if (!s || !workspace || !s->secret) return;
     uint8_t b[SEC_BLOB];
     if (!sec_load(s, workspace, b) || !(b[1] & SEC_HAS_PIN)) return;
@@ -303,10 +379,16 @@ void oca_store_clear_pin(oca_store *s, const char *workspace) {
     sec_store(s, workspace, b);
 }
 
+void oca_store_clear_pin(oca_store *s, const char *workspace) {
+    rmw_lock();
+    clear_pin_unlocked(s, workspace);
+    rmw_unlock();
+}
+
 
 /* ---- the device key (ARCH-113) ---------------------------------------------- */
 
-int oca_store_device_key(oca_store *s, const char *workspace,
+static int device_key_unlocked(oca_store *s, const char *workspace,
                         uint8_t sk[OCX_X25519_LEN], uint8_t pk[OCX_X25519_LEN]) {
     uint8_t b[SEC_BLOB];
     int have = s && workspace && s->secret && sec_load(s, workspace, b) && (b[1] & SEC_HAS_DEVKEY);
@@ -323,6 +405,14 @@ int oca_store_device_key(oca_store *s, const char *workspace,
     int ok = sec_store(s, workspace, b);
     ocx_e2e_wipe(b, sizeof b);
     return ok ? 1 : 0;
+}
+
+int oca_store_device_key(oca_store *s, const char *workspace,
+                        uint8_t sk[OCX_X25519_LEN], uint8_t pk[OCX_X25519_LEN]) {
+    rmw_lock();
+    int r = device_key_unlocked(s, workspace, sk, pk);
+    rmw_unlock();
+    return r;
 }
 
 /* ---- the workspace book (credential enumeration) ---------------------------
@@ -346,7 +436,7 @@ int oca_store_peer_check(oca_store *s, const char *workspace, uint64_t user,
     return 0;
 }
 
-void oca_store_peer_accept(oca_store *s, const char *workspace, uint64_t user,
+static void peer_accept_unlocked(oca_store *s, const char *workspace, uint64_t user,
                           const uint8_t fp[OCA_STORE_PEER_FP]) {
     uint8_t b[SEC_BLOB];
     if (!s || !workspace || !s->secret || !user) return;
@@ -368,7 +458,14 @@ void oca_store_peer_accept(oca_store *s, const char *workspace, uint64_t user,
     ocx_e2e_wipe(b, sizeof b);
 }
 
-void oca_store_workspace_remember(oca_store *s, const char *workspace,
+void oca_store_peer_accept(oca_store *s, const char *workspace, uint64_t user,
+                          const uint8_t fp[OCA_STORE_PEER_FP]) {
+    rmw_lock();
+    peer_accept_unlocked(s, workspace, user, fp);
+    rmw_unlock();
+}
+
+static void workspace_remember_unlocked(oca_store *s, const char *workspace,
                                  const char *label, const char *username,
                                  uint64_t now_ms) {
     if (!s || !workspace || !workspace[0] || !s->secret) return;
@@ -383,7 +480,15 @@ void oca_store_workspace_remember(oca_store *s, const char *workspace,
     sec_store(s, workspace, b);
 }
 
-void oca_store_workspace_note_audience(oca_store *s, const char *workspace, const char *audience) {
+void oca_store_workspace_remember(oca_store *s, const char *workspace,
+                                 const char *label, const char *username,
+                                 uint64_t now_ms) {
+    rmw_lock();
+    workspace_remember_unlocked(s, workspace, label, username, now_ms);
+    rmw_unlock();
+}
+
+static void workspace_note_audience_unlocked(oca_store *s, const char *workspace, const char *audience) {
     if (!s || !workspace || !workspace[0] || !audience || !s->secret) return;
     uint8_t b[SEC_BLOB];
     /* Only beside a book entry: the audience is what finds a workspace this
@@ -401,6 +506,12 @@ void oca_store_workspace_note_audience(oca_store *s, const char *workspace, cons
         sec_store(s, workspace, b);
     }
     ocx_e2e_wipe(b, sizeof b);
+}
+
+void oca_store_workspace_note_audience(oca_store *s, const char *workspace, const char *audience) {
+    rmw_lock();
+    workspace_note_audience_unlocked(s, workspace, audience);
+    rmw_unlock();
 }
 
 typedef struct { oca_store *s; const char *aud; char *ws; size_t cap; uint64_t used; int found; } afind;
@@ -430,7 +541,12 @@ int oca_store_workspace_by_audience(oca_store *s, const char *audience, char *ws
 
 void oca_store_workspace_forget(oca_store *s, const char *workspace) {
     if (!s || !workspace || !s->secret) return;
+    /* Under the read-modify-write lock: a sign-out's clear on the network
+     * thread loads and stores the entry, and a delete between the two would be
+     * written back. */
+    rmw_lock();
     ocp_secret_del(s->secret, workspace);   /* token, pin and book in one delete */
+    rmw_unlock();
 }
 
 /* Enumeration hands back accounts in no particular order, so collect and sort

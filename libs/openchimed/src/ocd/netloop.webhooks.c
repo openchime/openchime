@@ -21,9 +21,25 @@ __thread int       ocd_nl_owh_fd = -1;
  * while the worker has room, the deliveries due are asked for. */
 void ocd_nl_owh_tick(int ep, conn **conns, ocd_dbwriter *dbw) {
     ocd_webhooks_out *o = __atomic_load_n(&ocd_nl_owh, __ATOMIC_ACQUIRE);
-    if (!o) return;
+    /* No worker: nothing is posted, but in-workspace apps' events are still
+     * taken, for their runtime (netloop.apprt.c). */
+    if (!o && !ocd_nl_apprt_on()) return;
     ocd_owh_result res;
-    while (ocd_webhooks_out_next(o, &res)) {
+    while (o && ocd_webhooks_out_next(o, &res)) {
+        if (res.run) {
+            /* An app's command or shortcut, answered or not. */
+            ocd_nl_app_run_answered(ep, conns, dbw, res.check_tag, res.ok, res.reason, res.body);
+            continue;
+        }
+        if (res.vouch) {
+            /* A widget visitor's name, vouched for or not (WEB-WIDGET.md §3c). */
+            ocd_job *j = ocd_job_new(OCD_JOB_WIDGET_VOUCHED, 0);
+            if (!j) continue;
+            j->user_id = res.check_tag;
+            j->owh_ok = res.ok ? 1 : 0;
+            ocd_dbwriter_submit(dbw, j);
+            continue;
+        }
         if (res.check_tag) {
             owh_wait **pp = &ocd_nl_owh_waits, *x = NULL;
             for (; *pp; pp = &(*pp)->next)
@@ -54,12 +70,13 @@ void ocd_nl_owh_tick(int ep, conn **conns, ocd_dbwriter *dbw) {
         ocd_job *j = ocd_job_new(OCD_JOB_OUTWH_DONE, 0);
         if (!j) continue;
         j->owh_delivery = res.delivery;
+        j->owh_app = (uint8_t)(res.app ? 1 : 0);
         j->owh_ok = res.ok ? 1 : 0;
         j->owh_reason = strdup(res.reason);
         ocd_dbwriter_submit(dbw, j);
     }
     uint64_t now = ocd_nl_now_ms();
-    int room = OCD_OUTWH_INFLIGHT_MAX - ocd_webhooks_out_pending(o);
+    int room = OCD_OUTWH_INFLIGHT_MAX - (o ? ocd_webhooks_out_pending(o) : 0);
     if (ocd_nl_owh_taking || room <= 0 || now - ocd_nl_owh_last_take < 1000) return;
     ocd_job *j = ocd_job_new(OCD_JOB_OUTWH_TAKE, 0);
     if (!j) return;
@@ -243,11 +260,14 @@ void ocd_nl_result_outwh_err(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres 
 }
 
 void ocd_nl_result_outwh_due(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r) {
-    (void)ep; (void)conns; (void)dbw;
+    (void)ep; (void)conns;
     /* Due deliveries, to the worker; the next take once it has room. */
     ocd_webhooks_out *o = __atomic_load_n(&ocd_nl_owh, __ATOMIC_ACQUIRE);
     ocd_nl_owh_taking = 0;
-    for (size_t i = 0; o && i < r->n_owh_due; i++) ocd_webhooks_out_deliver(o, &r->owh_due[i]);
+    for (size_t i = 0; i < r->n_owh_due; i++) {
+        if (r->owh_due[i].inws) ocd_nl_apprt_event(dbw, &r->owh_due[i]);   /* an in-workspace app's: to its runtime */
+        else if (o) ocd_webhooks_out_deliver(o, &r->owh_due[i]);
+    }
 }
 
 void ocd_nl_result_webhook_created(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r) {
@@ -271,13 +291,21 @@ void ocd_nl_result_webhook_posted(int ep, conn **conns, ocd_dbwriter *dbw, ocd_d
     /* Fan the posted message out to connected members (like SEND_OK)... */
     ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
     ocw_slice body = { r->body, r->body_len };
-    ocw_broadcast b = { r->message_id, r->channel_id, r->author_id, r->server_time, 0, body, 0, {{0}}, {0}, r->broadcast_stored, 0, 0, {0} };
+    ocw_broadcast b = { r->message_id, r->channel_id, r->author_id, r->server_time, 0, body, 0, {{0}}, {0}, r->broadcast_stored, 0, 0, {0}, {0} };
     b.author_name = ocw_slice_str(r->author_name ? r->author_name : "");   /* webhook label (REQ-170) */
     ocw_encode_broadcast(&w, OCW_PROTOCOL_VERSION, &b);
     size_t blen = w.len;
     ocd_nl_fanout_members(ep, conns, r->members, r->n_members, 0, ocd_nl_enc, blen);
     ocd_nl_fanout_actions(ep, conns, r);   /* a webhook can post an action too (REQ-058) */
-    /* ...then 200 the webhook sender and close its HTTP connection. */
+    /* ...then 200 the webhook sender and close its HTTP connection -- or, for
+     * one central forwarded (hookfwd.h), answer it back down the connection. */
+    if (r->conn_id & OCD_HOOKFWD_CONN_BIT) {
+        char jb[64];
+        int jn = snprintf(jb, sizeof jb, "{\"ok\":true,\"message_id\":%llu}\n", (unsigned long long)r->message_id);
+        ocd_hookfwd_answer(__atomic_load_n(&ocd_nl_hfw, __ATOMIC_ACQUIRE), r->conn_id, 200, "application/json", jb,
+                           jn > 0 ? (size_t)jn : 0);
+        return;
+    }
     conn *hc = ocd_nl_find_by_id(conns, r->conn_id);
     if (hc) {
         char jb[64];
@@ -292,9 +320,9 @@ void ocd_nl_result_webhook_posted(int ep, conn **conns, ocd_dbwriter *dbw, ocd_d
 void ocd_nl_result_webhook_err(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r) {
     (void)dbw;
     ocw_wbuf w;
-    conn *c = ocd_nl_find_by_id(conns, r->conn_id);
-    if (!c) return;
-    if (c->http) {
+    conn *c = (r->conn_id & OCD_HOOKFWD_CONN_BIT) ? NULL : ocd_nl_find_by_id(conns, r->conn_id);
+    if (!c && !(r->conn_id & OCD_HOOKFWD_CONN_BIT)) return;
+    if (!c || c->http) {
         int status = 404; const char *msg = "unknown webhook\n";
         if (r->err_code == OCW_ERR_INTERNAL) { status = 500; msg = "error\n"; }
         /* 403, not 404: the token is real and the sender is entitled to use
@@ -303,6 +331,10 @@ void ocd_nl_result_webhook_err(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbre
          * different problem with a different fix. */
         else if (r->err_code == OCW_ERR_CHANNEL_ARCHIVED) {
             status = 403; msg = "channel is archived\n";
+        }
+        if (!c) {     /* forwarded by central: the answer goes back down its connection */
+            ocd_hookfwd_answer(__atomic_load_n(&ocd_nl_hfw, __ATOMIC_ACQUIRE), r->conn_id, status, "text/plain", msg, strlen(msg));
+            return;
         }
         ocd_nl_http_reply(c, status, "text/plain", msg, strlen(msg));
         ocd_nl_flush_out(c);

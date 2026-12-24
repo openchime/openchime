@@ -2,6 +2,7 @@
  * actions (REQ-138). */
 
 #include "ocg/toasts.h"
+#include "ocg/platform.h"
 #include "ocg/bars.h"
 #include "ocg/composer.h"
 #include "ocg/draw.h"
@@ -86,15 +87,17 @@ void ocg_toasts_toast_tick(const oca_model *m) {
          * The deadline ticks because the model carries it, and the same clock
          * source is used on both sides so the two cannot disagree. */
         char live[192];
+        /* Signing in once the workspace has answered: CONNECTED comes with the
+         * sign-in's success, so keyed on it the banner said Connecting… throughout. */
         const char *why = m->last_error[0] ? m->last_error
-                        : !m->connected    ? "Connecting\u2026"
-                                           : "Signing in\u2026";
+                        : !m->connected && !m->greeted ? "Connecting\u2026"
+                                                       : "Signing in\u2026";
         uint64_t left = oca_model_reconnect_in(m, oca_model_now_ms());
         if (left > 0) {
             snprintf(live, sizeof live, "Connection lost: reconnecting in %llus\u2026",
                      (unsigned long long)((left + 999) / 1000));
             why = live;
-        } else if (m->reconnect_at_ms) {
+        } else if (m->reconnect_at_ms || m->retrying) {
             why = "Reconnecting\u2026";
         }
         /* Amber while a connection is plausibly coming back, red once the core
@@ -212,6 +215,7 @@ static void nt_drop(int i) {
     if (i < 0 || i >= g_n_nt) return;
     for (int k = i; k < g_n_nt - 1; k++) g_nt[k] = g_nt[k + 1];
     g_n_nt--;
+    ocg_toasts_nt_report();
     g_nt_hover = g_nt_close_hover = -1;
     if (!g_n_nt) { if (g_nt_win.sdl) SDL_HideWindow(g_nt_win.sdl); }
     else { ocg_toasts_nt_layout(); ocg_toasts_nt_paint(); }
@@ -345,6 +349,22 @@ void ocg_toasts_nt_paint(void) {
     ocg_draw_txt_target_set(prev);
 }
 
+/* What OpenChime's own notification window holds, as the harness records it:
+ * a window of its own is out of the main window's tree, so the stack's channels
+ * (top first) and the newest's words are told each time it changes. */
+void ocg_toasts_nt_report(void) {
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+    if (!ocg_plat_harness_active()) return;
+    char list[256] = "", t[256], b[512];
+    size_t o = 0;
+    for (int i = 0; i < g_n_nt && o + 24 < sizeof list; i++)
+        o += (size_t)snprintf(list + o, sizeof list - o, "%s%llu", i ? "," : "", (unsigned long long)g_nt[i].channel_id);
+    ocg_plat_harness_esc(g_n_nt ? g_nt[g_n_nt - 1].title : "", t, sizeof t);
+    ocg_plat_harness_esc(g_n_nt ? g_nt[g_n_nt - 1].body : "", b, sizeof b);
+    ocg_plat_harness_event("own_toasts", "\"channels\":[%s],\"title\":\"%s\",\"body\":\"%s\"", list, t, b);
+#endif
+}
+
 void ocg_toasts_nt_tick(void) {
     if (!g_n_nt) return;
     ocg_toasts_nt_paint();                    /* cheap: three rects and two strings */
@@ -357,6 +377,7 @@ void ocg_toasts_nt_tick(void) {
         g_n_nt--; changed = 1;
     }
     if (!changed) return;
+    ocg_toasts_nt_report();
     if (g_n_nt == 0) { if (g_nt_win.sdl) SDL_HideWindow(g_nt_win.sdl); }
     else { ocg_toasts_nt_layout(); ocg_toasts_nt_paint(); }
 }

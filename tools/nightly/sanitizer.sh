@@ -23,8 +23,8 @@
 # --bin replaces the binary with one of the caller's (the test's stand-in), which
 # is then run as it is.
 #
-# Needs: build/tests-tsan or build/tests-asan (make fuzzing builds the one it runs), setarch, git, jq.
-# Run by: make fuzzing HARNESS=threads and HARNESS=memory.
+# Needs: build/tests-tsan or build/tests-asan (make test-nightly builds the one it runs), setarch, git, jq.
+# Run by: make test-nightly (SHARD=threads and SHARD=memory).
 set -uo pipefail
 standin=""
 if [ "${1:-}" = --bin ]; then standin=${2:?--bin takes a binary}; shift 2; fi
@@ -42,7 +42,7 @@ case "$kind" in
     *)       echo "sanitizer.sh: $kind is not threads or memory" >&2; exit 2 ;;
 esac
 bin=${standin:-$def}
-[ -x "$bin" ] || { echo "sanitizer.sh: $bin is missing (make nightly)" >&2; exit 2; }
+[ -x "$bin" ] || { echo "sanitizer.sh: $bin is missing (make test-nightly builds it)" >&2; exit 2; }
 findings="$store/findings/$kind"
 mkdir -p "$findings" "$store/history" || exit 2
 run() {

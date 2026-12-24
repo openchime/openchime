@@ -12,7 +12,8 @@
  *                         spending a handshake on it), OPENED (handshake done: the peer, and whether it
  *                         negotiated oc/1), FRAME (one whole binary-protocol
  *                         frame), HTTP_REQ (an HTTP connection's request for a
- *                         route the loop answers, parsed),
+ *                         route the loop answers, parsed), BODY (a piece of a
+ *                         streamed request's body, OCD_HTTP_STREAM, in order),
  *                         WRITTEN (how much has been written so far),
  *                         CLOSED (the connection is finished).
  *   commands, loop -> I/O PROCEED (after SOURCE), SEND (bytes to write, optionally closing after),
@@ -51,7 +52,8 @@
 
 typedef struct ocd_ioloop ocd_ioloop;
 
-typedef enum { OCD_IO_SOURCE, OCD_IO_OPENED, OCD_IO_FRAME, OCD_IO_HTTP_REQ, OCD_IO_WRITTEN, OCD_IO_CLOSED } ocd_io_kind;
+typedef enum { OCD_IO_SOURCE, OCD_IO_OPENED, OCD_IO_FRAME, OCD_IO_HTTP_REQ, OCD_IO_WRITTEN, OCD_IO_CLOSED,
+               OCD_IO_BODY } ocd_io_kind;
 
 /* How long an HTTP connection has to send its whole request, from the moment
  * it can (the handshake done, or the plaintext socket adopted). */
@@ -77,7 +79,13 @@ typedef struct ocd_io_event {
     size_t     host_len, origin_len;
     int        is_form;
     /* ...and, after those, the headers the MCP endpoint reads (http.h). */
-    size_t     auth_len, mcpv_len, mcpm_len, mcpn_len;
+    size_t     auth_len, mcpv_len, mcpm_len, mcpn_len, htime_len, hsig_len;
+    size_t     idem_len;   /* ...and Idempotency-Key, last */
+    /* HTTP_REQ on an OCD_HTTP_STREAM route: the body's declared length, which
+     * follows in BODY events (`data`, `len`) rather than in this one. A
+     * streamed request whose sender goes quiet for the request timeout while
+     * its connection is being read is closed (CLOSED). */
+    uint64_t   stream_len;
     struct ocd_io_event *next;
 } ocd_io_event;
 
@@ -134,6 +142,16 @@ void ocd_ioloop_close(ocd_ioloop *io, uint64_t conn_id, int fd);
  * test's knob, so a stalled client can be seen without waiting ten seconds.
  * Any thread; process-wide. */
 void ocd_ioloop_set_http_timeout_ms(uint64_t ms);
+
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+/* A test harness's barrier over the threads: each takes in all its sockets
+ * hold, and answers the requests the clock has run out on, until a turn finds
+ * nothing. A number for ocd_ioloop_settled_harness, 1 once every thread has
+ * done so and the loop has taken every event they made; the event descriptor
+ * is written as each finishes. With no threads there is nothing to wait for. */
+uint64_t ocd_ioloop_settle_harness(ocd_ioloop *io);
+int      ocd_ioloop_settled_harness(ocd_ioloop *io, uint64_t n);
+#endif
 
 /* The soft level: WRITTEN is reported each time a connection's waiting output
  * falls to or below it from above, and whenever it empties. */

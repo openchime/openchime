@@ -60,11 +60,13 @@ the map behind it.
 |---|---|---|
 | [PROTOCOL.md](./details/PROTOCOL.md) | The binary wire protocol, byte by byte: framing, the handshake, every message type and error code. | ARCH-6–10, 30, 41–47, 54; REQ-090–111 |
 | [SCHEMA.md](./details/SCHEMA.md) | The SQLite schema, migration by migration, and how migrations run. | ARCH-2, 27, 49, 50 |
+| [SEARCH-CHANNELS.md](./details/SEARCH-CHANNELS.md) | Search channels: a channel of what a query finds, its two scopes, how it is read and matched live, and what it refuses. | ARCH-140; REQ-401–402 |
 | [CONFIG.md](./details/CONFIG.md) | Every setting the daemon reads, its command line and build switches. Its settings table is generated from the daemon's registry. | ARCH-26, 76 |
 | [CLIENT.md](./details/CLIENT.md) | The client: the shared core, the terminal client, the portable graphical client and the rules its surfaces keep. | ARCH-11, 61–65, 74–83, 88, 92–109; REQ-012–015, 260–269, 290 |
 | [WEB.md](./details/WEB.md) | The graphical client compiled for the browser and served by the daemon. | ARCH-74, 80; REQ-200 |
 | [TLS.md](./details/TLS.md) | TLS: the library, how clients trust a daemon, where its certificate comes from, load balancers. | ARCH-10, 34, 51; REQ-180, 183 |
 | [VENDORS.md](./details/VENDORS.md) | Every third-party component, how it is pinned, and its licence. | ARCH-20, 51, 75, 87 |
+| [FEATURES.md](./details/FEATURES.md) | Everything the product does, area by area and feature by feature: each behaviour, where it applies, and the nightly flow that asserts it or why none does. | ARCH-48 |
 
 **Features**
 
@@ -81,16 +83,21 @@ the map behind it.
 | [SUMMARIES.md](./details/SUMMARIES.md) | Summaries of a conversation: the standard, the pipeline, the model. | ARCH-116; REQ-310–313 |
 | [PRIVATE-DM.md](./details/PRIVATE-DM.md) | End-to-end encrypted DMs. | ARCH-118; REQ-314 |
 | [MARKDOWN.md](./details/MARKDOWN.md) | The message formatting dialect and where it is parsed. | ARCH-100; REQ-220 |
+| [API.md](./details/API.md) | The OpenChime Pulse API, the HTTP API for scripts, integrations and apps: requests, tokens, answers, `ts`, paging, limits, audit and every method. | ARCH-123, 131; REQ-176, 350–354 |
 | [MCP.md](./details/MCP.md) | The Model Context Protocol surface for agents and people's AI clients: the endpoint, its tools, paging, agent tokens and audit. | ARCH-120; REQ-320–325 |
 | [WEBHOOKS.md](./details/WEBHOOKS.md) | Outgoing webhooks: managing them, the events and the envelope, signing, delivery and retries. | ARCH-131; REQ-173 |
+| [app-manifest.schema.json](./details/app-manifest.schema.json) | What an app's manifest may hold, as a JSON Schema: the master every validator of a manifest follows. | ARCH-130; REQ-376 |
+| [WEB-WIDGET.md](./details/WEB-WIDGET.md) | The web widget: a chat a website embeds, its visitors and their sessions, where a chat lands, the endpoint, its WebSocket, the surface's security, and the chat a site embeds. | ARCH-129, ARCH-144; REQ-375, REQ-417, REQ-418, REQ-419 |
 | [EMAIL.md](./details/EMAIL.md) | Notification email and invitations: the three levels, providers, the outbox. | ARCH-125, 126; REQ-280, 365–370 |
 | [EXPORT.md](./details/EXPORT.md) | The export format, version 1. | ARCH-124; REQ-360 |
+| [DLP.md](./details/DLP.md) | Send-time data-loss prevention: the endpoint contract (DLP v1), what is checked, failures and their policy. | ARCH-141; REQ-277 |
 
 **Libraries in the tree**
 
 | Document | Holds | Fills in |
 |---|---|---|
 | [TTSKIT.md](./details/TTSKIT.md) | Pronunciation and the voice model behind read-aloud. | ARCH-111 |
+| [PDFKIT.md](./details/PDFKIT.md) | The PDF renderer: what it reads and draws, its bounds, its tests and the nightly comparison. | ARCH-143 |
 | [STTKIT.md](./details/STTKIT.md) | The recognizer behind voice input. | ARCH-112 |
 | [SUMKIT.md](./details/SUMKIT.md) | The inference engine behind summaries. | ARCH-116 |
 | [TUIKIT.md](./details/TUIKIT.md) | The terminal client's widget toolbox. | ARCH-83 |
@@ -112,10 +119,9 @@ the map behind it.
 
 | Document | Holds | Fills in |
 |---|---|---|
-| [APPS.md](./plans/APPS.md) | The app platform: manifests, scopes, events, Block Kit UI, the in-workspace runtime. | ARCH-130–133; REQ-172–175, 376–381 |
+| [APPS.md](./details/APPS.md) | The app platform: manifests, scopes, events, Block Kit UI, Belfry (the in-workspace runtime), and the names OpenChime Foundry (the developer program and its SDK), the Pulse API and Belfry. | ARCH-130–133; REQ-172–175, 376–381 |
 | [BOLT.md](./plans/BOLT.md) | Research: what apps written with Bolt assume, and the decision that they run unchanged. | ARCH-131 |
-| [QUICKJS.md](./plans/QUICKJS.md) | Research: QuickJS's costs and limits as the in-workspace runtime. | ARCH-133 |
-| [HTTP-API.md](./plans/HTTP-API.md) | The documented HTTP API for integrations. | ARCH-123; REQ-176, 350–354 |
+| [QUICKJS.md](./plans/QUICKJS.md) | Research: QuickJS's costs and limits as the in-workspace runtime, Belfry. | ARCH-133 |
 | [ASSISTANT.md](./plans/ASSISTANT.md) | The assistant that answers from what a person can read. | ARCH-121; REQ-330–334 |
 | [COMPLIANCE-CAPTURE.md](./plans/COMPLIANCE-CAPTURE.md) | Compliance capture: the log, the extract schema, the file drop, the pull API. | ARCH-122; REQ-276, 340–345 |
 | [MODERATION.md](./plans/MODERATION.md) | The moderator role, reports, and the three permissions. | ARCH-128; REQ-371–374 |

@@ -40,6 +40,9 @@ void ocg_messagemenu_downloads_tick(const oca_model *m);
  * `cx`/`cy` are CLIENT DIPs, not screen pixels: the custom menu is drawn by us, in
  * our own coordinate space. The native version needed ClientToScreen; passing those
  * screen coordinates here would put the menu wherever the window happens to sit. */
+/* Delete message `mid` in `chan` as its menu's Delete does: "Message deleted."
+ * with Undo. The menu and Ctrl+Z in an empty message box share it. */
+void ocg_messagemenu_delete(uint64_t chan, uint64_t mid);
 void ocg_messagemenu_show_msg_menu(ocg_window *hwnd, const oca_model *m, uint64_t mid, float cx, float cy);
 /* The thumbnail kebab's actions. `ocg_menu_target()` is the attachment id; the entry
  * is found again by id rather than held as a pointer, because the model can be

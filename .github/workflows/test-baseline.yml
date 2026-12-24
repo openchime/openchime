@@ -1,0 +1,67 @@
+# A new baseline for the end-to-end proof (docs/details/TESTING.md §2.2c):
+# suite.yml's build, then each group of flows capturing its frames on a runner of
+# its own, then all of them put together, on the runner image `make test-rc`
+# compares on, so the frames are the runner's own. Started only by hand, on
+# staging, for staging's tip, named as the `commit` input: the code the next
+# release-candidate compares; never on a schedule, a feature branch or main.
+# Run when staging holds a change that means the frames to change (a change to
+# what a flow shows) or a new runner image draws differently, before the
+# release is graded. The job stops when the commit it checked out is not the
+# one named, so the frames are always those of the commit that was asked for.
+# `make test-baseline PART=merge` uploads the frames and their manifest to the bucket as
+# this commit's capture, which `make test-rc` uses for this commit and every
+# later one until the next capture. The frames, the manifest and the report are
+# kept as this run's artifact, `baseline-<short commit>`, for review. Nothing
+# of a baseline is in the repository: the job commits nothing and opens no
+# pull request.
+#
+#   gh workflow run test-baseline.yml --ref staging -f commit=<staging's tip>
+#
+# Billed minutes: at most one run per release whose frames change.
+name: test-baseline
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: The full commit id of staging's tip, which the frames are captured from
+        required: true
+        type: string
+
+# One capture at a time: a second waits, so two runs never upload under the
+# same manifest at once.
+concurrency:
+  group: test-baseline
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  # Every bash step, and every script it runs, retries what fails in a call to
+  # GitHub's network and gives up on a dead connection (.github/net-retry.bash).
+  BASH_ENV: ${{ github.workspace }}/.github/net-retry.bash
+
+jobs:
+  gate:
+    name: the commit named
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Staging's named commit, and nothing else
+        env:
+          REF: ${{ github.ref }}
+          WANT: ${{ inputs.commit }}
+        run: |
+          [ "$REF" = "refs/heads/staging" ] || {
+            echo "::error::a baseline is captured on staging only (this run is on $REF)"; exit 1; }
+          [ "$GITHUB_SHA" = "$WANT" ] || {
+            echo "::error::this run is on ${GITHUB_SHA}, not the commit named, ${WANT}: staging moved, or the id is wrong"; exit 1; }
+
+  baseline:
+    needs: gate
+    uses: ./.github/workflows/suite.yml
+    with:
+      frames: capture
+    secrets:
+      BASELINE_S3_ACCESS_KEY: ${{ secrets.BASELINE_S3_WRITE_ACCESS_KEY }}
+      BASELINE_S3_SECRET_KEY: ${{ secrets.BASELINE_S3_WRITE_SECRET_KEY }}

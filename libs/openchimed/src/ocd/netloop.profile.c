@@ -99,6 +99,7 @@ int ocd_nl_frame_set_profile(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, c
     j->pf_title     = ocd_nl_slice_dup(sp.title);
     j->pf_pronouns  = ocd_nl_slice_dup(sp.pronouns);
     j->pf_voice_id  = ocd_nl_slice_dup(sp.voice_id);
+    j->pf_pronunciation = ocd_nl_slice_dup(sp.pronunciation);
     j->pf_phone     = ocd_nl_slice_dup(sp.phone);
     j->pf_timezone  = ocd_nl_slice_dup(sp.timezone);
     ocd_dbwriter_submit(dbw, j);
@@ -115,6 +116,7 @@ int ocd_nl_frame_set_profile_field(int ep, conn **conns, conn *c, ocd_dbwriter *
     j->user_id = c->user_id; j->message_id = sf.field_id;
     j->pfd_op = sf.op; j->pfd_kind = sf.kind; j->pfd_position = sf.position;
     j->pf_name = ocd_nl_slice_dup(sf.label);
+    if (sf.section.len) j->pf_section = ocd_nl_slice_dup(sf.section);
     ocd_dbwriter_submit(dbw, j);
     return FRAME_NEXT;
 }
@@ -236,6 +238,7 @@ void ocd_nl_result_profile_fields(int ep, conn **conns, ocd_dbwriter *dbw, ocd_d
         pf[n].kind     = r->pfd[i].kind;
         pf[n].position = r->pfd[i].position;
         pf[n].label    = ocw_slice_str(r->pfd[i].label);
+        pf[n].section  = ocw_slice_str(r->pfd[i].section);
     }
     ocw_profile_fields fl = { n, pf };
     ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
@@ -268,6 +271,7 @@ void ocd_nl_result_profile_info(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbr
     pi.full_name      = ocw_slice_str(r->pf_full_name ? r->pf_full_name : "");
     pi.pronouns       = ocw_slice_str(r->pf_pronouns ? r->pf_pronouns : "");
     pi.voice_id       = ocw_slice_str(r->pf_voice_id ? r->pf_voice_id : "");
+    pi.pronunciation  = ocw_slice_str(r->pf_pronunciation ? r->pf_pronunciation : "");
     pi.phone          = ocw_slice_str(r->pf_phone ? r->pf_phone : "");
     for (size_t i = 0; i < r->n_pfv && pi.n_fields < OCW_MAX_PROFILE_FIELDS; i++) {
         pi.fields[pi.n_fields].field_id = r->pfv[i].field_id;

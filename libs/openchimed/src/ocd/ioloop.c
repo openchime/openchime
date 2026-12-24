@@ -2,8 +2,12 @@
 
 #include "ocs/clock.h"
 #include "ocd/ioloop.h"
+#include "ocd/activity.h"
 #include "ocw/framebuf.h"
 #include "ocd/http.h"
+#include "ocd/config.h"
+#include "ocd/widget.h"
+#include "ocd/appsocket.h"
 
 #include "ocw/protocol.h"
 
@@ -64,6 +68,7 @@ typedef struct {
     size_t      need;            /* HTTP: head + body, once the head is read */
     uint64_t    deadline;        /* HTTP: when an unfinished request is answered 408 */
     int         http_done;       /* HTTP: answered, or reported to the loop */
+    uint64_t    stream_left;     /* HTTP, OCD_HTTP_STREAM: body bytes still to come */
     /* WebSocket (RFC 6455): after an upgrade on an OCD_HTTP_WS route the
      * connection carries the binary protocol inside binary frames -- the
      * browser client's only way onto the wire. `win` gathers frames as they
@@ -101,6 +106,9 @@ typedef struct {
     uint64_t    turn;
     uint64_t    next_sweep;      /* when unfinished HTTP requests are next checked */
     int         stop;
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+    uint64_t    settle_want, settle_have;   /* the barrier asked for, and the last one reached */
+#endif
 } io_thread;
 
 struct ocd_ioloop {
@@ -113,6 +121,9 @@ struct ocd_ioloop {
     pthread_mutex_t emu;
     ocd_io_event *eh, *et;
     int         efd;
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+    uint64_t    settle_n;
+#endif
 };
 
 static uint64_t g_http_timeout_ms;   /* 0: OCD_HTTP_REQUEST_TIMEOUT_MS */
@@ -393,10 +404,18 @@ static void http_refuse(io_thread *t, io_conn *c, int status);   /* below */
  * (a browser drops a connection whose offer went unanswered), and from the
  * next byte the connection is the binary protocol in frames. The loop hears
  * OPENED again, this time as a protocol peer, as it would for an oc/1 ALPN. */
-static void ws_open(io_thread *t, io_conn *c, const ocd_http_req *req) {
+static void ws_open(io_thread *t, io_conn *c, const ocd_http_req *req, int text) {
+    /* `text`: 0 the protocol's, 1 the widget's, 2 an app's (Socket Mode). */
+    int app = text == 2;
+    if (app) text = 0;
     if (!req->upgrade_ws || !req->ws_key || req->ws_key_len == 0 || req->ws_key_len > 64 ||
         req->method_len != 3 || memcmp(req->method, "GET", 3) != 0) {
         http_refuse(t, c, 400); return;
+    }
+    /* The widget's: only from a site allowed to embed it. */
+    if (text && (!req->origin || req->origin_len >= 256 ||
+                 !ocd_widget_origin_allowed(ocd_config_get()->widget.origins, req->origin, req->origin_len))) {
+        http_refuse(t, c, 403); return;
     }
     static const char GUID[] = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
     unsigned char cat[64 + sizeof GUID], sha[20], acc[32];
@@ -425,13 +444,17 @@ static void ws_open(io_thread *t, io_conn *c, const ocd_http_req *req) {
     /* The Host the page came from rides along: the loop checks a browser
      * sign-in's redirect against it (webapp.h). Taken before the request's
      * buffer, which it points into, is let go. */
-    ocd_io_event *e = ev_new(OCD_IO_OPENED, c, (const uint8_t *)req->host, req->host_len < 255 ? req->host_len : 0);
-    if (e) { e->http = 0; memcpy(e->source, c->source, sizeof e->source); }
+    ocd_io_event *e = text ? ev_new(OCD_IO_OPENED, c, (const uint8_t *)req->origin, req->origin_len)
+                    : app  ? ev_new(OCD_IO_OPENED, c, (const uint8_t *)req->path, req->path_len < 512 ? req->path_len : 0)
+                           : ev_new(OCD_IO_OPENED, c, (const uint8_t *)req->host, req->host_len < 255 ? req->host_len : 0);
+    /* `http` 2: the widget's, whose data is the site it came from; 3: an
+     * app's, whose data is the path with its ticket. */
+    if (e) { e->http = text ? 2 : app ? 3 : 0; memcpy(e->source, c->source, sizeof e->source); }
     c->http_done = 1;
     c->deadline = 0;
     free(c->hin); c->hin = NULL; c->hlen = c->hcap = 0;
     c->http = 0;
-    c->ws = 1;
+    c->ws = text ? 2 : app ? 3 : 1;
     if (post_or_finish(t, c, e) != 0) return;
     flush(t, c);
 }
@@ -463,7 +486,12 @@ static void ws_bytes(io_thread *t, io_conn *c, const uint8_t *chunk, size_t n) {
         const uint8_t *mask = c->win + wf.mask_off;
         uint8_t *payload = c->win + wf.payload_off;
         for (size_t i = 0; i < len; i++) payload[i] ^= mask[i & 3];
-        if (op == 0x2 || op == 0x0) {
+        if (c->ws >= 2 && (op == 0x0 || op == 0x1 || op == 0x2)) {
+            /* The widget's and an app's: each message one whole text frame,
+             * within its cap. */
+            if (op != 0x1 || !wf.fin || len > (c->ws == 2 ? OCD_WIDGET_BODY_MAX : OCD_APPSOCK_MSG_MAX)) { finish(t, c); return; }
+            if (post_or_finish(t, c, ev_new(OCD_IO_FRAME, c, payload, (size_t)len)) != 0) return;
+        } else if (op == 0x2 || op == 0x0) {
             if (len && ocw_framebuf_push(&c->fb, payload, (size_t)len) != 0) { finish(t, c); return; }
             const uint8_t *frame; size_t flen; int r;
             while ((r = ocw_framebuf_next(&c->fb, &frame, &flen)) == 1)
@@ -494,7 +522,20 @@ static void http_refuse(io_thread *t, io_conn *c, int status) {
  * buffered for it -- then gathered to the end of its body. A static route is
  * answered here; a loop route is reported as the parts the loop dispatches on.
  * What the peer sends after its request is not read. */
+static ocd_io_event *req_event(io_conn *c, const ocd_http_req *req);
+
+/* A streamed body's bytes, as they come, up to its declared end: each read is
+ * one BODY event, and the sender has the request timeout again after each. */
+static void stream_bytes(io_thread *t, io_conn *c, const uint8_t *chunk, size_t n) {
+    if (n > c->stream_left) n = (size_t)c->stream_left;
+    if (!n) return;
+    c->stream_left -= n;
+    c->deadline = c->stream_left ? mono_ms() + http_timeout_ms() : 0;
+    post_or_finish(t, c, ev_new(OCD_IO_BODY, c, chunk, n));
+}
+
 static void http_bytes(io_thread *t, io_conn *c, const uint8_t *chunk, size_t n) {
+    if (c->stream_left) { stream_bytes(t, c, chunk, n); return; }
     if (c->http_done) return;
     if (c->route && n > c->need - c->hlen) n = c->need - c->hlen;
     if (c->hlen + n > c->hcap) {
@@ -519,12 +560,34 @@ static void http_bytes(io_thread *t, io_conn *c, const uint8_t *chunk, size_t n)
         if (req.content_length > rt->max_body) { http_refuse(t, c, 413); return; }
         c->route = rt;
         c->need = req.head_len + req.content_length;
+        if (!c->plain) ocd_activity_request();     /* the health port's probes are no use of the workspace */
+        if (rt->kind == OCD_HTTP_STREAM) {
+            /* Reported now, without its body; what of the body came with the
+             * head follows it, and the rest as it is read. */
+            req.body = NULL; req.body_len = 0;
+            ocd_io_event *e = req_event(c, &req);
+            if (e) e->stream_len = req.content_length;
+            c->http_done = 1;
+            c->stream_left = req.content_length;
+            c->deadline = c->stream_left ? mono_ms() + http_timeout_ms() : 0;
+            size_t had = c->hlen - req.head_len;
+            uint8_t *rest = NULL;
+            if (had && !(rest = malloc(had))) { ocd_io_event_free(e); e = NULL; }
+            else if (had) memcpy(rest, c->hin + req.head_len, had);
+            free(c->hin); c->hin = NULL; c->hlen = c->hcap = 0;
+            if (post_or_finish(t, c, e) != 0) { free(rest); return; }
+            if (had) stream_bytes(t, c, rest, had);
+            free(rest);
+            return;
+        }
     }
     if (c->hlen < c->need) return;                    /* the body is still coming */
 
     const ocd_http_route *rt = c->route;
     if (ocd_http_parse(c->hin, c->hlen, rt->max_body, &req) != 1) { http_refuse(t, c, 400); return; }
-    if (rt->kind == OCD_HTTP_WS) { ws_open(t, c, &req); return; }
+    if (rt->kind == OCD_HTTP_WS) { ws_open(t, c, &req, 0); return; }
+    if (rt->kind == OCD_HTTP_WS_TEXT) { ws_open(t, c, &req, 1); return; }
+    if (rt->kind == OCD_HTTP_WS_APP) { ws_open(t, c, &req, 2); return; }
     if (rt->kind == OCD_HTTP_STATIC) { static_answer(t, c, rt, &req); return; }
     if (rt->kind == OCD_HTTP_REDIRECT) {
         char loc[OCD_HTTP_HEAD_MAX / 2];
@@ -535,8 +598,17 @@ static void http_bytes(io_thread *t, io_conn *c, const uint8_t *chunk, size_t n)
 
     c->http_done = 1;
     c->deadline = 0;
+    ocd_io_event *e = req_event(c, &req);
+    free(c->hin); c->hin = NULL; c->hlen = c->hcap = 0;
+    post_or_finish(t, c, e);
+}
+
+/* The HTTP_REQ event for a parsed request: its parts, in the order ioloop.h
+ * gives, copied out of the connection's buffer. NULL when out of memory. */
+static ocd_io_event *req_event(io_conn *c, const ocd_http_req *rq) {
+    const ocd_http_req req = *rq;
     size_t len = req.method_len + req.path_len + req.body_len + req.host_len + req.origin_len +
-                 req.authorization_len + req.mcp_version_len + req.mcp_method_len + req.mcp_name_len;
+                 req.authorization_len + req.mcp_version_len + req.mcp_method_len + req.mcp_name_len + req.hook_time_len + req.hook_sig_len + req.idem_key_len;
     ocd_io_event *e = calloc(1, sizeof *e);
     if (e && len && !(e->data = malloc(len))) { free(e); e = NULL; }
     if (e) {
@@ -551,15 +623,18 @@ static void http_bytes(io_thread *t, io_conn *c, const uint8_t *chunk, size_t n)
         if (req.mcp_version_len) { memcpy(o, req.mcp_version, req.mcp_version_len); o += req.mcp_version_len; }
         if (req.mcp_method_len)  { memcpy(o, req.mcp_method, req.mcp_method_len);   o += req.mcp_method_len; }
         if (req.mcp_name_len)    { memcpy(o, req.mcp_name, req.mcp_name_len);       o += req.mcp_name_len; }
+        if (req.hook_time_len)   { memcpy(o, req.hook_time, req.hook_time_len);     o += req.hook_time_len; }
+        if (req.hook_sig_len)    { memcpy(o, req.hook_sig, req.hook_sig_len);       o += req.hook_sig_len; }
+        if (req.idem_key_len)    { memcpy(o, req.idem_key, req.idem_key_len);       o += req.idem_key_len; }
         e->len = len;
         e->method_len = req.method_len; e->path_len = req.path_len; e->body_len = req.body_len;
         e->host_len = req.host_len; e->origin_len = req.origin_len;
         e->auth_len = req.authorization_len; e->mcpv_len = req.mcp_version_len;
         e->mcpm_len = req.mcp_method_len; e->mcpn_len = req.mcp_name_len;
+        e->htime_len = req.hook_time_len; e->hsig_len = req.hook_sig_len; e->idem_len = req.idem_key_len;
         e->is_json = req.is_json; e->is_form = req.is_form;
     }
-    free(c->hin); c->hin = NULL; c->hlen = c->hcap = 0;
-    post_or_finish(t, c, e);
+    return e;
 }
 
 static void report_written(io_thread *t, io_conn *c) {
@@ -739,7 +814,7 @@ static void apply(io_thread *t, io_cmd *m) {
         if (c->state == S_DONE) return;
         if (m->len) {
             /* On a WebSocket, each send is one binary frame (ws_queue). */
-            int rc = c->ws ? ws_queue(c, 0x2, m->data, m->len)
+            int rc = c->ws ? ws_queue(c, c->ws >= 2 ? 0x1 : 0x2, m->data, m->len)
                            : queue_raw(c, m->data, m->len, NULL, 0, 0);
             if (rc != 0) { finish(t, c); return; }
         }
@@ -749,6 +824,8 @@ static void apply(io_thread *t, io_cmd *m) {
     } else if (m->kind == C_PAUSE) {
         int was = c->paused;
         c->paused = m->flag;
+        /* A streamed body's sender is timed from when it may send again. */
+        if (was && !c->paused && c->stream_left) c->deadline = mono_ms() + http_timeout_ms();
         if (was && !c->paused && c->state == S_OPEN && !c->resume && t->nresume < IO_MAX_FD) {
             /* Decrypted bytes may be waiting inside TLS, where epoll cannot see them. */
             c->resume = 1;
@@ -796,8 +873,11 @@ static void sweep_http(io_thread *t) {
     t->next_sweep = now + 250;
     for (int fd = 0; fd < IO_MAX_FD; fd++) {
         io_conn *c = t->conns[fd];
-        if (!c || !c->http || c->http_done || c->state != S_OPEN || !c->deadline || now < c->deadline)
-            continue;
+        if (!c || !c->http || c->state != S_OPEN || !c->deadline || now < c->deadline) continue;
+        /* A streamed body gone quiet while it is read: the loop has the
+         * request, and hears of its end as CLOSED. */
+        if (c->stream_left) { if (!c->paused) { finish(t, c); set_events(t, c); } continue; }
+        if (c->http_done) continue;
         http_refuse(t, c, 408);
         set_events(t, c);
     }
@@ -839,9 +919,45 @@ static int io_turn(io_thread *t, int wait_ms) {
     return served;
 }
 
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+/* Turns until one finds nothing, the HTTP deadlines looked at in each. */
+static void settle(io_thread *t, uint64_t want) {
+    do t->next_sweep = 0; while (io_turn(t, 0) != 0 || t->nresume);
+    __atomic_store_n(&t->settle_have, want, __ATOMIC_RELEASE);
+    uint64_t one = 1;
+    ssize_t w = write(t->io->efd, &one, sizeof one); (void)w;
+}
+
+uint64_t ocd_ioloop_settle_harness(ocd_ioloop *io) {
+    if (!io || !io->threaded) return 0;
+    uint64_t n = ++io->settle_n, one = 1;
+    for (int i = 0; i < io->n; i++) {
+        __atomic_store_n(&io->t[i].settle_want, n, __ATOMIC_RELEASE);
+        ssize_t w = write(io->t[i].wake, &one, sizeof one); (void)w;
+    }
+    return n;
+}
+
+int ocd_ioloop_settled_harness(ocd_ioloop *io, uint64_t n) {
+    if (!io || !io->threaded) return 1;
+    for (int i = 0; i < io->n; i++)
+        if (__atomic_load_n(&io->t[i].settle_have, __ATOMIC_ACQUIRE) < n) return 0;
+    pthread_mutex_lock(&io->emu);
+    int none = io->eh == NULL;
+    pthread_mutex_unlock(&io->emu);
+    return none;
+}
+#endif
+
 static void *io_main(void *p) {
     io_thread *t = p;
-    while (!__atomic_load_n(&t->stop, __ATOMIC_ACQUIRE)) io_turn(t, 500);
+    while (!__atomic_load_n(&t->stop, __ATOMIC_ACQUIRE)) {
+        io_turn(t, 500);
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+        uint64_t want = __atomic_load_n(&t->settle_want, __ATOMIC_ACQUIRE);
+        if (want != t->settle_have) settle(t, want);
+#endif
+    }
     return NULL;
 }
 

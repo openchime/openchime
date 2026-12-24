@@ -2,6 +2,7 @@
  * them, joining and leaving, their managers and groups, and the read cursor. */
 
 #include "ocd/dbwriter.priv.h"
+#include "oct/url.h"
 
 /* Does a *named channel* (kind='channel', not a DM) exist? The channel-
  * management ops (join/leave/invite/remove) operate only on named channels;
@@ -53,6 +54,23 @@ ocd_dbres *ocd_dbw_process_get_channel_description(sqlite3 *db, const ocd_job *j
     return r;
 }
 
+/* One channel's CHANNEL_INFO, read for the asker alone (GET_CHANNEL_INFO): who
+ * made it and manages it with the rest. Refused as the description is to
+ * someone who may not read the channel. */
+ocd_dbres *ocd_dbw_process_get_channel_info(sqlite3 *db, const ocd_job *j) {
+    ocd_dbres *r = calloc(1, sizeof *r);
+    if (!r) return NULL;
+    r->conn_id = j->conn_id;
+    r->channel_id = j->channel_id;
+    if (!ocd_dbw_channel_read_access(db, j->channel_id, j->user_id) ||
+        !ocd_dbw_load_channel_info(db, j->channel_id, j->user_id, r)) {
+        r->type = OCD_RES_LIST_ERR; r->err_code = OCW_ERR_UNKNOWN_CHANNEL; return r;
+    }
+    r->type = OCD_RES_CHANNEL_INFO;
+    r->ch_reply_only = 1;
+    return r;
+}
+
 /* Is `user_id` in a group that `channel_id` has? */
 int ocd_dbw_member_via_group(sqlite3 *db, uint64_t channel_id, uint64_t user_id) {
     sqlite3_stmt *st = NULL;
@@ -77,6 +95,27 @@ static int member_only_via_group(sqlite3 *db, uint64_t channel_id, uint64_t user
     if (sqlite3_step(st) == SQLITE_ROW) only = sqlite3_column_int(st, 0) == 0;
     sqlite3_finalize(st);
     return only && ocd_dbw_member_via_group(db, channel_id, user_id);
+}
+
+/* Public channel `channel_id` made by `uid`: channel_created, to whoever
+ * takes it, whatever their channels. */
+static void owh_channel_created(sqlite3 *db, uint64_t channel_id, uint64_t uid, const char *name, size_t nlen, uint64_t created) {
+    size_t n = 0;
+    uint64_t *ids = ocd_dbw_owh_wanted(db, 0, "channel_created", &n);
+    if (!n) { free(ids); return; }
+    owh_sb b = { 0 };
+    char ets[32];
+    ocd_dbw_owh_event_ts(ets);
+    ocd_dbw_sb_fmt(&b, "{\"type\":\"channel_created\",\"channel\":{\"id\":\"C%llu\",\"is_channel\":true,\"name\":",
+                   (unsigned long long)channel_id);
+    ocd_dbw_sb_json(&b, name, nlen);
+    ocd_dbw_sb_str(&b, ",\"name_normalized\":");
+    ocd_dbw_sb_json(&b, name, nlen);
+    ocd_dbw_sb_fmt(&b, ",\"created\":%llu,\"creator\":\"U%llu\",\"is_shared\":false,\"is_org_shared\":false},"
+                   "\"event_ts\":\"%s\"}", (unsigned long long)(created / 1000u), (unsigned long long)uid, ets);
+    if (!b.bad) ocd_dbw_owh_queue(db, ids, n, b.p);
+    free(b.p);
+    free(ids);
 }
 
 /* `channel_id` renamed (`what` channel_rename), archived or unarchived, by `uid`. */
@@ -108,6 +147,39 @@ static void owh_channel(sqlite3 *db, uint64_t channel_id, uint64_t uid, const ch
     if (!b.bad) ocd_dbw_owh_queue(db, ids, n, b.p);
     free(b.p);
     free(ids);
+}
+
+/* `uid` set `channel_id`'s topic or purpose (`field`) to `v` (`vlen` bytes;
+ * none: cleared): the message Slack posts for it, channel_topic or
+ * channel_purpose, with the new text in `field`. */
+static void owh_said(sqlite3 *db, uint64_t channel_id, uint64_t uid, const char *field, const char *v, size_t vlen) {
+    owh_sb text = { 0 }, extra = { 0 };
+    char sub[24];
+    snprintf(sub, sizeof sub, "channel_%s", field);
+    if (vlen) {
+        ocd_dbw_sb_fmt(&text, "<@U%llu> set the channel %s: ", (unsigned long long)uid, field);
+        ocd_dbw_sb_add(&text, v, vlen);
+    } else ocd_dbw_sb_fmt(&text, "<@U%llu> cleared the channel %s", (unsigned long long)uid, field);
+    ocd_dbw_sb_fmt(&extra, ",\"%s\":", field);
+    ocd_dbw_sb_json(&extra, vlen ? v : "", vlen);
+    if (!text.bad && !extra.bad) ocd_dbw_owh_subtype(db, channel_id, uid, sub, text.p, extra.p);
+    free(text.p);
+    free(extra.p);
+}
+
+/* `uid` renamed `channel_id` from `old` to `name`: channel_name. */
+static void owh_renamed(sqlite3 *db, uint64_t channel_id, uint64_t uid, const char *old, const char *name, size_t nlen) {
+    owh_sb text = { 0 }, extra = { 0 };
+    ocd_dbw_sb_fmt(&text, "<@U%llu> has renamed the channel from \"%s\" to \"", (unsigned long long)uid, old ? old : "");
+    ocd_dbw_sb_add(&text, name, nlen);
+    ocd_dbw_sb_str(&text, "\"");
+    ocd_dbw_sb_str(&extra, ",\"old_name\":");
+    ocd_dbw_sb_jstr(&extra, old);
+    ocd_dbw_sb_str(&extra, ",\"name\":");
+    ocd_dbw_sb_json(&extra, name, nlen);
+    if (!text.bad && !extra.bad) ocd_dbw_owh_subtype(db, channel_id, uid, "channel_name", text.p, extra.p);
+    free(text.p);
+    free(extra.p);
 }
 
 /* A channel's groups, in the order they were added. */
@@ -208,14 +280,14 @@ int ocd_dbw_load_channel_info(sqlite3 *db, uint64_t channel_id, uint64_t actor, 
     sqlite3_stmt *st = NULL;
     int found = 0;
     sqlite3_prepare_v2(db,
-        "SELECT kind, name, is_public, created_at_ms, topic, archived_at_ms, e2e, COALESCE(created_by,0) "
+        "SELECT kind, name, is_public, created_at_ms, topic, archived_at_ms, e2e, COALESCE(created_by,0), post_policy, call_policy, hidden_tabs "
         "  FROM channels WHERE id=?;",
         -1, &st, NULL);
     sqlite3_bind_int64(st, 1, (sqlite3_int64)channel_id);
     if (sqlite3_step(st) == SQLITE_ROW) {
         const unsigned char *kn = sqlite3_column_text(st, 0);
         const unsigned char *nm = sqlite3_column_text(st, 1);
-        r->ch_kind       = (kn && strcmp((const char *)kn, "dm") == 0) ? OCW_CHANNEL_KIND_DM : OCW_CHANNEL_KIND;
+        r->ch_kind       = ocd_dbw_kind_code((const char *)kn);
         r->ch_name       = strdup(nm ? (const char *)nm : "");
         r->ch_is_public  = (uint8_t)(sqlite3_column_int(st, 2) != 0);
         r->ch_created_at = (uint64_t)sqlite3_column_int64(st, 3);
@@ -224,6 +296,9 @@ int ocd_dbw_load_channel_info(sqlite3 *db, uint64_t channel_id, uint64_t actor, 
         r->ch_archived   = (uint8_t)(sqlite3_column_type(st, 5) != SQLITE_NULL);
         r->ch_e2e        = (uint8_t)(sqlite3_column_int(st, 6) != 0);
         r->ch_creator    = (uint64_t)sqlite3_column_int64(st, 7);
+        r->ch_post_policy = (uint8_t)sqlite3_column_int(st, 8);
+        r->ch_call_policy = (uint8_t)sqlite3_column_int(st, 9);
+        r->ch_hidden_tabs = (uint8_t)sqlite3_column_int(st, 10);
         r->channel_id    = channel_id;
         found = 1;
     }
@@ -270,6 +345,15 @@ static void channel_change_notice(sqlite3 *db, const ocd_job *j, const char *wha
     char *who = ocd_dbw_audit_name_of(db, j->user_id);
     ocd_dbw_notice_channel(db, j->channel_id, "@%s %s", who ? who : "someone", what);
     free(who);
+}
+
+/* Everyone still in `channel_id` told its state (CHANNEL_INFO, fanned out),
+ * so a member list open elsewhere follows a join, a leave or a removal: they
+ * went to the person who acted alone, and every other open list stayed as it
+ * was until its channel was opened again. */
+static void members_told(sqlite3 *db, uint64_t channel_id, ocd_dbres *r) {
+    r->ch_fanout = 1;
+    ocd_dbw_load_members(db, channel_id, r);
 }
 
 /* Is `user_id` a manager of `channel_id` (REQ-036b)? */
@@ -368,13 +452,21 @@ ocd_dbres *ocd_dbw_process_update_channel(sqlite3 *db, const ocd_job *j) {
     sqlite3_stmt *st = NULL;
     sqlite3_prepare_v2(db, "SELECT kind FROM channels WHERE id=?;", -1, &st, NULL);
     sqlite3_bind_int64(st, 1, (sqlite3_int64)j->channel_id);
-    int exists = 0, is_dm = 0;
+    int exists = 0, is_dm = 0, is_search = 0;
     if (sqlite3_step(st) == SQLITE_ROW) {
         const unsigned char *kn = sqlite3_column_text(st, 0);
         exists = 1; is_dm = (kn && strcmp((const char *)kn, "dm") == 0);
+        is_search = (kn && strcmp((const char *)kn, "search") == 0);
     }
     sqlite3_finalize(st);
     if (!exists) { r->type = OCD_RES_CHANNEL_ERR; r->err_code = OCW_ERR_UNKNOWN_CHANNEL; return r; }
+    /* A search channel is changed by its query alone (SEARCH-CHANNELS.md): no
+     * rename, topic, visibility or archive. */
+    if (is_search) {
+        r->type = OCD_RES_CHANNEL_ERR;
+        r->err_code = ocd_dbw_is_member(db, j->channel_id, j->user_id) ? OCW_ERR_SEARCH_CHANNEL : OCW_ERR_UNKNOWN_CHANNEL;
+        return r;
+    }
     /* A DM has no name to rename, no topic worth setting, and archiving one is
      * "close the conversation" — a different feature (REQ-235-adjacent), not
      * this one. */
@@ -396,23 +488,68 @@ ocd_dbres *ocd_dbw_process_update_channel(sqlite3 *db, const ocd_job *j) {
         if (vlen > OCW_MAX_TOPIC) {
             r->type = OCD_RES_CHANNEL_ERR; r->err_code = OCW_ERR_INVALID_CHANNEL; return r;
         }
+        int own = ocd_dbw_owh_txn_begin(db);
         sqlite3_prepare_v2(db, "UPDATE channels SET topic=? WHERE id=?;", -1, &st, NULL);
         if (vlen) sqlite3_bind_text(st, 1, j->ch_name, (int)vlen, SQLITE_STATIC);
         else      sqlite3_bind_null(st, 1);          /* "" clears the topic */
         sqlite3_bind_int64(st, 2, (sqlite3_int64)j->channel_id);
         sqlite3_step(st); sqlite3_finalize(st);
+        owh_said(db, j->channel_id, j->user_id, "topic", j->ch_name, vlen);
+        ocd_dbw_owh_txn_end(db, own);
         ocd_dbw_audit_actor_in(db, OCD_AUDIT_ADMIN, "channel.topic", j->user_id, j->channel_id, 0, NULL, 1, NULL);
+    } else if (j->chup_op == OCW_CHUP_CALLS_EVERYONE || j->chup_op == OCW_CHUP_CALLS_MANAGERS ||
+               j->chup_op == OCW_CHUP_CALLS_NOBODY) {
+        /* Who may start a call from it (REQ-301): a manager of the channel, an
+         * admin or an owner sets it, as they rename and archive it. */
+        if (!ocd_role_can_moderate(role) && !is_channel_manager(db, j->channel_id, j->user_id)) {
+            r->type = OCD_RES_CHANNEL_ERR; r->err_code = OCW_ERR_FORBIDDEN; return r;
+        }
+        int pol = j->chup_op == OCW_CHUP_CALLS_MANAGERS ? (int)OCW_CALLS_MANAGERS
+                : j->chup_op == OCW_CHUP_CALLS_NOBODY   ? (int)OCW_CALLS_NOBODY : (int)OCW_CALLS_EVERYONE;
+        sqlite3_prepare_v2(db, "UPDATE channels SET call_policy=? WHERE id=?;", -1, &st, NULL);
+        sqlite3_bind_int  (st, 1, pol);
+        sqlite3_bind_int64(st, 2, (sqlite3_int64)j->channel_id);
+        sqlite3_step(st); sqlite3_finalize(st);
+        static const char *const WHO[] = { "everyone", "managers", "nobody" };
+        ocd_dbw_audit_actor_in(db, OCD_AUDIT_ADMIN, "channel.call_policy", j->user_id, j->channel_id, 0,
+                               WHO[pol], 1, NULL);
+        static const char *const SAID[] = { "let everyone start calls here again.",
+                                            "let only this channel's managers and admins start calls here.",
+                                            "turned off starting calls here." };
+        channel_change_notice(db, j, SAID[pol]);
+    } else if (j->chup_op >= OCW_CHUP_HIDE_FILES && j->chup_op <= OCW_CHUP_SHOW_PINS) {
+        /* A tab hidden for everyone in it, or shown again (REQ-397): by those
+         * who may change its bookmarks, and not while it is archived. */
+        if (!ocd_role_can_moderate(role) && !is_channel_manager(db, j->channel_id, j->user_id)) {
+            r->type = OCD_RES_CHANNEL_ERR; r->err_code = OCW_ERR_FORBIDDEN; return r;
+        }
+        if (ocd_dbw_channel_is_archived(db, j->channel_id)) {
+            r->type = OCD_RES_CHANNEL_ERR; r->err_code = OCW_ERR_CHANNEL_ARCHIVED; return r;
+        }
+        int bit = j->chup_op == OCW_CHUP_HIDE_FILES || j->chup_op == OCW_CHUP_SHOW_FILES ? (int)OCW_TAB_FILES : (int)OCW_TAB_PINS;
+        int hide = j->chup_op == OCW_CHUP_HIDE_FILES || j->chup_op == OCW_CHUP_HIDE_PINS;
+        sqlite3_prepare_v2(db, hide ? "UPDATE channels SET hidden_tabs = hidden_tabs | ?1 WHERE id=?2;"
+                                    : "UPDATE channels SET hidden_tabs = hidden_tabs & ~?1 WHERE id=?2;", -1, &st, NULL);
+        sqlite3_bind_int  (st, 1, bit);
+        sqlite3_bind_int64(st, 2, (sqlite3_int64)j->channel_id);
+        sqlite3_step(st); sqlite3_finalize(st);
+        ocd_dbw_audit_actor_in(db, OCD_AUDIT_ADMIN, "channel.tabs", j->user_id, j->channel_id, 0,
+                               hide ? (bit == (int)OCW_TAB_FILES ? "files hidden" : "pins hidden")
+                                    : (bit == (int)OCW_TAB_FILES ? "files shown" : "pins shown"), 1, NULL);
     } else if (j->chup_op == OCW_CHUP_DESCRIPTION) {
         /* Any member, on the topic's reasoning (ARCH-93): it is visible to
          * everyone in the channel and a wrong one is corrected in seconds. */
         if (vlen > OCW_MAX_DESCRIPTION) {
             r->type = OCD_RES_CHANNEL_ERR; r->err_code = OCW_ERR_INVALID_CHANNEL; return r;
         }
+        int own = ocd_dbw_owh_txn_begin(db);
         sqlite3_prepare_v2(db, "UPDATE channels SET description=? WHERE id=?;", -1, &st, NULL);
         if (vlen) sqlite3_bind_text(st, 1, j->ch_name, (int)vlen, SQLITE_STATIC);
         else      sqlite3_bind_null(st, 1);          /* "" clears it */
         sqlite3_bind_int64(st, 2, (sqlite3_int64)j->channel_id);
         sqlite3_step(st); sqlite3_finalize(st);
+        owh_said(db, j->channel_id, j->user_id, "purpose", j->ch_name, vlen);   /* Slack's purpose */
+        ocd_dbw_owh_txn_end(db, own);
         ocd_dbw_audit_actor_in(db, OCD_AUDIT_ADMIN, "channel.description", j->user_id, j->channel_id, 0, NULL, 1, NULL);
         channel_change_notice(db, j, vlen ? "changed this channel's description." : "cleared this channel's description.");
         /* Announced on its own frame, not CHANNEL_INFO: the text does not ride
@@ -446,11 +583,18 @@ ocd_dbres *ocd_dbw_process_update_channel(sqlite3 *db, const ocd_job *j) {
         if (taken) { r->type = OCD_RES_CHANNEL_ERR; r->err_code = OCW_ERR_CHANNEL_EXISTS; return r; }
 
         int own = ocd_dbw_owh_txn_begin(db);
+        char *was = NULL;
+        sqlite3_prepare_v2(db, "SELECT COALESCE(name,'') FROM channels WHERE id=?;", -1, &st, NULL);
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)j->channel_id);
+        if (sqlite3_step(st) == SQLITE_ROW) was = strdup((const char *)sqlite3_column_text(st, 0));
+        sqlite3_finalize(st);
         sqlite3_prepare_v2(db, "UPDATE channels SET name=? WHERE id=?;", -1, &st, NULL);
         sqlite3_bind_text(st, 1, j->ch_name, (int)vlen, SQLITE_STATIC);
         sqlite3_bind_int64(st, 2, (sqlite3_int64)j->channel_id);
         sqlite3_step(st); sqlite3_finalize(st);
         owh_channel(db, j->channel_id, j->user_id, "channel_rename");
+        owh_renamed(db, j->channel_id, j->user_id, was, j->ch_name, vlen);
+        free(was);
         ocd_dbw_owh_txn_end(db, own);
         /* The id is untouched, so membership, history and cursors all follow the
          * rename for free — nothing durable was ever keyed on the name. */
@@ -491,6 +635,21 @@ ocd_dbres *ocd_dbw_process_update_channel(sqlite3 *db, const ocd_job *j) {
         ocd_dbw_audit_actor_in(db, OCD_AUDIT_ADMIN, pub ? "channel.public" : "channel.private",
                        j->user_id, j->channel_id, 0, NULL, 1, NULL);
         channel_change_notice(db, j, pub ? "made this channel public." : "made this channel private.");
+    } else if (j->chup_op == OCW_CHUP_POST_MANAGERS || j->chup_op == OCW_CHUP_POST_EVERYONE) {
+        /* Who may post: a manager of the channel, an admin or an owner sets it,
+         * as they rename and archive it. */
+        if (!ocd_role_can_moderate(role) && !is_channel_manager(db, j->channel_id, j->user_id)) {
+            r->type = OCD_RES_CHANNEL_ERR; r->err_code = OCW_ERR_FORBIDDEN; return r;
+        }
+        int restrict_ = (j->chup_op == OCW_CHUP_POST_MANAGERS);
+        sqlite3_prepare_v2(db, "UPDATE channels SET post_policy=? WHERE id=?;", -1, &st, NULL);
+        sqlite3_bind_int  (st, 1, restrict_ ? (int)OCW_POST_MANAGERS : (int)OCW_POST_EVERYONE);
+        sqlite3_bind_int64(st, 2, (sqlite3_int64)j->channel_id);
+        sqlite3_step(st); sqlite3_finalize(st);
+        ocd_dbw_audit_actor_in(db, OCD_AUDIT_ADMIN, "channel.post_policy", j->user_id, j->channel_id, 0,
+                               restrict_ ? "managers" : "everyone", 1, NULL);
+        channel_change_notice(db, j, restrict_ ? "let only this channel's managers and admins post here."
+                                               : "let everyone post here again.");
     } else if (j->chup_op == OCW_CHUP_ARCHIVE || j->chup_op == OCW_CHUP_UNARCHIVE) {
         if (!ocd_role_can_moderate(role) && !is_channel_manager(db, j->channel_id, j->user_id)) {
             r->type = OCD_RES_CHANNEL_ERR; r->err_code = OCW_ERR_FORBIDDEN; return r;
@@ -528,6 +687,12 @@ ocd_dbres *ocd_dbw_process_create_channel(sqlite3 *db, const ocd_job *j) {
     if (nlen == 0 || nlen > OCW_MAX_CHANNEL_NAME) {
         r->type = OCD_RES_CHANNEL_ERR; r->err_code = OCW_ERR_INVALID_CHANNEL; return r;
     }
+    /* Its topic and description, made with it, held to the bounds setting
+     * them later is (UPDATE_CHANNEL). */
+    size_t tlen = j->ch_topic ? strlen(j->ch_topic) : 0, dlen = j->ch_descr ? strlen(j->ch_descr) : 0;
+    if (tlen > OCW_MAX_TOPIC || dlen > OCW_MAX_DESCRIPTION) {
+        r->type = OCD_RES_CHANNEL_ERR; r->err_code = OCW_ERR_INVALID_CHANNEL; return r;
+    }
 
     /* Names are unique case-insensitively (migration 0020). Check first so the
      * caller gets a specific "that name is taken" rather than a generic internal
@@ -543,12 +708,16 @@ ocd_dbres *ocd_dbw_process_create_channel(sqlite3 *db, const ocd_job *j) {
     }
 
     sqlite3_prepare_v2(db,
-        "INSERT INTO channels(kind,name,is_public,created_at_ms,created_by) VALUES('channel',?,?,?,?);",
+        "INSERT INTO channels(kind,name,is_public,created_at_ms,created_by,topic,description) "
+        "VALUES('channel',?,?,?,?,?,?);",
         -1, &st, NULL);
     sqlite3_bind_text(st, 1, j->ch_name, (int)nlen, SQLITE_STATIC);
     sqlite3_bind_int64(st, 2, j->ch_is_public ? 1 : 0);
-    sqlite3_bind_int64(st, 3, (sqlite3_int64)dbw_now_ms());
+    uint64_t made_at = dbw_now_ms();
+    sqlite3_bind_int64(st, 3, (sqlite3_int64)made_at);
     sqlite3_bind_int64(st, 4, (sqlite3_int64)j->user_id);
+    if (tlen) sqlite3_bind_text(st, 5, j->ch_topic, (int)tlen, SQLITE_STATIC); else sqlite3_bind_null(st, 5);   /* none, as a cleared one is */
+    if (dlen) sqlite3_bind_text(st, 6, j->ch_descr, (int)dlen, SQLITE_STATIC); else sqlite3_bind_null(st, 6);
     int rc = sqlite3_step(st);
     sqlite3_finalize(st);
     if (rc != SQLITE_DONE) {
@@ -564,8 +733,10 @@ ocd_dbres *ocd_dbw_process_create_channel(sqlite3 *db, const ocd_job *j) {
     sqlite3_bind_int64(st, 3, (sqlite3_int64)dbw_now_ms());
     sqlite3_step(st);
     sqlite3_finalize(st);
-    /* A new public channel, said where the workspace is told to say it. */
+    /* A new public channel, said where the workspace is told to say it, and to
+     * the apps and webhooks that listen for one. */
     if (j->ch_is_public) {
+        owh_channel_created(db, cid, j->user_id, j->ch_name, nlen, made_at);
         char *who = ocd_dbw_audit_name_of(db, j->user_id);
         ocd_dbw_notice_named(db, ocd_config_get()->notice_channel_created, "@%s created #%.*s.",
                      who ? who : "someone", (int)nlen, j->ch_name);
@@ -579,6 +750,30 @@ ocd_dbres *ocd_dbw_process_create_channel(sqlite3 *db, const ocd_job *j) {
 
 /* List the channels visible to the user: every public channel plus any private
  * channel they belong to, each flagged with whether they are a member. */
+/* CHANNEL_VISITED: the member opened the channel. Stamped at most once an hour
+ * a channel, so switching back and forth writes nothing; not a member, nothing.
+ * Nobody is answered: the stamp is read with the next CHANNEL_LIST. */
+#define OCD_VISIT_COALESCE_MS (60u * 60u * 1000u)
+ocd_dbres *ocd_dbw_process_channel_visited(sqlite3 *db, const ocd_job *j) {
+    ocd_dbres *r = calloc(1, sizeof *r);
+    if (!r) return NULL;
+    r->conn_id = j->conn_id;
+    r->type = OCD_RES_OK;
+    int64_t now = (int64_t)dbw_now_ms();
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(db,
+            "UPDATE channel_members SET last_visit_ms=?3 WHERE channel_id=?1 AND user_id=?2 "
+            "AND ?3 - last_visit_ms >= ?4;", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)j->channel_id);
+        sqlite3_bind_int64(st, 2, (sqlite3_int64)j->user_id);
+        sqlite3_bind_int64(st, 3, now);
+        sqlite3_bind_int64(st, 4, (sqlite3_int64)OCD_VISIT_COALESCE_MS);
+        sqlite3_step(st);
+    }
+    sqlite3_finalize(st);
+    return r;
+}
+
 ocd_dbres *ocd_dbw_process_list_channels(sqlite3 *db, const ocd_job *j) {
     ocd_dbres *r = calloc(1, sizeof *r);
     if (!r) return NULL;
@@ -623,7 +818,7 @@ ocd_dbres *ocd_dbw_process_list_channels(sqlite3 *db, const ocd_job *j) {
         "       AND NOT EXISTS(SELECT 1 FROM muted_users mu "
         "                       WHERE mu.user_id=?1 AND mu.muted_id=x.author_id) "
         /* Nor what a block withheld from them, which they never receive. */
-        "       AND NOT EXISTS(SELECT 1 FROM withheld_messages wm WHERE wm.user_id=?1 AND wm.message_id=x.id) "
+        "       AND NOT EXISTS(SELECT 1 FROM withheld_messages wm WHERE wm.user_id=?1 AND wm.message_id=x.id)" " AND" OCD_SQL_ABOVE_FLOOR("?1", "x.id") " "
         "       AND ( EXISTS(SELECT 1 FROM priority_people pp "
         "                     WHERE pp.user_id=?1 AND pp.person_id=x.author_id) "
         "          OR COALESCE((SELECT np.level FROM notification_prefs np "
@@ -653,18 +848,28 @@ ocd_dbres *ocd_dbw_process_list_channels(sqlite3 *db, const ocd_job *j) {
         "  COALESCE((SELECT EXISTS(SELECT 1 FROM actions ac WHERE ac.message_id=x.id) FROM messages x "
         "     WHERE x.channel_id=c.id AND (x.parent_id IS NULL OR x.also_channel=1) AND x.deleted_at_ms IS NULL "
         "     ORDER BY x.id DESC LIMIT 1),0), "
-        "  c.e2e "
+        "  c.e2e, "
+        /* When I last opened it, or joined it when never; and whether I am in
+         * it myself rather than only through a group. */
+        "  COALESCE((SELECT CASE WHEN m.last_visit_ms > 0 THEN m.last_visit_ms ELSE m.joined_at_ms END "
+        "             FROM channel_members m WHERE m.channel_id=c.id AND m.user_id=?1),0), "
+        "  COALESCE((SELECT m.direct FROM channel_members m WHERE m.channel_id=c.id AND m.user_id=?1),0), c.post_policy, COALESCE((SELECT m3.closed FROM channel_members m3 WHERE m3.channel_id=c.id AND m3.user_id=?1), 0), c.call_policy , "
+        "  COALESCE((SELECT dc.message_id FROM delivery_cursors dc "
+        "             WHERE dc.user_id=?1 AND dc.channel_id=c.id),0), "
+        "  (SELECT COUNT(*) FROM channel_members mc WHERE mc.channel_id=c.id), c.hidden_tabs "
         /* A call's chat is the call's, reached from the call, and in no list
          * of conversations (CALLS.md §1). */
         "FROM channels c WHERE c.call_id IS NULL AND ( "
         "  (c.kind='channel' AND (c.is_public=1 OR EXISTS(SELECT 1 FROM channel_members m WHERE m.channel_id=c.id AND m.user_id=?1))) "
-        "  OR (c.kind='dm' AND EXISTS(SELECT 1 FROM channel_members m WHERE m.channel_id=c.id AND m.user_id=?1)) "
+        "  OR (c.kind IN ('dm','search') AND EXISTS(SELECT 1 FROM channel_members m WHERE m.channel_id=c.id AND m.user_id=?1)) ) "
         /* An archived channel is hidden from the default list unless you are a
          * member of it (REQ-035) — hidden, not deleted: a member keeps the way
          * back in, and its history stays searchable for everyone who could read
-         * it before. */
+         * it before. Of the whole list: AND binds tighter than OR, and inside
+         * the parentheses above it held for DMs alone, so an archived public
+         * channel stayed in everyone's list. */
         "  AND (c.archived_at_ms IS NULL "
-        "       OR EXISTS(SELECT 1 FROM channel_members m WHERE m.channel_id=c.id AND m.user_id=?1)) ) "
+        "       OR EXISTS(SELECT 1 FROM channel_members m WHERE m.channel_id=c.id AND m.user_id=?1)) "
         "ORDER BY c.id;", -1, &st, NULL);
     sqlite3_bind_int64(st, 1, (sqlite3_int64)j->user_id);
     /* ?2 is the preview length. An unbound parameter is NULL, and
@@ -682,7 +887,7 @@ ocd_dbres *ocd_dbw_process_list_channels(sqlite3 *db, const ocd_job *j) {
         arr[n].name       = strdup(nm ? (const char *)nm : "");
         arr[n].is_public  = (uint8_t)(sqlite3_column_int(st, 2) != 0);
         arr[n].joined     = (uint8_t)(sqlite3_column_int(st, 3) != 0);
-        arr[n].kind       = (kn && strcmp((const char *)kn, "dm") == 0) ? OCW_CHANNEL_KIND_DM : OCW_CHANNEL_KIND;
+        arr[n].kind       = ocd_dbw_kind_code((const char *)kn);
         arr[n].last_message_at = (uint64_t)sqlite3_column_int64(st, 5);
         arr[n].unread          = (uint32_t)sqlite3_column_int64(st, 6);
         arr[n].peer_id         = (uint64_t)sqlite3_column_int64(st, 7);
@@ -695,6 +900,14 @@ ocd_dbres *ocd_dbw_process_list_channels(sqlite3 *db, const ocd_job *j) {
         arr[n].preview_author  = (uint64_t)sqlite3_column_int64(st, 12);
         arr[n].preview_action  = (uint8_t)(sqlite3_column_int(st, 13) != 0);
         arr[n].e2e             = (uint8_t)(sqlite3_column_int(st, 14) != 0);
+        arr[n].last_visit      = (uint64_t)sqlite3_column_int64(st, 15);
+        arr[n].may_leave       = (uint8_t)(sqlite3_column_int(st, 16) != 0);
+        arr[n].post_policy     = (uint8_t)sqlite3_column_int(st, 17);
+        arr[n].closed          = (uint8_t)(sqlite3_column_int(st, 18) != 0);
+        arr[n].call_policy     = (uint8_t)sqlite3_column_int(st, 19);
+        arr[n].read_upto       = (uint64_t)sqlite3_column_int64(st, 20);
+        arr[n].member_count    = (uint32_t)sqlite3_column_int64(st, 21);
+        arr[n].hidden_tabs     = (uint8_t)sqlite3_column_int(st, 22);
         /* An encrypted DM's latest body is ciphertext: no preview of it. */
         if (arr[n].e2e) { free(arr[n].preview); arr[n].preview = NULL; arr[n].preview_action = 0; }
         arr[n].n_peers         = 0;
@@ -730,6 +943,8 @@ ocd_dbres *ocd_dbw_process_list_channels(sqlite3 *db, const ocd_job *j) {
 
     r->chlist = arr;
     r->n_chlist = n;
+    ocd_dbw_dmconv_pending(db, j->user_id, r);   /* proposals waiting in their DMs, said after the list */
+    ocd_dbw_search_list(db, j->user_id, r);   /* each search channel's query, told beside the list */
     return r;
 }
 
@@ -744,8 +959,10 @@ ocd_dbres *ocd_dbw_process_join_channel(sqlite3 *db, const ocd_job *j) {
     if (!ocd_dbw_named_channel_exists(db, j->channel_id, &is_public)) {
         r->type = OCD_RES_CHANNEL_ERR; r->err_code = OCW_ERR_UNKNOWN_CHANNEL; return r;
     }
+    /* A private channel one is not in is no channel at all to them: "forbidden"
+     * told a stranger it existed. */
     if (!is_public && !ocd_dbw_is_member(db, j->channel_id, j->user_id)) {
-        r->type = OCD_RES_CHANNEL_ERR; r->err_code = OCW_ERR_FORBIDDEN; return r;
+        r->type = OCD_RES_CHANNEL_ERR; r->err_code = OCW_ERR_UNKNOWN_CHANNEL; return r;
     }
     /* A visitor reaches only its own conversation (SCHEMA.md §3bj). */
     if (ocd_dbw_user_is_visitor(db, j->user_id)) {
@@ -754,6 +971,7 @@ ocd_dbres *ocd_dbw_process_join_channel(sqlite3 *db, const ocd_job *j) {
     ocd_dbw_add_membership(db, j->channel_id, j->user_id);
     r->type = OCD_RES_CHANNEL_INFO;
     ocd_dbw_load_channel_info(db, j->channel_id, j->user_id, r);
+    members_told(db, j->channel_id, r);
     return r;
 }
 
@@ -763,7 +981,10 @@ ocd_dbres *ocd_dbw_process_leave_channel(sqlite3 *db, const ocd_job *j) {
     if (!r) return NULL;
     r->conn_id = j->conn_id;
 
-    if (!ocd_dbw_named_channel_exists(db, j->channel_id, NULL)) {
+    if (ocd_dbw_leave_group_dm(db, j, r)) return r;         /* a group message (REQ-056) */
+    /* A search channel is left as any channel is (SEARCH-CHANNELS.md). */
+    if (!ocd_dbw_named_channel_exists(db, j->channel_id, NULL) &&
+        !(ocd_dbw_search_channel(db, j->channel_id, NULL, 0, NULL, NULL) && ocd_dbw_is_member(db, j->channel_id, j->user_id))) {
         r->type = OCD_RES_CHANNEL_ERR; r->err_code = OCW_ERR_UNKNOWN_CHANNEL; return r;
     }
     /* In only through a group, a leave would change nothing: the group keeps
@@ -777,6 +998,7 @@ ocd_dbres *ocd_dbw_process_leave_channel(sqlite3 *db, const ocd_job *j) {
 
     r->type = OCD_RES_CHANNEL_INFO;
     ocd_dbw_load_channel_info(db, j->channel_id, j->user_id, r);   /* ch_joined now 0 */
+    members_told(db, j->channel_id, r);
     return r;
 }
 
@@ -810,6 +1032,7 @@ ocd_dbres *ocd_dbw_process_remove_channel(sqlite3 *db, const ocd_job *j) {
         r->type = OCD_RES_CHANNEL_INFO;
         ocd_dbw_load_channel_info(db, j->channel_id, j->user_id, r);
         ocd_dbw_fill_briefs(db, r);
+        members_told(db, j->channel_id, r);
         return r;
     }
     if (ocd_dbw_membership_sync(db, j->channel_id, j->target_user_id, 0) < 0) {
@@ -823,6 +1046,7 @@ ocd_dbres *ocd_dbw_process_remove_channel(sqlite3 *db, const ocd_job *j) {
     r->type = OCD_RES_CHANNEL_INFO;
     ocd_dbw_load_channel_info(db, j->channel_id, j->user_id, r);
     ocd_dbw_fill_briefs(db, r);
+    members_told(db, j->channel_id, r);
     return r;
 }
 
@@ -865,4 +1089,245 @@ ocd_dbres *ocd_dbw_process_set_read_cursor(sqlite3 *db, const ocd_job *j) {
     r->user_id = j->user_id;
     r->message_id = j->message_id;
     return r;
+}
+
+/* Sections a person's sidebar could have (REQ-234, ocw_sidebar_suggestions), from
+ * the channels they are in: named, not archived, never a DM or a call's chat.
+ * What the daemon itself says in a channel is not somebody posting. */
+ocd_dbres *ocd_dbw_process_sidebar_suggestions(sqlite3 *db, const ocd_job *j) {
+    ocd_dbres *r = calloc(1, sizeof *r);
+    if (!r) return NULL;
+    r->conn_id = j->conn_id;
+    r->type = OCD_RES_SIDEBAR_SUGGESTIONS;
+    ocw_suggestion *by = calloc(OCW_MAX_SUGGESTIONS, sizeof *by);
+    sqlite3_stmt *st = NULL;
+    if (by && sqlite3_prepare_v2(db,
+            "SELECT c.id, c.created_at_ms, "
+            "  COUNT(DISTINCT CASE WHEN m.created_at_ms / 86400000 > ?2 / 86400000 - 14 THEN m.created_at_ms / 86400000 END), "
+            "  COUNT(m.id), COUNT(DISTINCT m.author_id) "
+            "FROM channel_members cm JOIN channels c ON c.id = cm.channel_id "
+            "LEFT JOIN messages m ON m.channel_id = c.id AND m.kind = 0 AND m.deleted_at_ms IS NULL "
+            "                    AND m.created_at_ms > ?2 - 30 * 86400000 "
+            "WHERE cm.user_id = ?1 AND c.kind = 'channel' AND c.archived_at_ms IS NULL AND c.call_id IS NULL "
+            "GROUP BY c.id ORDER BY lower(c.name), c.id;", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_int64 now = (sqlite3_int64)dbw_now_ms();
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)j->user_id);
+        sqlite3_bind_int64(st, 2, now);
+        while (sqlite3_step(st) == SQLITE_ROW) {
+            int days = sqlite3_column_int(st, 2), n = sqlite3_column_int(st, 3), people = sqlite3_column_int(st, 4);
+            int k = days >= 8 ? (int)OCW_SUGGEST_OFTEN
+                  : n >= 5 && people <= 3 ? (int)OCW_SUGGEST_ANNOUNCEMENTS
+                  : n == 0 && sqlite3_column_int64(st, 1) <= now - 30ll * 86400000 ? (int)OCW_SUGGEST_QUIET : -1;
+            if (k >= 0 && by[k].n < OCW_MAX_SUGGEST_CHANNELS) by[k].ids[by[k].n++] = (uint64_t)sqlite3_column_int64(st, 0);
+        }
+    }
+    sqlite3_finalize(st);
+    for (unsigned k = 0; by && k < OCW_MAX_SUGGESTIONS; k++) {
+        if (by[k].n < 2) continue;
+        by[k].kind = (uint8_t)k;
+        r->suggest.items[r->suggest.n++] = by[k];
+    }
+    free(by);
+    return r;
+}
+
+/* ---- A channel's bookmarks ---------------------------------------------
+ *
+ * Its standing links, in order under its header: a titled http or https
+ * address, or an OpenChime permalink (a message or a file is bookmarked by its
+ * permalink). Any member reads them; its managers, admins and owners change
+ * them, and nobody does while it is archived. A DM has none. Every change is
+ * answered with the whole list, to every connected member. */
+
+/* An address a bookmark may hold: the whole of it one link MARKDOWN.md §4 makes. */
+static int bm_address_ok(const char *a) {
+    size_t n = strlen(a);
+    if (n == 0 || n > OCW_MAX_BOOKMARK_ADDRESS) return 0;
+    return oct_url_len(a, n, 0) == n || oct_url_permalink_len(a, n, 0) == n;
+}
+
+static void bm_load(sqlite3 *db, uint64_t cid, ocd_dbres *r) {
+    sqlite3_stmt *st = NULL;
+    r->bm_rows = calloc(OCW_MAX_BOOKMARKS, sizeof *r->bm_rows);
+    r->n_bm = 0;
+    if (!r->bm_rows) return;
+    if (sqlite3_prepare_v2(db, "SELECT id, title, address, as_tab FROM channel_bookmarks WHERE channel_id=?1 "
+                               "ORDER BY position, id LIMIT ?2;", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)cid);
+        sqlite3_bind_int(st, 2, (int)OCW_MAX_BOOKMARKS);
+        while (sqlite3_step(st) == SQLITE_ROW && r->n_bm < OCW_MAX_BOOKMARKS) {
+            struct ocd_bookmark_row *b = &r->bm_rows[r->n_bm];
+            b->id = (uint64_t)sqlite3_column_int64(st, 0);
+            b->title = strdup((const char *)sqlite3_column_text(st, 1));
+            b->address = strdup((const char *)sqlite3_column_text(st, 2));
+            b->as_tab = (uint8_t)(sqlite3_column_int(st, 3) != 0);
+            if (!b->title || !b->address) { free(b->title); free(b->address); break; }
+            r->n_bm++;
+        }
+    }
+    sqlite3_finalize(st);
+}
+
+/* The channel's bookmark ids, in order: `ids` holds OCW_MAX_BOOKMARKS. */
+static size_t bm_ids(sqlite3 *db, uint64_t cid, uint64_t *ids) {
+    sqlite3_stmt *st = NULL;
+    size_t n = 0;
+    if (sqlite3_prepare_v2(db, "SELECT id FROM channel_bookmarks WHERE channel_id=?1 ORDER BY position, id;",
+                           -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)cid);
+        while (sqlite3_step(st) == SQLITE_ROW && n < OCW_MAX_BOOKMARKS) ids[n++] = (uint64_t)sqlite3_column_int64(st, 0);
+    }
+    sqlite3_finalize(st);
+    return n;
+}
+
+/* How many of the channel's bookmarks are tabs, `but` not counted. */
+static int bm_tabs(sqlite3 *db, uint64_t cid, uint64_t but) {
+    sqlite3_stmt *st = NULL;
+    int n = 0;
+    if (sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM channel_bookmarks WHERE channel_id=?1 AND as_tab=1 AND id<>?2;",
+                           -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)cid);
+        sqlite3_bind_int64(st, 2, (sqlite3_int64)but);
+        if (sqlite3_step(st) == SQLITE_ROW) n = sqlite3_column_int(st, 0);
+    }
+    sqlite3_finalize(st);
+    return n;
+}
+
+/* Positions 0..n-1 in the order of `ids`: no gaps, after a removal or a move. */
+static void bm_renumber(sqlite3 *db, const uint64_t *ids, size_t n) {
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(db, "UPDATE channel_bookmarks SET position=?1 WHERE id=?2;", -1, &st, NULL) != SQLITE_OK) return;
+    for (size_t i = 0; i < n; i++) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)i);
+        sqlite3_bind_int64(st, 2, (sqlite3_int64)ids[i]);
+        sqlite3_step(st);
+        sqlite3_reset(st);
+    }
+    sqlite3_finalize(st);
+}
+
+ocd_dbres *ocd_dbw_process_bookmarks(sqlite3 *db, const ocd_job *j) {
+    ocd_dbres *r = calloc(1, sizeof *r);
+    if (!r) return NULL;
+    r->conn_id = j->conn_id;
+    r->channel_id = j->channel_id;
+    r->type = OCD_RES_BOOKMARK_ERR;
+    if (!ocd_dbw_channel_exists(db, j->channel_id, NULL)) { r->err_code = OCW_ERR_UNKNOWN_CHANNEL; return r; }
+    if (!ocd_dbw_named_channel_exists(db, j->channel_id, NULL)) { r->err_code = OCW_ERR_INVALID_CHANNEL; return r; }   /* a DM */
+    if (!ocd_dbw_is_member(db, j->channel_id, j->user_id)) { r->err_code = OCW_ERR_NOT_A_MEMBER; return r; }
+    if (j->type == OCD_JOB_LIST_BOOKMARKS) {
+        bm_load(db, j->channel_id, r);
+        r->type = OCD_RES_BOOKMARKS;
+        return r;
+    }
+    uint8_t role = OCW_ROLE_MEMBER;
+    ocd_dbw_user_role(db, j->user_id, &role);
+    if (!ocd_role_can_moderate(role) && !is_channel_manager(db, j->channel_id, j->user_id)) {
+        r->err_code = OCW_ERR_FORBIDDEN; return r;
+    }
+    if (ocd_dbw_channel_is_archived(db, j->channel_id)) { r->err_code = OCW_ERR_CHANNEL_ARCHIVED; return r; }
+    uint64_t ids[OCW_MAX_BOOKMARKS];
+    size_t n = bm_ids(db, j->channel_id, ids), at = n;
+    for (size_t i = 0; i < n; i++) if (ids[i] == j->bm_id) at = i;
+    sqlite3_stmt *st = NULL;
+    if (j->type == OCD_JOB_SET_BOOKMARK) {
+        const char *t = j->bm_title ? j->bm_title : "", *a = j->bm_address ? j->bm_address : "";
+        size_t tl = strlen(t);
+        if (tl == 0 || tl > OCW_MAX_BOOKMARK_TITLE || !bm_address_ok(a) ||
+            (j->bm_id == 0 && n >= OCW_MAX_BOOKMARKS) || (j->bm_id != 0 && at == n)) {
+            r->err_code = OCW_ERR_INVALID_BOOKMARK; return r;
+        }
+        if (j->bm_as_tab && (!oct_url_is_message_link(a) ||   /* a web address is a bookmark, never a tab */
+                             bm_tabs(db, j->channel_id, j->bm_id) >= (int)OCW_MAX_TAB_BOOKMARKS)) {
+            r->err_code = OCW_ERR_INVALID_BOOKMARK; return r;
+        }
+        if (j->bm_id == 0) {
+            sqlite3_prepare_v2(db, "INSERT INTO channel_bookmarks(channel_id, title, address, position, created_by, created_at_ms, as_tab) "
+                                   "VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7);", -1, &st, NULL);
+            sqlite3_bind_int64(st, 1, (sqlite3_int64)j->channel_id);
+            sqlite3_bind_text (st, 2, t, -1, SQLITE_STATIC);
+            sqlite3_bind_text (st, 3, a, -1, SQLITE_STATIC);
+            sqlite3_bind_int64(st, 4, (sqlite3_int64)n);
+            sqlite3_bind_int64(st, 5, (sqlite3_int64)j->user_id);
+            sqlite3_bind_int64(st, 6, (sqlite3_int64)dbw_now_ms());
+            sqlite3_bind_int  (st, 7, j->bm_as_tab ? 1 : 0);
+        } else {
+            sqlite3_prepare_v2(db, "UPDATE channel_bookmarks SET title=?1, address=?2, as_tab=?5 WHERE id=?3 AND channel_id=?4;",
+                               -1, &st, NULL);
+            sqlite3_bind_text (st, 1, t, -1, SQLITE_STATIC);
+            sqlite3_bind_text (st, 2, a, -1, SQLITE_STATIC);
+            sqlite3_bind_int64(st, 3, (sqlite3_int64)j->bm_id);
+            sqlite3_bind_int64(st, 4, (sqlite3_int64)j->channel_id);
+            sqlite3_bind_int  (st, 5, j->bm_as_tab ? 1 : 0);
+        }
+        int rc = sqlite3_step(st);
+        sqlite3_finalize(st);
+        if (rc != SQLITE_DONE) { r->err_code = OCW_ERR_INTERNAL; return r; }
+    } else {
+        if (at == n) { r->err_code = OCW_ERR_INVALID_BOOKMARK; return r; }
+        uint64_t moved = ids[at];
+        memmove(&ids[at], &ids[at + 1], (n - at - 1) * sizeof ids[0]);
+        n--;
+        if (j->type == OCD_JOB_REMOVE_BOOKMARK) {
+            sqlite3_prepare_v2(db, "DELETE FROM channel_bookmarks WHERE id=?1;", -1, &st, NULL);
+            sqlite3_bind_int64(st, 1, (sqlite3_int64)moved);
+            sqlite3_step(st);
+            sqlite3_finalize(st);
+        } else {
+            size_t to = j->bm_position > n ? n : j->bm_position;
+            memmove(&ids[to + 1], &ids[to], (n - to) * sizeof ids[0]);
+            ids[to] = moved;
+            n++;
+        }
+        bm_renumber(db, ids, n);
+    }
+    bm_load(db, j->channel_id, r);
+    r->type = OCD_RES_BOOKMARKS;
+    r->ch_fanout = 1;
+    ocd_dbw_load_members(db, j->channel_id, r);
+    return r;
+}
+
+/* May `user_id` post in `channel_id`? Everyone may, unless its policy keeps
+ * posting to its managers, admins and owners. A channel that does not exist,
+ * or a DM, has no policy here: other checks speak for those. */
+int ocd_dbw_may_post(sqlite3 *db, uint64_t channel_id, uint64_t user_id) {
+    sqlite3_stmt *st = NULL;
+    int policy = 0;
+    if (sqlite3_prepare_v2(db, "SELECT post_policy FROM channels WHERE id=?1;", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)channel_id);
+        if (sqlite3_step(st) == SQLITE_ROW) policy = sqlite3_column_int(st, 0);
+    }
+    sqlite3_finalize(st);
+    if (policy != (int)OCW_POST_MANAGERS) return 1;
+    uint8_t role = OCW_ROLE_MEMBER;
+    ocd_dbw_user_role(db, user_id, &role);
+    return ocd_role_can_moderate(role) || is_channel_manager(db, channel_id, user_id);
+}
+
+/* May `user_id` start a call from `channel_id` (REQ-301)? Everyone may, unless
+ * its policy keeps that to its managers, admins and owners, or to nobody. A
+ * channel that does not exist, or a DM, has no policy: other checks speak for
+ * those. */
+int ocd_dbw_may_call(sqlite3 *db, uint64_t channel_id, uint64_t user_id) {
+    sqlite3_stmt *st = NULL;
+    int policy = 0;
+    if (sqlite3_prepare_v2(db, "SELECT call_policy FROM channels WHERE id=?1 AND kind<>'dm';", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)channel_id);
+        if (sqlite3_step(st) == SQLITE_ROW) policy = sqlite3_column_int(st, 0);
+    }
+    sqlite3_finalize(st);
+    if (policy == (int)OCW_CALLS_NOBODY) return 0;
+    if (policy != (int)OCW_CALLS_MANAGERS) return 1;
+    uint8_t role = OCW_ROLE_MEMBER;
+    ocd_dbw_user_role(db, user_id, &role);
+    return ocd_role_can_moderate(role) || is_channel_manager(db, channel_id, user_id);
+}
+
+int ocd_dbw_may_manage_channel(sqlite3 *db, uint64_t channel_id, uint64_t user_id) {
+    uint8_t role = OCW_ROLE_MEMBER;
+    ocd_dbw_user_role(db, user_id, &role);
+    return ocd_role_can_moderate(role) || is_channel_manager(db, channel_id, user_id);
 }

@@ -137,11 +137,12 @@ ocd_dbres *ocd_dbw_process_list_client_settings(sqlite3 *db, const ocd_job *j) {
     return r;
 }
 
-/* `uid`'s profile changed: user_change, to every webhook that takes it,
- * whatever its channels. */
-static void owh_user_change(sqlite3 *db, uint64_t uid) {
+/* `uid`'s user object in an event of `type` (user_change: their profile
+ * changed; team_join: they joined), to every webhook that takes it, whatever
+ * its channels. */
+void ocd_dbw_owh_user_event(sqlite3 *db, uint64_t uid, const char *type) {
     size_t n = 0;
-    uint64_t *ids = ocd_dbw_owh_wanted(db, 0, "user_change", &n);
+    uint64_t *ids = ocd_dbw_owh_wanted(db, 0, type, &n);
     if (!n) { free(ids); return; }
     sqlite3_stmt *st = NULL;
     if (sqlite3_prepare_v2(db,
@@ -154,7 +155,11 @@ static void owh_user_change(sqlite3 *db, uint64_t uid) {
         return;
     }
     owh_sb b = { 0 };
-    ocd_dbw_sb_fmt(&b, "{\"type\":\"user_change\",\"user\":{\"id\":\"U%llu\",\"name\":", (unsigned long long)uid);
+    char team[80];
+    ocd_dbw_team_id(db, team, sizeof team);
+    ocd_dbw_sb_fmt(&b, "{\"type\":\"%s\",\"user\":{\"id\":\"U%llu\",\"team_id\":", type, (unsigned long long)uid);
+    ocd_dbw_sb_jstr(&b, team);
+    ocd_dbw_sb_str(&b, ",\"deleted\":false,\"name\":");
     ocd_dbw_sb_jstr(&b, (const char *)sqlite3_column_text(st, 0));
     ocd_dbw_sb_str(&b, ",\"real_name\":");
     ocd_dbw_sb_jstr(&b, (const char *)sqlite3_column_text(st, 1));
@@ -168,8 +173,9 @@ static void owh_user_change(sqlite3 *db, uint64_t uid) {
     ocd_dbw_sb_jstr(&b, (const char *)sqlite3_column_text(st, 2));
     ocd_dbw_sb_str(&b, ",\"pronouns\":");
     ocd_dbw_sb_jstr(&b, (const char *)sqlite3_column_text(st, 3));
-    ocd_dbw_sb_str(&b, "}},\"event_ts\":");
-    ocd_dbw_sb_fmt(&b, "\"%llu\"}", (unsigned long long)dbw_now_ms());
+    char ets[32];
+    ocd_dbw_owh_event_ts(ets);
+    ocd_dbw_sb_fmt(&b, "}},\"event_ts\":\"%s\"}", ets);
     sqlite3_finalize(st);
     if (!b.bad) ocd_dbw_owh_queue(db, ids, n, b.p);
     free(b.p);
@@ -213,7 +219,8 @@ static void build_profile(sqlite3 *db, uint64_t uid, ocd_dbres *r) {
         "       COALESCE(status_text,''), status_expires_ms, COALESCE(title,''), "
         "       COALESCE(timezone,''), COALESCE(avatar_attachment_id,0), role, "
         "       COALESCE(full_name,''), COALESCE(pronouns,''), COALESCE(phone,''), "
-        "       COALESCE(voice_id,''), ooo_start_ms, ooo_end_ms, ooo_message "
+        "       COALESCE(voice_id,''), ooo_start_ms, ooo_end_ms, ooo_message, "
+        "       COALESCE(pronunciation,'') "
         "  FROM users WHERE id=?;", -1, &st, NULL);
     sqlite3_bind_int64(st, 1, (sqlite3_int64)uid);
     if (sqlite3_step(st) == SQLITE_ROW) {
@@ -253,6 +260,8 @@ static void build_profile(sqlite3 *db, uint64_t uid, ocd_dbres *r) {
         r->pf_ooo_end   = (uint64_t)sqlite3_column_int64(st, 14);
         const unsigned char *om = sqlite3_column_text(st, 15);
         r->pf_ooo_message = strdup(om ? (const char *)om : "");
+        const unsigned char *pn = sqlite3_column_text(st, 16);
+        r->pf_pronunciation = strdup(pn ? (const char *)pn : "");
     }
     sqlite3_finalize(st);
     load_profile_values(db, uid, r);
@@ -317,6 +326,9 @@ ocd_dbres *ocd_dbw_process_set_email(sqlite3 *db, const ocd_job *j) {
 }
 
 ocd_dbres *ocd_dbw_process_set_profile(sqlite3 *db, const ocd_job *j) {
+    /* How the name is said (REQ-240): a line beside it, not an essay. */
+    if (j->pf_pronunciation && strlen(j->pf_pronunciation) > OCW_MAX_PRONUNCIATION)
+        return profile_err(j, OCW_ERR_BODY_TOO_LARGE);
     ocd_dbres *r = calloc(1, sizeof *r);
     if (!r) return NULL;
     r->conn_id = j->conn_id;
@@ -328,7 +340,8 @@ ocd_dbres *ocd_dbw_process_set_profile(sqlite3 *db, const ocd_job *j) {
         "UPDATE users SET full_name=?1, title=?2, pronouns=?3, phone=?4, timezone=?5, "
         /* An empty voice keeps the one in place: a client that does not know
          * about read-aloud sends nothing there, and must not clear it. */
-        "       voice_id=CASE WHEN ?7 = '' THEN voice_id ELSE ?7 END "
+        "       voice_id=CASE WHEN ?7 = '' THEN voice_id ELSE ?7 END, "
+        "       pronunciation=NULLIF(?8, '') "
         "  WHERE id=?6;", -1, &st, NULL);
     sqlite3_bind_text (st, 1, j->pf_full_name ? j->pf_full_name : "", -1, SQLITE_TRANSIENT);
     sqlite3_bind_text (st, 2, j->pf_title     ? j->pf_title     : "", -1, SQLITE_TRANSIENT);
@@ -337,10 +350,11 @@ ocd_dbres *ocd_dbw_process_set_profile(sqlite3 *db, const ocd_job *j) {
     sqlite3_bind_text (st, 5, j->pf_timezone  ? j->pf_timezone  : "", -1, SQLITE_TRANSIENT);
     sqlite3_bind_int64(st, 6, (sqlite3_int64)j->user_id);
     sqlite3_bind_text (st, 7, j->pf_voice_id  ? j->pf_voice_id  : "", -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text (st, 8, j->pf_pronunciation ? j->pf_pronunciation : "", -1, SQLITE_TRANSIENT);
     int own = ocd_dbw_owh_txn_begin(db);
     sqlite3_step(st);
     sqlite3_finalize(st);
-    owh_user_change(db, j->user_id);
+    ocd_dbw_owh_user_event(db, j->user_id, "user_change");
     ocd_dbw_owh_txn_end(db, own);
     build_profile(db, j->user_id, r);
     r->pf_fanout = 1;
@@ -423,12 +437,11 @@ ocd_dbres *ocd_dbw_process_get_profile(sqlite3 *db, const ocd_job *j) {
     ocd_dbres *r = calloc(1, sizeof *r);
     if (!r) return NULL;
     r->conn_id = j->conn_id;
-    /* Any tenant member may read any member's profile — the roster is already
-     * visible to everyone (REQ-030), so this adds no exposure. The phone is the
-     * one field that is not on the roster: it goes to its owner only. */
-    uint64_t whose = j->message_id ? j->message_id : j->user_id;
-    build_profile(db, whose, r);
-    if (whose != j->user_id) { free(r->pf_phone); r->pf_phone = NULL; }
+    /* Any tenant member may read any member's profile, the phone number in it:
+     * the roster is visible to everyone already (REQ-030), and Edit profile
+     * says who sees the number. It is not on the roster, so it goes only to
+     * someone who opens the card. */
+    build_profile(db, j->message_id ? j->message_id : j->user_id, r);
     return r;
 }
 
@@ -440,6 +453,33 @@ ocd_dbres *ocd_dbw_process_get_profile(sqlite3 *db, const ocd_job *j) {
 static int pf_text_ok(const char *s, size_t n) {
     for (size_t i = 0; i < n; i++) if ((unsigned char)s[i] < 0x20 || s[i] == 0x7f) return 0;
     return 1;
+}
+
+static const char *pf_kind_name(uint8_t k) {
+    return k == OCW_PROFILE_FIELD_LINK ? "link" : k == OCW_PROFILE_FIELD_DATE ? "date"
+         : k == OCW_PROFILE_FIELD_PERSON ? "person" : "text";
+}
+
+/* A date field's value: YYYY-MM-DD, a day the calendar has. */
+static int pf_date_ok(const char *v, size_t n) {
+    if (n != 10 || v[4] != '-' || v[7] != '-') return 0;
+    for (int i = 0; i < 10; i++) if (i != 4 && i != 7 && (v[i] < '0' || v[i] > '9')) return 0;
+    int y = (v[0]-'0')*1000 + (v[1]-'0')*100 + (v[2]-'0')*10 + (v[3]-'0');
+    int m = (v[5]-'0')*10 + (v[6]-'0'), d = (v[8]-'0')*10 + (v[9]-'0');
+    static const int days[12] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+    if (y < 1 || m < 1 || m > 12 || d < 1) return 0;
+    int leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+    return d <= days[m - 1] + (m == 2 && leap);
+}
+
+/* A person field's value: the decimal id of someone in the workspace -- a
+ * person, not the workspace's own sender, an agent or a visitor, and not removed. */
+static int pf_person_ok(sqlite3 *db, const char *v, size_t n) {
+    if (!n || n > 19) return 0;
+    for (size_t i = 0; i < n; i++) if (v[i] < '0' || v[i] > '9') return 0;
+    uint64_t id = strtoull(v, NULL, 10);
+    return id && !ocd_dbw_user_disabled(db, id) && !ocd_dbw_user_not_person(db, id) && !ocd_dbw_user_is_visitor(db, id) &&
+           ocd_dbw_user_kind_is(db, id, "human");
 }
 
 ocd_dbres *ocd_dbw_process_set_profile_field(sqlite3 *db, const ocd_job *j) {
@@ -468,18 +508,22 @@ ocd_dbres *ocd_dbw_process_set_profile_field(sqlite3 *db, const ocd_job *j) {
         if (!ok) return profile_err(j, OCW_ERR_INVALID_PROFILE_FIELD);
         ocd_dbw_audit_actor(db, OCD_AUDIT_ADMIN, "profile_field.delete", j->user_id, 0, NULL, 1, NULL);
     } else {
+        const char *section = j->pf_section ? j->pf_section : "";
+        size_t sn = strlen(section);
         if (j->pfd_op != OCW_PROFILE_FIELD_SET || n == 0 || n > OCW_PROFILE_FIELD_LABEL_MAX ||
-            !pf_text_ok(label, n) || j->pfd_kind > OCW_PROFILE_FIELD_LINK)
+            !pf_text_ok(label, n) || j->pfd_kind > OCW_PROFILE_FIELD_PERSON ||
+            sn > OCW_PROFILE_FIELD_SECTION_MAX || !pf_text_ok(section, sn))
             return profile_err(j, OCW_ERR_INVALID_PROFILE_FIELD);
         if (id == 0) {
             /* A new one, within the cap, last unless a place is asked for. */
             if (sqlite3_prepare_v2(db,
-                    "INSERT INTO profile_fields(label, kind, position, created_at_ms) "
+                    "INSERT INTO profile_fields(label, kind, position, created_at_ms, section) "
                     "SELECT ?1, ?2, CASE WHEN ?3 > 0 THEN ?3 "
-                    "                    ELSE (SELECT COALESCE(MAX(position), 0) + 1 FROM profile_fields) END, ?4 "
+                    "                    ELSE (SELECT COALESCE(MAX(position), 0) + 1 FROM profile_fields) END, ?4, ?6 "
                     " WHERE (SELECT COUNT(*) FROM profile_fields) < ?5;", -1, &st, NULL) == SQLITE_OK) {
                 sqlite3_bind_text (st, 1, label, (int)n, SQLITE_TRANSIENT);
-                sqlite3_bind_text (st, 2, j->pfd_kind == OCW_PROFILE_FIELD_LINK ? "link" : "text", -1, SQLITE_STATIC);
+                sqlite3_bind_text (st, 2, pf_kind_name(j->pfd_kind), -1, SQLITE_STATIC);
+                sqlite3_bind_text (st, 6, section, (int)sn, SQLITE_TRANSIENT);
                 sqlite3_bind_int  (st, 3, (int)j->pfd_position);
                 sqlite3_bind_int64(st, 4, (sqlite3_int64)dbw_now_ms());
                 sqlite3_bind_int  (st, 5, (int)OCW_MAX_PROFILE_FIELDS);
@@ -489,10 +533,11 @@ ocd_dbres *ocd_dbw_process_set_profile_field(sqlite3 *db, const ocd_job *j) {
             /* A rename, and a move when a place is given. The kind stays what it
              * was made: values already given were checked against it. */
             if (sqlite3_prepare_v2(db,
-                    "UPDATE profile_fields SET label=?1, "
+                    "UPDATE profile_fields SET label=?1, section=?4, "
                     "       position=CASE WHEN ?2 > 0 THEN ?2 ELSE position END WHERE id=?3;",
                     -1, &st, NULL) == SQLITE_OK) {
                 sqlite3_bind_text (st, 1, label, (int)n, SQLITE_TRANSIENT);
+                sqlite3_bind_text (st, 4, section, (int)sn, SQLITE_TRANSIENT);
                 sqlite3_bind_int  (st, 2, (int)j->pfd_position);
                 sqlite3_bind_int64(st, 3, (sqlite3_int64)id);
                 ok = sqlite3_step(st) == SQLITE_DONE && sqlite3_changes(db) == 1;
@@ -516,13 +561,16 @@ ocd_dbres *ocd_dbw_process_set_profile_field_value(sqlite3 *db, const ocd_job *j
     size_t n = strlen(v);
     sqlite3_stmt *st = NULL;
     int kind = -1;
-    if (sqlite3_prepare_v2(db, "SELECT kind='link' FROM profile_fields WHERE id=?1;", -1, &st, NULL) == SQLITE_OK) {
+    if (sqlite3_prepare_v2(db, "SELECT CASE kind WHEN 'link' THEN 1 WHEN 'date' THEN 2 WHEN 'person' THEN 3 ELSE 0 END "
+                               "FROM profile_fields WHERE id=?1;", -1, &st, NULL) == SQLITE_OK) {
         sqlite3_bind_int64(st, 1, (sqlite3_int64)j->message_id);
         if (sqlite3_step(st) == SQLITE_ROW) kind = sqlite3_column_int(st, 0);
     }
     sqlite3_finalize(st); st = NULL;
     if (kind < 0 || n > OCW_PROFILE_FIELD_VALUE_MAX || !pf_text_ok(v, n) ||
-        (kind == 1 && n && (strncmp(v, "https://", 8) != 0 || n == 8 || strpbrk(v, " <>\"'`"))))
+        (kind == 1 && n && (strncmp(v, "https://", 8) != 0 || n == 8 || strpbrk(v, " <>\"'`"))) ||
+        (kind == (int)OCW_PROFILE_FIELD_DATE && n && !pf_date_ok(v, n)) ||
+        (kind == (int)OCW_PROFILE_FIELD_PERSON && n && !pf_person_ok(db, v, n)))
         return profile_err(j, OCW_ERR_INVALID_PROFILE_FIELD);
     if (n == 0)
         sqlite3_prepare_v2(db, "DELETE FROM profile_field_values WHERE user_id=?1 AND field_id=?2;", -1, &st, NULL);

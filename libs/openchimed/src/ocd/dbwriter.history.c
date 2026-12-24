@@ -9,6 +9,18 @@
 #define SEARCH_MAX 50
 
 /* Each replayed parent's repliers (THREAD_META, REQ-060), beside its count. */
+/* Each replayed message's last edit (REQ-051): one small lookup a row. */
+static void replay_edited(sqlite3 *db, ocd_replay_msg *arr, size_t n) {
+    sqlite3_stmt *st = NULL;
+    if (!arr || sqlite3_prepare_v2(db, "SELECT COALESCE(edited_at_ms,0) FROM messages WHERE id=?1;", -1, &st, NULL) != SQLITE_OK) return;
+    for (size_t i = 0; i < n; i++) {
+        sqlite3_reset(st);
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)arr[i].message_id);
+        if (sqlite3_step(st) == SQLITE_ROW) arr[i].edited_at = (uint64_t)sqlite3_column_int64(st, 0);
+    }
+    sqlite3_finalize(st);
+}
+
 static void fill_replay_repliers(sqlite3 *db, ocd_dbres *r) {
     for (size_t i = 0; i < r->n_replay; i++)
         if (r->replay[i].reply_count)
@@ -157,14 +169,17 @@ static void fill_replay_actions(sqlite3 *db, ocd_dbres *r) {
  * SAVED_UPDATED it turns into carries them rather than reading as none. */
 static void fill_replay_reminders(sqlite3 *db, ocd_dbres *r, uint64_t viewer) {
     sqlite3_stmt *st = NULL;
-    if (sqlite3_prepare_v2(db, "SELECT COALESCE(remind_at_ms,0) FROM saved_items WHERE user_id=?1 AND message_id=?2;",
+    if (sqlite3_prepare_v2(db, "SELECT COALESCE(remind_at_ms,0), COALESCE(done_at_ms,0) FROM saved_items WHERE user_id=?1 AND message_id=?2;",
                            -1, &st, NULL) != SQLITE_OK) return;
     for (size_t i = 0; i < r->n_replay; i++) {
         if (!r->replay[i].saved) continue;
         sqlite3_reset(st);
         sqlite3_bind_int64(st, 1, (sqlite3_int64)viewer);
         sqlite3_bind_int64(st, 2, (sqlite3_int64)r->replay[i].message_id);
-        if (sqlite3_step(st) == SQLITE_ROW) r->replay[i].remind_at = (uint64_t)sqlite3_column_int64(st, 0);
+        if (sqlite3_step(st) == SQLITE_ROW) {
+            r->replay[i].remind_at = (uint64_t)sqlite3_column_int64(st, 0);
+            r->replay[i].saved_done_at = (uint64_t)sqlite3_column_int64(st, 1);
+        }
     }
     sqlite3_finalize(st);
 }
@@ -272,6 +287,15 @@ ocd_dbres *ocd_dbw_process_save_item(sqlite3 *db, const ocd_job *j) {
         sqlite3_bind_int64(st, 2, (sqlite3_int64)j->message_id);
         if (sqlite3_step(st) == SQLITE_ROW) r->saved_at = (uint64_t)sqlite3_column_int64(st, 0);
         sqlite3_finalize(st);
+    } else if (j->save_op == OCW_SAVE_DONE || j->save_op == OCW_SAVE_UNDONE) {
+        /* Checked off, or back (REQ-231): an item kept, its reminder with it,
+         * though a done one's does not fire. Only one that is saved. */
+        sqlite3_prepare_v2(db, "UPDATE saved_items SET done_at_ms=?3 WHERE user_id=?1 AND message_id=?2;", -1, &st, NULL);
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)j->user_id);
+        sqlite3_bind_int64(st, 2, (sqlite3_int64)j->message_id);
+        if (j->save_op == OCW_SAVE_DONE) sqlite3_bind_int64(st, 3, (sqlite3_int64)now); else sqlite3_bind_null(st, 3);
+        sqlite3_step(st); sqlite3_finalize(st);
+        if (!sqlite3_changes(db)) { r->type = OCD_RES_LIST_ERR; r->err_code = OCW_ERR_UNKNOWN_MESSAGE; return r; }
     } else {
         sqlite3_prepare_v2(db, "DELETE FROM saved_items WHERE user_id=? AND message_id=?;",
                            -1, &st, NULL);
@@ -279,7 +303,118 @@ ocd_dbres *ocd_dbw_process_save_item(sqlite3 *db, const ocd_job *j) {
         sqlite3_bind_int64(st, 2, (sqlite3_int64)j->message_id);
         sqlite3_step(st); sqlite3_finalize(st);
     }
+    if (j->save_op != OCW_SAVE_REMOVE) {
+        /* The item's whole state, as SAVED_UPDATED carries it. */
+        sqlite3_prepare_v2(db, "SELECT created_at_ms, COALESCE(remind_at_ms,0), COALESCE(done_at_ms,0) FROM saved_items "
+                               " WHERE user_id=? AND message_id=?;", -1, &st, NULL);
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)j->user_id);
+        sqlite3_bind_int64(st, 2, (sqlite3_int64)j->message_id);
+        if (sqlite3_step(st) == SQLITE_ROW) {
+            r->saved_at = (uint64_t)sqlite3_column_int64(st, 0);
+            r->remind_at = (uint64_t)sqlite3_column_int64(st, 1);
+            r->saved_done_at = (uint64_t)sqlite3_column_int64(st, 2);
+        }
+        sqlite3_finalize(st);
+    }
     r->type = OCD_RES_SAVED_OK;
+    return r;
+}
+
+/* ---- to-do items (REQ-231) ---- */
+
+#define TODO_DONE_KEPT_MS (30ull * 24 * 60 * 60 * 1000)   /* done ones listed for 30 days */
+
+static void todo_row_load(sqlite3_stmt *st, ocd_todo_row *t) {
+    t->id = (uint64_t)sqlite3_column_int64(st, 0);
+    const unsigned char *tx = sqlite3_column_text(st, 1);
+    t->text = strdup(tx ? (const char *)tx : "");
+    t->due_ms = (uint64_t)sqlite3_column_int64(st, 2);
+    t->remind_at_ms = (uint64_t)sqlite3_column_int64(st, 3);
+    t->done_at_ms = (uint64_t)sqlite3_column_int64(st, 4);
+    t->created_at_ms = (uint64_t)sqlite3_column_int64(st, 5);
+}
+#define TODO_COLS "id, text, COALESCE(due_ms,0), COALESCE(remind_at_ms,0), COALESCE(done_at_ms,0), created_at_ms"
+
+/* A person's to-dos: every one open, and those done in the last 30 days. */
+void ocd_dbw_todos_of(sqlite3 *db, uint64_t uid, ocd_dbres *r) {
+    sqlite3_stmt *st = NULL;
+    size_t cap = OCW_TODO_OPEN_MAX + 200, n = 0;
+    ocd_todo_row *arr = calloc(cap, sizeof *arr);
+    if (!arr) return;
+    if (sqlite3_prepare_v2(db, "SELECT " TODO_COLS " FROM todo_items WHERE user_id=?1 AND (done_at_ms IS NULL OR done_at_ms >= ?2) "
+                               " ORDER BY created_at_ms DESC, id DESC;", -1, &st, NULL) == SQLITE_OK) {
+        uint64_t now = dbw_now_ms();
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)uid);
+        sqlite3_bind_int64(st, 2, (sqlite3_int64)(now > TODO_DONE_KEPT_MS ? now - TODO_DONE_KEPT_MS : 0));
+        while (n < cap && sqlite3_step(st) == SQLITE_ROW) todo_row_load(st, &arr[n++]);
+        sqlite3_finalize(st);
+    }
+    r->todos = arr; r->n_todos = n;
+}
+
+/* SET_TODO: add, edit, delete, done or not done one of the asker's own. */
+ocd_dbres *ocd_dbw_process_set_todo(sqlite3 *db, const ocd_job *j) {
+    ocd_dbres *r = calloc(1, sizeof *r);
+    if (!r) return NULL;
+    r->conn_id = j->conn_id;
+    r->user_id = j->user_id;
+    r->type = OCD_RES_LIST_ERR;
+    r->err_code = OCW_ERR_INVALID_MESSAGE;
+    uint64_t now = dbw_now_ms(), id = j->todo_id;
+    sqlite3_stmt *st = NULL;
+    int needs_text = j->todo_op == OCW_TODO_ADD || j->todo_op == OCW_TODO_EDIT;
+    size_t tl = j->body ? j->body_len : 0;
+    const char *text = (const char *)j->body;
+    if (needs_text && (tl == 0 || tl > OCW_TODO_TEXT_MAX)) return r;
+    if (j->todo_op == OCW_TODO_ADD) {
+        sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM todo_items WHERE user_id=? AND done_at_ms IS NULL;", -1, &st, NULL);
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)j->user_id);
+        int open = sqlite3_step(st) == SQLITE_ROW ? sqlite3_column_int(st, 0) : 0;
+        sqlite3_finalize(st);
+        if (open >= (int)OCW_TODO_OPEN_MAX) { r->err_code = OCW_ERR_TODO_FULL; return r; }
+        sqlite3_prepare_v2(db, "INSERT INTO todo_items(user_id, text, due_ms, remind_at_ms, created_at_ms) "
+                               "VALUES(?1, ?2, NULLIF(?3,0), NULLIF(?4,0), ?5);", -1, &st, NULL);
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)j->user_id);
+        sqlite3_bind_text(st, 2, text, (int)tl, SQLITE_TRANSIENT);
+        sqlite3_bind_int64(st, 3, (sqlite3_int64)j->todo_due_ms);
+        sqlite3_bind_int64(st, 4, (sqlite3_int64)j->remind_at_ms);
+        sqlite3_bind_int64(st, 5, (sqlite3_int64)now);
+        int ok = sqlite3_step(st) == SQLITE_DONE;
+        sqlite3_finalize(st);
+        if (!ok) { r->err_code = OCW_ERR_INTERNAL; return r; }
+        id = (uint64_t)sqlite3_last_insert_rowid(db);
+    } else {
+        /* Only one's own: anyone else's reads as not there. */
+        sqlite3_prepare_v2(db, "SELECT 1 FROM todo_items WHERE id=? AND user_id=?;", -1, &st, NULL);
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)id);
+        sqlite3_bind_int64(st, 2, (sqlite3_int64)j->user_id);
+        int mine = sqlite3_step(st) == SQLITE_ROW;
+        sqlite3_finalize(st);
+        if (!mine) { r->err_code = OCW_ERR_UNKNOWN_MESSAGE; return r; }
+        const char *sql = j->todo_op == OCW_TODO_EDIT
+            ? "UPDATE todo_items SET text=?2, due_ms=NULLIF(?3,0), remind_at_ms=NULLIF(?4,0), "
+              " reminded_at_ms=CASE WHEN COALESCE(remind_at_ms,0)=?4 THEN reminded_at_ms ELSE NULL END WHERE id=?1;"
+            : j->todo_op == OCW_TODO_DONE   ? "UPDATE todo_items SET done_at_ms=?5 WHERE id=?1;"
+            : j->todo_op == OCW_TODO_UNDONE ? "UPDATE todo_items SET done_at_ms=NULL WHERE id=?1;"
+            : j->todo_op == OCW_TODO_DELETE ? "DELETE FROM todo_items WHERE id=?1;" : NULL;
+        if (!sql) return r;
+        sqlite3_prepare_v2(db, sql, -1, &st, NULL);
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)id);
+        if (j->todo_op == OCW_TODO_EDIT) {
+            sqlite3_bind_text(st, 2, text, (int)tl, SQLITE_TRANSIENT);
+            sqlite3_bind_int64(st, 3, (sqlite3_int64)j->todo_due_ms);
+            sqlite3_bind_int64(st, 4, (sqlite3_int64)j->remind_at_ms);
+        }
+        if (j->todo_op == OCW_TODO_DONE) sqlite3_bind_int64(st, 5, (sqlite3_int64)now);
+        sqlite3_step(st); sqlite3_finalize(st);
+    }
+    r->type = OCD_RES_TODO_ITEM;
+    r->todo_item.id = id;
+    if (j->todo_op == OCW_TODO_DELETE) { r->todo_item.deleted = 1; r->todo_item.text = strdup(""); return r; }
+    sqlite3_prepare_v2(db, "SELECT " TODO_COLS " FROM todo_items WHERE id=?;", -1, &st, NULL);
+    sqlite3_bind_int64(st, 1, (sqlite3_int64)id);
+    if (sqlite3_step(st) == SQLITE_ROW) todo_row_load(st, &r->todo_item);
+    sqlite3_finalize(st);
     return r;
 }
 
@@ -297,9 +432,11 @@ ocd_dbres *ocd_dbw_process_list_saved(sqlite3 *db, const ocd_job *j) {
         "SELECT s.message_id, m.channel_id, m.author_id, m.created_at_ms, s.created_at_ms, substr(m.body,1+COALESCE((SELECT ac.text_start FROM actions ac WHERE ac.message_id=m.id),0)), "
         "       (SELECT a.filename FROM attachments a WHERE a.message_id = m.id ORDER BY a.id LIMIT 1), "
         "       EXISTS(SELECT 1 FROM actions ac WHERE ac.message_id=m.id), "
-        "       COALESCE(s.remind_at_ms, 0) "
+        "       COALESCE(s.remind_at_ms, 0), COALESCE(s.done_at_ms, 0) "
         "  FROM saved_items s JOIN messages m ON m.id = s.message_id "
         " WHERE s.user_id=?1 AND m.deleted_at_ms IS NULL "
+        /* Done ones for 30 days (REQ-231), then they leave the list, kept. */
+        "   AND (s.done_at_ms IS NULL OR s.done_at_ms >= ?3) "
         /* Still gated on membership: leaving a channel should not keep leaking
          * its messages through your saved list. */
         "   AND EXISTS(SELECT 1 FROM channel_members cm "
@@ -307,6 +444,10 @@ ocd_dbres *ocd_dbw_process_list_saved(sqlite3 *db, const ocd_job *j) {
         " ORDER BY s.created_at_ms DESC LIMIT ?2;", -1, &st, NULL);
     sqlite3_bind_int64(st, 1, (sqlite3_int64)j->user_id);
     sqlite3_bind_int(st, 2, (int)OCW_MAX_SAVED);
+    {
+        uint64_t now = dbw_now_ms();
+        sqlite3_bind_int64(st, 3, (sqlite3_int64)(now > TODO_DONE_KEPT_MS ? now - TODO_DONE_KEPT_MS : 0));
+    }
 
     ocd_saved_row *arr = calloc(OCW_MAX_SAVED, sizeof *arr);
     size_t n = 0;
@@ -322,10 +463,12 @@ ocd_dbres *ocd_dbw_process_list_saved(sqlite3 *db, const ocd_job *j) {
         arr[n].attach_name = an ? strdup((const char *)an) : NULL;
         arr[n].action = (uint8_t)(sqlite3_column_int(st, 7) != 0);
         arr[n].remind_at = (uint64_t)sqlite3_column_int64(st, 8);
+        arr[n].done_at = (uint64_t)sqlite3_column_int64(st, 9);
         n++;
     }
     sqlite3_finalize(st);
     r->slist = arr; r->n_slist = n;
+    ocd_dbw_todos_of(db, j->user_id, r);   /* and their to-dos, with them (REQ-231) */
     return r;
 }
 
@@ -382,7 +525,7 @@ ocd_dbres *ocd_dbw_process_list_activity(sqlite3 *db, const ocd_job *j) {
             "   AND COALESCE(np.muted, 0) = 0 "
             /* Nor from a person I muted: their messages are unread for nobody here. */
             "   AND NOT EXISTS(SELECT 1 FROM muted_users mu WHERE mu.user_id = ?1 AND mu.muted_id = m.author_id) "
-            "   AND NOT EXISTS(SELECT 1 FROM withheld_messages wm WHERE wm.user_id = ?1 AND wm.message_id = m.id) "
+            "   AND NOT EXISTS(SELECT 1 FROM withheld_messages wm WHERE wm.user_id = ?1 AND wm.message_id = m.id)" " AND" OCD_SQL_ABOVE_FLOOR("?1", "m.id") " "
             "   AND ( ?4 = 1 "
             "         OR (?4 = 2 AND c.kind = 'dm') "
             "         OR (?4 = 3 AND c.kind <> 'dm' "
@@ -468,12 +611,20 @@ ocd_dbres *ocd_dbw_process_list_activity(sqlite3 *db, const ocd_job *j) {
         "   WHERE s.user_id = ?1 AND s.reminded_at_ms IS NOT NULL AND m.deleted_at_ms IS NULL "
         "     AND EXISTS(SELECT 1 FROM channel_members cm "
         "                 WHERE cm.channel_id = m.channel_id AND cm.user_id = ?1) "
+        "  UNION ALL "
+        /* --- reminders on my to-do items that fired (REQ-283): the item's id
+         * and text, at the moment it fired; gone with the item --- */
+        "  SELECT 6, t.id, 0, 0, t.reminded_at_ms, t.text, 0 "
+        "    FROM todo_items t WHERE t.user_id = ?1 AND t.reminded_at_ms IS NOT NULL "
         /* A person I muted mentions, reacts and replies to nobody's feed of mine;
          * my own reminders stay, whoever wrote the message they are on. */
-        /* What a block withheld from me -- a mention, a reply -- is not mine to see. */
-        ") act_all WHERE (kind = 5 OR actor_id NOT IN (SELECT mu.muted_id FROM muted_users mu WHERE mu.user_id = ?1)) "
-        "  AND NOT EXISTS(SELECT 1 FROM withheld_messages wm "
+        /* What a block withheld from me -- a mention, a reply -- is not mine to see,
+         * nor what is below my history floor; a to-do item is no message,
+         * whatever its id. */
+        ") act_all WHERE (kind IN (5, 6) OR actor_id NOT IN (SELECT mu.muted_id FROM muted_users mu WHERE mu.user_id = ?1)) "
+        "  AND (kind = 6 OR (NOT EXISTS(SELECT 1 FROM withheld_messages wm "
         "                  WHERE wm.user_id = ?1 AND wm.message_id = act_all.message_id) "
+        "  AND" OCD_SQL_ABOVE_FLOOR("?1", "act_all.message_id") ")) "
         "  ORDER BY at DESC LIMIT ?3;";
 
     sqlite3_prepare_v2(db, SQL, -1, &st, NULL);
@@ -537,7 +688,7 @@ ocd_dbres *ocd_dbw_process_list_pins(sqlite3 *db, const ocd_job *j) {
         "  FROM pins p JOIN messages m ON m.id = p.message_id "
         " WHERE p.channel_id=?1 AND m.deleted_at_ms IS NULL "
         /* Not a message a block withheld from the asker. */
-        "   AND NOT EXISTS(SELECT 1 FROM withheld_messages wm WHERE wm.user_id=?3 AND wm.message_id=m.id) "
+        "   AND NOT EXISTS(SELECT 1 FROM withheld_messages wm WHERE wm.user_id=?3 AND wm.message_id=m.id)" " AND" OCD_SQL_ABOVE_FLOOR("?3", "m.id") " "
         " ORDER BY p.created_at_ms DESC LIMIT ?2;", -1, &st, NULL);
     sqlite3_bind_int64(st, 1, (sqlite3_int64)j->channel_id);
     sqlite3_bind_int64(st, 2, (sqlite3_int64)OCW_MAX_PINS);
@@ -662,6 +813,22 @@ static char *message_via(sqlite3 *db, uint64_t message_id) {
     return out;
 }
 
+/* The name and icon an app posted a message under (chat:write.customize),
+ * heap, NULL each for none; `name` may be NULL when only the icon is wanted. */
+static void message_face(sqlite3 *db, uint64_t message_id, char **name, char **icon) {
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(db, "SELECT COALESCE(author_name,''), COALESCE(author_icon,'') FROM messages WHERE id=?1;",
+                           -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)message_id);
+        if (sqlite3_step(st) == SQLITE_ROW) {
+            const char *n = (const char *)sqlite3_column_text(st, 0), *i = (const char *)sqlite3_column_text(st, 1);
+            if (name && n && n[0]) *name = strdup(n);
+            if (i && i[0]) *icon = strdup(i);
+        }
+    }
+    sqlite3_finalize(st);
+}
+
 /* Return a thread's replies (REQ-060), oldest first. Errors are carried on the
  * OCD_RES_THREAD result via err_code (net thread emits an ERROR then). */
 ocd_dbres *ocd_dbw_process_list_thread(sqlite3 *db, const ocd_job *j) {
@@ -682,10 +849,10 @@ ocd_dbres *ocd_dbw_process_list_thread(sqlite3 *db, const ocd_job *j) {
 
     sqlite3_stmt *st = NULL;
     sqlite3_prepare_v2(db,
-        "SELECT id, author_id, created_at_ms, body FROM messages "
+        "SELECT id, author_id, created_at_ms, body, kind, COALESCE(call_id,0) FROM messages "
         "WHERE parent_id=?1 "
         /* Not a reply a block withheld from this reader, as backfill leaves it out. */
-        "  AND NOT EXISTS(SELECT 1 FROM withheld_messages wm WHERE wm.user_id=?3 AND wm.message_id=messages.id) "
+        "  AND NOT EXISTS(SELECT 1 FROM withheld_messages wm WHERE wm.user_id=?3 AND wm.message_id=messages.id)" " AND" OCD_SQL_ABOVE_FLOOR("?3", "messages.id") " "
         "ORDER BY id LIMIT ?2;", -1, &st, NULL);
     sqlite3_bind_int64(st, 1, (sqlite3_int64)j->parent_id);
     sqlite3_bind_int64(st, 2, (sqlite3_int64)BACKFILL_MAX);
@@ -700,11 +867,15 @@ ocd_dbres *ocd_dbw_process_list_thread(sqlite3 *db, const ocd_job *j) {
         m->channel_id  = j->channel_id;
         m->author_id   = (uint64_t)sqlite3_column_int64(st, 1);
         m->server_time = (uint64_t)sqlite3_column_int64(st, 2);
+        m->kind        = (uint8_t)sqlite3_column_int(st, 4);      /* a call's card in a thread (REQ-304) */
+        m->call_id     = (uint64_t)sqlite3_column_int64(st, 5);
         const void *b = sqlite3_column_blob(st, 3);
         int blen = sqlite3_column_bytes(st, 3);
         if (b && blen > 0) { m->body = malloc((size_t)blen); if (m->body) { memcpy(m->body, b, (size_t)blen); m->body_len = (size_t)blen; } }
         m->broadcast_stored = ocd_dbw_broadcast_stored(db, m->message_id);
         m->via = message_via(db, m->message_id);
+        message_face(db, m->message_id, &m->author_name, &m->author_icon);
+        m->blocks = ocd_dbw_message_blocks(db, m->message_id);
         ocd_dbw_load_message_attachments(db, m->message_id, m->attach, &m->n_attach);  /* REQ-140 */
         n++;
     }
@@ -725,7 +896,7 @@ ocd_dbres *ocd_dbw_process_list_thread(sqlite3 *db, const ocd_job *j) {
  * matches their id-form mentions, `<@U42>`, which FTS5 indexes as the token
  * `u42` (REQ-221): ("ada" OR "u42"). Returns the token count (0 = nothing to
  * search). */
-static int build_fts_query(sqlite3 *db, const char *in, size_t inlen, char *out, size_t outcap) {
+int ocd_dbw_build_fts_query(sqlite3 *db, const char *in, size_t inlen, char *out, size_t outcap) {
     size_t o = 0; int tokens = 0; size_t i = 0;
     sqlite3_stmt *who = NULL;
     if (db) sqlite3_prepare_v2(db,
@@ -778,7 +949,7 @@ ocd_dbres *ocd_dbw_process_search(sqlite3 *db, const ocd_job *j) {
 
     char fts[1024];
     int have_text = (j->body && j->body_len > 0 &&
-                     build_fts_query(db, (const char *)j->body, j->body_len, fts, sizeof fts) != 0);
+                     ocd_dbw_build_fts_query(db, (const char *)j->body, j->body_len, fts, sizeof fts) != 0);
     /* filters alone are a valid search — "everything alice posted in #design"
      * needs no words. Only a query with NEITHER text nor filters is empty. */
     int have_filter = (j->sq_from && j->sq_from[0]) || (j->sq_in && j->sq_in[0]) ||
@@ -812,7 +983,7 @@ ocd_dbres *ocd_dbw_process_search(sqlite3 *db, const ocd_job *j) {
         "  AND (c.is_public=1 OR EXISTS(SELECT 1 FROM channel_members cm "
         "       WHERE cm.channel_id=m.channel_id AND cm.user_id=?2)) "
         /* Not what a block withheld from the searcher: search is no way round it. */
-        "  AND NOT EXISTS(SELECT 1 FROM withheld_messages wm WHERE wm.user_id=?2 AND wm.message_id=m.id) ",
+        "  AND NOT EXISTS(SELECT 1 FROM withheld_messages wm WHERE wm.user_id=?2 AND wm.message_id=m.id)" " AND" OCD_SQL_ABOVE_FLOOR("?2", "m.id") " ",
         /* A snippet is a window on the body that could open or close inside
          * a spoiler (MARKDOWN.md §1d): a body with one is excerpted whole,
          * through the helper, instead. */
@@ -858,6 +1029,11 @@ ocd_dbres *ocd_dbw_process_search(sqlite3 *db, const ocd_job *j) {
      * not a search: it needs text or a filter, as before. */
     if (j->sq_channel)
         k += snprintf(sql + k, sizeof sql - (size_t)k, " AND m.channel_id = ?10 ");
+    /* What the searcher leaves out (REQ-081), unless the search names the
+     * conversation: `in:` it, or scoped to it, always searches it. */
+    if (!(j->sq_in && j->sq_in[0]) && !j->sq_channel)
+        k += snprintf(sql + k, sizeof sql - (size_t)k,
+                      " AND m.channel_id NOT IN (SELECT se.channel_id FROM search_excluded se WHERE se.user_id=?2) ");
     if (j->sq_has & 0x01u)   /* file: any attachment */
         k += snprintf(sql + k, sizeof sql - (size_t)k,
                       " AND EXISTS(SELECT 1 FROM attachments a WHERE a.message_id=m.id) ");
@@ -869,6 +1045,20 @@ ocd_dbres *ocd_dbw_process_search(sqlite3 *db, const ocd_job *j) {
         k += snprintf(sql + k, sizeof sql - (size_t)k,
                       " AND EXISTS(SELECT 1 FROM attachments a WHERE a.message_id=m.id "
                       "            AND a.mime LIKE 'video/%%') ");
+    /* Beyond attachments (REQ-081): a reaction, a pin, a thread, saved by me. */
+    if (j->sq_has & 0x10u)   /* has:reaction */
+        k += snprintf(sql + k, sizeof sql - (size_t)k,
+                      " AND EXISTS(SELECT 1 FROM reactions rx WHERE rx.message_id=m.id) ");
+    if (j->sq_has & 0x20u)   /* has:pin */
+        k += snprintf(sql + k, sizeof sql - (size_t)k,
+                      " AND EXISTS(SELECT 1 FROM pins pn WHERE pn.message_id=m.id) ");
+    if (j->sq_has & 0x40u)   /* is:thread: a reply, or a root with a reply */
+        k += snprintf(sql + k, sizeof sql - (size_t)k,
+                      " AND (m.parent_id IS NOT NULL OR EXISTS(SELECT 1 FROM messages tr "
+                      "      WHERE tr.parent_id=m.id AND tr.deleted_at_ms IS NULL)) ");
+    if (j->sq_has & 0x80u)   /* is:saved, by the searcher */
+        k += snprintf(sql + k, sizeof sql - (size_t)k,
+                      " AND EXISTS(SELECT 1 FROM saved_items sv WHERE sv.message_id=m.id AND sv.user_id=?2) ");
     if (j->sq_has & 0x02u)   /* link: cheap and honest — a substring, not a parser */
         /* CAST, because a message body is stored as a BLOB (sqlite3_bind_blob in
          * ocd_dbw_process_send: the bytes are UTF-8 and we never let SQLite reinterpret
@@ -937,7 +1127,8 @@ ocd_dbres *ocd_dbw_process_search(sqlite3 *db, const ocd_job *j) {
      * messages' alone, since those filters and cursors are the messages'. */
     if (arr && have_text && !have_filter && !j->sq_channel && !j->message_id && n < lim &&
         sqlite3_prepare_v2(db,
-            "SELECT m.id, m.channel_id, m.author_id, m.created_at_ms, md.title "
+            "SELECT m.id, m.channel_id, m.author_id, m.created_at_ms, md.title, md.kind, "
+            "       snippet(snippets_fts, 1, '', '', ' ... ', 10) "
             "  FROM snippets_fts s JOIN attachments a ON a.id = s.rowid "
             "  JOIN attachment_media md ON md.attachment_id = a.id "
             "  JOIN messages m ON m.id = a.message_id "
@@ -946,7 +1137,8 @@ ocd_dbres *ocd_dbw_process_search(sqlite3 *db, const ocd_job *j) {
             "   AND c.e2e = 0 "
             "   AND (c.is_public=1 OR EXISTS(SELECT 1 FROM channel_members cm "
             "        WHERE cm.channel_id=m.channel_id AND cm.user_id=?2)) "
-            "   AND NOT EXISTS(SELECT 1 FROM withheld_messages wm WHERE wm.user_id=?2 AND wm.message_id=m.id) "
+            "   AND NOT EXISTS(SELECT 1 FROM withheld_messages wm WHERE wm.user_id=?2 AND wm.message_id=m.id)" " AND" OCD_SQL_ABOVE_FLOOR("?2", "m.id") " "
+            "   AND m.channel_id NOT IN (SELECT se.channel_id FROM search_excluded se WHERE se.user_id=?2) "
             " ORDER BY m.id DESC LIMIT ?3;", -1, &st, NULL) == SQLITE_OK) {
         sqlite3_bind_text(st, 1, fts, -1, SQLITE_STATIC);
         sqlite3_bind_int64(st, 2, (sqlite3_int64)j->user_id);
@@ -965,7 +1157,11 @@ ocd_dbres *ocd_dbw_process_search(sqlite3 *db, const ocd_job *j) {
             m->server_time = (uint64_t)sqlite3_column_int64(st, 3);
             const char *tt = (const char *)sqlite3_column_text(st, 4);
             char line[OCW_SNIPPET_TITLE_MAX + 16];
-            int ll = snprintf(line, sizeof line, "Snippet: %s", tt ? tt : "");
+            /* A video message's words are its transcript's: the hit says so. */
+            int video = sqlite3_column_int(st, 5) == OCW_MEDIA_VIDEO_MESSAGE;
+            const char *sn = (const char *)sqlite3_column_text(st, 6);
+            int ll = video ? snprintf(line, sizeof line, "Video message, in transcript: %.80s", sn ? sn : "")
+                           : snprintf(line, sizeof line, "Snippet: %s", tt ? tt : "");
             if (ll > 0) {
                 m->body = malloc((size_t)ll);
                 if (m->body) { memcpy(m->body, line, (size_t)ll); m->body_len = (size_t)ll; }
@@ -1121,6 +1317,9 @@ ocd_dbres *ocd_dbw_process_mark_all_read(sqlite3 *db, const ocd_job *j) {
  * bounded by BACKFILL_MAX total (REQ-101, PROTOCOL.md §6). A request with no
  * cursors (count=0) sends every member channel its newest page, as a cursor of
  * 0 would; a non-empty list covers only the channels it names. */
+static size_t search_rows(sqlite3 *db, uint64_t chan, uint64_t user, uint64_t before, uint64_t after, size_t lim,
+                          ocd_replay_msg **arrp, size_t *np, size_t *capp);   /* below */
+
 ocd_dbres *ocd_dbw_process_backfill(sqlite3 *db, const ocd_job *j) {
     ocd_dbres *r = calloc(1, sizeof *r);
     if (!r) return NULL;
@@ -1168,6 +1367,15 @@ ocd_dbres *ocd_dbw_process_backfill(sqlite3 *db, const ocd_job *j) {
     for (size_t ci = 0; ci < ncurs && n < BACKFILL_MAX; ci++) {
         uint64_t ch = curs[ci].channel_id;
         if (!ocd_dbw_channel_read_access(db, ch, j->user_id)) continue;
+        if (ocd_dbw_search_channel(db, ch, NULL, 0, NULL, NULL)) {
+            /* A search channel: what its query finds (SEARCH-CHANNELS.md) --
+             * after the cursor, or its newest page for a client holding none. */
+            uint64_t aft = curs[ci].after_message_id;
+            if (aft) search_rows(db, ch, j->user_id, 0, aft, BACKFILL_MAX - n, &arr, &n, &cap);
+            else search_rows(db, ch, j->user_id, (uint64_t)INT64_MAX, 0,
+                             BACKFILL_TAIL < BACKFILL_MAX - n ? BACKFILL_TAIL : BACKFILL_MAX - n, &arr, &n, &cap);
+            continue;
+        }
 
         /* A cursor of 0 means "I hold no history" — a client that keeps no local
          * state (ARCH-88). Such a client wants the channel's NEWEST page, so
@@ -1234,7 +1442,7 @@ ocd_dbres *ocd_dbw_process_backfill(sqlite3 *db, const ocd_job *j) {
              * have. */
             "WHERE m.channel_id=?1 AND m.id>?2 AND (m.parent_id IS NULL OR m.also_channel=1) "
             /* Not what was withheld from this reader by a block, ever. */
-            "  AND NOT EXISTS(SELECT 1 FROM withheld_messages wm WHERE wm.user_id=?4 AND wm.message_id=m.id) "
+            "  AND NOT EXISTS(SELECT 1 FROM withheld_messages wm WHERE wm.user_id=?4 AND wm.message_id=m.id)" " AND" OCD_SQL_ABOVE_FLOOR("?4", "m.id") " "
             "ORDER BY m.id LIMIT ?3;", -1, &st, NULL);
         sqlite3_bind_int64(st, 4, (sqlite3_int64)j->user_id);
         sqlite3_bind_int64(st, 1, (sqlite3_int64)ch);
@@ -1269,6 +1477,8 @@ ocd_dbres *ocd_dbw_process_backfill(sqlite3 *db, const ocd_job *j) {
             m->saved     = m->saved_at != 0;
             m->kind      = (uint8_t)sqlite3_column_int(st, 10);
             m->via       = message_via(db, m->message_id);
+            message_face(db, m->message_id, NULL, &m->author_icon);
+            m->blocks    = ocd_dbw_message_blocks(db, m->message_id);
             m->broadcast_stored = ocd_dbw_broadcast_stored(db, m->message_id);
             m->collapsed = (uint8_t)sqlite3_column_int(st, 11);
             m->parent_id = (uint64_t)sqlite3_column_int64(st, 12);
@@ -1280,6 +1490,7 @@ ocd_dbres *ocd_dbw_process_backfill(sqlite3 *db, const ocd_job *j) {
         sqlite3_finalize(st);
     }
     free(derived);
+    replay_edited(db, arr, n);
     r->replay = arr;
     r->n_replay = n;
     r->truncated = (n >= BACKFILL_MAX);   /* hit the per-response cap */
@@ -1371,6 +1582,8 @@ ocd_dbres *ocd_dbw_process_history(sqlite3 *db, const ocd_job *j) {
         else chan = j->channel_id;
     }
     if (!ocd_dbw_channel_read_access(db, chan, j->user_id)) return r;
+    /* A search channel's page is what its query matches (SEARCH-CHANNELS.md). */
+    if (ocd_dbw_search_channel(db, chan, NULL, 0, NULL, NULL)) return ocd_dbw_search_channel_page(db, j, r);
 
     uint16_t lim = j->search_limit;
     if (lim == 0 || lim > BACKFILL_TAIL) lim = BACKFILL_TAIL;
@@ -1413,7 +1626,7 @@ ocd_dbres *ocd_dbw_process_history(sqlite3 *db, const ocd_job *j) {
     "                    LEFT JOIN saved_items s ON s.message_id = m.id AND s.user_id = ?4"
     /* What a block withheld from this reader stays out of every page of it. */
 #define HIST_NOT_WITHHELD \
-    " AND NOT EXISTS(SELECT 1 FROM withheld_messages wm WHERE wm.user_id = ?4 AND wm.message_id = m.id)"
+    " AND NOT EXISTS(SELECT 1 FROM withheld_messages wm WHERE wm.user_id = ?4 AND wm.message_id = m.id)" " AND" OCD_SQL_ABOVE_FLOOR("?4", "m.id") ""
 
     const char *sql = j->hist_around
         ? "SELECT id, author_id, created_at_ms, body, reply_count, last_reply, author_name,"
@@ -1473,6 +1686,8 @@ ocd_dbres *ocd_dbw_process_history(sqlite3 *db, const ocd_job *j) {
         m->saved     = m->saved_at != 0;
         m->kind      = (uint8_t)sqlite3_column_int(st, 10);
         m->via       = message_via(db, m->message_id);
+        message_face(db, m->message_id, NULL, &m->author_icon);
+        m->blocks    = ocd_dbw_message_blocks(db, m->message_id);
         m->broadcast_stored = ocd_dbw_broadcast_stored(db, m->message_id);
         m->collapsed = (uint8_t)sqlite3_column_int(st, 11);
         m->parent_id = (uint64_t)sqlite3_column_int64(st, 12);
@@ -1480,6 +1695,7 @@ ocd_dbres *ocd_dbw_process_history(sqlite3 *db, const ocd_job *j) {
         n++;
     }
     sqlite3_finalize(st);
+    replay_edited(db, arr, n);
     r->replay = arr;
     r->n_replay = n;
 
@@ -1508,6 +1724,93 @@ ocd_dbres *ocd_dbw_process_history(sqlite3 *db, const ocd_job *j) {
     fill_replay_reminders(db, r, j->user_id);   /* REQ-283 */
     fill_replay_todos(db, r);
     fill_replay_calls(db, r);
+    return r;
+}
+
+/* A search channel's rows (SEARCH-CHANNELS.md): its own notices, and what its
+ * query matches within its scope -- public channels, and for a personal one
+ * what its creator may read -- never a deleted message, an encrypted DM's or
+ * a call's chat's, each shown as the search channel's own, at the top level.
+ * The newest `lim` older than `before` (a page), or when `after` is set those
+ * newer than it, oldest first; appended ascending to *arr. How many. */
+static size_t search_rows(sqlite3 *db, uint64_t chan, uint64_t user, uint64_t before, uint64_t after, size_t lim,
+                          ocd_replay_msg **arrp, size_t *np, size_t *capp) {
+    char q[OCW_SEARCH_QUERY_MAX + 1], fts[1024];
+    int scope = 0;
+    uint64_t creator = 0;
+    if (!ocd_dbw_search_channel(db, chan, q, sizeof q, &scope, &creator)) return 0;
+    if (ocd_dbw_build_fts_query(db, q, strlen(q), fts, sizeof fts) == 0) fts[0] = '\0';
+#define SC_WHERE \
+        "   WHERE m.deleted_at_ms IS NULL AND (" \
+        "     m.channel_id=?1" \
+        "     OR (?5<>'' AND m.id IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?5)" \
+        "         AND m.channel_id IN (SELECT c.id FROM channels c WHERE c.e2e=0 AND c.call_id IS NULL AND (" \
+        "             (c.kind='channel' AND c.is_public=1)" \
+        "             OR (?6=1 AND c.kind IN ('channel','dm') AND EXISTS(" \
+        "                 SELECT 1 FROM channel_members cm WHERE cm.channel_id=c.id AND cm.user_id=?7))))))" \
+        HIST_NOT_WITHHELD
+    static const char PAGE[] =
+        "SELECT id, author_id, created_at_ms, body, author_name, kind, collapsed FROM ("
+        HIST_COLS SC_WHERE " AND m.id<?2 ORDER BY m.id DESC LIMIT ?3) ORDER BY id;";
+    static const char AFTER[] =
+        "SELECT id, author_id, created_at_ms, body, author_name, kind, collapsed FROM ("
+        HIST_COLS SC_WHERE " AND m.id>?2 ORDER BY m.id ASC LIMIT ?3) ORDER BY id;";
+#undef SC_WHERE
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(db, after ? AFTER : PAGE, -1, &st, NULL) != SQLITE_OK) return 0;
+    sqlite3_bind_int64(st, 1, (sqlite3_int64)chan);
+    sqlite3_bind_int64(st, 2, (sqlite3_int64)(after ? after : before));
+    sqlite3_bind_int64(st, 3, (sqlite3_int64)lim);
+    sqlite3_bind_int64(st, 4, (sqlite3_int64)user);
+    sqlite3_bind_text(st, 5, fts, -1, SQLITE_STATIC);
+    sqlite3_bind_int(st, 6, scope);
+    sqlite3_bind_int64(st, 7, (sqlite3_int64)creator);
+    size_t got = 0;
+    while (*arrp && sqlite3_step(st) == SQLITE_ROW) {
+        if (*np == *capp) {
+            size_t nc = *capp ? *capp * 2 : 16;
+            ocd_replay_msg *g = realloc(*arrp, nc * sizeof *g);
+            if (!g) break;
+            *arrp = g; *capp = nc;
+        }
+        ocd_replay_msg *m = &(*arrp)[*np];
+        memset(m, 0, sizeof *m);
+        m->message_id  = (uint64_t)sqlite3_column_int64(st, 0);
+        m->channel_id  = chan;                 /* shown as the search channel's own */
+        m->author_id   = (uint64_t)sqlite3_column_int64(st, 1);
+        m->server_time = (uint64_t)sqlite3_column_int64(st, 2);
+        const void *b = sqlite3_column_blob(st, 3);
+        int blen = sqlite3_column_bytes(st, 3);
+        if (b && blen > 0) {
+            m->body = malloc((size_t)blen);
+            if (m->body) { memcpy(m->body, b, (size_t)blen); m->body_len = (size_t)blen; }
+        }
+        const char *an = (const char *)sqlite3_column_text(st, 4);
+        if (an && an[0]) m->author_name = strdup(an);
+        m->kind      = (uint8_t)sqlite3_column_int(st, 5);
+        m->collapsed = (uint8_t)sqlite3_column_int(st, 6);
+        m->via       = message_via(db, m->message_id);
+        message_face(db, m->message_id, NULL, &m->author_icon);
+        m->blocks    = ocd_dbw_message_blocks(db, m->message_id);
+        m->broadcast_stored = ocd_dbw_broadcast_stored(db, m->message_id);
+        ocd_dbw_load_message_attachments(db, m->message_id, m->attach, &m->n_attach);
+        (*np)++;
+        got++;
+    }
+    sqlite3_finalize(st);
+    return got;
+}
+
+ocd_dbres *ocd_dbw_search_channel_page(sqlite3 *db, const ocd_job *j, ocd_dbres *r) {
+    uint16_t lim = j->search_limit;
+    if (lim == 0 || lim > BACKFILL_TAIL) lim = BACKFILL_TAIL;
+    uint64_t before = j->message_id && !j->hist_around ? j->message_id : (uint64_t)INT64_MAX;
+    size_t n = 0, cap = 16;
+    ocd_replay_msg *arr = malloc(cap * sizeof *arr);
+    search_rows(db, j->channel_id, j->user_id, before, 0, lim, &arr, &n, &cap);
+    r->replay = arr;
+    r->n_replay = n;
+    r->truncated = (uint8_t)(n >= lim);
     return r;
 }
 
@@ -1546,8 +1849,11 @@ ocd_dbres *ocd_dbw_process_list_threads(sqlite3 *db, const ocd_job *j) {
         "SELECT r.id, r.channel_id, r.author_id, r.created_at_ms, "
         "       (SELECT MAX(x.created_at_ms) FROM messages x "
         "         WHERE x.parent_id = r.id AND x.deleted_at_ms IS NULL) AS last_at, "
+        /* Every reply, a deleted one too: it keeps its place in the thread
+         * as a placeholder, and the count under the message (THREAD_META,
+         * thread_stats) counts it, so this view says the same number. */
         "       (SELECT COUNT(*) FROM messages x "
-        "         WHERE x.parent_id = r.id AND x.deleted_at_ms IS NULL) AS replies, "
+        "         WHERE x.parent_id = r.id) AS replies, "
         /* A muted person's replies are no badge (REQ-284), nor what a block
          * withheld from me, as in the channel's unread; the same tests in
          * ocd_dbw_build_thread_one below. */
@@ -1555,7 +1861,7 @@ ocd_dbres *ocd_dbw_process_list_threads(sqlite3 *db, const ocd_job *j) {
         "         WHERE x.parent_id = r.id AND x.deleted_at_ms IS NULL "
         "           AND x.author_id <> ?1 "
         "           AND NOT EXISTS(SELECT 1 FROM muted_users mu WHERE mu.user_id = ?1 AND mu.muted_id = x.author_id) "
-        "           AND NOT EXISTS(SELECT 1 FROM withheld_messages wm WHERE wm.user_id = ?1 AND wm.message_id = x.id) "
+        "           AND NOT EXISTS(SELECT 1 FROM withheld_messages wm WHERE wm.user_id = ?1 AND wm.message_id = x.id)" " AND" OCD_SQL_ABOVE_FLOOR("?1", "x.id") " "
         "           AND x.id > COALESCE((SELECT tr.last_read_reply_id FROM thread_reads tr "
         "                                 WHERE tr.user_id = ?1 AND tr.root_id = r.id), 0)) AS unread, "
         "       COALESCE((SELECT tf.state FROM thread_follows tf "
@@ -1572,7 +1878,7 @@ ocd_dbres *ocd_dbw_process_list_threads(sqlite3 *db, const ocd_job *j) {
         "   AND EXISTS(SELECT 1 FROM messages z WHERE z.parent_id = r.id "
         "               AND z.deleted_at_ms IS NULL) "
         "   AND (?4 = 0 OR unread > 0) "
-        " ORDER BY last_at DESC LIMIT ?3;";
+        " ORDER BY last_at DESC, r.id DESC LIMIT ?3;";
     sqlite3_stmt *st = NULL;
     if (sqlite3_prepare_v2(db, SQL, -1, &st, NULL) != SQLITE_OK) return r;
     sqlite3_bind_int64(st, 1, (sqlite3_int64)j->user_id);

@@ -2,18 +2,22 @@
  * strictly into ocd_config, the environment checked for names the registry
  * does not know, and the views the command line prints from the same table. */
 
+#include "ocd/widget.h"
+#include "ocd/mailaddr.h"
 #include "ocd/config.h"
 #include "ocd/config.priv.h"
 #include "ocd/proxyproto.h"
 #include "ocw/protocol.h"
 #include "ocn/tls.h"        /* ocn_tls_set_extra_ca, ocn_tls_set_os_roots */
 #include "oct/url.h"        /* oct_url_transport_ok */
+#include "oct/json.h"
 
 #include <ctype.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <unistd.h>
 
 extern char **environ;
@@ -156,6 +160,41 @@ int ocd_cfg_parse_token_prefix(ocd_config *c, const ocd_cfg_row *r, const char *
     }
     c->audio_token_prefix_len = n / 2;
     return 0;
+}
+
+/* A workspace sidebar folder (REQ-234): "Name: #a #b #c". Its number is the
+ * setting's own; a name that is empty, too long or holds no channels stops the
+ * boot, as any malformed setting does. */
+int ocd_cfg_parse_sidebar_folder(ocd_config *c, const ocd_cfg_row *r, const char *name, const char *spec, char *err, size_t errcap) {
+    (void)r;
+    const char *num = name + strlen(name);
+    while (num > name && num[-1] >= '0' && num[-1] <= '9') num--;
+    int n = atoi(num);
+    if (n < 1 || n > OCD_SIDEBAR_FOLDERS) return fail(err, errcap, name, spec, "the folder's number is 1 to 16");
+    const char *colon = strchr(spec, ':');
+    if (!colon) return fail(err, errcap, name, spec, "it is \"Name: #channel #channel\"");
+    const char *a = spec, *b = colon;
+    while (a < b && *a == ' ') a++;
+    while (b > a && b[-1] == ' ') b--;
+    if (b == a) return fail(err, errcap, name, spec, "the folder has no name");
+    if ((size_t)(b - a) > OCD_SIDEBAR_FOLDER_NAME) return fail(err, errcap, name, spec, "the folder's name is over 32 bytes");
+    int channels = 0;
+    for (const char *p = colon + 1; *p; ) {
+        while (*p == ' ' || *p == ',') p++;
+        if (!*p) break;
+        channels++;
+        while (*p && *p != ' ' && *p != ',') p++;
+    }
+    if (!channels) return fail(err, errcap, name, spec, "the folder names no channels");
+    if (channels > OCD_SIDEBAR_FOLDER_CHANNELS) return fail(err, errcap, name, spec, "a folder holds at most 64 channels");
+    if (strlen(spec) >= OCD_SIDEBAR_FOLDER_SPEC) return fail(err, errcap, name, spec, "too long");
+    snprintf(c->sidebar_folder[n - 1], OCD_SIDEBAR_FOLDER_SPEC, "%s", spec);
+    return 0;
+}
+
+static char g_folder_res[OCD_SIDEBAR_FOLDERS][1024];
+void ocd_config_sidebar_folder_set(int i, const char *resolved) {
+    if (i >= 0 && i < OCD_SIDEBAR_FOLDERS) snprintf(g_folder_res[i], sizeof g_folder_res[i], "%s", resolved ? resolved : "");
 }
 
 /* A direct connection (AUTH.md §8.5). Anything not understood stops the boot:
@@ -419,6 +458,23 @@ int ocd_cfg_parse_summary(ocd_config *c, const ocd_cfg_row *r, const char *name,
     return 0;
 }
 
+/* OPENCHIME_SCIM_TOKEN: empty, the endpoint is off; else at least 32
+ * characters, printable and with no space, since it travels in a header. */
+static char g_scim_token[257];
+int ocd_cfg_parse_scim_token(ocd_config *c, const ocd_cfg_row *r, const char *name, const char *v, char *err, size_t errcap) {
+    (void)r;
+    c->scim_token = NULL;
+    if (!v[0]) return 0;
+    size_t n = strlen(v);
+    if (n < 32) return fail(err, errcap, name, "(hidden)", "must be at least 32 characters");
+    if (n >= sizeof g_scim_token) return fail(err, errcap, name, "(hidden)", "must be at most 256 characters");
+    for (size_t i = 0; i < n; i++)
+        if (v[i] <= ' ' || v[i] > '~') return fail(err, errcap, name, "(hidden)", "must be printable, with no spaces");
+    memcpy(g_scim_token, v, n + 1);
+    c->scim_token = g_scim_token;
+    return 0;
+}
+
 /* --- the table walk ------------------------------------------------------------ */
 
 static int file_set(const char *name) {
@@ -547,7 +603,22 @@ static int scan_unknown(char *err, size_t errcap) {
 }
 
 /* The rules that span rows, and the values derived from them. */
+int ocd_cfg_same_origin(const char *a, const char *b) {
+    char ha[256], pa[8], hb[256], pb[8];
+    int ta = !strncmp(a, "https://", 8), tb = !strncmp(b, "https://", 8);
+    if (ta != tb) return 0;
+    const char *ra = a + (ta ? 8 : (!strncmp(a, "http://", 7) ? 7 : 0));
+    const char *rb = b + (tb ? 8 : (!strncmp(b, "http://", 7) ? 7 : 0));
+    snprintf(pa, sizeof pa, ta ? "443" : "80");
+    snprintf(pb, sizeof pb, tb ? "443" : "80");
+    if (oct_url_authority(ra, strcspn(ra, "/?#"), ha, sizeof ha, pa, sizeof pa) != 0 ||
+        oct_url_authority(rb, strcspn(rb, "/?#"), hb, sizeof hb, pb, sizeof pb) != 0) return 0;
+    return !strcasecmp(ha, hb) && !strcmp(pa, pb);
+}
+
 static int validate(ocd_config *c, char *err, size_t errcap) {
+    static const int DELAY[4] = { 10, 30, 60, 240 };
+    c->email.delay_min = DELAY[c->email.delay];
     /* The deployment model (ARCH-76): what the box was started with says it. */
     int ticket = c->enroll.ticket && *c->enroll.ticket;
     c->deployment_mode = ticket ? OCD_DEPLOY_MANAGED : OCD_DEPLOY_SELF_HOSTED;
@@ -592,7 +663,17 @@ static int validate(ocd_config *c, char *err, size_t errcap) {
         c->call_max         = OCD_CALL_MAX;
         c->max_conns_per_ip = OCD_MAX_CONNS_PER_IP;
         c->send_rate_max    = (int)OCD_SEND_RATE_MAX;
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+        /* The harness's own, read in every mode of these builds (above): kept. */
+        int hooks = c->dev.test_hooks, loop = c->dev.loopback;
+        uint64_t wall = c->dev.harness_wall_ms;
+        const char *seed = c->dev.harness_seed;
         memset(&c->dev, 0, sizeof c->dev);
+        c->dev.test_hooks = hooks; c->dev.loopback = loop; c->dev.harness_wall_ms = wall;
+        c->dev.harness_seed = seed;
+#else
+        memset(&c->dev, 0, sizeof c->dev);
+#endif
     }
 
     /* Roots trusted beside the built-in ones: read and checked now, so a file
@@ -628,6 +709,73 @@ static int validate(ocd_config *c, char *err, size_t errcap) {
     if (c->push.url && !oct_url_transport_ok(c->push.url)) {
         snprintf(err, errcap, "OPENCHIME_PUSH_URL=%s: must be https (plain http is for loopback only)", c->push.url);
         return fault(OCD_CFGF_BAD_VALUE, "OPENCHIME_PUSH_URL", NULL);
+    }
+
+    /* Who a widget visitor is (WEB-WIDGET.md §3c): a token's issuer, audience
+     * and key set together, the keys read now; a webhook with its key. */
+    {
+        static char *jwks_doc;
+        const char *w3[3] = { c->widget.jwt_issuer, c->widget.jwt_audience, c->widget.jwks };
+        static const char *const N3[3] = { "OPENCHIME_WIDGET_JWT_ISSUER", "OPENCHIME_WIDGET_JWT_AUDIENCE", "OPENCHIME_WIDGET_JWKS" };
+        int set = -1, unset = -1;
+        for (int i = 0; i < 3; i++) { if (w3[i] && w3[i][0]) set = i; else unset = i; }
+        c->widget.jwks_doc = NULL;
+        if (set >= 0 && unset >= 0) {
+            snprintf(err, errcap, "%s: a visitor's token needs OPENCHIME_WIDGET_JWT_ISSUER, OPENCHIME_WIDGET_JWT_AUDIENCE and OPENCHIME_WIDGET_JWKS", N3[set]);
+            return fault(OCD_CFGF_NEEDS, N3[set], N3[unset]);
+        }
+        if (set >= 0) {
+            char *doc = read_file(c->widget.jwks);
+            oct_json d;
+            int ok = doc && oct_json_parse(&d, doc, strlen(doc)) == 0;
+            if (ok) {
+                int k = d.n > 0 && d.t[0].type == JSMN_OBJECT ? oct_json_get(&d, 0, "keys") : -1;
+                ok = k >= 0 && d.t[k].type == JSMN_ARRAY && d.t[k].size > 0;
+                oct_json_free(&d);
+            }
+            if (!ok) {
+                free(doc);
+                snprintf(err, errcap, "OPENCHIME_WIDGET_JWKS=%s: not a readable key set (a JWKS document with keys)", c->widget.jwks);
+                return fault(OCD_CFGF_BAD_VALUE, "OPENCHIME_WIDGET_JWKS", NULL);
+            }
+            free(jwks_doc);
+            jwks_doc = doc;
+            c->widget.jwks_doc = jwks_doc;
+        }
+        if (c->widget.verify_url && !c->widget.verify_url[0]) c->widget.verify_url = NULL;
+        if (c->widget.verify_url) {
+            if (!oct_url_transport_ok(c->widget.verify_url)) {
+                snprintf(err, errcap, "OPENCHIME_WIDGET_VERIFY_URL=%s: must be https (plain http is for loopback only)", c->widget.verify_url);
+                return fault(OCD_CFGF_BAD_VALUE, "OPENCHIME_WIDGET_VERIFY_URL", NULL);
+            }
+            size_t sl = c->widget.verify_secret ? strlen(c->widget.verify_secret) : 0;
+            if (sl < 16) {
+                snprintf(err, errcap, sl ? "OPENCHIME_WIDGET_VERIFY_SECRET: at least 16 characters"
+                                         : "OPENCHIME_WIDGET_VERIFY_URL=%s: needs OPENCHIME_WIDGET_VERIFY_SECRET", c->widget.verify_url);
+                return fault(sl ? OCD_CFGF_BAD_VALUE : OCD_CFGF_NEEDS, sl ? "OPENCHIME_WIDGET_VERIFY_SECRET" : "OPENCHIME_WIDGET_VERIFY_URL",
+                             sl ? NULL : "OPENCHIME_WIDGET_VERIFY_SECRET");
+            }
+        }
+    }
+
+    /* Data-loss prevention (DLP.md): an endpoint at central's origin is signed
+     * with the enrollment key; any other with the operator's secret. */
+    c->dlp.central = 0;
+    if (c->dlp.url && !c->dlp.url[0]) c->dlp.url = NULL;
+    if (c->dlp.url) {
+        if (!oct_url_transport_ok(c->dlp.url)) {
+            snprintf(err, errcap, "OPENCHIME_DLP_URL=%s: must be https (plain http is for loopback only)", c->dlp.url);
+            return fault(OCD_CFGF_BAD_VALUE, "OPENCHIME_DLP_URL", NULL);
+        }
+        c->dlp.central = c->enroll.url && ocd_cfg_same_origin(c->dlp.url, c->enroll.url);
+        size_t sl = c->dlp.secret ? strlen(c->dlp.secret) : 0;
+        if (!c->dlp.central && sl < 16) {
+            snprintf(err, errcap, sl ? "OPENCHIME_DLP_SECRET: at least 16 characters"
+                                     : "OPENCHIME_DLP_URL=%s: an endpoint that is not at OPENCHIME_ENROLL_URL's origin needs OPENCHIME_DLP_SECRET",
+                     c->dlp.url);
+            return fault(sl ? OCD_CFGF_BAD_VALUE : OCD_CFGF_NEEDS, sl ? "OPENCHIME_DLP_SECRET" : "OPENCHIME_DLP_URL",
+                         sl ? NULL : "OPENCHIME_DLP_SECRET");
+        }
     }
 
     /* The certificate's source: central on a managed box, else self, unless
@@ -682,7 +830,15 @@ int ocd_config_load(char *err, size_t errcap) {
             if (v && !*v) v = NULL;                 /* empty: unset */
             if (v) {
                 /* OPENCHIME_MODE is the first row, so c->mode is known here. */
-                if (r->cls == OCD_CFG_DEV && c->mode != OCD_MODE_DEVELOPMENT) {
+                /* The harness's own rows (its barrier, its clock, its stand-ins)
+                 * are read in every mode of the harness and test builds: a
+                 * demo or production daemon is driven as a development one is. */
+                int harness_row = 0;
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+                harness_row = strstr(name, "HARNESS") != NULL || !strcmp(name, "OPENCHIME_DEV_TEST_HOOKS") ||
+                              !strcmp(name, "OPENCHIME_DEV_LOOPBACK");   /* nothing driven listens beyond loopback */
+#endif
+                if (r->cls == OCD_CFG_DEV && c->mode != OCD_MODE_DEVELOPMENT && !harness_row) {
                     snprintf(err, errcap, "%s is read in development mode only, and OPENCHIME_MODE is %s", name, ocd_mode_name(c->mode));
                     return fault(OCD_CFGF_DEV_ONLY, name, "OPENCHIME_MODE");
                 }
@@ -778,6 +934,19 @@ int ocd_config_quiet_hours(const char *v, int *mode, int *start_min, int *end_mi
     return 1;
 }
 
+/* The web widget's landing and hours (widget.h). */
+int ocd_cfg_parse_widget_landing(ocd_config *c, const ocd_cfg_row *r, const char *name, const char *v, char *err, size_t errcap) {
+    (void)c; (void)r;
+    if (ocd_widget_landing(v, NULL) >= 0) return 0;
+    return fail(err, errcap, name, v, "must be `thread`, or `channel:` and a channel name of at most 60 characters holding `{visitor}`");
+}
+
+int ocd_cfg_parse_widget_hours(ocd_config *c, const ocd_cfg_row *r, const char *name, const char *v, char *err, size_t errcap) {
+    (void)c; (void)r;
+    if (ocd_widget_open_at(v, 0, NULL) >= 0) return 0;
+    return fail(err, errcap, name, v, "must be days and hours, as in `Mon-Fri 09:00-17:00, Sat 10:00-14:00`");
+}
+
 /* The workspace's default quiet hours (OPENCHIME_DEFAULT_QUIET_HOURS):
  * `everyday` or `weekdays`, then the hours notifications are allowed, as
  * `HH:MM-HH:MM` in each member's own time. */
@@ -785,6 +954,39 @@ int ocd_cfg_parse_quiet(ocd_config *c, const ocd_cfg_row *r, const char *name, c
     (void)c; (void)r;
     if (ocd_config_quiet_hours(v, NULL, NULL, NULL)) return 0;
     return fail(err, errcap, name, v, "must be `everyday` or `weekdays`, a space, and the allowed hours as HH:MM-HH:MM");
+}
+
+/* The digest's defaults (REQ-366): its days as bits, bit 0 Sunday, and its time
+ * in minutes of the day. */
+int ocd_cfg_parse_digest_days(ocd_config *c, const ocd_cfg_row *r, const char *name, const char *v, char *err, size_t errcap) {
+    static const char *const D[7] = { "sun", "mon", "tue", "wed", "thu", "fri", "sat" };
+    (void)r;
+    int bits = 0;
+    for (const char *p = v; *p; ) {
+        int k = 0;
+        while (k < 7 && strncasecmp(p, D[k], 3) != 0) k++;
+        if (k == 7 || (p[3] && p[3] != ',')) return fail(err, errcap, name, v, "must be days, `sun` to `sat`, comma-separated");
+        bits |= 1 << k;
+        p += p[3] ? 4 : 3;
+    }
+    if (!bits) return fail(err, errcap, name, v, "must name a day at least");
+    c->email.digest_days = bits;
+    return 0;
+}
+int ocd_cfg_parse_digest_time(ocd_config *c, const ocd_cfg_row *r, const char *name, const char *v, char *err, size_t errcap) {
+    (void)r;
+    int h = -1, m = -1, n = 0;
+    if (sscanf(v, "%2d:%2d%n", &h, &m, &n) != 2 || v[n] || h < 0 || h > 23 || m < 0 || m > 59)
+        return fail(err, errcap, name, v, "must be a time of day, HH:MM");
+    c->email.digest_min = h * 60 + m;
+    return 0;
+}
+
+/* How an address for mail is written (mailaddr.h). */
+int ocd_cfg_parse_mail_format(ocd_config *c, const ocd_cfg_row *r, const char *name, const char *v, char *err, size_t errcap) {
+    (void)c; (void)r;
+    if (ocd_mailaddr_format_ok(v)) return 0;
+    return fail(err, errcap, name, v, "must be an address with `{token}` right before its `@`, after a `+`, `.` or `-`");
 }
 
 /* A stored row's effective value as an operator would write it. */
@@ -809,6 +1011,9 @@ static void row_value(const ocd_config *c, const ocd_cfg_row *r, char *val, size
     }
 }
 
+static char g_pinned_ids[OCD_PINNED_MAX * 21 + 1];
+void ocd_config_pinned_ids_set(const char *ids) { snprintf(g_pinned_ids, sizeof g_pinned_ids, "%s", ids ? ids : ""); }
+
 int ocd_config_visible(size_t i, char *key, size_t kcap, char *val, size_t vcap) {
     size_t n = 0;
     for (const ocd_cfg_row *r = ocd_cfg_table; r->name; r++) {
@@ -821,7 +1026,16 @@ int ocd_config_visible(size_t i, char *key, size_t kcap, char *val, size_t vcap)
         size_t k = 0;
         for (; nm[k] && k + 1 < kcap; k++) key[k] = (char)tolower((unsigned char)nm[k]);
         key[k] = '\0';
-        row_value(&g_cfg, r, val, vcap);
+        /* The pins as ids, which a client can find, rather than the names typed. */
+        if (!strcmp(r->name, "OPENCHIME_PINNED_CHANNELS")) snprintf(val, vcap, "%s", g_pinned_ids);
+        else row_value(&g_cfg, r, val, vcap);
+        return 1;
+    }
+    /* Then the sidebar folders, each its own setting, as resolved at start. */
+    for (int k = 0; k < OCD_SIDEBAR_FOLDERS; k++) {
+        if (!g_folder_res[k][0] || n++ != i) continue;
+        snprintf(key, kcap, "sidebar_folder_%d", k + 1);
+        snprintf(val, vcap, "%s", g_folder_res[k]);
         return 1;
     }
     return 0;
@@ -883,7 +1097,7 @@ static void print_group(FILE *out, const char *group, ocd_cfg_class cls) {
             const char *pct = strstr(r->name, "%d");
             snprintf(name, sizeof name, "%.*s<n>%s", (int)(pct - r->name), r->name, pct + 2);
         } else snprintf(name, sizeof name, "%s", r->name);
-        char dflt[80];
+        char dflt[256];   /* a whole default: a list of them runs past 80 */
         if (!r->dflt) snprintf(dflt, sizeof dflt, "*(unset)*");
         else if (!*r->dflt) snprintf(dflt, sizeof dflt, "*(empty)*");
         else snprintf(dflt, sizeof dflt, "`%s`", r->dflt);

@@ -5,7 +5,10 @@
  * dedicated read-only connection. */
 
 #include "ocs/clock.h"
+#include "oct/json.h"
+#include "ocd/activity.h"
 #include "ocd/push.h"
+#include "ocd/harness.h"
 #include "ocw/central.h"
 #include "oct/notify.h"
 #include "ocd/config.h"   /* OPENCHIME_DEFAULT_QUIET_HOURS */
@@ -105,7 +108,7 @@ static int json_stale_tokens(const char *js, size_t jlen, void (*cb)(void *, con
     jsmn_parser p;
     jsmn_init(&p);
     int n = jsmn_parse(&p, js, jlen, toks, PUSH_MAX_TOKENS);
-    if (n < 0) return 0;
+    if (oct_json_well_formed(toks, n) != 0) return 0;
     int v = find_value(js, toks, n, "staleTokens");
     if (v < 0 || toks[v].type != JSMN_ARRAY) return 0;
     int count = toks[v].size;
@@ -504,7 +507,10 @@ static int collect(sqlite3 *db, uint64_t channel_id, uint64_t author_id,
             /* Addressing too: a message a block withheld from this member was
              * never delivered to them, so there is nothing to tell their phone. */
             "  AND NOT EXISTS(SELECT 1 FROM withheld_messages wm "
-            "                  WHERE wm.user_id = cm.user_id AND wm.message_id = ?3);",
+            "                  WHERE wm.user_id = cm.user_id AND wm.message_id = ?3)"
+            /* Nor one below their history floor: added after it, from then on.
+             * An invitation has no message (?3 is 0) and is not held back. */
+            "  AND (?3 = 0 OR" OCD_SQL_ABOVE_FLOOR("cm.user_id", "?3") ");",
             -1, &st, NULL) != SQLITE_OK) {
         return 0;
     }
@@ -746,6 +752,7 @@ int ocd_push_step(ocd_push *p, uint64_t now_ms) {
         do_notify(p, now_ms, node->channel_id, node->author_id, node->message_id, node->root_id,
                   node->invitee, node->kind);
         free(node);
+        OCD_HARNESS_WORK_END(); ocd_activity_end(OCD_BUSY_OUTGOING);
         done++;
     }
     return done;
@@ -830,6 +837,7 @@ static void enqueue(ocd_push *p, uint64_t channel_id, uint64_t author_id,
     if (p->tail) p->tail->next = node; else p->head = node;
     p->tail = node;
     p->qlen++;
+    OCD_HARNESS_WORK_BEGIN(); ocd_activity_begin(OCD_BUSY_OUTGOING);   /* until it is sent (harness.h) */
     pthread_cond_signal(&p->cv);
     pthread_mutex_unlock(&p->mu);
 }
@@ -858,7 +866,7 @@ void ocd_push_stop(ocd_push *p) {
     }
     pthread_cond_destroy(&p->cv);
     pthread_mutex_destroy(&p->mu);
-    for (pnode *n = p->head; n; ) { pnode *nx = n->next; free(n); n = nx; }
+    for (pnode *n = p->head; n; ) { pnode *nx = n->next; free(n); n = nx; OCD_HARNESS_WORK_END(); ocd_activity_end(OCD_BUSY_OUTGOING); }
     if (p->rdb) sqlite3_close(p->rdb);
     if (p->ctx.use_tls) ocn_tls_client_free(&p->ctx.tls);
     free(p->audience);

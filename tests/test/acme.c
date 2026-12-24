@@ -1094,11 +1094,11 @@ static void test_worker_ari(void) {
     CHECK(obtained(w) == 1);
     CHECK(g_fake.ari_asked >= 1);                                 /* the CA's window is the worker's */
     /* Past its own window (1.2 s on), a moment short of the CA's: held. */
-    for (int k = 0; k < 64 && due < start - 1; k++) { t = due; due = step_at(w, t); }
+    while (due < start - 1) { t = due; due = step_at(w, t); }
     due = step_at(w, start - 1);
     CHECK(g_fake.n_orders == 1);
     /* Through the CA's window: renewed at the moment drawn from it. */
-    for (int k = 0; k < 64 && obtained(w) < 2; k++) { t = due; due = step_at(w, t); }
+    while (obtained(w) < 2) { t = due; due = step_at(w, t); }
     CHECK(obtained(w) == 2);
     ocd_certs_stop(w);
     g_test_clock_ms = 0;

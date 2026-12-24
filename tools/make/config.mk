@@ -1,7 +1,7 @@
 # What every rule shares: the commands, the switches, the compiler flags and
 # the stamps that make a change of compiler or build id rebuild what it touches.
 
-.PHONY: build build-daemon build-tui build-gui build-web test nightly fuzzing clean dist FORCE
+.PHONY: build build-daemon build-tui build-gui build-web test test-rc test-nightly test-baseline clean dist FORCE
 .DELETE_ON_ERROR:
 .SUFFIXES:
 SHELL := bash
@@ -28,8 +28,7 @@ PART         ?=
 PKG_VERSION  ?= 0
 OC_BUILD_ID  ?=
 OC_BUILD_NUM ?=
-MINUTES      ?=
-HARNESS      ?=
+SHARD        ?=
 
 # -Werror everywhere: a warning is a failure. An exception is one flag on one
 # submodule (tools/make/libs.mk), with the reason beside it.

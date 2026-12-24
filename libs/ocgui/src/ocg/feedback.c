@@ -22,5 +22,9 @@ uint32_t ocg_feedback_undo(const char *text, int action) {
     return ocp_fb_show(&g_fb, OCP_FB_UNDO, text, "Undo", action, ocg_feedback_now());
 }
 
+uint32_t ocg_feedback_action(const char *text, const char *label, int action) {
+    return ocp_fb_show(&g_fb, OCP_FB_UNDO, text, label, action, ocg_feedback_now());
+}
+
 /* This component's state, as the other components reach it. */
 ocp_fb *ocg_feedback_fb(void) { return &g_fb; }

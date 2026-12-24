@@ -2,6 +2,7 @@
 
 #include "ocs/clock.h"
 #include "ocd/oidcrp.h"
+#include "ocd/harness.h"
 #include "ocd/https_client.h"
 #include "ocd/idtoken.h"
 #include "oct/json.h"
@@ -245,9 +246,7 @@ static void *worker(void *arg) {
             int due = 0;
             for (int i = 0; i < rp->n; i++) { if (rp->c[i].next_ms <= now) due = 1; if (rp->c[i].next_ms < soon) soon = rp->c[i].next_ms; }
             if (due) break;
-            struct timespec ts;
-            ocs_clock_deadline(&ts, CLOCK_REALTIME, soon - now);
-            pthread_cond_timedwait(&rp->cv, &rp->mu, &ts);
+            ocs_clock_wait_until(&rp->cv, &rp->mu, CLOCK_REALTIME, ocs_clock_mono_ms() + (soon - now));
         }
         if (rp->stop) { pthread_mutex_unlock(&rp->mu); break; }
         pthread_mutex_unlock(&rp->mu);
@@ -268,6 +267,7 @@ int ocd_oidcrp_step(ocd_oidcrp *rp) {
         exchange(rp, q);
         memset(q, 0, sizeof *q);
         free(q);
+        OCD_HARNESS_WORK_END();             /* its answer is with the writer */
         done++;
     }
     for (int i = 0; i < rp->n; i++) {
@@ -296,7 +296,7 @@ ocd_oidcrp *ocd_oidcrp_new(const ocd_oidc_connect *conns, int n, ocd_dbwriter *d
 }
 
 static void rp_free(ocd_oidcrp *rp) {
-    for (req *q = rp->head, *n; q; q = n) { n = q->next; memset(q, 0, sizeof *q); free(q); }
+    for (req *q = rp->head, *n; q; q = n) { n = q->next; memset(q, 0, sizeof *q); free(q); OCD_HARNESS_WORK_END(); }
     for (int i = 0; i < rp->n; i++) { free(rp->c[i].jwks); memset(rp->c[i].cfg.secret, 0, sizeof rp->c[i].cfg.secret); }
     pthread_mutex_destroy(&rp->mu);
     pthread_cond_destroy(&rp->cv);
@@ -349,6 +349,7 @@ int ocd_oidcrp_exchange(ocd_oidcrp *rp, int i, uint64_t conn_id, const char *cod
     if (rp->tail) rp->tail->next = q; else rp->head = q;
     rp->tail = q;
     rp->queued++;
+    OCD_HARNESS_WORK_BEGIN();                /* until the exchange is made (harness.h) */
     pthread_cond_signal(&rp->cv);
     pthread_mutex_unlock(&rp->mu);
     return 0;

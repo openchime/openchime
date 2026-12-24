@@ -8,6 +8,7 @@
 #include "oca/wellknown.h"   /* the published fingerprint, as bytes (ARCH-10) */
 
 #include "oca/event.h"
+#include "oca/lookup.h"
 #include "oca/net.h"
 #include "oca/queue.h"
 #include "ocw/protocol.h"   /* the OCW_NOTIFY_* levels are wire constants */
@@ -29,12 +30,25 @@ static uint64_t next_xfer_tag(void) {
 }
 
 
+/* A setting changed here and not seen stored yet. */
+typedef struct {
+    char key[OCW_SETTING_KEY_MAX + 1];
+    char was[OCW_SETTING_VALUE_MAX + 1], value[OCW_SETTING_VALUE_MAX + 1];   /* "" is none */
+    uint8_t due;       /* from the client before: to be sent once the settings are here */
+    uint8_t again;     /* sent again: shown as changed until it is stored */
+} unsaved;
+
 struct oca_client {
     oca_net  *net;
     oca_queue events;   /* net -> UI (oca_ev) */
     oca_queue cmds;     /* UI -> net (oca_cmd) */
     oca_model model;
     uint32_t next_req; /* SUMMARIZE's request ids; the UI thread's alone */
+    unsaved  *un;      /* the UI thread's alone, as all of it */
+    size_t    n_un, cap_un;
+    uint32_t  un_gen;  /* the snapshot they were last held against */
+    char     *un_name;
+    void    (*un_keep)(const char *name, const char *text);
 };
 
 
@@ -51,13 +65,18 @@ static oca_client *client_start(const char *workspace_key, const char *host, int
                                const char *cred, const char *source_id, const char *invite, int device,
                                int reset, const oca_signin_result *result,
                                const char *store_path, ocp_secret *secret,
-                               int remember, const char *published_fingerprint, int stepped);
+                               int remember, const char *published_fingerprint, int stepped, const char *find);
+
+oca_client *oca_client_start_named(const char *workspace_key, const char *workspace, const char *store_path,
+                                   ocp_secret *secret, int remember) {
+    return client_start(workspace_key, "", 0, "", NULL, NULL, 0, 0, NULL, store_path, secret, remember, NULL, 0, workspace);
+}
 
 oca_client *oca_client_start_device(const char *workspace_key, const char *host, int port,
                                   const char *store_path, ocp_secret *secret,
                                   int remember, const char *published_fingerprint) {
     return client_start(workspace_key, host, port, "", OCW_SOURCE_ID_LOCAL, NULL, 1, 0, NULL, store_path, secret,
-                        remember, published_fingerprint, 0);
+                        remember, published_fingerprint, 0, NULL);
 }
 
 oca_client *oca_client_start_signin(const char *workspace_key, const char *host, int port,
@@ -65,7 +84,7 @@ oca_client *oca_client_start_signin(const char *workspace_key, const char *host,
                                   const char *store_path, ocp_secret *secret,
                                   int remember, const char *published_fingerprint) {
     return client_start(workspace_key, host, port, cred, source_id, invite, 0, 0, NULL, store_path, secret,
-                        remember, published_fingerprint, 0);
+                        remember, published_fingerprint, 0, NULL);
 }
 
 oca_client *oca_client_start_signin_result(const char *workspace_key, const char *host, int port,
@@ -73,21 +92,33 @@ oca_client *oca_client_start_signin_result(const char *workspace_key, const char
                                          const char *store_path, ocp_secret *secret,
                                          int remember, const char *published_fingerprint) {
     return client_start(workspace_key, host, port, "", result ? result->source_id : NULL, NULL, 0, 0, result,
-                        store_path, secret, remember, published_fingerprint, 0);
+                        store_path, secret, remember, published_fingerprint, 0, NULL);
 }
 
 oca_client *oca_client_start_reset(const char *workspace_key, const char *host, int port, const char *reset,
                                  const char *store_path, ocp_secret *secret,
                                  int remember, const char *published_fingerprint) {
     return client_start(workspace_key, host, port, "", OCW_SOURCE_ID_LOCAL, reset, 0, 1, NULL, store_path, secret,
-                        remember, published_fingerprint, 0);
+                        remember, published_fingerprint, 0, NULL);
+}
+
+/* A named workspace's server, for its net thread: looked up on a thread of its
+ * own, so a stop ends the wait at once. */
+static oca_resolve_status find_server(const char *workspace, oca_endpoint *out, const atomic_int *stop) {
+    oca_lookup *l = oca_lookup_start(workspace, 0, NULL);
+    const oca_lookup_result *r = NULL;
+    while (l && !atomic_load(stop) && !(r = oca_lookup_done(l))) ocs_sleep_us(2000);
+    oca_resolve_status st = r ? r->status : OCA_RESOLVE_NOT_FOUND;
+    if (r) *out = r->ep;
+    oca_lookup_end(l);
+    return st;
 }
 
 static oca_client *client_start(const char *workspace_key, const char *host, int port,
                                const char *cred, const char *source_id, const char *invite, int device,
                                int reset, const oca_signin_result *result,
                                const char *store_path, ocp_secret *secret,
-                               int remember, const char *published_fingerprint, int stepped) {
+                               int remember, const char *published_fingerprint, int stepped, const char *find) {
     oca_client *c = calloc(1, sizeof *c);
     if (!c) return NULL;
     oca_queue_init(&c->events);
@@ -101,11 +132,13 @@ static oca_client *client_start(const char *workspace_key, const char *host, int
 #ifndef OC_TEST_SEAMS
     (void)stepped;
 #endif
+    c->model.finding = find != NULL;
     c->net =
 #ifdef OC_TEST_SEAMS
              stepped ? oca_net_seam_start_stepped(workspace_key, host, port, result, device, store_path, secret,
                                                  !remember, have ? pin : NULL, &c->events, &c->cmds) :
 #endif
+             find ? oca_net_start_named(workspace_key, find, find_server, store_path, secret, !remember, &c->events, &c->cmds) :
              device ? oca_net_start_device(workspace_key, host, port, store_path, secret, !remember,
                                           have ? pin : NULL, &c->events, &c->cmds)
            : reset  ? oca_net_start_reset(workspace_key, host, port, invite, store_path, secret, !remember,
@@ -130,7 +163,7 @@ oca_client *oca_client_seam_start_stepped(const char *workspace_key, const char 
                                    const char *store_path, ocp_secret *secret,
                                    int remember, const char *published_fingerprint) {
     return client_start(workspace_key, host, port, "", result ? result->source_id : NULL, NULL, device, 0, result,
-                        store_path, secret, remember, published_fingerprint, 1);
+                        store_path, secret, remember, published_fingerprint, 1, NULL);
 }
 #endif
 
@@ -154,6 +187,7 @@ static void listen_pump(oca_client *c) {
 }
 
 static int summary_send(oca_client *c);
+static void unsaved_check(oca_client *c);
 
 void oca_client_tick(oca_client *c) {
     if (!c) return;
@@ -162,7 +196,8 @@ void oca_client_tick(oca_client *c) {
         oca_model_apply(&c->model, e);
         oca_ev_free(e);
     }
-    if (c->model.reactlist_resend) {
+    unsaved_check(c);
+    if (c->model.reactlist_resend && c->model.authed) {
         c->model.reactlist_resend = 0;
         if (c->model.reactlist_open && c->model.authed)
             oca_client_list_reactions(c, c->model.reactlist_resend_channel, c->model.reactlist_message);
@@ -229,6 +264,16 @@ uint32_t oca_client_stt_send(oca_client *c, uint8_t mode, uint64_t channel_id, u
     return id;
 }
 
+void oca_client_name_say(oca_client *c, uint64_t user_id, const char *voice_id) {
+    if (!c || !user_id) return;
+    oca_cmd *cmd = oca_cmd_new(OCA_CMD_VOICE_PREVIEW);
+    if (!cmd) return;
+    cmd->message_id = user_id;                 /* the person whose name it is */
+    cmd->body = strdup(voice_id ? voice_id : "");
+    if (!cmd->body) { oca_cmd_free(cmd); return; }
+    oca_queue_push(&c->cmds, cmd);
+}
+
 void oca_client_voice_preview(oca_client *c, const char *voice_id) {
     if (!c || !voice_id || !*voice_id) return;
     oca_cmd *cmd = oca_cmd_new(OCA_CMD_VOICE_PREVIEW);
@@ -254,14 +299,17 @@ size_t oca_client_thread_notify_take(oca_client *c, int quiet, int paused,
     return oca_model_thread_notify_take(&c->model, quiet, paused, out, max);
 }
 
-void oca_client_send(oca_client *c, uint64_t channel_id, const char *body) {
+static void send_as(oca_client *c, uint64_t channel_id, const char *body, uint8_t pin) {
     if (!c || !body) return;
     oca_cmd *cmd = oca_cmd_new(OCA_CMD_SEND);
     if (!cmd) return;
     cmd->channel_id = channel_id;
     cmd->body = strdup(body);
+    cmd->pin = pin;
     oca_queue_push(&c->cmds, cmd);
 }
+void oca_client_send(oca_client *c, uint64_t channel_id, const char *body) { send_as(c, channel_id, body, 0); }
+void oca_client_send_pinned(oca_client *c, uint64_t channel_id, const char *body) { send_as(c, channel_id, body, 1); }
 
 /* Forward a message into another conversation (REQ-057). `note` is the
  * forwarder's own words and may be empty; the attribution is NOT prose in the
@@ -280,6 +328,46 @@ void oca_client_forward(oca_client *c, uint64_t to_channel, const char *note,
     oca_queue_push(&c->cmds, cmd);
 }
 
+static void bookmark_cmd(oca_client *c, uint8_t op, uint64_t channel_id, uint64_t id, const char *title,
+                         const char *address, uint16_t position, int as_tab) {
+    if (!c || !channel_id) return;
+    oca_cmd *cmd = oca_cmd_new(OCA_CMD_BOOKMARK);
+    if (!cmd) return;
+    cmd->op = op;
+    cmd->channel_id = channel_id;
+    cmd->message_id = id;
+    cmd->bm_position = position;
+    cmd->bm_as_tab = (uint8_t)(as_tab != 0);
+    if (op == 1) {
+        cmd->body = strndup(title ? title : "", OCW_MAX_BOOKMARK_TITLE + 1);
+        cmd->body2 = strndup(address ? address : "", OCW_MAX_BOOKMARK_ADDRESS + 1);
+        if (!cmd->body || !cmd->body2) { oca_cmd_free(cmd); return; }
+    }
+    oca_queue_push(&c->cmds, cmd);
+}
+void oca_client_list_bookmarks(oca_client *c, uint64_t channel_id) { bookmark_cmd(c, 0, channel_id, 0, NULL, NULL, 0, 0); }
+void oca_client_set_bookmark(oca_client *c, uint64_t channel_id, uint64_t id, const char *title, const char *address, int as_tab) {
+    bookmark_cmd(c, 1, channel_id, id, title, address, 0, as_tab);
+}
+void oca_client_remove_bookmark(oca_client *c, uint64_t channel_id, uint64_t id) { bookmark_cmd(c, 2, channel_id, id, NULL, NULL, 0, 0); }
+void oca_client_move_bookmark(oca_client *c, uint64_t channel_id, uint64_t id, uint16_t position) {
+    bookmark_cmd(c, 3, channel_id, id, NULL, NULL, position, 0);
+}
+
+static void feed_cmd(oca_client *c, uint8_t op, uint64_t channel_id, uint64_t id, const char *url) {
+    if (!c || !channel_id) return;
+    oca_cmd *cmd = oca_cmd_new(OCA_CMD_CHANNEL_FEED);
+    if (!cmd) return;
+    cmd->op = op;
+    cmd->channel_id = channel_id;
+    cmd->message_id = id;
+    if (op == 1 && !(cmd->body = strndup(url ? url : "", OCW_FEED_URL_MAX + 1))) { oca_cmd_free(cmd); return; }
+    oca_queue_push(&c->cmds, cmd);
+}
+void oca_client_list_channel_feeds(oca_client *c, uint64_t channel_id) { feed_cmd(c, 0, channel_id, 0, NULL); }
+void oca_client_add_channel_feed(oca_client *c, uint64_t channel_id, const char *url) { feed_cmd(c, 1, channel_id, 0, url); }
+void oca_client_remove_channel_feed(oca_client *c, uint64_t channel_id, uint64_t feed_id) { feed_cmd(c, 2, channel_id, feed_id, NULL); }
+
 void oca_client_backfill(oca_client *c, uint64_t channel_id) {
     if (!c) return;
     /* Ask at most once per channel; a known channel gets its flag set, an
@@ -288,6 +376,8 @@ void oca_client_backfill(oca_client *c, uint64_t channel_id) {
     if (ch) {
         if (ch->history_requested) return;
         ch->history_requested = 1;
+        /* ...and a channel's bookmarks with it, once; changes come by themselves. */
+        if (ch->kind == OCW_CHANNEL_KIND && ch->joined && !ch->e2e) oca_client_list_bookmarks(c, channel_id);
     }
     oca_cmd *cmd = oca_cmd_new(OCA_CMD_BACKFILL);
     if (!cmd) return;
@@ -310,6 +400,14 @@ void oca_client_mark_read(oca_client *c, uint64_t channel_id) {
 void oca_client_get_channel_description(oca_client *c, uint64_t channel_id) {
     if (!c || !channel_id) return;
     oca_cmd *cmd = oca_cmd_new(OCA_CMD_GET_CHANNEL_DESCRIPTION);
+    if (!cmd) return;
+    cmd->channel_id = channel_id;
+    oca_queue_push(&c->cmds, cmd);
+}
+
+void oca_client_get_channel_info(oca_client *c, uint64_t channel_id) {
+    if (!c || !channel_id) return;
+    oca_cmd *cmd = oca_cmd_new(OCA_CMD_GET_CHANNEL_INFO);
     if (!cmd) return;
     cmd->channel_id = channel_id;
     oca_queue_push(&c->cmds, cmd);
@@ -387,11 +485,17 @@ static void call_cmd(oca_client *c, int type, uint64_t call_id, const uint64_t *
 
 void oca_client_call_start(oca_client *c, uint64_t from_channel, const char *subject,
                           const uint64_t *invite, int n) {
+    oca_client_call_start_thread(c, from_channel, 0, subject, invite, n);
+}
+
+void oca_client_call_start_thread(oca_client *c, uint64_t from_channel, uint64_t root, const char *subject,
+                                 const uint64_t *invite, int n) {
     if (!c || !subject) return;
     oca_cmd *cmd = oca_cmd_new(OCA_CMD_CALL_START);
     if (!cmd) return;
     if (!(cmd->body = strdup(subject))) { oca_cmd_free(cmd); return; }
     cmd->channel_id = from_channel;
+    cmd->message_id = root;      /* the call's message goes in this thread (REQ-304) */
     if (n > (int)OCW_MAX_CALL_INVITES) n = (int)OCW_MAX_CALL_INVITES;
     for (int i = 0; invite && i < n; i++) cmd->uids[cmd->n_uids++] = invite[i];
     c->model.call_pending = 1;
@@ -454,6 +558,15 @@ void oca_client_call_share(oca_client *c, uint64_t call_id, int on) {
     oca_queue_push(&c->cmds, cmd);
 }
 
+void oca_client_call_transcribe(oca_client *c, uint64_t call_id, uint8_t action) {
+    if (!c) return;
+    oca_cmd *cmd = oca_cmd_new(OCA_CMD_CALL_TRANSCRIBE);
+    if (!cmd) return;
+    cmd->call_id = call_id;
+    cmd->op = action;
+    oca_queue_push(&c->cmds, cmd);
+}
+
 void oca_client_call_camera(oca_client *c, uint64_t call_id, int on) {
     if (!c) return;
     oca_cmd *cmd = oca_cmd_new(OCA_CMD_CALL_CAMERA);
@@ -471,6 +584,15 @@ void oca_client_call_video_sub(oca_client *c, uint64_t call_id, int all, const u
     cmd->op = (uint8_t)(all ? 1 : 0);
     if (n > (int)OCW_MAX_CALL_INVITES) n = (int)OCW_MAX_CALL_INVITES;
     for (int i = 0; !all && users && i < n; i++) cmd->uids[cmd->n_uids++] = users[i];
+    oca_queue_push(&c->cmds, cmd);
+}
+
+void oca_client_call_watch_share(oca_client *c, uint64_t call_id, uint64_t sharer) {
+    if (!c) return;
+    oca_cmd *cmd = oca_cmd_new(OCA_CMD_CALL_SHARE_WATCH);
+    if (!cmd) return;
+    cmd->call_id = call_id;
+    if (sharer) cmd->uids[cmd->n_uids++] = sharer;
     oca_queue_push(&c->cmds, cmd);
 }
 
@@ -564,17 +686,59 @@ void oca_client_close_search(oca_client *c) {
     oca_model_close_search(&c->model);
 }
 
+static void dmconv_cmd(oca_client *c, uint64_t channel_id, uint8_t op, const char *name) {
+    if (!c || !channel_id) return;
+    oca_cmd *cmd = oca_cmd_new(OCA_CMD_DMCONV);
+    if (!cmd) return;
+    cmd->channel_id = channel_id;
+    cmd->op = op;
+    if (name) { cmd->body = strndup(name, OCW_MAX_CHANNEL_NAME); if (!cmd->body) { oca_cmd_free(cmd); return; } }
+    oca_queue_push(&c->cmds, cmd);
+}
+void oca_client_dmconv_propose(oca_client *c, uint64_t channel_id, const char *name) { dmconv_cmd(c, channel_id, 0, name ? name : ""); }
+void oca_client_dmconv_answer(oca_client *c, uint64_t channel_id, int agree) { dmconv_cmd(c, channel_id, agree ? 1 : 2, NULL); }
+void oca_client_dmconv_withdraw(oca_client *c, uint64_t channel_id) { dmconv_cmd(c, channel_id, 3, NULL); }
+
 void oca_client_create_channel_ex(oca_client *c, const char *name, int is_public) {
+    oca_client_create_channel_with(c, name, is_public, NULL, NULL);
+}
+
+void oca_client_create_channel_with(oca_client *c, const char *name, int is_public,
+                                    const char *topic, const char *description) {
     if (!c || !name || !name[0]) return;
     oca_cmd *cmd = oca_cmd_new(OCA_CMD_CREATE_CHANNEL);
     if (!cmd) return;
     cmd->body = strdup(name);
+    cmd->body2 = strdup(topic ? topic : "");
+    cmd->body3 = strdup(description ? description : "");
+    if (!cmd->body || !cmd->body2 || !cmd->body3) { oca_cmd_free(cmd); return; }
     cmd->op = (uint8_t)(is_public ? 1 : 0);
     oca_queue_push(&c->cmds, cmd);
 }
 
 /* CREATE_CHANNEL has always carried is_public on the wire; this facade dropped
  * it and hardcoded public. Kept as the public-channel shorthand. */
+void oca_client_create_search_channel(oca_client *c, const char *name, const char *query, uint8_t scope) {
+    if (!c || !query || !query[0]) return;
+    oca_cmd *cmd = oca_cmd_new(OCA_CMD_CREATE_SEARCH_CHANNEL);
+    if (!cmd) return;
+    cmd->body = strdup(name ? name : "");
+    cmd->body2 = strdup(query);
+    cmd->op = scope;
+    if (!cmd->body || !cmd->body2) { oca_cmd_free(cmd); return; }
+    oca_queue_push(&c->cmds, cmd);
+}
+
+void oca_client_set_search_query(oca_client *c, uint64_t channel_id, const char *query) {
+    if (!c || !query || !query[0]) return;
+    oca_cmd *cmd = oca_cmd_new(OCA_CMD_SET_SEARCH_QUERY);
+    if (!cmd) return;
+    cmd->channel_id = channel_id;
+    cmd->body = strdup(query);
+    if (!cmd->body) { oca_cmd_free(cmd); return; }
+    oca_queue_push(&c->cmds, cmd);
+}
+
 void oca_client_create_channel(oca_client *c, const char *name) {
     oca_client_create_channel_ex(c, name, 1);
 }
@@ -615,6 +779,25 @@ static void channel_op(oca_client *c, int type, uint64_t channel_id) {
 void oca_client_join_channel(oca_client *c, uint64_t channel_id)  { channel_op(c, OCA_CMD_JOIN_CHANNEL, channel_id); }
 void oca_client_leave_channel(oca_client *c, uint64_t channel_id) { channel_op(c, OCA_CMD_LEAVE_CHANNEL, channel_id); }
 
+void oca_client_channel_visited(oca_client *c, uint64_t channel_id, uint64_t now_ms) {
+    if (!c) return;
+    oca_channel *ch = oca_model_channel(&c->model, channel_id);
+    if (!ch || !ch->joined || ch->kind != OCW_CHANNEL_KIND) return;
+    /* The daemon keeps one an hour; asking more often would only be dropped. */
+    if (ch->last_visit && now_ms >= ch->last_visit && now_ms - ch->last_visit < 3600ull * 1000) return;
+    ch->last_visit = now_ms;
+    channel_op(c, OCA_CMD_CHANNEL_VISITED, channel_id);
+}
+
+void oca_client_message_versions(oca_client *c, uint64_t channel_id, uint64_t message_id) {
+    if (!c || !channel_id || !message_id) return;
+    oca_cmd *cmd = oca_cmd_new(OCA_CMD_MESSAGE_VERSIONS);
+    if (!cmd) return;
+    cmd->channel_id = channel_id;
+    cmd->message_id = message_id;
+    oca_queue_push(&c->cmds, cmd);
+}
+
 void oca_client_list_channels(oca_client *c) {
     if (!c) return;
     oca_cmd *cmd = oca_cmd_new(OCA_CMD_LIST_CHANNELS);
@@ -647,6 +830,16 @@ void oca_client_open_dm(oca_client *c, uint64_t user_id, int e2e) {
     oca_cmd *cmd = oca_cmd_new(e2e ? OCA_CMD_PDM_OPEN : OCA_CMD_OPEN_DM);
     if (!cmd) return;
     cmd->channel_id = user_id;   /* reused as the target user id */
+    oca_queue_push(&c->cmds, cmd);
+}
+
+void oca_client_set_alt_text(oca_client *c, uint64_t attachment_id, const char *alt) {
+    if (!c || !attachment_id) return;
+    oca_cmd *cmd = oca_cmd_new(OCA_CMD_SET_ALT_TEXT);
+    if (!cmd) return;
+    cmd->message_id = attachment_id;
+    cmd->body = strndup(alt ? alt : "", OCW_ALT_TEXT_MAX);
+    if (!cmd->body) { oca_cmd_free(cmd); return; }
     oca_queue_push(&c->cmds, cmd);
 }
 
@@ -732,6 +925,19 @@ void oca_client_move_message(oca_client *c, uint64_t message_id, uint64_t dest_c
     cmd->parent_id = dest_parent; cmd->op = leave_marker ? 1 : 0;
     oca_queue_push(&c->cmds, cmd);
 }
+void oca_client_saved_done(oca_client *c, uint64_t message_id, int done) {
+    oca_client_save_item(c, message_id, done ? OCW_SAVE_DONE : OCW_SAVE_UNDONE);
+}
+
+void oca_client_set_todo(oca_client *c, uint8_t op, uint64_t id, const char *text, uint64_t due_ms, uint64_t remind_ms) {
+    if (!c || (op != OCW_TODO_ADD && !id)) return;
+    oca_cmd *cmd = oca_cmd_new(OCA_CMD_SET_TODO);
+    if (!cmd) return;
+    cmd->op = op; cmd->message_id = id; cmd->server_time = due_ms; cmd->remind_at = remind_ms;
+    if (text) { cmd->body = strndup(text, OCW_TODO_TEXT_MAX); if (!cmd->body) { oca_cmd_free(cmd); return; } }
+    oca_queue_push(&c->cmds, cmd);
+}
+
 void oca_client_list_saved(oca_client *c) {
     if (!c) return;
     oca_model_saved_begin(&c->model);
@@ -759,12 +965,48 @@ void oca_client_list_members(oca_client *c, uint64_t channel_id) {
     oca_queue_push(&c->cmds, cmd);
 }
 
-void oca_client_list_files(oca_client *c, uint64_t channel_id) {
+void oca_client_list_files(oca_client *c, uint64_t channel_id) { oca_client_list_files_from(c, channel_id, 0); }
+
+void oca_client_list_files_from(oca_client *c, uint64_t channel_id, uint64_t uploader_id) {
     if (!c) return;
     oca_model_filelist_begin(&c->model, channel_id);
+    c->model.filelist_uploader = uploader_id;   /* Load more keeps asking for theirs */
     oca_cmd *cmd = oca_cmd_new(OCA_CMD_LIST_FILES);
     if (!cmd) return;
     cmd->channel_id = channel_id;      /* 0 = every channel I can read */
+    cmd->files_uploader = uploader_id; /* 0 = anyone's */
+    oca_model_files_asked(&c->model, 0, channel_id);
+    oca_queue_push(&c->cmds, cmd);
+}
+
+void oca_client_search_files(oca_client *c, const char *query) {
+    if (!c) return;
+    oca_model *m = &c->model;
+    m->n_sfiles = 0;
+    m->sfiles_more = 0;
+    snprintf(m->sfiles_query, sizeof m->sfiles_query, "%s", query ? query : "");
+    m->sfiles_loading = m->sfiles_query[0] != 0;
+    if (!m->sfiles_query[0]) return;
+    oca_cmd *cmd = oca_cmd_new(OCA_CMD_LIST_FILES);
+    if (!cmd) { m->sfiles_loading = 0; return; }
+    cmd->channel_id = 0;
+    cmd->body = strdup(m->sfiles_query);
+    oca_model_files_asked(m, 1, 0);
+    oca_queue_push(&c->cmds, cmd);
+}
+
+void oca_client_search_files_more(oca_client *c) {
+    if (!c) return;
+    oca_model *m = &c->model;
+    if (m->sfiles_loading || !m->sfiles_more || !m->n_sfiles || !m->sfiles_query[0]) return;
+    oca_cmd *cmd = oca_cmd_new(OCA_CMD_LIST_FILES);
+    if (!cmd) return;
+    cmd->channel_id = 0;
+    cmd->server_time = m->sfiles[m->n_sfiles - 1].created_at;
+    cmd->message_id = m->sfiles[m->n_sfiles - 1].id;
+    cmd->body = strdup(m->sfiles_query);
+    m->sfiles_loading = 1;
+    oca_model_files_asked(m, 1, 0);
     oca_queue_push(&c->cmds, cmd);
 }
 
@@ -781,10 +1023,63 @@ void oca_client_list_files_more(oca_client *c) {
     oca_cmd *cmd = oca_cmd_new(OCA_CMD_LIST_FILES);
     if (!cmd) return;
     cmd->channel_id = m->filelist_channel;
+    cmd->folder_id = m->filelist_folder;
+    cmd->files_uploader = m->filelist_uploader;
     cmd->server_time = last->created_at;
     cmd->message_id = last->id;
     m->filelist_loading = 1;           /* the entries append; the list stays */
+    oca_model_files_asked(m, 0, m->filelist_channel);
     oca_queue_push(&c->cmds, cmd);
+}
+
+void oca_client_list_folder_files(oca_client *c, uint64_t folder_id) {
+    if (!c || !folder_id) return;
+    oca_model_filelist_begin(&c->model, 0);
+    c->model.filelist_folder = folder_id;
+    oca_cmd *cmd = oca_cmd_new(OCA_CMD_LIST_FILES);
+    if (!cmd) return;
+    cmd->folder_id = folder_id;
+    oca_queue_push(&c->cmds, cmd);
+}
+
+static void folder_cmd(oca_client *c, int type, uint8_t op, uint64_t folder_id, const char *name,
+                       uint16_t position, uint64_t attachment_id) {
+    if (!c) return;
+    oca_cmd *cmd = oca_cmd_new(type);
+    if (!cmd) return;
+    cmd->folder_op = op; cmd->folder_id = folder_id; cmd->folder_position = position;
+    cmd->message_id = attachment_id;
+    if (name) cmd->body = strdup(name);
+    oca_queue_push(&c->cmds, cmd);
+}
+
+void oca_client_file_folder(oca_client *c, uint8_t op, uint64_t folder_id, const char *name, uint16_t position) {
+    folder_cmd(c, OCA_CMD_SET_FILE_FOLDER, op, folder_id, name, position, 0);
+}
+
+void oca_client_sidebar_suggestions(oca_client *c) {
+    oca_cmd *cmd = c ? oca_cmd_new(OCA_CMD_SIDEBAR_SUGGESTIONS) : NULL;
+    if (cmd) oca_queue_push(&c->cmds, cmd);
+}
+
+void oca_client_file_access(oca_client *c, uint64_t attachment_id) {
+    if (!c || !attachment_id) return;
+    oca_cmd *cmd = oca_cmd_new(OCA_CMD_FILE_ACCESS);
+    if (!cmd) return;
+    cmd->message_id = attachment_id;
+    oca_queue_push(&c->cmds, cmd);
+}
+
+void oca_client_folder_item(oca_client *c, uint8_t op, uint64_t folder_id, uint64_t attachment_id) {
+    if (folder_id && attachment_id) folder_cmd(c, OCA_CMD_FILE_FOLDER_ITEM, op, folder_id, NULL, 0, attachment_id);
+}
+
+void oca_client_file_star(oca_client *c, uint64_t attachment_id, int on) {
+    if (attachment_id) folder_cmd(c, OCA_CMD_FILE_FOLDER_ITEM, on ? OCW_FOLDER_ITEM_STAR : OCW_FOLDER_ITEM_UNSTAR, 0, NULL, 0, attachment_id);
+}
+
+void oca_client_file_opened(oca_client *c, uint64_t attachment_id) {
+    if (attachment_id) folder_cmd(c, OCA_CMD_FILE_FOLDER_ITEM, OCW_FOLDER_ITEM_OPENED, 0, NULL, 0, attachment_id);
 }
 
 void oca_client_close_files(oca_client *c) {
@@ -816,6 +1111,9 @@ static int summary_send(oca_client *c) {
     cmd->channel_id = m->summary_channel;
     cmd->req_id = m->summary_req;
     cmd->scope = m->summary_scope;
+    cmd->message_id = m->summary_scope == OCW_SUM_THREAD ? m->summary_root        /* the thread */
+                    : m->summary_scope == OCW_SUM_FILE ? m->summary_attachment    /* the file */
+                    : 0;
     cmd->start_ms = m->summary_scope == OCW_SUM_RANGE ? m->summary_start : 0;
     cmd->end_ms = m->summary_scope == OCW_SUM_RANGE ? m->summary_end : 0;
     oca_queue_push(&c->cmds, cmd);
@@ -834,13 +1132,42 @@ uint32_t oca_client_summarize(oca_client *c, uint64_t channel_id, uint8_t scope,
     return req;
 }
 
+uint32_t oca_client_summarize_file(oca_client *c, uint64_t channel_id, uint64_t attachment_id, const char *name) {
+    if (!c || !channel_id || !attachment_id) return 0;
+    summary_leave(c, OCA_CMD_SUMMARY_DETACH);
+    if (++c->next_req == 0) c->next_req = 1;
+    uint32_t req = c->next_req;
+    oca_model_summary_begin(&c->model, channel_id, OCW_SUM_FILE, 0, 0, req);
+    c->model.summary_attachment = attachment_id;
+    snprintf(c->model.summary_file_name, sizeof c->model.summary_file_name, "%s", name ? name : "");
+    if (summary_send(c) != 0) { oca_model_close_summary(&c->model); return 0; }
+    return req;
+}
+
 uint32_t oca_client_summary_retry(oca_client *c) {
     if (!c) return 0;
     const oca_model *m = &c->model;
     if (!m->summary_open || m->summary_loading || m->summary_status == OCW_SUM_OK ||
         m->summary_status == OCW_SUM_FORBIDDEN)
         return 0;
+    if (m->summary_scope == OCW_SUM_THREAD) return oca_client_summarize_thread(c, m->summary_channel, m->summary_root);
+    if (m->summary_scope == OCW_SUM_FILE) {
+        char name[256];
+        snprintf(name, sizeof name, "%s", m->summary_file_name);
+        return oca_client_summarize_file(c, m->summary_channel, m->summary_attachment, name);
+    }
     return oca_client_summarize(c, m->summary_channel, m->summary_scope, m->summary_start, m->summary_end);
+}
+
+uint32_t oca_client_summarize_thread(oca_client *c, uint64_t channel_id, uint64_t root) {
+    if (!c || !channel_id || !root) return 0;
+    summary_leave(c, OCA_CMD_SUMMARY_DETACH);
+    if (++c->next_req == 0) c->next_req = 1;
+    uint32_t req = c->next_req;
+    oca_model_summary_begin(&c->model, channel_id, OCW_SUM_THREAD, 0, 0, req);
+    c->model.summary_root = root;
+    if (summary_send(c) != 0) { oca_model_close_summary(&c->model); return 0; }
+    return req;
 }
 
 /* The open summary's request, told to the daemon by `type` (DETACH or
@@ -895,6 +1222,7 @@ void oca_client_summary_dismiss(oca_client *c, uint64_t notice_id) {
 void oca_client_list_reactions(oca_client *c, uint64_t channel_id, uint64_t message_id) {
     if (!c || !message_id) return;
     oca_model_reactlist_begin(&c->model, message_id);   /* clears prior + records it */
+    c->model.reactlist_resend_channel = channel_id;     /* where to ask again after a reconnect */
     oca_cmd *cmd = oca_cmd_new(OCA_CMD_LIST_REACTIONS);
     if (!cmd) return;
     cmd->channel_id = channel_id;
@@ -1009,6 +1337,55 @@ void oca_client_set_notify_pref(oca_client *c, uint64_t channel_id, uint8_t leve
  * notifications are ALLOWED; `days` applies only to OCW_DND_CUSTOM. The timezone
  * offset rides along because only this side knows it — the daemon would have to
  * carry tzdata into the thread that answers every push (ARCH-103). */
+void oca_client_mail_address(oca_client *c, uint8_t op, uint64_t channel_id, uint8_t policy, const char *allow) {
+    oca_cmd *cmd = c ? oca_cmd_new(OCA_CMD_MAIL_ADDRESS) : NULL;
+    if (!cmd) return;
+    cmd->op = op; cmd->channel_id = channel_id; cmd->mail_policy = policy;
+    if (allow && allow[0]) cmd->body = strdup(allow);
+    oca_queue_push(&c->cmds, cmd);
+}
+
+void oca_client_open_email(oca_client *c, const char *address) {
+    oca_cmd *cmd = c && address && address[0] ? oca_cmd_new(OCA_CMD_OPEN_EMAIL) : NULL;
+    if (!cmd) return;
+    cmd->body = strdup(address);
+    oca_queue_push(&c->cmds, cmd);
+}
+
+void oca_client_set_email_prefs(oca_client *c, const ocw_email_prefs *p) {
+    oca_cmd *cmd = c && p ? oca_cmd_new(OCA_CMD_SET_EMAIL_PREFS) : NULL;
+    if (!cmd) return;
+    cmd->email = *p;
+    oca_queue_push(&c->cmds, cmd);
+}
+
+void oca_client_recap_set(oca_client *c, uint16_t time_min, uint8_t days, const uint64_t *channels, uint8_t n) {
+    if (!c || n > OCW_RECAP_MAX || time_min > 1439) return;
+    oca_cmd *cmd = oca_cmd_new(OCA_CMD_RECAP_SET);
+    if (!cmd) return;
+    cmd->recap_time = time_min;
+    cmd->recap_days = (uint8_t)(days & 0x7F);
+    cmd->tz_offset_min = (int16_t)ocs_utc_offset_min();
+    for (uint8_t i = 0; i < n && channels; i++) cmd->recap_ch[i] = channels[i];
+    cmd->recap_n = channels ? n : 0;
+    oca_queue_push(&c->cmds, cmd);
+}
+
+int oca_client_recap_toggle(oca_client *c, uint64_t channel_id) {
+    if (!c || !channel_id) return -1;
+    const oca_model *m = &c->model;
+    uint64_t ch[OCW_RECAP_MAX];
+    uint8_t n = 0;
+    int had = 0;
+    for (uint8_t i = 0; i < m->recap_n; i++) {
+        if (m->recap_ch[i] == channel_id) { had = 1; continue; }
+        ch[n++] = m->recap_ch[i];
+    }
+    if (!had) { if (n >= OCW_RECAP_MAX) return -1; ch[n++] = channel_id; }
+    oca_client_recap_set(c, m->recap_time, m->recap_days, ch, n);
+    return !had;
+}
+
 void oca_client_set_schedule(oca_client *c, uint8_t mode, int16_t tz_offset_min,
                             uint16_t start_min, uint16_t end_min,
                             const ocw_schedule_day *days, uint8_t n_days) {
@@ -1043,6 +1420,15 @@ void oca_client_set_user_mute(oca_client *c, uint64_t user_id, int on) {
     oca_cmd *cmd = oca_cmd_new(OCA_CMD_SET_USER_MUTE);
     if (!cmd) return;
     cmd->mute_user_id = user_id;
+    cmd->op = (uint8_t)(on ? 1 : 0);
+    oca_queue_push(&c->cmds, cmd);
+}
+
+void oca_client_set_search_exclude(oca_client *c, uint64_t channel_id, int on) {
+    if (!c || !channel_id) return;
+    oca_cmd *cmd = oca_cmd_new(OCA_CMD_SET_SEARCH_EXCLUDE);
+    if (!cmd) return;
+    cmd->channel_id = channel_id;
     cmd->op = (uint8_t)(on ? 1 : 0);
     oca_queue_push(&c->cmds, cmd);
 }
@@ -1141,6 +1527,7 @@ void oca_client_list_notify_prefs(oca_client *c) {
     if (!c) return;
     oca_cmd *cmd = oca_cmd_new(OCA_CMD_LIST_NOTIFY_PREFS);
     if (cmd) oca_queue_push(&c->cmds, cmd);
+    oca_client_mail_address(c, OCW_MAIL_SHOW, 0, 0, NULL);   /* and my own address for email */
 }
 
 void oca_client_toggle_prefs(oca_client *c, int open) {
@@ -1153,13 +1540,135 @@ void oca_client_set_client_type(oca_client *c, const char *client_type) {
     if (c) oca_net_set_client_type(c->net, client_type);
 }
 
-void oca_client_set_setting(oca_client *c, const char *key, const char *value) {
-    if (!c || !key || !key[0]) return;
+static void setting_send(oca_client *c, const char *key, const char *value) {
     oca_cmd *cmd = oca_cmd_new(OCA_CMD_SET_SETTING);
     if (!cmd) return;
     cmd->body  = strdup(key);
-    cmd->body2 = strdup(value ? value : "");   /* empty value deletes the key */
+    cmd->body2 = strdup(value);                /* empty value deletes the key */
     oca_queue_push(&c->cmds, cmd);
+}
+
+static unsaved *unsaved_add(oca_client *c, const char *key) {
+    if (c->n_un == c->cap_un) {
+        size_t cap = c->cap_un ? c->cap_un * 2 : 8;
+        unsaved *g = realloc(c->un, cap * sizeof *g);
+        if (!g) return NULL;
+        c->un = g; c->cap_un = cap;
+    }
+    unsaved *u = &c->un[c->n_un++];
+    memset(u, 0, sizeof *u);
+    snprintf(u->key, sizeof u->key, "%s", key);
+    return u;
+}
+
+static unsaved *unsaved_find(oca_client *c, const char *key) {
+    for (size_t i = 0; i < c->n_un; i++) if (!strcmp(c->un[i].key, key)) return &c->un[i];
+    return NULL;
+}
+
+/* As text: a line each, the key, what it was and what it is, in hex. */
+static void unsaved_keep(oca_client *c) {
+    if (!c->un_keep) return;
+    char *t = malloc(c->n_un * (2 * (OCW_SETTING_KEY_MAX + 2 * OCW_SETTING_VALUE_MAX) + 3) + 1), *w = t;
+    if (!t) return;
+    for (size_t i = 0; i < c->n_un; i++) {
+        const char *part[3] = { c->un[i].key, c->un[i].was, c->un[i].value };
+        for (int k = 0; k < 3; k++) {
+            for (const char *p = part[k]; *p; p++) w += sprintf(w, "%02x", (unsigned char)*p);
+            *w++ = k < 2 ? ' ' : '\n';
+        }
+    }
+    *w = '\0';
+    c->un_keep(c->un_name, t);
+    free(t);
+}
+
+/* One of a line's parts into `out`, up to `end`: past it and `end`, or NULL when it is not one. */
+static const char *unsaved_part(const char *p, char end, char *out, size_t cap) {
+    size_t n = 0;
+    for (unsigned b; *p != end; p += 2) {
+        if (!isxdigit((unsigned char)p[0]) || !isxdigit((unsigned char)p[1]) || n + 1 >= cap || sscanf(p, "%2x", &b) != 1 || !b) return NULL;
+        out[n++] = (char)b;
+    }
+    out[n] = '\0';
+    return p + 1;
+}
+
+/* Each held against a snapshot just come whole: stored, it is done with; one from
+ * the client before is sent, or is no longer wanted. */
+static void unsaved_check(oca_client *c) {
+    oca_model *m = &c->model;
+    if (!m->settings_synced || m->settings_due || m->settings_gen == c->un_gen) return;
+    c->un_gen = m->settings_gen;
+    size_t k = 0, had = c->n_un;
+    int moved = 0;
+    for (size_t i = 0; i < had; i++) {
+        unsaved u = c->un[i];
+        const char *now = oca_model_setting(m, u.key);
+        if (!now) now = "";
+        if (!strcmp(now, u.value) || (u.due && strcmp(now, u.was) != 0)) continue;
+        if (u.due) { u.due = 0; u.again = 1; setting_send(c, u.key, u.value); }
+        /* Changed more than once: what is stored now is what the last changes it from. */
+        if (strcmp(now, u.was) != 0) { snprintf(u.was, sizeof u.was, "%s", now); moved = 1; }
+        if (u.again) oca_model_setting_put(m, u.key, u.value);
+        c->un[k++] = u;
+    }
+    c->n_un = k;
+    if (k != had || moved) unsaved_keep(c);
+}
+
+void oca_client_keep_unsaved(oca_client *c, const char *name, const char *kept,
+                             void (*keep)(const char *name, const char *text)) {
+    if (!c || !name || !keep || c->un_keep) return;
+    c->un_name = strdup(name);
+    if (!c->un_name) return;
+    c->un_keep = keep;
+    while (kept && *kept) {
+        unsaved u;
+        const char *p = unsaved_part(kept, ' ', u.key, sizeof u.key);
+        if (p) p = unsaved_part(p, ' ', u.was, sizeof u.was);
+        if (p) p = unsaved_part(p, '\n', u.value, sizeof u.value);
+        if (!p) break;
+        kept = p;
+        unsaved *n = u.key[0] && !unsaved_find(c, u.key) ? unsaved_add(c, u.key) : NULL;   /* changed here since: that one */
+        if (!n) continue;
+        memcpy(n->was, u.was, sizeof n->was);
+        memcpy(n->value, u.value, sizeof n->value);
+        n->due = 1;
+    }
+    c->un_gen = 0;                             /* the settings may be here already */
+    unsaved_check(c);
+    unsaved_keep(c);
+}
+
+int oca_client_keeps_unsaved(const oca_client *c) { return c && c->un_keep; }
+
+void oca_client_set_setting(oca_client *c, const char *key, const char *value) {
+    if (!c || !key || !key[0]) return;
+    if (!value) value = "";
+    setting_send(c, key, value);
+    const char *now = oca_model_setting(&c->model, key);
+    if (!now) now = "";
+    unsaved *u = unsaved_find(c, key);
+    if (!u && !strcmp(now, value)) return;     /* as it is stored */
+    if (!u && (u = unsaved_add(c, key)) != NULL) snprintf(u->was, sizeof u->was, "%s", now);
+    if (!u) return;
+    snprintf(u->value, sizeof u->value, "%s", value);
+    u->due = 0;
+    unsaved_keep(c);
+}
+
+void oca_client_save_sidebar(oca_client *c, const oca_sidebar_opts *o) {
+    char enc[OCW_SETTING_VALUE_MAX + 1];
+    if (!c || !o) return;
+    /* The ids first, so one cut off part way still has the old value whole. A
+     * section's own even when empty: the one before it there may have had some. */
+    for (int k = 1; k < 2 + o->n_custom; k++) {
+        oca_sidebar_ids_encode(o, k, enc, sizeof enc);
+        oca_client_set_setting(c, oca_sidebar_key(k), enc);
+    }
+    oca_sidebar_opts_encode(o, enc, sizeof enc);
+    oca_client_set_setting(c, oca_sidebar_key(0), enc);
 }
 
 void oca_client_set_draft(oca_client *c, uint64_t channel_id, uint64_t thread_root,
@@ -1170,6 +1679,19 @@ void oca_client_set_draft(oca_client *c, uint64_t channel_id, uint64_t thread_ro
     cmd->channel_id = channel_id;
     cmd->message_id = thread_root;
     cmd->body = strdup(body ? body : "");   /* empty deletes */
+    oca_queue_push(&c->cmds, cmd);
+}
+
+void oca_client_set_named_draft(oca_client *c, uint64_t channel_id, uint64_t draft_id,
+                               const char *name, const char *body) {
+    if (!c || !channel_id) return;
+    oca_cmd *cmd = oca_cmd_new(OCA_CMD_SET_DRAFT);
+    if (!cmd) return;
+    cmd->channel_id = channel_id;
+    cmd->message_id = 0;
+    cmd->draft_id = draft_id;
+    cmd->body  = strdup(body ? body : "");                       /* empty deletes */
+    cmd->body3 = strdup(name && name[0] ? name : "Draft");
     oca_queue_push(&c->cmds, cmd);
 }
 
@@ -1368,6 +1890,31 @@ void oca_client_reset_credential(oca_client *c, uint64_t user_id, int clear_step
     oca_queue_push(&c->cmds, cmd);
 }
 
+void oca_client_admin_bulk(oca_client *c, uint8_t op, uint8_t role, const uint64_t *ids, size_t n) {
+    if (!c || !op || !ids || !n) return;
+    oca_model *m = &c->model;
+    memset(&m->bulk, 0, sizeof m->bulk);
+    if (n > sizeof m->bulk.ids / sizeof m->bulk.ids[0]) n = sizeof m->bulk.ids / sizeof m->bulk.ids[0];
+    m->bulk.op = op; m->bulk.role = role;
+    memcpy(m->bulk.ids, ids, n * sizeof *ids);
+    m->bulk.n = (uint16_t)n;
+    m->bulk.running = 1;
+    oca_client_admin_bulk_step(c);
+}
+
+void oca_client_admin_bulk_step(oca_client *c) {
+    if (!c) return;
+    oca_model *m = &c->model;
+    if (!m->bulk.running || m->bulk.awaiting) return;
+    if (m->bulk.next >= m->bulk.n) { m->bulk.running = 0; return; }
+    uint64_t uid = m->bulk.ids[m->bulk.next++];
+    m->bulk.awaiting = 1;
+    m->bulk.awaiting_id = uid;
+    if (m->bulk.op == OCA_BULK_ROLE)            oca_client_set_role(c, uid, m->bulk.role);
+    else if (m->bulk.op == OCA_BULK_DEACTIVATE) oca_client_remove_user(c, uid);
+    else                                        oca_client_enable_user(c, uid);
+}
+
 void oca_client_enable_user(oca_client *c, uint64_t user_id) {
     if (!c || !user_id) return;
     c->model.reset_token[0] = '\0';
@@ -1446,6 +1993,17 @@ void oca_client_rotate_webhook(oca_client *c, uint64_t webhook_id) {
 
 /* Mute (REQ-137). Independent of the notification level: the daemon keeps
  * them in separate columns for the same reason. */
+void oca_client_set_closed(oca_client *c, uint64_t channel_id, int closed) {
+    if (!c || !channel_id) return;
+    oca_channel *ch = oca_model_channel(&c->model, channel_id);
+    if (ch) ch->closed = closed ? 1 : 0;
+    oca_cmd *cmd = oca_cmd_new(OCA_CMD_SET_CLOSED);
+    if (!cmd) return;
+    cmd->channel_id = channel_id;
+    cmd->op = closed ? 1 : 0;
+    oca_queue_push(&c->cmds, cmd);
+}
+
 void oca_client_set_mute(oca_client *c, uint64_t channel_id, int muted, uint32_t minutes) {
     if (!c || !channel_id) return;
     oca_cmd *cmd = oca_cmd_new(OCA_CMD_SET_MUTE);
@@ -1585,6 +2143,18 @@ void oca_client_open_group_dm(oca_client *c, const uint64_t *user_ids, int n) {
     oca_queue_push(&c->cmds, cmd);
 }
 
+void oca_client_add_to_dm(oca_client *c, uint64_t channel_id, uint8_t history, const uint64_t *user_ids, int n) {
+    if (!c || !channel_id || !user_ids || n < 1) return;
+    if (n > (int)OCW_MAX_GROUP_DM) n = (int)OCW_MAX_GROUP_DM;
+    oca_cmd *cmd = oca_cmd_new(OCA_CMD_ADD_TO_DM);
+    if (!cmd) return;
+    cmd->channel_id = channel_id;
+    cmd->op = history;
+    for (int i = 0; i < n; i++) cmd->gids[i] = user_ids[i];
+    cmd->n_gids = n;
+    oca_queue_push(&c->cmds, cmd);
+}
+
 /* The avatar. */
 void oca_client_set_avatar(oca_client *c, uint64_t attachment_id) {
     if (!c) return;
@@ -1658,24 +2228,26 @@ void oca_client_set_status(oca_client *c, const char *emoji, const char *text,
  * is encoded, so the two halves are read together. */
 void oca_client_set_profile(oca_client *c, const char *full_name, const char *title,
                            const char *pronouns, const char *phone,
-                           const char *timezone, const char *voice_id) {
+                           const char *timezone, const char *voice_id,
+                           const char *pronunciation) {
     if (!c) return;
     oca_cmd *cmd = oca_cmd_new(OCA_CMD_SET_PROFILE);
     if (!cmd) return;
-    char packed[512];
+    char packed[640];
     /* An empty voice keeps the one in place (REQ-292), which is what a frontend
      * without a voice picker sends -- unlike the other fields, where empty is
      * the user clearing them. */
-    snprintf(packed, sizeof packed, "%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s",
+    snprintf(packed, sizeof packed, "%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s",
              full_name ? full_name : "", title ? title : "",
              pronouns ? pronouns : "", phone ? phone : "",
-             timezone ? timezone : "", voice_id ? voice_id : "");
+             timezone ? timezone : "", voice_id ? voice_id : "",
+             pronunciation ? pronunciation : "");
     cmd->body = strdup(packed);
     oca_queue_push(&c->cmds, cmd);
 }
 
 void oca_client_set_profile_field(oca_client *c, uint64_t field_id, int op, int kind,
-                                 uint16_t position, const char *label) {
+                                 uint16_t position, const char *label, const char *section) {
     if (!c) return;
     oca_cmd *cmd = oca_cmd_new(OCA_CMD_SET_PROFILE_FIELD);
     if (!cmd) return;
@@ -1684,6 +2256,7 @@ void oca_client_set_profile_field(oca_client *c, uint64_t field_id, int op, int 
     cmd->scope = (uint8_t)kind;
     cmd->uses = position;
     cmd->body = strdup(label ? label : "");
+    cmd->body2 = strdup(section ? section : "");
     oca_queue_push(&c->cmds, cmd);
 }
 
@@ -1777,6 +2350,10 @@ uint64_t oca_client_post_items(oca_client *c, uint64_t channel_id, uint64_t thre
             cmd->paths[i] = strdup(it->path);
             cmd->n_paths++;
             if (!cmd->paths[i]) { oca_cmd_free(cmd); return 0; }
+        }
+        if (it->alt && it->alt[0]) {
+            cmd->alts[i] = strndup(it->alt, OCW_ALT_TEXT_MAX);
+            if (!cmd->alts[i]) { oca_cmd_free(cmd); return 0; }
         }
     }
     uint64_t tag = cmd->xfer_tag;
@@ -1928,6 +2505,163 @@ static void outwh_cmd(oca_client *c, int type, uint64_t id, uint64_t arg) {
 }
 
 void oca_client_list_outgoing_webhooks(oca_client *c) { outwh_cmd(c, OCA_CMD_LIST_OUTWH, 0, 0); }
+
+void oca_client_list_apps(oca_client *c) { outwh_cmd(c, OCA_CMD_LIST_APPS, 0, 0); }
+
+void oca_client_app_commands(oca_client *c, uint64_t channel_id) {
+    if (!c || !channel_id) return;
+    oca_cmd *cmd = oca_cmd_new(OCA_CMD_APP_COMMANDS);
+    if (!cmd) return;
+    cmd->channel_id = channel_id;
+    oca_queue_push(&c->cmds, cmd);
+}
+
+static int app_run(oca_client *c, uint64_t ch, uint64_t thread, uint64_t msg, uint64_t install, uint8_t kind, const char *text) {
+    if (!c || !ch || !text || !*text || strlen(text) > OCW_MAX_BODY_SIZE) return -1;
+    oca_cmd *cmd = oca_cmd_new(OCA_CMD_APP_RUN);
+    if (!cmd || !(cmd->body = strdup(text))) { oca_cmd_free(cmd); return -1; }
+    cmd->channel_id = ch;
+    cmd->app_thread = thread;
+    cmd->message_id = msg;
+    cmd->app_install = install;
+    cmd->app_kind = kind;
+    oca_queue_push(&c->cmds, cmd);
+    return 0;
+}
+
+int oca_client_app_command(oca_client *c, uint64_t channel_id, uint64_t thread_root, const char *line) {
+    if (!line || line[0] != '/') return -1;
+    return app_run(c, channel_id, thread_root, 0, 0, OCW_APP_RUN_COMMAND, line);
+}
+
+int oca_client_app_shortcut(oca_client *c, uint64_t channel_id, uint64_t message_id, uint64_t install_id, const char *callback_id) {
+    return app_run(c, channel_id, 0, message_id, install_id, message_id ? OCW_APP_RUN_MESSAGE : OCW_APP_RUN_GLOBAL, callback_id);
+}
+int oca_client_app_action(oca_client *c, uint64_t channel_id, uint64_t message_id, uint64_t view_id, unsigned block, int el, const char *value) {
+    if (!c || block > 0xFFFF || el < -1 || el > 0x7FFF || (!view_id && (!channel_id || !message_id))) return -1;
+    if (value && strlen(value) > OCW_BLOCKS_MAX) return -1;
+    oca_cmd *cmd = oca_cmd_new(OCA_CMD_APP_ACTION);
+    if (!cmd || !(cmd->body = strdup(value ? value : ""))) { oca_cmd_free(cmd); return -1; }
+    cmd->app_kind = view_id ? OCW_APP_SURFACE_VIEW : OCW_APP_SURFACE_MESSAGE;
+    cmd->channel_id = channel_id;
+    cmd->message_id = message_id;
+    cmd->app_install = view_id;
+    cmd->app_block = (uint16_t)block;
+    cmd->app_el = (int16_t)el;
+    oca_queue_push(&c->cmds, cmd);
+    return 0;
+}
+
+uint32_t oca_client_app_options(oca_client *c, uint64_t channel_id, uint64_t message_id, uint64_t view_id, unsigned block, int el,
+                                const char *query) {
+    static uint32_t next;
+    if (!c || block > 0xFFFF || el < -1 || el > 0x7FFF || (!view_id && (!channel_id || !message_id))) return 0;
+    if (query && strlen(query) > 2000) return 0;
+    oca_cmd *cmd = oca_cmd_new(OCA_CMD_APP_OPTIONS);
+    if (!cmd || !(cmd->body = strdup(query ? query : ""))) { oca_cmd_free(cmd); return 0; }
+    if (++next == 0) next = 1;
+    cmd->req_id = next;
+    cmd->app_kind = view_id ? OCW_APP_SURFACE_VIEW : OCW_APP_SURFACE_MESSAGE;
+    cmd->channel_id = channel_id;
+    cmd->message_id = message_id;
+    cmd->app_install = view_id;
+    cmd->app_block = (uint16_t)block;
+    cmd->app_el = (int16_t)el;
+    oca_queue_push(&c->cmds, cmd);
+    return next;
+}
+
+int oca_client_view_submit(oca_client *c, uint64_t view_id, int closed, const char *values) {
+    if (!c || !view_id || (values && strlen(values) > OCW_BLOCKS_MAX)) return -1;
+    oca_cmd *cmd = oca_cmd_new(OCA_CMD_APP_VIEW_SUBMIT);
+    if (!cmd || !(cmd->body = strdup(values ? values : ""))) { oca_cmd_free(cmd); return -1; }
+    cmd->app_install = view_id;
+    cmd->app_kind = closed ? 1 : 0;
+    oca_queue_push(&c->cmds, cmd);
+    return 0;
+}
+
+void oca_client_app_home(oca_client *c, uint64_t bot_user_id) {
+    if (!c || !bot_user_id) return;
+    oca_cmd *cmd = oca_cmd_new(OCA_CMD_APP_HOME);
+    if (!cmd) return;
+    cmd->app_install = bot_user_id;
+    oca_queue_push(&c->cmds, cmd);
+}
+
+int oca_client_upload_app(oca_client *c, const uint8_t *pkg, size_t len) {
+    if (!c || !pkg || !len || len > OCW_APP_PACKAGE_MAX) return -1;
+    oca_cmd *cmd = oca_cmd_new(OCA_CMD_UPLOAD_APP);
+    if (!cmd || !(cmd->blob = malloc(len))) { oca_cmd_free(cmd); return -1; }
+    memcpy(cmd->blob, pkg, len);
+    cmd->blob_len = len;
+    oca_queue_push(&c->cmds, cmd);
+    return 0;
+}
+void oca_client_decide_app(oca_client *c, uint64_t pending_id, int approve) {
+    if (pending_id) outwh_cmd(c, OCA_CMD_DECIDE_APP, pending_id, approve ? 1 : 0);
+}
+void oca_client_uninstall_app(oca_client *c, uint64_t install_id) {
+    if (install_id) outwh_cmd(c, OCA_CMD_UNINSTALL_APP, install_id, 0);
+}
+void oca_client_set_app_runtime(oca_client *c, uint64_t install_id, int on) {
+    if (install_id) outwh_cmd(c, OCA_CMD_APP_RUNTIME, install_id, on ? 1 : 0);
+}
+int oca_client_set_app_secret(oca_client *c, uint64_t install_id, const char *name, const char *value) {
+    if (!c || !install_id || !name || !*name || strlen(name) > OCW_APP_SECRET_NAME_MAX || !value ||
+        strlen(value) > OCW_APP_SECRET_VALUE_MAX) return -1;
+    oca_cmd *cmd = oca_cmd_new(OCA_CMD_SET_APP_SECRET);
+    if (!cmd) return -1;
+    cmd->message_id = install_id;
+    cmd->body = strdup(name);
+    cmd->body2 = strdup(value);
+    if (!cmd->body || !cmd->body2) { oca_cmd_free(cmd); return -1; }
+    oca_queue_push(&c->cmds, cmd);
+    return 0;
+}
+void oca_client_rotate_app_hook(oca_client *c, uint64_t install_id) {
+    if (install_id) outwh_cmd(c, OCA_CMD_ROTATE_APP_HOOK, install_id, 0);
+}
+void oca_client_rotate_app_client_secret(oca_client *c, uint64_t install_id) {
+    if (install_id) outwh_cmd(c, OCA_CMD_ROTATE_APP_CLIENT_SECRET, install_id, 0);
+}
+void oca_client_app_links(oca_client *c, int all) {
+    if (c) outwh_cmd(c, OCA_CMD_APP_LINKS, 0, all ? 1 : 0);
+}
+int oca_client_app_link_revoke(oca_client *c, uint64_t install_id, uint64_t user_id, const char *provider) {
+    if (!c || !install_id || !provider || !*provider || strlen(provider) > 63) return -1;
+    oca_cmd *cmd = oca_cmd_new(OCA_CMD_APP_LINK_REVOKE);
+    if (!cmd) return -1;
+    cmd->message_id = install_id;
+    cmd->channel_id = user_id;
+    cmd->body = strdup(provider);
+    if (!cmd->body) { oca_cmd_free(cmd); return -1; }
+    oca_queue_push(&c->cmds, cmd);
+    return 0;
+}
+void oca_client_app_grants(oca_client *c) {
+    if (c) outwh_cmd(c, OCA_CMD_APP_GRANTS, 0, 0);
+}
+void oca_client_app_grant_revoke(oca_client *c, uint64_t install_id) {
+    if (c && install_id) outwh_cmd(c, OCA_CMD_APP_GRANT_REVOKE, install_id, 0);
+}
+void oca_client_app_delegate(oca_client *c, int op, const char *key) {
+    if (!c || op < OCW_APP_DELEGATE_LIST || op > OCW_APP_DELEGATE_REMOVE) return;
+    if (op != OCW_APP_DELEGATE_LIST && (!key || !*key)) return;
+    oca_cmd *cmd = oca_cmd_new(OCA_CMD_APP_DELEGATE);
+    if (!cmd) return;
+    cmd->channel_id = (uint64_t)op;
+    cmd->body = strdup(key ? key : "");
+    oca_queue_push(&c->cmds, cmd);
+}
+void oca_client_app_code(oca_client *c, int op, const char *code) {
+    if (!c || op < OCW_APP_CODE_FIND || op > OCW_APP_CODE_DECLINE || !code || !*code || strlen(code) > 32) return;
+    oca_cmd *cmd = oca_cmd_new(OCA_CMD_APP_CODE);
+    if (!cmd) return;
+    cmd->channel_id = (uint64_t)op;
+    cmd->body = strdup(code);
+    oca_queue_push(&c->cmds, cmd);
+}
 void oca_client_set_outgoing_webhook(oca_client *c, uint64_t webhook_id, int enabled) {
     if (webhook_id) outwh_cmd(c, OCA_CMD_SET_OUTWH, webhook_id, enabled ? 1 : 0);
 }
@@ -1949,10 +2683,66 @@ void oca_client_fetch_image(oca_client *c, uint64_t attachment_id, uint8_t rung)
     oca_queue_push(&c->cmds, cmd);
 }
 
+void oca_client_fetch_pdf(oca_client *c, uint64_t attachment_id) {
+    oca_cmd *cmd = c && attachment_id ? oca_cmd_new(OCA_CMD_FETCH_PREVIEW) : NULL;
+    if (!cmd) return;
+    cmd->message_id = attachment_id;
+    cmd->op = OCW_PREVIEW_RUNG_INLINE_WIRE;
+    cmd->pdf = 1;
+    cmd->xfer_tag = attachment_id;
+    oca_queue_push(&c->cmds, cmd);
+}
+
+void oca_client_fetch_page(oca_client *c, uint64_t attachment_id, uint32_t page) {
+    oca_cmd *cmd = c && attachment_id ? oca_cmd_new(OCA_CMD_FETCH_PAGE) : NULL;
+    if (!cmd) return;
+    cmd->message_id = attachment_id;
+    cmd->op = OCW_PREVIEW_RUNG_PAGE_WIRE;
+    cmd->page = page;
+    cmd->xfer_tag = attachment_id;
+    oca_queue_push(&c->cmds, cmd);
+}
+
+void oca_client_drop_pages(oca_client *c, uint64_t attachment_id) {
+    oca_cmd *cmd = c && attachment_id ? oca_cmd_new(OCA_CMD_DROP_PAGES) : NULL;
+    if (!cmd) return;
+    cmd->message_id = attachment_id;
+    oca_queue_push(&c->cmds, cmd);
+}
+
+/* A recording's name that says whose and when, unique per recording, so a
+ * saved copy does not overwrite the last one: "<DisplayName>-<what>-<YYYYMMDDHHMMSS>".
+ * The name keeps letters, digits, '-' and '_'; anything else becomes '-'.
+ * Heap; NULL when out of memory. */
+static char *recording_name(oca_client *c, const char *what, const char *nobody) {
+    const char *who = oca_model_user_name(&c->model, c->model.user_id);
+    char safe[64]; size_t k = 0;
+    for (const char *p = who ? who : ""; *p && k + 1 < sizeof safe; p++) {
+        unsigned char ch = (unsigned char)*p;
+        safe[k++] = (isalnum(ch) || ch == '-' || ch == '_') ? (char)ch : '-';
+    }
+    safe[k] = '\0';
+    char stamp[16] = "";
+    time_t now = ocs_clock_wall_s(); struct tm lt;
+    if (ocs_localtime_r(&now, &lt)) strftime(stamp, sizeof stamp, "%Y%m%d%H%M%S", &lt);
+    char base[112];
+    if (safe[0]) snprintf(base, sizeof base, "%s-%s-%s", safe, what, stamp);
+    else         snprintf(base, sizeof base, "%s-%s", nobody, stamp);
+    return strdup(base);
+}
+
 uint64_t oca_client_post_video(oca_client *c, uint64_t channel_id, uint64_t thread_root,
                               uint8_t *video, size_t video_len, uint8_t *poster, size_t poster_len,
                               uint32_t duration_ms, uint16_t width, uint16_t height,
                               const char *caption, int also_channel) {
+    return oca_client_post_video_t(c, channel_id, thread_root, video, video_len, poster, poster_len,
+                                   duration_ms, width, height, caption, also_channel, NULL);
+}
+
+uint64_t oca_client_post_video_t(oca_client *c, uint64_t channel_id, uint64_t thread_root,
+                                uint8_t *video, size_t video_len, uint8_t *poster, size_t poster_len,
+                                uint32_t duration_ms, uint16_t width, uint16_t height,
+                                const char *caption, int also_channel, const char *transcript) {
     oca_cmd *cmd = (c && channel_id && video && video_len && poster && poster_len)
                 ? oca_cmd_new(OCA_CMD_POST_VIDEO) : NULL;
     if (!cmd) { free(video); free(poster); return 0; }
@@ -1961,41 +2751,44 @@ uint64_t oca_client_post_video(oca_client *c, uint64_t channel_id, uint64_t thre
     cmd->message_id = thread_root;
     cmd->also_channel = (thread_root && also_channel) ? 1 : 0;
     cmd->body = strdup(caption ? caption : "");
-    /* A name that says whose and when, unique per recording, so a saved copy
-     * does not overwrite the last one: "<DisplayName>-video-<YYYYMMDDHHMMSS>".
-     * The name keeps letters, digits, '-' and '_'; anything else becomes '-'. */
-    {
-        const char *who = oca_model_user_name(&c->model, c->model.user_id);
-        char safe[64]; size_t k = 0;
-        for (const char *p = who ? who : ""; *p && k + 1 < sizeof safe; p++) {
-            unsigned char ch = (unsigned char)*p;
-            safe[k++] = (isalnum(ch) || ch == '-' || ch == '_') ? (char)ch : '-';
-        }
-        safe[k] = '\0';
-        char stamp[16] = "";
-        time_t now = ocs_clock_wall_s(); struct tm lt;
-        if (ocs_localtime_r(&now, &lt)) strftime(stamp, sizeof stamp, "%Y%m%d%H%M%S", &lt);
-        char base[96];
-        snprintf(base, sizeof base, "%s-video-%s", safe[0] ? safe : "video-message", stamp);
-        cmd->body2 = strdup(base);             /* the uploads add .mp4 and .jpg */
-    }
+    cmd->body2 = recording_name(c, "video", "video-message");   /* the uploads add .mp4 and .jpg */
     cmd->blob = video;   cmd->blob_len = video_len;
     cmd->blob2 = poster; cmd->blob2_len = poster_len;
     cmd->duration_ms = duration_ms;
     cmd->media_w = width; cmd->media_h = height;
+    if (transcript && transcript[0] && strlen(transcript) <= OCW_TRANSCRIPT_MAX) cmd->body3 = strdup(transcript);
     uint64_t tag = cmd->xfer_tag;
     oca_queue_push(&c->cmds, cmd);
     return tag;
 }
 
-uint64_t oca_client_post_snippet(oca_client *c, uint64_t channel_id, uint64_t thread_root,
-                                const char *title, const char *language, const char *text) {
+uint64_t oca_client_post_audio_clip(oca_client *c, uint64_t channel_id, uint64_t thread_root,
+                                    uint8_t *mp4, size_t len, uint32_t duration_ms, const char *caption,
+                                    int also_channel) {
+    oca_cmd *cmd = (c && channel_id && mp4 && len && duration_ms && duration_ms <= OCW_MEDIA_MAX_DURATION_MS)
+                ? oca_cmd_new(OCA_CMD_POST_AUDIO_CLIP) : NULL;
+    if (!cmd) { free(mp4); return 0; }
+    cmd->xfer_tag = next_xfer_tag();
+    cmd->channel_id = channel_id;
+    cmd->message_id = thread_root;
+    cmd->also_channel = (thread_root && also_channel) ? 1 : 0;
+    cmd->body = strdup(caption ? caption : "");
+    cmd->body2 = recording_name(c, "audio", "audio-clip");   /* the upload adds .m4a */
+    cmd->blob = mp4; cmd->blob_len = len;
+    cmd->duration_ms = duration_ms;
+    uint64_t tag = cmd->xfer_tag;
+    oca_queue_push(&c->cmds, cmd);
+    return tag;
+}
+
+static oca_cmd *snippet_cmd(oca_client *c, uint64_t channel_id, uint64_t thread_root,
+                            const char *title, const char *language, const char *text) {
     size_t n = text ? strlen(text) : 0;
-    if (!c || !channel_id || n == 0 || n > OCW_SNIPPET_MAX_SIZE) return 0;
+    if (!c || !channel_id || n == 0 || n > OCW_SNIPPET_MAX_SIZE) return NULL;
     oca_cmd *cmd = oca_cmd_new(OCA_CMD_POST_SNIPPET);
-    if (!cmd) return 0;
+    if (!cmd) return NULL;
     cmd->blob = malloc(n);
-    if (!cmd->blob) { oca_cmd_free(cmd); return 0; }
+    if (!cmd->blob) { oca_cmd_free(cmd); return NULL; }
     memcpy(cmd->blob, text, n);
     cmd->blob_len = n;
     cmd->xfer_tag = next_xfer_tag();
@@ -2015,6 +2808,25 @@ uint64_t oca_client_post_snippet(oca_client *c, uint64_t channel_id, uint64_t th
     snprintf(l, sizeof l, "%s", language ? language : "");
     cmd->body2 = strdup(t);
     cmd->body3 = strdup(l);
+    return cmd;
+}
+
+uint64_t oca_client_post_snippet(oca_client *c, uint64_t channel_id, uint64_t thread_root,
+                                const char *title, const char *language, const char *text) {
+    oca_cmd *cmd = snippet_cmd(c, channel_id, thread_root, title, language, text);
+    if (!cmd) return 0;
+    uint64_t tag = cmd->xfer_tag;
+    oca_queue_push(&c->cmds, cmd);
+    return tag;
+}
+
+uint64_t oca_client_edit_snippet(oca_client *c, uint64_t channel_id, uint64_t message_id, uint64_t attachment_id,
+                                const char *title, const char *language, const char *text) {
+    if (!message_id || !attachment_id) return 0;
+    oca_cmd *cmd = snippet_cmd(c, channel_id, 0, title, language, text);
+    if (!cmd) return 0;
+    cmd->edit_message_id = message_id;
+    cmd->edit_attachment_id = attachment_id;
     uint64_t tag = cmd->xfer_tag;
     oca_queue_push(&c->cmds, cmd);
     return tag;
@@ -2111,15 +2923,57 @@ void oca_client_stop(oca_client *c) {
     oca_queue_destroy(&c->events);
     oca_queue_destroy(&c->cmds);
     oca_model_free(&c->model);
+    free(c->un);
+    free(c->un_name);
     free(c);
 }
 
 uint64_t oca_client_cmds_sent(oca_client *c) { return c ? oca_queue_pushed(&c->cmds) : 0; }
+
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+int oca_client_idle_harness(oca_client *c) { return !c || oca_net_idle_harness(c->net); }
+int oca_client_transfers_harness(oca_client *c) { return c ? oca_net_transfers_harness(c->net) : 0; }
+#endif
 
 void oca_client_sync(oca_client *c, uint64_t token) {
     if (!c || !token) return;
     oca_cmd *cmd = oca_cmd_new(OCA_CMD_SYNC);
     if (!cmd) return;
     cmd->message_id = token;
+    oca_queue_push(&c->cmds, cmd);
+}
+
+void oca_client_reminder(oca_client *c, uint64_t id, uint8_t op, uint64_t to_user, uint64_t to_channel,
+                             uint64_t message_id, uint64_t at_ms, uint8_t repeat, const char *text) {
+    if (!c) return;
+    oca_cmd *cmd = oca_cmd_new(OCA_CMD_SET_REMINDER);
+    if (!cmd) return;
+    cmd->message_id = id; cmd->op = op; cmd->uids[0] = to_user; cmd->n_uids = 1; cmd->channel_id = to_channel;
+    cmd->parent_id = message_id; cmd->start_ms = at_ms; cmd->scope = repeat;
+    cmd->body = strdup(text ? text : "");
+    oca_queue_push(&c->cmds, cmd);
+}
+
+void oca_client_list_deleted_files(oca_client *c) {
+    if (!c) return;
+    oca_cmd *cmd = oca_cmd_new(OCA_CMD_LIST_DELETED_FILES);
+    if (cmd) oca_queue_push(&c->cmds, cmd);
+}
+
+void oca_client_restore_file(oca_client *c, uint64_t attachment_id) {
+    if (!c || !attachment_id) return;
+    oca_cmd *cmd = oca_cmd_new(OCA_CMD_RESTORE_FILE);
+    if (!cmd) return;
+    cmd->message_id = attachment_id;
+    oca_queue_push(&c->cmds, cmd);
+}
+
+void oca_client_set_linkifier(oca_client *c, uint64_t id, int op, uint16_t position, const char *pattern, const char *address) {
+    if (!c) return;
+    oca_cmd *cmd = oca_cmd_new(OCA_CMD_SET_LINKIFIER);
+    if (!cmd) return;
+    cmd->message_id = id; cmd->op = op; cmd->uses = position;   /* the position */
+    cmd->body = strdup(pattern ? pattern : "");
+    cmd->body2 = strdup(address ? address : "");
     oca_queue_push(&c->cmds, cmd);
 }

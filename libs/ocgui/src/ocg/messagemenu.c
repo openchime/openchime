@@ -1,6 +1,8 @@
 /* The message menu: copy, edit, delete, reminders, download and export, and
  * the keyboard's route to it. */
 
+#include "ocg/summary.h"
+#include "ocg/files.h"
 #include "ocg/messagemenu.h"
 #include "ocg/composer.h"
 #include "ocg/draw.h"
@@ -195,6 +197,13 @@ void ocg_messagemenu_show_msg_menu(ocg_window *hwnd, const oca_model *m, uint64_
             snprintf(lbl, sizeof lbl, "Save compatible copy of %s", msg->attach[i].filename);
             OCG_MI_ITEM(50 + i, lbl);
         }
+        /* A text file's summary (REQ-310), where summaries are on. */
+        if (!msg->attach[i].reclaimed && oca_model_summarize_available(m) && !locked &&
+            (msg->attach[i].media_kind == OCW_MEDIA_SNIPPET || !strncmp(msg->attach[i].mime, "text/", 5)) &&
+            msg->attach[i].size <= OCW_SUM_FILE_MAX) {
+            snprintf(lbl, sizeof lbl, "Summarize %s", msg->attach[i].filename);
+            OCG_MI_ITEM(70 + i, lbl);
+        }
     }
     if (msg->n_attach) OCG_MI_SEP();
     /* No nested threads (REQ-060), so a reply offers no thread item. */
@@ -217,6 +226,7 @@ void ocg_messagemenu_show_msg_menu(ocg_window *hwnd, const oca_model *m, uint64_
         OCG_MI_ITEM(104, "Save for later");
         /* Reminders (REQ-283): on a saved message, which this saves. */
         if (!msg->deleted) OCG_MI_ITEM(114, (msg->saved && msg->remind_at) ? "Reminder\xE2\x80\xA6" : "Remind me\xE2\x80\xA6");
+        if (!msg->deleted) OCG_MI_ITEM(124, "Remind someone\xE2\x80\xA6");   /* another person or a channel (REQ-283) */
     }
     OCG_MI_ITEM(20,  "Copy text");
     /* The body as stored, unrendered: anyone's message, not a deleted one. */
@@ -230,7 +240,8 @@ void ocg_messagemenu_show_msg_menu(ocg_window *hwnd, const oca_model *m, uint64_
      * device; Expand opens a folded or a long one. */
     if (!msg->deleted && ocg_msgtext_msg_has_body(msg)) {
         int cut_long = 0;
-        for (int i = 0; i < ocg_msgtext_n_morehits(); i++) if (ocg_msgtext_morehits()[i].mid == mid) cut_long = 1;
+        for (int i = 0; i < ocg_msgtext_n_morehits(); i++)
+            if (ocg_msgtext_morehits()[i].mid == mid && ocg_msgtext_morehits()[i].kind != OCG_MORE_EDITED) cut_long = 1;
         if (msg->collapsed || cut_long) OCG_MI_ITEM(111, "Expand");
         else                            OCG_MI_ITEM(112, "Collapse");
     }
@@ -272,6 +283,20 @@ void ocg_messagemenu_show_msg_menu(ocg_window *hwnd, const oca_model *m, uint64_
      * of a channel -- a direct conversation's messages stay where they were said. */
     if (canmod && !msg->deleted && !e2e && !locked && c && c->kind != OCW_CHANNEL_KIND_DM && !c->archived)
         OCG_MI_ITEM(113, "Move…");
+    /* Apps' message shortcuts (APPS.md §6), as told for this conversation;
+     * asked for when it has not been, for the next time. */
+    if (!msg->deleted && !e2e && !locked) {
+        if (!(m->app_cmds_have && m->app_cmds_channel == chan)) oca_client_app_commands(ocg_ui_client(), chan);
+        int sep = 0;
+        for (size_t i = 0; m->app_cmds_have && m->app_cmds_channel == chan && i < m->n_app_cmds && i < OCW_APP_COMMANDS_MAX; i++) {
+            const oca_app_cmd *a = &m->app_cmds[i];
+            if (a->kind != OCW_APP_RUN_MESSAGE) continue;
+            if (!sep++) OCG_MI_SEP();
+            char lbl[72];
+            snprintf(lbl, sizeof lbl, "%.40s (%.24s)", a->name, a->app_name);
+            OCG_MI_ITEM(200 + (int)i, lbl);
+        }
+    }
 
     ocg_ui_menu_set(OCG_MENU_MSG); ocg_menu_headerblock_set(0); ocg_menu_hover_set(-1); ocg_menu_w_set(248);
     ocg_menu_target_set(mid); ocg_menu_target2_set(chan);
@@ -296,9 +321,29 @@ void ocg_messagemenu_thumb_menu_run(ocg_window *hwnd, int cmd) {
         for (int k = 0; k < c->msgs[i].n_attach; k++)
             if (c->msgs[i].attach[k].id == ocg_menu_target()) { at = &c->msgs[i].attach[k]; break; }
     if (!at) return;
-    if (cmd == 1)      ocg_ui_lightbox_set(at->id);
+    if (cmd == 1)      { ocg_ui_lightbox_set(at->id); oca_client_file_opened(ocg_ui_client(), at->id); }
+    else if (cmd == 5) ocg_files_star_toggle(at->id);
     else if (cmd == 2) ocg_draw_download_attachment(hwnd, (oca_attachment *)at);
     else if (cmd == 3) ocg_ui_copy_to_clipboard(hwnd, at->filename);
+    else if (cmd == 4) {
+        /* Its uploader's: the change goes to the daemon, and comes back to
+         * everyone reading it, this window included, as ALT_TEXT. */
+        ocg_text_field f[1];
+        memset(f, 0, sizeof f);
+        f[0].kind = OCG_FF_MULTILINE;
+        f[0].label = "Description";
+        f[0].hint = "What someone who cannot see the image needs to know. Up to 1,000 characters.";
+        snprintf(f[0].value, sizeof f[0].value, "%s", at->alt);
+        uint64_t aid = at->id;
+        if (!ocg_modal_form_dialog(hwnd, "Describe this image", f, 1)) return;
+        size_t n = strlen(f[0].value);
+        if (n > OCW_ALT_TEXT_MAX) {
+            n = OCW_ALT_TEXT_MAX;
+            while (n && ((unsigned char)f[0].value[n] & 0xC0) == 0x80) n--;
+            f[0].value[n] = '\0';
+        }
+        oca_client_set_alt_text(ocg_ui_client(), aid, f[0].value);
+    }
 }
 
 void ocg_messagemenu_msg_menu_run(ocg_window *hwnd, int cmd) {
@@ -380,11 +425,7 @@ void ocg_messagemenu_msg_menu_run(ocg_window *hwnd, int cmd) {
     } else if (cmd == 108) {
         ocg_composer_poll_compose_open(hwnd, chan, mid);
     } else if (cmd == 22) {
-        oca_client_delete(ocg_ui_client(), chan, mid);
-        /* Taken back with Undo: the daemon holds a deleted message a short
-         * while for whoever deleted it (REQ-052). */
-        g_undo_delete.cid = chan; g_undo_delete.mid = mid;
-        ocg_feedback_undo("Message deleted.", OCG_FBA_UNDO_DELETE);
+        ocg_messagemenu_delete(chan, mid);
     } else if (cmd == 100) {
         /* A reply also posted to the main scroll opens its own thread (REQ-062). */
         ocg_history_scroll_set(0); oca_client_open_thread(ocg_ui_client(), ocg_ui_sel(), msg->parent_id ? msg->parent_id : mid);
@@ -429,6 +470,10 @@ void ocg_messagemenu_msg_menu_run(ocg_window *hwnd, int cmd) {
             ocg_msgtext_unread_chan_set(chan);
             ocg_msgtext_unread_from_set(prev);
             ocg_composer_unread_count_set(uc ? uc->unread : 0);
+            /* And it stays unread while you are in it: being on screen at the
+             * end marks a conversation read on the next tick, which undid this
+             * at once and put the server's position back. */
+            ocg_msgtext_unread_hold_set(chan);
         }
         ocg_feedback_confirm("Marked unread.");
     } else if (cmd == 106) {
@@ -446,14 +491,23 @@ void ocg_messagemenu_msg_menu_run(ocg_window *hwnd, int cmd) {
          * is where you remove one. */
         oca_client_save_item(ocg_ui_client(), mid, OCW_SAVE_ADD);
         ocg_feedback_confirm("Saved to Later.");
+    } else if (cmd >= 200 && cmd < 200 + OCW_APP_COMMANDS_MAX) {
+        /* A message shortcut: the app hears of it with the message. */
+        size_t i = (size_t)(cmd - 200);
+        if (m->app_cmds_have && m->app_cmds_channel == chan && i < m->n_app_cmds && m->app_cmds[i].kind == OCW_APP_RUN_MESSAGE)
+            oca_client_app_shortcut(ocg_ui_client(), chan, mid, m->app_cmds[i].install_id, m->app_cmds[i].callback_id);
+    } else if (cmd == 124) {
+        ocg_reminders_form(hwnd, NULL, mid, msg->body ? msg->body : "");
     } else if (cmd == 114) {
         ocg_reminders_menu_open(hwnd, mid, chan, ocg_menu_x(), ocg_menu_y(), msg->saved ? msg->remind_at : 0);
     } else if (cmd == 103) {
         oca_client_pin(ocg_ui_client(), chan, mid, msg->pinned ? OCW_PIN_REMOVE : OCW_PIN_ADD);
     } else if (cmd >= 30 && cmd - 30 < msg->n_attach) {
         ocg_draw_download_attachment(hwnd, &msg->attach[cmd - 30]);
-    } else if (cmd >= 50 && cmd - 50 < msg->n_attach) {
+    } else if (cmd >= 50 && cmd < 70 && cmd - 50 < msg->n_attach) {
         ocg_composer_export_video(hwnd, msg->attach[cmd - 50].id, msg->attach[cmd - 50].filename);
+    } else if (cmd >= 70 && cmd - 70 < msg->n_attach) {
+        ocg_summary_summarize_file(hwnd, chan, msg->attach[cmd - 70].id, msg->attach[cmd - 70].filename);
     }
 }
 
@@ -472,15 +526,16 @@ void ocg_messagemenu_msg_menu_react(int idx) {
 }
 
 void ocg_messagemenu_cursor_want(int kind) {
-    static SDL_Cursor *cur[3];
+    static SDL_Cursor *cur[4];
     static int have;
     if (!have) {
         cur[0] = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_DEFAULT);
         cur[1] = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_TEXT);
         cur[2] = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_POINTER);
+        cur[3] = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_EW_RESIZE);   /* the sidebar's edge */
         have = 1;
     }
-    if (kind < 0 || kind > 2 || kind == g_cursor_kind)
+    if (kind < 0 || kind > 3 || kind == g_cursor_kind)
         return;
     if (cur[kind])
         SDL_SetCursor(cur[kind]);
@@ -549,6 +604,15 @@ void ocg_messagemenu_unresolved_notice(ocg_window *hwnd, const oca_model *m, int
 
 /* This component's state, as the other components reach it. */
 ocg_undo_delete *ocg_messagemenu_undo_delete(void) { return &g_undo_delete; }
+
+void ocg_messagemenu_delete(uint64_t chan, uint64_t mid) {
+    if (!ocg_ui_client() || !mid) return;
+    oca_client_delete(ocg_ui_client(), chan, mid);
+    /* Taken back with Undo: the daemon holds a deleted message a short
+     * while for whoever deleted it (REQ-052). */
+    g_undo_delete.cid = chan; g_undo_delete.mid = mid;
+    ocg_feedback_undo("Message deleted.", OCG_FBA_UNDO_DELETE);
+}
 const uint64_t *ocg_messagemenu_mention_add(void) { return g_mention_add; }
 int      ocg_messagemenu_n_mention_add(void) { return g_n_mention_add; }
 uint64_t ocg_messagemenu_mention_cid(void)   { return g_mention_cid; }

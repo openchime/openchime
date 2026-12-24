@@ -5,6 +5,8 @@
 #ifndef OC_TEST_ENV_H
 #define OC_TEST_ENV_H
 
+#include <sched.h>
+#include <sqlite3.h>
 #include <arpa/inet.h>
 #include <errno.h>
 #include <ftw.h>
@@ -112,5 +114,10 @@ static inline ssize_t oc_test_read_request(int fd, char *buf, size_t cap) {
     }
     return (ssize_t)got;
 }
+
+/* A connection of the test's own to a database the daemon has open: it waits
+ * for as long as another holds the lock it needs. */
+static inline int oc_test_db_busy(void *arg, int asked) { (void)arg; (void)asked; sched_yield(); return 1; }
+static inline void oc_test_db_waits(sqlite3 *db) { sqlite3_busy_handler(db, oc_test_db_busy, NULL); }
 
 #endif /* OC_TEST_ENV_H */

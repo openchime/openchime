@@ -17,6 +17,17 @@
  * axis will be asked about both. */
 typedef struct { float top, bot, left, right, bx, by, cw; uint64_t mid; } ocg_msgrow;
 
+/* Recent places (History, Ctrl+Shift+Y): up to `max` indexes into the place
+ * history, newest first, each place once, not the current one. The menu of
+ * them, opened at (x, y); and a row of it, OCG_HISTORY_CMD_BASE + its index,
+ * gone to as Back would. */
+#define OCG_HISTORY_CMD_BASE 2770
+int  ocg_history_recent(int *idx, int max);
+void ocg_history_recent_menu_open(float x, float y);
+/* ...under the top bar's History button, which says where it is as it draws. */
+void ocg_history_recent_menu_open_at_button(void);
+void ocg_history_list_btn_x_set(float x);
+void ocg_history_recent_menu_run(int cmd);
 float  ocg_history_scroll(void);
 void   ocg_history_scroll_set(float y);
 float *ocg_history_scroll_ref(void);

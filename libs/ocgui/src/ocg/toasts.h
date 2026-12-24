@@ -105,6 +105,7 @@ void ocg_toasts_nt_paint(void);
 /* Expire on the shell's tick. Hovering holds a notification open, because the
  * one you are reading is the one about to vanish. */
 void ocg_toasts_nt_tick(void);
+void ocg_toasts_nt_report(void);
 /* Toasts, bottom-right of the window, newest nearest the composer. Drawn last so
  * nothing can hide them, and clipped to nothing else — they are the surface of
  * last resort for telling the user something failed. */

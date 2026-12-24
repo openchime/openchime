@@ -9,7 +9,7 @@ from source is [DEVELOPMENT.md](./DEVELOPMENT.md).
 Three published channels and a container image you build, one binary, one build id (ARCH-20): `openchimed --version` names the commit it was built from, and the release number is the label the packages carry. Packages are signed; the daemon
 runs under systemd as a transient user with its state in `/var/lib/openchime`.
 
-**Debian / Ubuntu** — bookworm or 22.04 and newer:
+**Debian / Ubuntu** — Debian 13 (trixie) or Ubuntu 24.04 and newer:
 
 ```sh
 curl -fsSL https://api.openchime.io/v1/public/releases/dist/openchime-archive-keyring.gpg \
@@ -19,8 +19,8 @@ echo "deb [signed-by=/usr/share/keyrings/openchime-archive-keyring.gpg] https://
 sudo apt update && sudo apt install openchimed
 ```
 
-**RHEL / Rocky / Alma / Fedora** — RHEL 10 and newer (RHEL 9, with glibc
-2.34, runs the container image below, with Podman or Docker):
+**RHEL / Rocky / Alma / Fedora** — Fedora 40 or RHEL 10 and newer (RHEL 9
+runs the container image below, with Podman or Docker):
 
 ```sh
 sudo curl -fsSL https://api.openchime.io/v1/public/releases/dist/openchime.repo -o /etc/yum.repos.d/openchime.repo
@@ -48,7 +48,7 @@ from a release tarball with the `Dockerfile` in this repository:
 
 ```sh
 tools/packaging/image_context.sh openchimed-<N>-linux-amd64.tar.gz image
-buildah build --arch amd64 -f Dockerfile -t openchime:<N> image
+buildah build --format docker --arch amd64 -f Dockerfile -t openchime:<N> image
 podman run openchime:<N> --version
 ```
 
@@ -67,6 +67,20 @@ podman logs openchime 2>&1 | grep -i 'setup token'
 packages' `openchimed.env` unchanged: it sets
 `OPENCHIME_DATA_DIR=/var/lib/openchime`, which moves the data off the `/data`
 volume.
+
+The daemon does not run as root. The container starts as root only to give
+`/data` to the account it runs as, uid **10001**, and then holds one capability,
+`CAP_NET_BIND_SERVICE`: a volume an earlier image wrote as root is taken over at
+the first start, and needs nothing from you. With a directory of the host's in
+place of a volume, its files become that uid's. A secret file that only root can
+read (`secret_file`, `OPENCHIME_S3_FILE`) is copied for the daemon at each
+start, so a changed one takes effect at the next. A container started with
+`--user` stays that user, whose `/data` must be its own already. One that may
+not change user, as under `--cap-drop=ALL`, still starts, as root, and says so
+in its log (`entrypoint: user=root`).
+
+In the docker format, as built above, the image has a health check: `/healthz`,
+asked inside the container.
 
 Everything the daemon keeps is under `/data` (`OPENCHIME_DATA_DIR`): keep it on
 a volume, or a new container starts a new workspace. **8443** carries the
@@ -103,10 +117,13 @@ installing cannot collide with a web server on 443; switch
 `OPENCHIME_PORT=443` for a real deployment, which needs no root because
 the unit already carries `CAP_NET_BIND_SERVICE`.
 
-**Requirements:** glibc **2.35+**: Ubuntu 22.04 and newer, Debian bookworm and
-newer, RHEL 10 and newer. Everything else, TLS and SQLite included, is
-statically linked. Debian bullseye (glibc 2.31) and RHEL 9 (glibc 2.34) are too
-old for the packages; RHEL 9 runs the container image (Podman or Docker).
+**Requirements:** glibc **2.39+**: Ubuntu 24.04 and newer, Debian 13 (trixie)
+and newer, Fedora 40 and newer, RHEL 10 and newer. Everything else, TLS and
+SQLite included, is statically linked. Older systems (Ubuntu 22.04, Debian 12,
+RHEL 9 and the like) are too old for the packages, which refuse to install
+there; they run the container image (Podman or Docker), which carries its own
+glibc. Moving an existing install to it: [UPGRADING.md](./UPGRADING.md),
+"From a package to the container image".
 
 ## The clients
 

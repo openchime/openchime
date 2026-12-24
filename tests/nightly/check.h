@@ -6,9 +6,11 @@
 #ifndef OC_TEST_CHECK_H
 #define OC_TEST_CHECK_H
 
+#include "ocs/random.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 
 /* GCC and clang both spell it this way; a compiler without it loses only the
@@ -30,6 +32,16 @@ static int failures OC_UNUSED = 0;
  * (tests/nightly/main.c). Weak, so every unit's copy is the one symbol. */
 __attribute__((weak)) const char *oc_check_last_file;
 __attribute__((weak)) int oc_check_last_line;
+
+/* A number that must be exactly `want`: what it was is said when it is not. */
+#define CHECK_IS(got, want)                                                  \
+    do {                                                                     \
+        long long got_ = (long long)(got), want_ = (long long)(want);        \
+        if (got_ != want_) {                                                 \
+            printf("  FAIL %s:%d  %s is %lld, not %lld\n", __FILE__, __LINE__, #got, got_, want_); \
+            failures++;                                                      \
+        }                                                                    \
+    } while (0)
 
 #define CHECK(cond)                                                          \
     do {                                                                     \
@@ -70,6 +82,30 @@ extern int oc_test_skips;   /* tests/nightly/main.c */
         oc_test_skips++;                                                     \
         printf("  SKIP %s:%d  %s\n", __FILE__, __LINE__, (why));             \
         failures++;                                                          \
+    } while (0)
+
+/* ---- Flows: counted, for the runner's report -------------------------------
+ *
+ * A nightly suite runs its flows, each a `static void test_<flow>(void)`, with
+ * FLOW(<flow>): the runner prints how many each suite ran and how long it took
+ * (tests/nightly/main.c). */
+extern int oc_flows_run;   /* tests/nightly/main.c */
+extern int oc_test_ports, oc_test_starts;   /* likewise: from the first again at each flow (testenv.h) */
+
+/* One flow, named on its own line as it starts so a failure or a stall is
+ * placed; OC_TEST_FLOW, when set, runs only the flow of that name. Its ports and
+ * its random bytes are its own, the same alone as among the others. */
+#define FLOW(name)                                                           \
+    do {                                                                     \
+        const char *only_ = getenv("OC_TEST_FLOW");                          \
+        if (!only_ || !*only_ || !strcmp(only_, #name)) {                    \
+            printf("-- %s\n", #name);                                        \
+            fflush(stdout);                                                  \
+            oc_flows_run++;                                                  \
+            oc_test_ports = oc_test_starts = 0;                              \
+            ocs_random_seed_harness(#name);                                  \
+            test_##name();                                                   \
+        }                                                                    \
     } while (0)
 
 /* The instant a test holds the clock at (ocs_clock_hold, docs/details/WRITING-TESTS.md

@@ -1,36 +1,32 @@
 name: nightly
 
-# The nightly suites (docs/details/TESTING.md): `make fuzzing`, every fuzzing
-# harness in a job of its own (an hour each night, ten minutes when started by
-# hand), each starting from the corpus the last night grew, and the test suite
-# under ThreadSanitizer (`threads`) and under AddressSanitizer and
-# UndefinedBehaviorSanitizer (`memory`), a job each; and `make nightly`, the
-# conversation proof against its goldens; against openchime/openchime's staging. It runs on that
-# public repository's free runners and nowhere else, and it gates nothing.
+# The nightly (docs/details/TESTING.md): `make test-nightly`, one job per shard
+# (`make test-nightly SHARD=list`): every fuzzing harness for five hours from
+# the corpus the last night grew, and the whole test suite under
+# ThreadSanitizer (`threads`) and under AddressSanitizer and
+# UndefinedBehaviorSanitizer (`memory`); against openchime/openchime's main,
+# what is released. It runs on that public repository's free runners and
+# nowhere else, and it gates nothing. The release-candidate replays the
+# corpora it grows (`make test-rc`), and that is where a known input fails a
+# build.
 #
 # Everything a public repository's run produces is public: its logs, its
 # status and its artifacts. So the grown corpora and the history (counts only)
-# are artifacts, and the findings are not: each job seals its findings with age
-# to the project's public key (tools/nightly/nightly.pub) into a file of the same
-# size whether it found nothing or a great deal (tools/nightly/seal.sh), and
-# only the private repository's nightly-findings.yml, which holds the key,
-# opens them. The logs print counts alone, and a job stays green when it finds
-# something.
+# are artifacts, and the findings are not: each shard seals its findings with
+# age to the project's public key (tools/nightly/nightly.pub) into a file of
+# the same size whether it found nothing or a great deal (tools/nightly/seal.sh,
+# which make test-nightly runs), and only the private repository's
+# nightly-findings.yml, which holds the key, opens them. The logs print counts
+# alone, and a job stays green when it finds something.
 #
 # A scheduled workflow runs from the default branch, so this file takes effect
-# on openchime/openchime once a release has put it on main; it then checks out
-# staging. No secret is used here.
+# on openchime/openchime once a release has put it on main. No secret is used
+# here.
 
 on:
   schedule:
     - cron: '17 2 * * *'
   workflow_dispatch:
-    inputs:
-      mode:
-        description: 'normal: every suite, the key frames compared with the goldens; baseline: the nightly suite alone, capturing new goldens'
-        type: choice
-        options: [normal, baseline]
-        default: normal
 
 permissions:
   contents: read
@@ -40,9 +36,8 @@ env:
   BASH_ENV: ${{ github.workspace }}/.github/net-retry.bash
 
 jobs:
-  harnesses:
-    # A baseline run captures goldens and nothing else.
-    if: github.repository == 'openchime/openchime' && inputs.mode != 'baseline'
+  shards:
+    if: github.repository == 'openchime/openchime'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -51,41 +46,36 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         timeout-minutes: 5
         with:
-          ref: staging
-      - name: List the harnesses
+          ref: main
+      - name: List the shards
         id: list
         run: |
-          # Every harness, as tools/make/tests.mk finds them, and the two
-          # sanitizer passes: one job each below.
-          list=$( (for f in tests/fuzzing/*.c libs/*/tests/fuzzing/*.c; do
-                     if [ -f "$f" ]; then basename "$f" .c; fi
-                   done | sort; echo threads; echo memory) | jq -Rcn '[inputs]')
+          set -euo pipefail
+          # The shards as make names them, one job each below.
+          list=$(make -s test-nightly SHARD=list | jq -Rcn '[inputs | select(length > 0)]')
           echo "list=$list" >> "$GITHUB_OUTPUT"
 
-  fuzzing:
-    needs: harnesses
-    if: github.repository == 'openchime/openchime' && inputs.mode != 'baseline'
+  shard:
+    needs: shards
+    if: github.repository == 'openchime/openchime'
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
-        harness: ${{ fromJSON(needs.harnesses.outputs.list) }}
-    # One harness a job (docs/MAKE.md): an hour of fuzzing each night, ten
-    # minutes when started by hand, with its build and the store's restore and
-    # upload. A job of its own, because an hour for every harness in one job
-    # is longer than a job may run.
-    timeout-minutes: 120
+        shard: ${{ fromJSON(needs.shards.outputs.list) }}
+    # One shard a job: five hours of fuzzing, with its build and the store's
+    # restore and upload, inside the six hours a job may run.
+    timeout-minutes: 355
     env:
-      MINUTES: ${{ github.event_name == 'schedule' && '60' || '10' }}
-      HARNESS: ${{ matrix.harness }}
+      SHARD: ${{ matrix.shard }}
       # A sanitizer pass keeps its own store name, so its history carries on.
-      JOB: ${{ (matrix.harness == 'threads' || matrix.harness == 'memory') && matrix.harness || format('fuzzing-{0}', matrix.harness) }}
-      SANITIZER: ${{ (matrix.harness == 'threads' || matrix.harness == 'memory') && '1' || '' }}
+      JOB: ${{ (matrix.shard == 'threads' || matrix.shard == 'memory') && matrix.shard || format('fuzzing-{0}', matrix.shard) }}
+      SANITIZER: ${{ (matrix.shard == 'threads' || matrix.shard == 'memory') && '1' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         timeout-minutes: 5
         with:
-          ref: staging
+          ref: main
       - name: Install the tools
         timeout-minutes: 15
         run: |
@@ -103,17 +93,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: tools/nightly/restore.sh "$JOB" build/nightly-store
-      - name: make fuzzing
-        timeout-minutes: 100
-        run: make fuzzing MINUTES="$MINUTES" HARNESS="$HARNESS"
-      - name: Seal the findings
-        run: tools/nightly/seal.sh build/nightly-store "$HARNESS"
+      - name: make test-nightly
+        timeout-minutes: 340
+        run: make test-nightly SHARD="$SHARD"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         if: env.SANITIZER == ''
         timeout-minutes: 10
         with:
-          name: nightly-corpus-${{ matrix.harness }}
-          path: build/nightly-store/corpus/${{ matrix.harness }}
+          name: nightly-corpus-${{ matrix.shard }}
+          path: build/nightly-store/corpus/${{ matrix.shard }}
           retention-days: 90
           if-no-files-found: ignore
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
@@ -130,58 +118,3 @@ jobs:
           path: build/nightly-store/sealed
           retention-days: 90
           if-no-files-found: error
-
-  nightly:
-    if: github.repository == 'openchime/openchime'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    env:
-      # normal: compare with the goldens; baseline: capture them (TESTING.md §2.2c).
-      OC_MODE: ${{ inputs.mode || 'normal' }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
-        timeout-minutes: 5
-        with:
-          ref: staging
-      - name: Install the tools
-        timeout-minutes: 20
-        run: |
-          # apt: what make build needs (as test.yml); the clients run headless, so no display.
-          tools/build/apt.sh bzip2 nasm xz-utils \
-            libfreetype-dev libharfbuzz-dev libfontconfig-dev libglib2.0-dev libsecret-1-dev libpipewire-0.3-dev \
-            fonts-dejavu-core cmake \
-            libx11-dev libxext-dev libxcursor-dev libxfixes-dev libxi-dev libxrandr-dev libxss-dev \
-            libwayland-dev libxkbcommon-dev libegl-dev libgl-dev libdecor-0-dev
-      # The goldens the key frames are compared with: the set the last passing
-      # night verified. None, and the night fails here, saying they must be
-      # captured (tests/nightly/driver.h); the manifest in the tree is checked
-      # against them before any program starts.
-      - name: Restore the goldens
-        if: env.OC_MODE == 'normal'
-        timeout-minutes: 10
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: tools/nightly/restore.sh goldens build/nightly-store
-      - name: make nightly
-        timeout-minutes: 45
-        run: make nightly
-      # Passing, the goldens it verified are kept alive for the next 90 days; a
-      # baseline run's are the new ones, its manifest printed in the log above,
-      # for a person to look over and commit.
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
-        if: success()
-        timeout-minutes: 10
-        with:
-          name: nightly-goldens
-          path: build/nightly-store/goldens
-          retention-days: 90
-          if-no-files-found: error
-      # Failing, what it drew instead, to compare by eye.
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
-        if: failure()
-        timeout-minutes: 10
-        with:
-          name: nightly-ui-out
-          path: build/ui-out
-          retention-days: 14
-          if-no-files-found: ignore

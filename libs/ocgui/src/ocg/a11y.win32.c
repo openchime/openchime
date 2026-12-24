@@ -237,6 +237,7 @@ static HRESULT STDMETHODCALLTYPE s_GetPropertyValue(IRawElementProviderSimple *t
                 : item_kind(e->idx, OCG_ACC_COMPOSER)        ? UIA_EditControlTypeId
                 : item_kind(e->idx, OCG_ACC_BUTTON)          ? UIA_ButtonControlTypeId
                 : item_kind(e->idx, OCG_ACC_TAB)             ? UIA_TabItemControlTypeId
+                : item_kind(e->idx, OCG_ACC_TEXT)            ? UIA_TextControlTypeId
                                                             : UIA_ListItemControlTypeId;
         break;
     /* The identifier assistive technology locates by (REQ-290). Stable across layout, wording,

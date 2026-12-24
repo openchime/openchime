@@ -18,6 +18,7 @@
 
 #include "ocd/config.h"     /* ocd_oidc_connect */
 #include "ocd/dbwriter.h"
+#include "ocd/relay.h"     /* ocd_relay_traffic */
 #include "ocn/tls.h"
 
 /* Serve the binary protocol on `port` (TCP, all interfaces), terminating TLS
@@ -98,6 +99,16 @@ void ocd_netloop_set_passkey_names(const char *names);
 /* The public demo's terms, linked on its sign-up page (OPENCHIME_DEMO_TERMS_URL);
  * NULL or "" for none. Set once at boot; the string is copied. */
 void ocd_netloop_set_demo_terms(const char *url);
+/* The in-workspace apps' runtime and its bindings (apprt.h), or NULL for none:
+ * each loop takes their calls, runs their events, commands and schedules, and
+ * serves their inbound webhooks and connect pages. Set before serving. The
+ * runtime's hooks and the bindings' loop are the three below. */
+struct ocd_apprt;
+struct ocd_apphost;
+void ocd_netloop_set_apprt(struct ocd_apprt *rt, struct ocd_apphost *host);
+char *ocd_netloop_apprt_loop(void *ctx, uint64_t install, const char *kind, const char *json, char *err, size_t cap);
+void ocd_netloop_apprt_done(void *ctx, uint64_t install, uint64_t ticket, int rc, const char *answer);
+void ocd_netloop_apprt_quarantined(void *ctx, uint64_t install, int why);
 /* The name a self-hosted daemon adopted from central's certificate as its
  * address (TLS.md, the `central` source), or NULL for none: sent to clients in
  * WORKSPACE_ADDRESS and linked from the landing page, when no
@@ -130,11 +141,28 @@ void ocd_netloop_seam_oauth_documents(int on);
 struct ocd_push;
 void ocd_netloop_set_push(struct ocd_push *push);
 
-/* Wire the invitation mail report (invite_mail.h). When set, a committed invite
- * bound to an address is reported to central for its mail. NULL (the default)
- * reports nothing. May be called while the loop runs. */
-struct ocd_invite_mail;
-void ocd_netloop_set_invite_mail(struct ocd_invite_mail *m);
+/* Mail in (mail_in.h): `start` is called on the loop's thread once the blob store is
+ * open, with it, and answers the pipeline, whose posts `submit` (here) takes from
+ * any thread; _set_mail_in(NULL) before that is closed. `sources` says whether
+ * mail can come at all. */
+struct ocd_mail_in;
+typedef struct ocd_mail_in *(*ocd_netloop_mail_start)(void *ctx, struct ocd_blobstore *blobs);
+/* Noto Sans CJK, which a PDF's page is drawn with when its own Chinese, Japanese or
+ * Korean font is not in the file (IMAGE-PREVIEWS.md §3). Borrowed for the loop's life;
+ * before it starts. Without it that text is left out. */
+void ocd_netloop_pdf_font(const uint8_t *font, size_t len);
+void ocd_netloop_mail(ocd_netloop_mail_start start, void *ctx, int sources);
+void ocd_netloop_mail_stop(void);
+void ocd_netloop_mail_submit(void *ctx, struct ocd_job *j);
+
+/* Wire the outbox's worker (email.h), woken when something is owed; and, with
+ * the smtp provider, the key its confirm and unsubscribe links are signed with
+ * (copied; NULL serves no such page). NULL for none. */
+struct ocd_email;
+void ocd_netloop_set_email(struct ocd_email *e, const uint8_t link_key[32]);
+/* Webhook forwarding's worker (hookfwd.h), once it has started. */
+struct ocd_hookfwd;
+void ocd_netloop_set_hookfwd(struct ocd_hookfwd *h);
 
 /* Wire the invitations central queues (central_invites.h). When set, what came of
  * each invitation central asked for -- made, or refused and why -- is handed to
@@ -174,6 +202,9 @@ void ocd_netloop_set_ready(void (*ready)(void *ctx), void *ctx);
  * default) disables unfurls; there is no switch. */
 struct ocd_unfurler;
 void ocd_netloop_set_unfurler(struct ocd_unfurler *u);
+/* The worker that fetches channels' feeds (feed_worker.h, REQ-403); NULL none. */
+struct ocd_feed_worker;
+void ocd_netloop_set_feed_worker(struct ocd_feed_worker *w);
 
 /* Wire read-aloud's synthesis engine (REQ-291-295, ARCH-111). The daemon passes
  * the voice model built into it; a test passes a stub. Call before
@@ -299,6 +330,8 @@ void ocd_netloop_seam_hangup(ocd_netloop_test *t, uint64_t id);
 /* Hold back (1) the reports that connection `id`'s writes were written, as a
  * peer that stops reading holds them back, and let them go (0). */
 void ocd_netloop_seam_hold_written(ocd_netloop_test *t, uint64_t id, int on);
+/* While on, the transfer workers take nothing up, as if they were busy with it. */
+void ocd_netloop_seam_hold_transfers(ocd_netloop_test *t, int on);
 /* Run whatever is outstanding -- writer jobs a hold kept back and has since let
  * go, results, transfers -- until nothing is. */
 void ocd_netloop_seam_pump(ocd_netloop_test *t);
@@ -311,11 +344,18 @@ void ocd_netloop_seam_tick(ocd_netloop_test *t);
 /* The call relay, pumped: every datagram waiting on its socket relayed, and
  * what that started run to the end. How many it took in. */
 size_t ocd_netloop_seam_relay(ocd_netloop_test *t);
+/* What has crossed the relay's UDP socket so far (relay.h); zeros with none. */
+void ocd_netloop_seam_relay_traffic(ocd_netloop_test *t, ocd_relay_traffic *out);
 /* The loop's workers stepped on the caller's thread at the clock as it reads
  * now -- read-aloud's renders, voice input's segments, the exports and the
  * recordings waiting -- and what they posted delivered, until none has anything
  * left to do. How many things they did. */
 size_t ocd_netloop_seam_work(ocd_netloop_test *t);
+/* In-workspace apps (ocd_netloop_set_apprt): returns once every run, load and
+ * account exchange started is over, everything they asked done and delivered. */
+void ocd_netloop_seam_apprt_settle(ocd_netloop_test *t);
+/* The content checks with the DLP workers now (DLP.md): a lane's first only. */
+int ocd_netloop_seam_dlp_queued(ocd_netloop_test *t);
 /* The first connection's feed, output and take, as above. */
 int ocd_netloop_seam_feed(ocd_netloop_test *t, const uint8_t *data, size_t len);
 const uint8_t *ocd_netloop_seam_output(const ocd_netloop_test *t, size_t *len);

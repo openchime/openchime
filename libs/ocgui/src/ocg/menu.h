@@ -38,6 +38,8 @@ void  ocg_menu_n_quick_set(int n);
 int        ocg_menu_port(void);
 void       ocg_menu_port_set(int port);
 oca_sidebar_opts *ocg_menu_sb(void);
+/* The sidebar's options (stars and sections), saved to the account's settings. */
+void ocg_menu_sb_save(void);
 const struct ocg_menuitem *ocg_menu_mi(void);   /* ocg_menu_n_mi() of them */
 int   ocg_menu_n_mi(void);
 void  ocg_menu_n_mi_set(int n);
@@ -84,7 +86,12 @@ float ocg_menu_item_h(int kind);
  * and any label at a larger text size. Called once the items are added and
  * before the panel is placed. Never narrower than the width it was given. */
 void ocg_menu_fit(float maxw);
-void ocg_menu_draw_menu(ocg_gfx *rt);
+/* `H` the window's height: a menu taller than it scrolls, by the wheel
+ * (ocg_menu_scroll_by: 1 when it took it) or as the keyboard moves through it;
+ * a row past its edge is not there to press (ocg_menu_in_view). */
+void ocg_menu_draw_menu(ocg_gfx *rt, float H);
+int  ocg_menu_scroll_by(float dy);
+int  ocg_menu_in_view(float y);
 void ocg_menu_submenu_close(void);
 /* The pause-notifications flyout: the app's one submenu, drawn ABOVE the menu
  * panel (render order) and anchored beside its parent row. Rows are plain
@@ -96,6 +103,7 @@ void ocg_menu_sub_move(int d);
 /* Open the highlighted parent's flyout without a pointer. The anchor is the
  * drawn row's top, which is what the mouse path uses; the rows are matched by
  * command, since the drawn list holds only the rows that have one. */
+void ocg_menu_sub_open_cmd(int cmd);
 void ocg_menu_sub_open_from_keyboard(void);
 
 #endif /* OCG_MENU_H */

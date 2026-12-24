@@ -44,7 +44,8 @@ typedef struct {
     /* oct_rt_spoilers: what emit is told goes straight into this list, not spans. */
     oct_rt_spoiler *sv;
     size_t      sv_max, sv_n;
-    uint16_t    sv_kind;     /* the spoiler open now, or 0 */
+    uint32_t    sv_kind;     /* the spoiler open now, or 0 */
+    int         in_label;    /* inside a labelled link's label: no colour */
     size_t      sv_start, sv_hidden, sv_table_end;
     int         sv_cell, sv_extra;
     uint32_t    cols;        /* scan_cells: the table's columns */
@@ -55,8 +56,8 @@ typedef struct {
  * make one spoiler, and a closer of the other kind inside a block goes with it.
  * Nothing is kept but the list, so this cannot run out of memory: "none" from
  * oct_rt_spoilers always means none. */
-static void note_spoiler(rt_ctx *c, size_t start, size_t len, uint16_t style) {
-    uint16_t kind = style & (OCT_RT_SPOILER | OCT_RT_SPOILER_BLOCK);
+static void note_spoiler(rt_ctx *c, size_t start, size_t len, uint32_t style) {
+    uint32_t kind = style & (OCT_RT_SPOILER | OCT_RT_SPOILER_BLOCK);
     if (style == OCT_RT_TABLE) c->sv_table_end = start + len;
     if (!kind || style != (OCT_RT_DELIM | kind)) return;
     if (!c->sv_kind) {
@@ -87,7 +88,39 @@ static void note_spoiler(rt_ctx *c, size_t start, size_t len, uint16_t style) {
     c->sv_kind = 0;
 }
 
-static void emit(rt_ctx *c, size_t start, size_t len, uint16_t style) {
+static int rt_hex(char ch) {
+    return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F');
+}
+static int rt_wordish(char ch) {
+    return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '_' || ch == '#';
+}
+
+/* `#` at `i` and exactly 3 or 6 hex digits, nothing word-like either side
+ * (MARKDOWN.md §1g): its length, or 0. */
+static size_t color_len(const char *b, size_t e, size_t i) {
+    if (i > 0 && rt_wordish(b[i - 1])) return 0;
+    size_t n = 0;
+    while (i + 1 + n < e && n < 7 && rt_hex(b[i + 1 + n])) n++;
+    if (n != 3 && n != 6) return 0;
+    if (i + 1 + n < e && rt_wordish(b[i + 1 + n])) return 0;
+    return 1 + n;
+}
+
+int oct_rt_color_value(const char *body, size_t len, const oct_rt_span *span, uint32_t *rgb) {
+    if (!body || !span || span->style != OCT_RT_COLOR || span->start + span->len > len) return 0;
+    if (color_len(body, span->start + span->len, span->start) != span->len) return 0;
+    uint32_t v = 0;
+    for (size_t k = 1; k < span->len; k++) {
+        char ch = body[span->start + k];
+        uint32_t d = (uint32_t)(ch <= '9' ? ch - '0' : (ch | 0x20) - 'a' + 10);
+        v = (v << 4) | d;
+        if (span->len == 4) v = (v << 4) | d;          /* #abc: each digit twice */
+    }
+    if (rgb) *rgb = v;
+    return 1;
+}
+
+static void emit(rt_ctx *c, size_t start, size_t len, uint32_t style) {
     if (len == 0) return;             /* an empty span is not a rendering */
     if (c->sv) { note_spoiler(c, start, len, style); return; }
     if (c->n < c->max) {
@@ -370,11 +403,11 @@ static void scan_inline(rt_ctx *c, size_t s, size_t e, int depth) {
      * against 5 us for ordinary prose. With it, that case is 5 us as well.
      * Indexed [delimiter][run length]. */
     int hopeless[3][3] = { { 0 } };
-    int hopeless_spoiler = 0;
+    int hopeless_spoiler = 0, hopeless_math = 0;
     if (depth > 6) return;            /* pathological nesting; the text still renders */
     while (i < e) {
         char ch = c->b[i];
-        uint16_t style = 0;
+        uint32_t style = 0;
         size_t d;
         int slot = 0;
 
@@ -383,9 +416,34 @@ static void scan_inline(rt_ctx *c, size_t s, size_t e, int depth) {
             i += 2;
             continue;
         }
+        /* A formula (MARKDOWN.md §1f): `$$` to the next `$$` on the line, with
+         * something other than white space between. Its source is one span,
+         * like code: nothing inside it is other markup. An unclosed `$$` is
+         * text, and so is every later one on the line. */
+        if (ch == '$' && i + 1 < e && c->b[i + 1] == '$') {
+            size_t j = RT_NONE;
+            if (!hopeless_math)
+                for (size_t q = i + 2; q + 1 < e; q++)
+                    if (c->b[q] == '$' && c->b[q + 1] == '$') { j = q; break; }
+            if (j == RT_NONE) hopeless_math = 1;
+            else if (!all_space(c->b, i + 2, j)) {
+                emit(c, i, 2, OCT_RT_DELIM | OCT_RT_MATH);
+                emit(c, i + 2, j - (i + 2), OCT_RT_MATH);
+                emit(c, j, 2, OCT_RT_DELIM | OCT_RT_MATH);
+                i = j + 2;
+                continue;
+            }
+            i += 2;
+            continue;
+        }
         if (c->in_cell && ch == '<') {
             size_t L = br_len(c, i, e);
             if (L) { emit(c, i, L, OCT_RT_BREAK); i += L; continue; }
+        }
+        /* A hex colour is one span too (MARKDOWN.md §1g). */
+        if (ch == '#' && !c->in_label) {
+            size_t L = color_len(c->b, e, i);
+            if (L) { emit(c, i, L, OCT_RT_COLOR); i += L; continue; }
         }
         /* A time token is one span, like a URL: nothing inside it is markup. */
         if (ch == '<') {
@@ -412,7 +470,10 @@ static void scan_inline(rt_ctx *c, size_t s, size_t e, int depth) {
             if (L && !spoiler_leaves(c, i + 1, k, e)) {
                 emit(c, i, 1, OCT_RT_DELIM | OCT_RT_LABELLED);
                 emit(c, i + 1, k - i - 1, OCT_RT_LABELLED);
+                int was = c->in_label;
+                c->in_label = 1;
                 scan_inline(c, i + 1, k, depth + 1);
+                c->in_label = was;
                 emit(c, k, i + L - k, OCT_RT_DELIM | OCT_RT_LABELLED);
                 i += L;
                 continue;
@@ -466,10 +527,10 @@ static void scan_inline(rt_ctx *c, size_t s, size_t e, int depth) {
             size_t j = find_close(c, i + d, e, ch, d);
             if (j == RT_NONE) hopeless[slot][d] = 1;
             else {
-                emit(c, i, d, (uint16_t)(style | OCT_RT_DELIM));
+                emit(c, i, d, (style | OCT_RT_DELIM));
                 emit(c, i + d, j - (i + d), style);
                 scan_inline(c, i + d, j, depth + 1);
-                emit(c, j, d, (uint16_t)(style | OCT_RT_DELIM));
+                emit(c, j, d, (style | OCT_RT_DELIM));
                 i = j + d;
                 continue;
             }
@@ -662,11 +723,42 @@ static void scan_cells(rt_ctx *c, const oct_rt_table *t) {
 
 /* Everything between two fenced blocks, split into lines; a table where one
  * starts. */
+/* Is the line from `i` to `end` only `$$`, white space aside? */
+static int math_fence(rt_ctx *c, size_t i, size_t end) {
+    while (i < end && (c->b[i] == ' ' || c->b[i] == '\t')) i++;
+    while (end > i && (c->b[end - 1] == ' ' || c->b[end - 1] == '\t')) end--;
+    return end - i == 2 && c->b[i] == '$' && c->b[i + 1] == '$';
+}
+
 static void scan_text(rt_ctx *c, size_t s, size_t e) {
     size_t i = s;
     while (i < e) {
         size_t nl, end, after;
         oct_rt_table t;
+        /* A display formula (MARKDOWN.md §1f): a line of `$$`, the formula's
+         * lines, and a line of `$$`. Without its closing line, or with nothing
+         * between, the `$$` is text. */
+        nl = line_at(c, i, e, &end);
+        if (math_fence(c, i, end) && nl < e) {
+            size_t q = nl + 1, qnl, qend, close = RT_NONE, close_end = 0, close_nl = 0;
+            while (q < e) {
+                qnl = line_at(c, q, e, &qend);
+                if (math_fence(c, q, qend)) { close = q; close_end = qend; close_nl = qnl; break; }
+                q = qnl + 1;
+            }
+            if (close != RT_NONE && !all_space(c->b, nl + 1, close)) {
+                size_t cs = nl + 1, ce = close;
+                if (ce > cs && c->b[ce - 1] == '\n') ce--;
+                if (ce > cs && c->b[ce - 1] == '\r') ce--;
+                if (!c->tables_only) {
+                    emit(c, i, cs - i, OCT_RT_DELIM | OCT_RT_MATHBLOCK);
+                    emit(c, cs, ce - cs, OCT_RT_MATHBLOCK);
+                    emit(c, ce, close_end - ce, OCT_RT_DELIM | OCT_RT_MATHBLOCK);
+                }
+                i = close_nl + 1;
+                continue;
+            }
+        }
         if ((after = table_at(c, i, e, &t)) != 0) {
             if (c->tables_only) {
                 if (c->tn < c->tmax) c->tabs[c->tn] = t;
@@ -761,6 +853,9 @@ size_t oct_rt_scan(const char *body, size_t len, oct_rt_span *out, size_t max) {
     c.b = body; c.len = len; c.out = out; c.max = out ? max : 0;
     if (!body || len == 0) return 0;
     scan_body(&c);
+    /* Workspace linkifiers (MARKDOWN.md §4), after every construct of its
+     * own, in what room is left; counted only when there is room to count. */
+    if (c.n <= c.max && out) return oct_rt_linkify(body, len, out, c.n, c.max);
     return c.n;
 }
 
@@ -836,9 +931,9 @@ size_t oct_rt_time_text(int64_t ms, const oct_rt_clock *clock, int form, char *o
     static const char *const WD[7] = { "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday" };
     static const char *const MO[12] = { "January", "February", "March", "April", "May", "June", "July",
                                         "August", "September", "October", "November", "December" };
-    oct_rt_clock utc = { 0, 1, 1, 0 };
+    oct_rt_clock utc = { 0, 1, 1, 0, NULL };
     const oct_rt_clock *k = clock ? clock : &utc;
-    int tz = k->utc ? 0 : k->tz_min;
+    int tz = k->utc ? 0 : k->tz_at ? k->tz_at(ms) : k->tz_min;
     int64_t now = k->now_ms ? k->now_ms : (int64_t)ocs_clock_wall_ms();
     int64_t ls = floor_div(ms, 1000) + (int64_t)tz * 60, days = floor_div(ls, 86400), sod = ls - days * 86400;
     int64_t ndays = floor_div(floor_div(now, 1000) + (int64_t)tz * 60, 86400), y, ny;

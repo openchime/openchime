@@ -111,11 +111,14 @@ static int pause_for(int secs, ocd_sum_gate_fn gate, void *gctx) {
         uint64_t now = ocs_clock_mono_ms();
         if (now >= until) return 0;
         if (gate && gate(gctx) != 0) return -1;
-        /* A held clock is a test's: the wait is passed by moving it, not slept. */
+#if !defined(OC_HARNESS)
+        /* Held by a test in this process, which runs the engine on its own
+         * thread: the wait is passed by moving the clock, not slept. */
         if (ocs_clock_held()) { ocs_clock_advance(until - now); return 0; }
-        uint64_t left = until - now < 250 ? until - now : 250;
-        struct timespec ts = { 0, (long)left * 1000000L };
-        nanosleep(&ts, NULL);
+#endif
+        /* On the daemon's clock: in the harness, held, the driver passes the
+         * wait by moving it (CLOCK_ADVANCE). */
+        ocs_clock_sleep_ms(until - now < 250 ? until - now : 250);
     }
 }
 
@@ -150,8 +153,12 @@ static int request(cloud_engine *e, const char *system, const char *user, int ma
     for (int try = 0; ; try++) {
         ocd_https_resp_free(&r);
         memset(&r, 0, sizeof r);
-        int sent = ocd_https_request("POST", e->url, "application/json", b.p, b.n, e->auth[0] ? e->auth : NULL,
-                                    SUM_CLOUD_TIMEOUT_MS, &r, herr, sizeof herr) == 0;
+        /* Stoppable while it waits: the gate is asked between short slices, so a
+         * daemon told to stop, or an asker who cancels, is not held for the
+         * request's ten minutes. */
+        int sent = ocd_https_request_stop("POST", e->url, "application/json", b.p, b.n, e->auth[0] ? e->auth : NULL,
+                                         SUM_CLOUD_TIMEOUT_MS, gate, gctx, &r, herr, sizeof herr) == 0;
+        if (!sent && !strcmp(herr, "stopped")) { snprintf(err, errcap, "stopped"); *fail = OCD_SUM_FAIL_STOPPED; goto done; }
         if (sent && r.status == 200) break;
         if (sent) snprintf(err, errcap, "the model server answered %d: %.200s", r.status, r.body ? r.body : "");
         else snprintf(err, errcap, "the model server could not be reached: %s", herr);

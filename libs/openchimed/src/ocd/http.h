@@ -35,6 +35,9 @@ typedef struct {
     const char *mcp_version;   size_t mcp_version_len;
     const char *mcp_method;    size_t mcp_method_len;
     const char *mcp_name;      size_t mcp_name_len;
+    const char *hook_time;     size_t hook_time_len;     /* X-OpenChime-Timestamp and -Signature: mail's webhook */
+    const char *hook_sig;      size_t hook_sig_len;
+    const char *idem_key;      size_t idem_key_len;      /* Idempotency-Key: the HTTP API's posts (API.md) */
     /* A WebSocket opening handshake (RFC 6455 §4): `Upgrade: websocket` with
      * its key, and the first subprotocol it asked for, if any. The route of
      * kind OCD_HTTP_WS takes it; every other route ignores these. */
@@ -89,7 +92,17 @@ typedef enum {
     OCD_HTTP_WS,       /* a WebSocket upgrade: from here the connection carries the
                        * binary protocol in WebSocket frames (ioloop.c), for the
                        * browser client, which has no socket of its own */
-    OCD_HTTP_REDIRECT  /* a 302 to `body` (the Location), answered on the I/O thread */
+    OCD_HTTP_REDIRECT, /* a 302 to `body` (the Location), answered on the I/O thread */
+    OCD_HTTP_WS_TEXT,  /* the web widget's WebSocket (WEB-WIDGET.md): JSON in text frames,
+                       * each message reported to the loop whole, from a site
+                       * OPENCHIME_WIDGET_ORIGINS allows (else 403) */
+    OCD_HTTP_WS_APP,   /* an app's Socket Mode connection (appsocket.h): JSON in text
+                       * frames, each message reported to the loop whole, OPENED
+                       * carrying the path, whose ticket says which app it is */
+    OCD_HTTP_STREAM    /* reported to the loop as soon as its head is whole, its body
+                       * following in pieces as it is read (OCD_IO_BODY), never
+                       * gathered: an upload to the HTTP API (API.md §9), as large
+                       * as an attachment may be */
 } ocd_http_kind;
 
 typedef struct {

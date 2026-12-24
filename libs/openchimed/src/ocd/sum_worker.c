@@ -3,10 +3,16 @@
 #define _GNU_SOURCE
 #endif
 #include "ocs/clock.h"
+#include "ocd/activity.h"
 #include "ocd/sum_worker.h"
+#include "ocd/harness.h"
+#include "ocd/heavy_budget.h"
+#include "ocd/blobstore.h"
+#include "ocw/protocol.h"
 
 #include <ctype.h>
 #include <pthread.h>
+#include <stddef.h>
 #include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -27,6 +33,8 @@ typedef struct req {
     int         tz;
     int64_t     row;              /* summary_requests.id, 0 for idle work */
     volatile int64_t *cancel;     /* the row its asker cancelled (ocd_sum_worker_cancel) */
+    int64_t     root;             /* a thread's summary (OCW_SUM_THREAD): its root; 0 a span */
+    int64_t     attachment;       /* OCW_SUM_FILE: the file, else 0 */
 } req;
 
 /* One build: the connection, the engine, the gate and the nodes made so far. */
@@ -52,6 +60,7 @@ typedef struct {
     int      reasks;              /* answers that ran away (hit their rail) and were asked once more */
     int64_t       row;            /* the request's row, 0 for idle work */
     volatile int64_t *cancel;     /* stops it when it holds `row` */
+    int64_t       root;           /* a thread's summary: that thread alone */
 } build;
 
 /* A summary: a stored node, or one made in this build. */
@@ -64,6 +73,8 @@ typedef struct {
 } ref;
 
 typedef struct { int64_t channel, at; } change;
+/* A call's transcript waiting for its notes. */
+typedef struct call_notes { ocd_sum_call who; char *lines; struct call_notes *next; } call_notes;
 typedef struct { int64_t channel, start, end; int tz; } period_key;
 typedef struct { int64_t channel, cursor, first; } backfill;
 
@@ -91,6 +102,8 @@ struct ocd_sum_worker {
     void             *engine;
     uint64_t          last_used;
     int               idle_left, ready, threaded;
+    uint32_t          wakes;          /* wakes not yet looked at, each counted as work (harness.h); under mu */
+    call_notes       *notes;          /* transcripts waiting for notes, oldest first; under mu */
 };
 
 static ocd_sum_worker *g_worker;
@@ -127,8 +140,12 @@ static int gate_fn(void *vctx) {
         if (*b->stopping) return 1;
         /* Memory that stays low: give up this answer and the model with it. */
         if (ocd_sum_load_should_unload(b->gate)) return 1;
-        struct timespec ts = { 0, 500 * 1000000L };
-        nanosleep(&ts, NULL);
+        /* Half a second on the daemon's clock, or until the worker is told
+         * something: a gate is only ever the worker's own. */
+        ocd_sum_worker *w = (ocd_sum_worker *)(void *)((char *)b->gate - offsetof(ocd_sum_worker, gate));
+        pthread_mutex_lock(&w->mu);
+        if (!w->stopping) ocs_clock_wait_until(&w->cv, &w->mu, CLOCK_MONOTONIC, ocs_clock_mono_ms() + 500);
+        pthread_mutex_unlock(&w->mu);
     }
     return 0;
 }
@@ -244,11 +261,28 @@ static int ensure_engine(build *b) {
 /* `prompt`, its answer held to `grammar` and to `max_out` tokens. The answer
  * (heap), or NULL with b->err set. */
 /* One call to the engine, counted and logged. */
+/* Stop waiting for memory: the worker stops, or the asker cancelled. */
+static int heavy_quit(void *vctx) {
+    build *b = vctx;
+    if (*b->stopping) return 1;
+    return b->row && b->cancel && __atomic_load_n(b->cancel, __ATOMIC_ACQUIRE) == b->row;
+}
+
 static int call_engine(build *b, const char *prompt, const char *grammar, int max_out, char **raw,
                      ocd_sum_run_stats *st, char *err, size_t errcap) {
     const ocd_sum_engine *e = b->cfg->engine;
     memset(st, 0, sizeof *st);
+    /* Its memory first, as each heavy job asks (heavy_budget.h); summaries
+     * are granted last. A hosted model holds only the answer's working memory. */
+    ocd_heavy *hb = ocd_heavy_global();
+    ocd_heavy_ask ask;
+    uint64_t est = ocd_heavy_est_summary(b->cfg->model_bytes, b->cfg->ctx_tokens);
+    if (!ocd_heavy_ask_for(hb, &ask, OCD_HEAVY_SUMMARY, est) && !ocd_heavy_wait(hb, &ask, heavy_quit, b)) {
+        snprintf(err, errcap, "stopped");
+        return -1;
+    }
     int rc = e->run(*b->engine, ocd_sum_system, prompt, grammar, max_out, gate_fn, b, raw, st, err, errcap);
+    ocd_heavy_release(hb, &ask);
     b->calls++;
     return rc;
 }
@@ -713,13 +747,14 @@ static int build_chunk(build *b, const ocd_sum_window *w, const ocd_sum_chunk *c
  * starts at the quiet gap before `start`, so it makes the same chunks every cut
  * there makes. */
 static int load_cut(build *b, int64_t start, int64_t end, ocd_sum_window *w, ocd_sum_cut *cut) {
-    int64_t from = ocd_sum_anchor(b->db, b->channel, start, b->cfg->gap_ms);
-    if (ocd_sum_load_window(b->db, b->channel, from, end, w) != 0) {
+    int64_t from = b->root ? 0 : ocd_sum_anchor(b->db, b->channel, start, b->cfg->gap_ms);
+    if ((b->root ? ocd_sum_load_thread(b->db, b->channel, b->root, w)
+                 : ocd_sum_load_window(b->db, b->channel, from, end, w)) != 0) {
         snprintf(b->err, sizeof b->err, "reading the channel failed");
         return -1;
     }
-    if (!strcmp(w->channel, "direct message")) snprintf(b->where, sizeof b->where, "a direct message");
-    else snprintf(b->where, sizeof b->where, "#%s", w->channel);
+    if (!strcmp(w->channel, "direct message")) snprintf(b->where, sizeof b->where, b->root ? "a thread in a direct message" : "a direct message");
+    else snprintf(b->where, sizeof b->where, b->root ? "a thread in #%s" : "#%s", w->channel);
     if (ocd_sum_cut_build(w->msgs, w->n, b->cfg->threshold, b->cfg->gap_ms, cut) != 0) {
         ocd_sum_window_free(w);
         snprintf(b->err, sizeof b->err, "out of memory");
@@ -781,7 +816,8 @@ static int build_period(build *b, int64_t start, int64_t end, int tz, ref *out) 
     memset(out, 0, sizeof *out);
     char *body = NULL;
     int64_t id;
-    if (ocd_sum_find_period(b->db, b->channel, start, end, tz, b->version, 0, &id, &body, NULL, 0)) {
+    if (b->root ? ocd_sum_find_thread(b->db, b->channel, b->root, start, end, b->version, 0, &id, &body, NULL, 0)
+                : ocd_sum_find_period(b->db, b->channel, start, end, tz, b->version, 0, &id, &body, NULL, 0)) {
         out->id = id; out->body = body; out->start_ms = start; out->end_ms = end;
         return 0;
     }
@@ -793,6 +829,7 @@ static int build_period(build *b, int64_t start, int64_t end, int tz, ref *out) 
     ocd_sum_new pp;
     memset(&pp, 0, sizeof pp);
     pp.kind = OCD_SUM_KIND_PERIOD;
+    pp.root_id = b->root;      /* a thread's own: never a span's answer */
     pp.start_ms = start;
     pp.end_ms = end;
     pp.tz_offset_min = tz;
@@ -853,7 +890,7 @@ static int build_period(build *b, int64_t start, int64_t end, int tz, ref *out) 
         /* Its span and zone too: two spans over the same messages are two
          * periods. */
         uint64_t h = fnv(FNV_START, pp.ikey, strlen(pp.ikey));
-        int64_t span[3] = { start, end, tz };
+        int64_t span[4] = { start, end, tz, b->root };
         h = fnv(h, span, sizeof span);
         snprintf(pp.ikey, sizeof pp.ikey, "p:%016llx:%d", (unsigned long long)h, n_in);
         pp.tokens_in = tok;
@@ -938,6 +975,139 @@ static void build_done(build *b) {
 /* Build one period and hand it to the sink; built again once if a message
  * changed while it was being built. `yield` (idle work only) stops it when a
  * request is waiting. */
+/* ---- a text file (OCW_SUM_FILE) ---- */
+
+static struct ocd_blobstore *g_blobs;
+void ocd_sum_set_blobs(struct ocd_blobstore *bs) { __atomic_store_n(&g_blobs, bs, __ATOMIC_RELEASE); }
+
+/* The file's text (heap, NUL-ended, NULs within it read as spaces), its
+ * message, and its name; -1 when it cannot be read. */
+static int read_file(sqlite3 *db, int64_t aid, char **text, int64_t *mid, char *name, size_t namecap) {
+    struct ocd_blobstore *bs = __atomic_load_n(&g_blobs, __ATOMIC_ACQUIRE);
+    sqlite3_stmt *st = NULL;
+    char key[80] = "";
+    uint64_t size = 0;
+    *mid = 0; name[0] = '\0';
+    if (sqlite3_prepare_v2(db, "SELECT storage_key, size, COALESCE(message_id,0), filename FROM attachments WHERE id=?1;",
+                           -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, aid);
+        if (sqlite3_step(st) == SQLITE_ROW) {
+            const unsigned char *k = sqlite3_column_text(st, 0), *fn = sqlite3_column_text(st, 3);
+            snprintf(key, sizeof key, "%s", k ? (const char *)k : "");
+            size = (uint64_t)sqlite3_column_int64(st, 1);
+            *mid = sqlite3_column_int64(st, 2);
+            snprintf(name, namecap, "%s", fn ? (const char *)fn : "a file");
+        }
+    }
+    sqlite3_finalize(st);
+    if (!bs || !key[0] || size > OCW_SUM_FILE_MAX) return -1;
+    uint64_t have = 0;
+    ocd_blob_reader *rd = ocd_blob_get_begin(bs, key, &have);
+    if (!rd) return -1;
+    char *buf = malloc((size_t)have + 1);
+    size_t at = 0;
+    long k;
+    while (buf && at < have && (k = ocd_blob_get_chunk(rd, buf + at, (size_t)have - at)) > 0) at += (size_t)k;
+    ocd_blob_get_close(rd);
+    if (!buf || at != have) { free(buf); return -1; }
+    for (size_t i = 0; i < at; i++) if (!buf[i]) buf[i] = ' ';
+    buf[at] = '\0';
+    *text = buf;
+    return 0;
+}
+
+/* A file's summary: its text read whole when it fits, or notes on each part
+ * of it merged first, as a long message's are; kept under "f:<id>". */
+static int build_file(build *b, int64_t aid, ref *out) {
+    memset(out, 0, sizeof *out);
+    char key[40];
+    snprintf(key, sizeof key, "f:%lld", (long long)aid);
+    if (find(b, key, out)) return 0;
+    char *text = NULL, name[256];
+    int64_t mid = 0;
+    if (read_file(b->db, aid, &text, &mid, name, sizeof name) != 0) {
+        snprintf(b->err, sizeof b->err, "the file could not be read");
+        return -1;
+    }
+    snprintf(b->where, sizeof b->where, "the file %.140s", name);
+    int rc = -1;
+    char **parts = NULL;
+    int np = 0;
+    ref *kids = NULL;
+    int nk = 0;
+    ocd_sum_lines l = {0};
+    ocd_sum_input *in = NULL;
+    int n_in = 0;
+    uint32_t tok = 0, cpu = 0;
+    char *body = NULL;
+    size_t words = 0;
+    if (ocd_sum_split_text(text, b->cfg->threshold, &parts, &np) != 0) { snprintf(b->err, sizeof b->err, "out of memory"); goto done; }
+    if (np <= 1) {
+        char intro[400];
+        snprintf(intro, sizeof intro, "The text of %s.", b->where);
+        if (ocd_sum_lines_add_full(&l, text, 0, NULL, &mid, 1, &mid, 1, name, 0) != 0) goto done;
+        words = ocd_sum_lines_words(&l);
+        if (!(body = write_summary(b, intro, &l, words, &tok, &cpu))) goto done;
+        if (!(in = malloc(sizeof *in))) goto done;
+        in[0].kind = OCD_SUM_IN_MSG; in[0].id = mid; in[0].stamp = 0;
+        n_in = 1;
+    } else {
+        if (!(kids = calloc((size_t)np, sizeof *kids))) goto done;
+        for (int k = 0; k < np; k++) {
+            char pk[64];
+            snprintf(pk, sizeof pk, "%s:%d/%d", key, k + 1, np);
+            if (find(b, pk, &kids[nk])) { nk++; continue; }
+            ocd_sum_lines pl = {0};
+            char intro[400];
+            snprintf(intro, sizeof intro, "Part %d of %d of %s.", k + 1, np, b->where);
+            char *nb = NULL;
+            uint32_t t2 = 0, c2 = 0;
+            if (ocd_sum_lines_add_full(&pl, parts[k], 0, NULL, &mid, 1, &mid, 1, name, 0) == 0) {
+                words += ocd_sum_lines_words(&pl);
+                nb = take_notes(b, "file", intro, &pl, &t2, &c2);
+            }
+            ocd_sum_lines_free(&pl);
+            if (!nb) goto done;
+            ocd_sum_input *pi = malloc(sizeof *pi);
+            if (!pi) { free(nb); goto done; }
+            pi[0].kind = OCD_SUM_IN_MSG; pi[0].id = mid; pi[0].stamp = 0;
+            ocd_sum_new x;
+            memset(&x, 0, sizeof x);
+            x.kind = OCD_SUM_KIND_CHUNK;
+            snprintf(x.ikey, sizeof x.ikey, "%s", pk);
+            x.first_msg_id = x.last_msg_id = mid;
+            x.tokens_in = t2; x.cpu_ms = c2;
+            if (keep(b, &x, nb, pi, 1, &kids[nk]) != 0) goto done;
+            nk++;
+        }
+        if (fit(b, &kids, &nk, OCD_SUM_INPUT_TOKENS) != 0) goto done;
+        if (kid_lines(b, kids, nk, &l) != 0) goto done;
+        char intro[400];
+        snprintf(intro, sizeof intro, "Notes on consecutive parts of %s, in order. Each is: (kind) topic: what it says.", b->where);
+        if (!(body = write_summary(b, intro, &l, words, &tok, &cpu))) goto done;
+        if (!(in = inputs_of(kids, nk))) goto done;
+        n_in = nk;
+    }
+    {
+        ocd_sum_new pp;
+        memset(&pp, 0, sizeof pp);
+        pp.kind = OCD_SUM_KIND_PERIOD;
+        snprintf(pp.ikey, sizeof pp.ikey, "%s", key);
+        pp.first_msg_id = pp.last_msg_id = mid;
+        pp.tokens_in = tok; pp.cpu_ms = cpu;
+        rc = keep(b, &pp, body, in, n_in, out);
+        body = NULL; in = NULL;
+    }
+done:
+    free(body);
+    free(in);
+    free(text);
+    if (kids) { ref_free(kids, nk); free(kids); }
+    ocd_sum_lines_free(&l);
+    ocd_sum_parts_free(parts, np);
+    return rc;
+}
+
 static int run_build(const ocd_sum_worker_cfg *cfg, sqlite3 *db, const char *version, void **engine,
                      ocd_sum_load *gate, volatile int *stopping, volatile int *yield, const req *r, char *err,
                      size_t errcap) {
@@ -945,13 +1115,15 @@ static int run_build(const ocd_sum_worker_cfg *cfg, sqlite3 *db, const char *ver
         build b;
         build_init(&b, cfg, db, version, engine, gate, stopping, yield, r->channel);
         b.row = r->row;
+        b.root = r->root;
         b.cancel = r->cancel;
         ref top;
         ocd_sum_answer a;
         memset(&a, 0, sizeof a);
         a.conn_id = r->conn_id; a.req_id = r->req_id; a.channel = r->channel; a.request_id = r->row;
         a.start_ms = r->start_ms; a.end_ms = r->end_ms; a.tz_offset_min = r->tz; a.version = version;
-        int built = build_period(&b, r->start_ms, r->end_ms, r->tz, &top);
+        int built = r->attachment ? build_file(&b, r->attachment, &top)
+                                  : build_period(&b, r->start_ms, r->end_ms, r->tz, &top);
         if (r->row)
             fprintf(stderr, "summary: request %lld spent %d calls: %u tokens in, %u out; reading %.1fs, writing "
                     "%.1fs, %.1fs in all; %d dropped by the checks; %d written again; %d asked again after running "
@@ -976,7 +1148,9 @@ static int run_build(const ocd_sum_worker_cfg *cfg, sqlite3 *db, const char *ver
             build_done(&b);
             return -1;
         }
+        ocd_sum_people_root(r->root);   /* a thread's posters, not the channel's */
         char *client = ocd_sum_client_body(db, top.body, r->channel, r->start_ms, r->end_ms);
+        ocd_sum_people_root(0);
         a.ok = client != NULL;
         a.body = client;
         a.err = client ? NULL : "out of memory";
@@ -1047,7 +1221,7 @@ int ocd_sum_build_keep(const ocd_sum_worker_cfg *cfg, void **engine, int64_t cha
     char version[160];
     ocd_sum_version(cfg->engine, cfg->threshold, cfg->gap_ms, version, sizeof version);
     volatile int stopping = 0;
-    req r = { 0, 0, channel, start_ms, end_ms, tz_offset_min, 0, NULL };
+    req r = { 0, 0, channel, start_ms, end_ms, tz_offset_min, 0, NULL, 0, 0 };
     int rc = run_build(cfg, db, version, engine, NULL, &stopping, NULL, &r, err, errcap);
     sqlite3_close(db);
     return rc;
@@ -1177,7 +1351,7 @@ static int next_request(ocd_sum_worker *w, req *out) {
     sqlite3_stmt *st = NULL;
     int got = 0;
     if (sqlite3_prepare_v2(w->db,
-            "SELECT id, conn_id, req_id, channel_id, start_ms, end_ms, tz_offset_min FROM summary_requests "
+            "SELECT id, conn_id, req_id, channel_id, start_ms, end_ms, tz_offset_min, root_id, attachment_id FROM summary_requests "
             "WHERE state='queued' ORDER BY id LIMIT 1;", -1, &st, NULL) == SQLITE_OK &&
         sqlite3_step(st) == SQLITE_ROW) {
         memset(out, 0, sizeof *out);
@@ -1188,6 +1362,8 @@ static int next_request(ocd_sum_worker *w, req *out) {
         out->start_ms = sqlite3_column_int64(st, 4);
         out->end_ms = sqlite3_column_int64(st, 5);
         out->tz = sqlite3_column_int(st, 6);
+        out->root = sqlite3_column_int64(st, 7);
+        out->attachment = sqlite3_column_int64(st, 8);
         got = 1;
     }
     sqlite3_finalize(st);
@@ -1231,7 +1407,7 @@ static int idle_step(ocd_sum_worker *w, void **engine) {
             free(body);
             continue;
         }
-        req r = { 0, 0, k->channel, k->start, k->end, k->tz, 0, NULL };
+        req r = { 0, 0, k->channel, k->start, k->end, k->tz, 0, NULL, 0, 0 };
         int rc = run_build(&w->cfg, w->db, v, engine, &w->gate, &w->stopping, &w->pending, &r, err, sizeof err);
         if (rc != 0 && !yielded(w, rc)) {
             if (!w->stopping) fprintf(stderr, "summary: channel %lld, background: %s\n", (long long)k->channel, err);
@@ -1251,7 +1427,7 @@ static int idle_step(ocd_sum_worker *w, void **engine) {
         sqlite3_bind_text(st, 1, v, -1, SQLITE_STATIC);
         if (sqlite3_step(st) == SQLITE_ROW) {
             req r = { 0, 0, sqlite3_column_int64(st, 0), sqlite3_column_int64(st, 1), sqlite3_column_int64(st, 2),
-                      sqlite3_column_int(st, 3), 0, NULL };
+                      sqlite3_column_int(st, 3), 0, NULL, 0, 0 };
             sqlite3_finalize(st);
             st = NULL;
             int rc = run_build(&w->cfg, w->db, v, engine, &w->gate, &w->stopping, &w->pending, &r, err, sizeof err);
@@ -1272,9 +1448,109 @@ static void lower_priority(void) {
     setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), 19);
 }
 
+static int step(ocd_sum_worker *w, uint64_t now_ms);
+
+/* A step, and the wakes it answers counted done (harness.h): a request is
+ * built, or found gone, by the time it returns. */
 int ocd_sum_worker_step(ocd_sum_worker *w, uint64_t now_ms) {
+    if (!w) return 0;
+    pthread_mutex_lock(&w->mu);
+    uint32_t wakes = w->wakes;
+    w->wakes = 0;
+    pthread_mutex_unlock(&w->mu);
+    int rc = step(w, now_ms);
+    while (wakes--) OCD_HARNESS_WORK_END();
+    return rc;
+}
+
+/* Notes on a call's transcript: its lines as the model reads messages, cut
+ * where a prompt is full, each part's notes read back as "(kind) topic: fact".
+ * The notes (heap), or NULL. */
+static char *call_notes_make(ocd_sum_worker *w, const char *text) {
+    build b;
+    build_init(&b, &w->cfg, w->db, w->version, &w->engine, &w->gate, &w->stopping, NULL, 0);
+    snprintf(b.where, sizeof b.where, "a call");
+    ocd_sum_buf out = {0};
+    ocd_sum_lines l = {0};
+    int ok = 1, made = 0;
+    const char *p = text;
+    while (ok && *p) {
+        const char *e = strchr(p, '\n');
+        size_t n = e ? (size_t)(e - p) : strlen(p);
+        if (n) {
+            char *line = strndup(p, n);
+            int64_t ref = l.n + 1;
+            ok = line && ocd_sum_lines_add(&l, line, 0, NULL, &ref, 1) == 0;
+            free(line);
+        }
+        p += n + (e ? 1 : 0);
+        /* Full, or at the end: this part's notes. */
+        if (ok && l.n && (!*p || ocd_sum_lines_tokens(&l) >= w->cfg.threshold)) {
+            uint32_t tokens = 0, cpu = 0;
+            char *body = take_notes(&b, "call notes", "A call's transcript, one line for each thing a person said.", &l,
+                                    &tokens, &cpu);
+            ocd_sum_lines nl = {0};
+            if (body && ocd_sum_notes_lines(body, NULL, &nl) == 0) {
+                for (int i = 0; i < nl.n; i++) {
+                    ocd_sum_buf_puts(&out, "- ");
+                    ocd_sum_buf_puts(&out, nl.v[i].text);
+                    ocd_sum_buf_puts(&out, "\n");
+                    made++;
+                }
+            } else if (!body) {
+                fprintf(stderr, "summary: a call's notes could not be made: %s\n", b.err);
+                ok = 0;
+            }
+            ocd_sum_lines_free(&nl);
+            free(body);
+            ocd_sum_lines_free(&l);
+            memset(&l, 0, sizeof l);
+        }
+    }
+    ocd_sum_lines_free(&l);
+    build_done(&b);
+    if (!ok || !made || out.oom) { ocd_sum_buf_free(&out); return NULL; }
+    while (out.n && out.p[out.n - 1] == '\n') out.p[--out.n] = '\0';
+    return out.p;
+}
+
+int ocd_sum_worker_call_notes(ocd_sum_worker *w, const ocd_sum_call *who, const char *lines) {
+    if (!w || !w->cfg.sink.call_notes || !who || !lines) return -1;
+    call_notes *n = calloc(1, sizeof *n);
+    if (!n || !(n->lines = strdup(lines))) { free(n); return -1; }
+    n->who = *who;
+    pthread_mutex_lock(&w->mu);
+    call_notes **pp = &w->notes;
+    while (*pp) pp = &(*pp)->next;
+    *pp = n;
+    ocd_activity_begin(OCD_BUSY_CALL_WORK);   /* until its transcript is told (activity.h) */
+    pthread_mutex_unlock(&w->mu);
+    ocd_sum_worker_wake(w);
+    return 0;
+}
+
+static int step(ocd_sum_worker *w, uint64_t now_ms) {
     if (!w || w->stopping) return 0;
     char err[600];
+    /* A call's notes first: its transcript waits on them to be told. */
+    pthread_mutex_lock(&w->mu);
+    call_notes *cn = w->notes;
+    if (cn) w->notes = cn->next;
+    pthread_mutex_unlock(&w->mu);
+    if (cn) {
+        uint64_t t0 = mono_ms();
+        char *notes = call_notes_make(w, cn->lines);
+        fprintf(stderr, "summary: a call's notes %s after %llus\n", notes ? "made" : "not made",
+                (unsigned long long)((mono_ms() - t0) / 1000));
+        w->cfg.sink.call_notes(w->cfg.sink.ctx, &cn->who, notes);
+        free(notes);
+        free(cn->lines);
+        free(cn);
+        ocd_activity_end(OCD_BUSY_CALL_WORK);
+        w->last_used = mono_ms();
+        __atomic_store_n(&w->pending, 1, __ATOMIC_RELEASE);   /* look again: more may wait */
+        return 1;
+    }
     pthread_mutex_lock(&w->mu);
     if (w->n_changes) w->idle_left = 1;
     pthread_mutex_unlock(&w->mu);
@@ -1286,7 +1562,14 @@ int ocd_sum_worker_step(ocd_sum_worker *w, uint64_t now_ms) {
     if (w->cfg.sink.take && next_request(w, &rq)) {
         int t = w->cfg.sink.take(w->cfg.sink.ctx, rq.row);
         if (t == 1) r = &rq;
-        else { __atomic_store_n(&w->pending, 1, __ATOMIC_RELEASE); return 1; }   /* gone: look again */
+        else {                                                                      /* gone: look again */
+            pthread_mutex_lock(&w->mu);
+            w->wakes++;
+            OCD_HARNESS_WORK_BEGIN();
+            pthread_mutex_unlock(&w->mu);
+            __atomic_store_n(&w->pending, 1, __ATOMIC_RELEASE);
+            return 1;
+        }
     }
 
     int busy = ocd_sum_load_busy(&w->gate);
@@ -1298,7 +1581,7 @@ int ocd_sum_worker_step(ocd_sum_worker *w, uint64_t now_ms) {
     }
     if (r) {
         /* Someone is waiting: build now (the gate still pauses it). */
-        remember_period(w, r);
+        if (!r->root) remember_period(w, r);   /* a thread is not a span to keep fresh */
         r->cancel = &w->cancel_row;
         uint64_t t0 = mono_ms();
         fprintf(stderr, "summary: request %lld started: channel %lld, %lld..%lld\n", (long long)r->row,
@@ -1336,9 +1619,7 @@ static void *run(void *arg) {
     for (;;) {
         pthread_mutex_lock(&w->mu);
         if (!w->pending && !w->stopping && !w->ready) {
-            struct timespec until;
-            ocs_clock_deadline(&until, CLOCK_MONOTONIC, 2000);
-            pthread_cond_timedwait(&w->cv, &w->mu, &until);
+            ocs_clock_wait_until(&w->cv, &w->mu, CLOCK_MONOTONIC, ocs_clock_mono_ms() + 2000);
         }
         if (w->stopping) { pthread_mutex_unlock(&w->mu); break; }
         pthread_mutex_unlock(&w->mu);
@@ -1388,7 +1669,9 @@ void ocd_sum_worker_stop(ocd_sum_worker *w) {
     w->stopping = 1;
     pthread_cond_broadcast(&w->cv);
     pthread_mutex_unlock(&w->mu);
+    ocd_heavy_wake(ocd_heavy_global());      /* a call waiting for memory stops waiting */
     if (w->threaded) pthread_join(w->thread, NULL);
+    while (w->wakes) { w->wakes--; OCD_HARNESS_WORK_END(); }
     if (w->engine) w->cfg.engine->close(w->engine);
     sqlite3_close(w->db);
     pthread_mutex_destroy(&w->mu);
@@ -1396,6 +1679,15 @@ void ocd_sum_worker_stop(ocd_sum_worker *w) {
     free(w->changes);
     free(w->asked);
     free(w->fill);
+    /* Transcripts still waiting are told without notes. */
+    while (w->notes) {
+        call_notes *n = w->notes;
+        w->notes = n->next;
+        if (w->cfg.sink.call_notes) w->cfg.sink.call_notes(w->cfg.sink.ctx, &n->who, NULL);
+        free(n->lines);
+        free(n);
+        ocd_activity_end(OCD_BUSY_CALL_WORK);
+    }
     free(w);
 }
 
@@ -1407,6 +1699,8 @@ void ocd_sum_worker_wake(ocd_sum_worker *w) {
     if (!w) return;
     pthread_mutex_lock(&w->mu);
     __atomic_store_n(&w->pending, 1, __ATOMIC_RELEASE);
+    w->wakes++;
+    OCD_HARNESS_WORK_BEGIN();                /* until a step has looked (harness.h) */
     pthread_cond_signal(&w->cv);
     pthread_mutex_unlock(&w->mu);
 }

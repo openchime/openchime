@@ -5,14 +5,21 @@ a decision in [ARCHITECTURE.md](../ARCHITECTURE.md) (ARCH-48).
 
 ## 1. The suites
 
-Every test belongs to one of three suites, each one make command
-([MAKE.md](../MAKE.md)) and one folder ([STRUCTURE.md](../STRUCTURE.md) §6):
+Every test belongs to one of three suites, each one folder
+([STRUCTURE.md](../STRUCTURE.md) §6), and runs in one or more of three jobs,
+each one make command ([MAKE.md](../MAKE.md)):
 
-| Suite | Command | Folders | Runs | Gate for |
+| Suite | Folders | What it is |
+|---|---|---|
+| test | `tests/test/`, `libs/*/tests/test/` | the unit and in-process integration suites |
+| nightly | `tests/nightly/` | the end-to-end proof: the harness builds of the daemon and the graphical client driven as programs, against baseline frames (§2.2c) |
+| fuzzing | `tests/fuzzing/`, `libs/*/tests/fuzzing/` | the coverage-guided harnesses (§2.2b) |
+
+| Job | Command | Runs | Where | Gate for |
 |---|---|---|---|---|
-| test | `make test` | `tests/test/`, `libs/*/tests/test/` | locally before every push (the pre-push hook refuses a tree `make test` has not passed on), and in the release-candidate (`test.yml`) | a push, and so a pull request; and the `release-N-rcK` tag |
-| nightly | `make nightly` | `tests/nightly/` | once a night on `openchime/openchime` (`nightly.yml`): the harness builds of the daemon and the graphical client driven through a conversation, against golden frames (§2.2c) | nothing |
-| fuzzing | `make fuzzing` | `tests/fuzzing/`, `libs/*/tests/fuzzing/` | once a night on `openchime/openchime` (`nightly.yml`): every harness, and the test suite under ThreadSanitizer and under AddressSanitizer and UndefinedBehaviorSanitizer (§2.2b) | nothing |
+| pull request | `make test-rc PART=<part>`, a job a part; `make test-baseline PART=flows-<n>`, twice | the test suite; every end-to-end flow, its frames captured twice on two runners and the two the same; every harness over its checked-in crashes and the latest corpus, with no new fuzzing; the threaded suites under ThreadSanitizer | every pull request into `staging` (`pr-test.yml`) | a merge |
+| release-candidate | `make test-rc PART=<part>`, a job a part | the same, each flow run once and its frames compared with the baseline | the release-candidate (`test.yml`) | the `release-N-rcK` tag |
+| nightly | `make test-nightly` | every harness for five hours, and every suite of the test suite under ThreadSanitizer and under AddressSanitizer and UndefinedBehaviorSanitizer (§2.2b) | once a night on `openchime/openchime`'s `main` (`nightly.yml`), one job a shard | nothing |
 
 A suite is found by its folder: every C file in a `test` or `nightly`
 folder but the runner (`main.c`) is a suite named for its file, defining
@@ -20,11 +27,14 @@ folder but the runner (`main.c`) is a suite named for its file, defining
 (`suites.inc`). Each folder builds one binary: `build/tests` and
 `build/tests-nightly`; the test suite is built twice more, under
 ThreadSanitizer (`build/tests-tsan`) and under AddressSanitizer and
-UndefinedBehaviorSanitizer (`build/tests-asan`), which `make fuzzing` runs. Every harness in `tests/fuzzing/` and
+UndefinedBehaviorSanitizer (`build/tests-asan`), which `make test-rc` (the
+threaded suites) and `make test-nightly` (every suite) run. Every harness in `tests/fuzzing/` and
 `libs/*/tests/fuzzing/` is its own libFuzzer
 binary, `build/fuzz/<harness>`, with `tests/fuzzing/<harness>.dict` as its
 dictionary when there is one.
-`OC_TEST_ONLY=<suite,...>` runs the named suites alone.
+A runner given suite names as arguments (`build/tests ioloop netloop`) runs
+those alone, and refuses a name that is no suite; `make test-rc` runs its
+threaded suites that way.
 
 Beside them, one thing is not a suite: **the release's artifacts** -- the
 daemon's packages, the image, the Windows installers, the Linux client's
@@ -32,37 +42,63 @@ packages -- are built and checked by `make dist PART=<part>` in the
 release-candidate (§4); it runs anywhere its tools are installed. That is how a release is built, not a test of
 a change.
 
-**`make test` builds `build/tests` alone, then runs it**, the suites one
-after another in one process; on a pass it records the tree it passed on for
-the pre-push hook (`tools/build/tested_tree.sh`), which also asks for a
-`make build` of the same tree, so the whole build is proved before a push
-without the suite waiting on it. Nothing in it waits: each
-test drives the code's steps on its own thread with the clock held at a fixed
-instant and moved by the test (§2.3, [WRITING-TESTS.md](WRITING-TESTS.md)),
-so no suite sits out a timer in real time. Neither runner has a guard against
-a hang.
-No test runs on a pull request (`pr-policy.yml` runs policy checks: the
-title, the attribution scan, the issue references, the tree's layout), in a
+**The tests run on GitHub's runner.** No test is run on a person's machine to
+prove a change, and none is asked for before a push: the pre-push hook asks for
+a `make build` of the tree it pushes (`tools/build/tested_tree.sh`), so a
+compile error is found before anything is billed, and the pull request runs
+everything else. The workflows call one definition of the suite,
+`.github/workflows/suite.yml`: its `build` job builds the commit once
+(`make build build/tests-tsan`) and hands the build to the others, which build
+nothing and each run one part on a runner of its own:
+
+| Part | Runs |
+|---|---|
+| `unit` | `build/tests` |
+| `pdf` | the PDF comparison |
+| `flows-1` … `flows-8` | the suites of `build/tests-nightly`, each in exactly one group (`FLOWS_<n>`, `tools/make/tests.mk`; make stops when one is in none or in two) |
+| `replay` | every harness once over its checked-in crashes and the corpus the public nightly last grew (`tools/nightly/restore.sh`, `tools/nightly/replay.sh`, `-runs=0`: no new fuzzing, so the same tree gives the same result) |
+| `threads` | `build/tests-tsan` over the suites that drive threads of their own (`ioloop`, `netloop`, `dbwriter`, `client_core`, `xferpool`, `authpool`, `tts_worker`) |
+
+**Nothing has a limit.** No test, no runner, no make target and no job or step
+of the suite has a timeout. A test acts, waits for the event itself, and looks
+once (§2.3); one that is broken waits until somebody stops it, and the last line
+of its log is where it waits. GitHub's own limit on a job, which cannot be
+turned off, is the only one there is.
+Each test of the test suite drives the code's steps on its own thread with the
+clock held at a fixed instant and moved by the test (§2.3,
+[WRITING-TESTS.md](WRITING-TESTS.md)), so no suite sits out a timer in real time.
+
+A pull request also runs `pr-policy.yml`'s policy checks (the title, the
+attribution scan, the issue references, the tree's layout). No test runs in a
 release or in a promotion.
 
 **A documentation-only change is the one exception.** A branch whose every
 change is documentation (`tools/policy/docs_only.sh`, the one rule) may be
-pushed without `make test`: the pre-push hook lets it through, and
-`pr-policy` still checks it. Once merged, `promote.yml` can put it on `main`
+pushed without a build: the pre-push hook lets it through, `pr-test`
+passes it at its first job without running the suite, and `pr-policy` still
+checks it. Once merged, `promote.yml` can put it on `main`
 without a release.
 
-**`make nightly`** builds everything, then runs `build/tests-nightly`: the
-conversation proof (§2.2c), the harness builds of the daemon and the
-graphical client driven as programs, with four key frames compared against
-their goldens.
+**`make test-rc`** runs every part one after another; with `PART=<part>`, that
+one alone, over what is already built. Every selection is fixed in
+`tools/make/tests.mk`. The flows compare with the baseline captured for the
+commit or its newest captured ancestor (`tools/nightly/baseline.sh fetch`).
 
-**`make fuzzing MINUTES=<n>`** runs every harness, or the one `HARNESS` names,
-for `MINUTES` minutes (1, 10 or 60), each from the corpus
-the last night grew, seeded by `build/fuzz-seeds` when there is none
-(`tools/nightly/fuzz.sh`, §2.2b); and the two sanitizer passes, `HARNESS=threads`
-and `HARNESS=memory`: every suite of the test suite under ThreadSanitizer
+**`make test-nightly`** runs the nightly's shards (`make test-nightly
+SHARD=list` names them): each harness for five hours from the corpus the last
+night grew, seeded by `build/fuzz-seeds` when there is none
+(`tools/nightly/fuzz.sh`, §2.2b), and the two sanitizer passes, `threads` and
+`memory`: every suite of the test suite under ThreadSanitizer
 (`build/tests-tsan`) and under AddressSanitizer and UndefinedBehaviorSanitizer
-(`build/tests-asan`) (`tools/nightly/sanitizer.sh`).
+(`build/tests-asan`) (`tools/nightly/sanitizer.sh`). Each shard seals what it
+found (`tools/nightly/seal.sh`) and exits 0 either way. `SHARD=<shard>` runs one,
+as the nightly's jobs do; with none, every harness runs at once on one core
+each, then both sanitizer passes.
+
+**`make test-baseline`** captures frames (§2.2c), only on the runner: `PART=flows-<n>`
+one group's, which a pull request does twice to compare the two, and `PART=merge`
+puts the groups together and uploads them as the commit's baseline, only in
+`test-baseline.yml`.
 
 **After a release publishes**, `release.yml` verifies what it published
 (`tools/release/smoke.sh`, every check in `tools/release/smoke/`). That is
@@ -140,9 +176,13 @@ arm64 sysroot, which the build fetches pinned ([VENDORS.md](./VENDORS.md) §2); 
 other artifacts `podman`, `buildah`, `rpm`, `cpio`, `nsis`,
 and clang and the pinned CMake `tools/build/makemsix.sh` fetches.
 
-**`make fuzzing`** needs a clang with libFuzzer and the sanitizer runtimes
-(`libclang-rt-18-dev`), `setarch` and `age` (§2.2b). **`make nightly`** needs
-nothing beyond `make build`'s, and the goldens (§2.2c).
+**`make test-rc`** needs, beyond `make build`'s, a clang with libFuzzer and the
+sanitizer runtimes (`libclang-rt-18-dev`), `setarch`, Chrome or Chromium,
+which the workflow's runner image carries, `gh` signed in (the public
+nightly's corpora) and rclone with an `oc-baseline` remote whose root is the
+bucket that holds `baseline/` (§2.2c). **`make test-nightly`** needs the same
+clang, `setarch` and `age` (§2.2b). **`make test-baseline`** needs Chrome or
+Chromium and the same rclone remote.
 
 ### One build at a time
 
@@ -156,8 +196,8 @@ nothing beyond `make build`'s, and the goldens (§2.2c).
   `tools/build/` gives the library it builds the same count, and so does
   Emscripten (`EMCC_CORES`). The suites run one after another, in one process.
 - **Everything under `build/`.** Nothing the build or a suite writes is
-  outside `build/`; `test.yml` fails when `git status` shows a change after
-  `make test`. `make clean` removes everything but `build/deps/` (the
+  outside `build/`; the suite's jobs fail when `git status` shows a change after
+  them. `make clean` removes everything but `build/deps/` (the
   toolchains and the vendored builds) and the compiled speech models
   (`build/tts/`, `build/stt/`).
 
@@ -382,7 +422,7 @@ clock at, and, in the nightly folder only, the waits) and `testenv.h`.
   a fresh sign-in sent nothing of it. `client_core`'s `test_pdm_frames` opens one
   between two stepped clients, the test relaying their frames as the daemon
   would: refused to oneself; nothing on the peer until it accepts; the same
-  safety number on both; the channel a DM marked `e2e` on both; text both ways,
+  safety words on both; the channel a DM marked `e2e` on both; text both ways,
   sealed, the sender reading its own; an edit, a reaction and a delete as in
   any DM; closed, nothing sent after it, and forgotten with its text; and a
   declined invitation. `test_pdm_tick` ends a session at its time or message
@@ -513,6 +553,31 @@ clock at, and, in the nightly folder only, the waits) and `testenv.h`.
 - **Rate limiter** (REQ-190/191) and the **connection state machine**
   ([PROTOCOL.md](./PROTOCOL.md) §10) — legal transitions accepted, illegal
   frames rejected with the expected reason code.
+- **The Pulse API's description** ([API.md](./API.md) §12) —
+  `tests/test/jsonschema.c`: the validator's keywords one by one (each type,
+  objects' required and extra fields, items, enum and const, oneOf matching
+  exactly one, `$ref` by JSON pointer and a cycle of them refused), the
+  keywords it does not check refused, and a document past the parser's
+  default token count read with `oct_json_parse_max`.
+  `tests/test/webapi.c`'s `test_args_check`: every method declares its
+  arguments, and a missing or malformed one is refused with the error the
+  method declares for it, an empty value counting as missing.
+  `tests/test/apispec.c`: both documents parse, every schema uses only what
+  the validator checks, and every method, its scopes (each in the catalog),
+  every event of the app catalog and the webhooks' are there; then, on a
+  daemon of its own through the loop's test seam, an app holding every scope
+  is installed and every method called as its bot on a workspace the calls
+  fill, in an order where each finds what it needs, each answer checked
+  against its method's schema, each method refused once (a required argument
+  left out, or a token that is no one's) and checked against the error's, and
+  every argument a handler reads checked against what its method declares; a
+  method it has no call for fails it, and the calls are a minute apart on the
+  held clock so no posting limit answers one. `tests/test/appflow.c` checks,
+  through two test seams, every answer the API gives and everything the app
+  is sent, over HTTP delivery, Socket Mode, in JavaScript, in Python and
+  in WebAssembly, against the documents, and each run must have checked some of
+  both. Requiring a field the daemon does not send was shown to fail the
+  `apispec` suite.
 
 ### 2.2a When the binary itself crashes
 
@@ -526,19 +591,18 @@ resolved to file and line by `addr2line`, and — where `gdb` is installed, as i
 on CI — every thread's stack. Then it raises the signal again, so the exit status
 is the one it would have been.
 
-`OC_TEST_ONLY=audio,netloop` runs only the suites named, each name matching a
-suite's whole name; a selection that names no suite fails rather than passing
-empty. Unset, every suite runs. The suites run **in one process**
+`build/tests audio netloop` runs only the suites named, each name matching a
+suite's whole name; a name that is no suite is refused, listing the suites.
+With none, every suite runs. The suites run **in one process**
 (§2.4), so a suite that leaves a fixture switched must put it back, or a later
 suite fails somewhere that has nothing to do with the cause.
 
 ### 2.2b Fuzzing and the sanitizers
 
-`make fuzzing` (a job a harness: `MINUTES=60 HARNESS=<name>`, or `MINUTES=10`
-when started by hand, and a job for each sanitizer pass, `HARNESS=threads`
-and `HARNESS=memory`) runs once a
+`make test-nightly` (a job a shard: `SHARD=<harness>`, and one for each
+sanitizer pass, `SHARD=threads` and `SHARD=memory`) runs once a
 night in `.github/workflows/nightly.yml` on `openchime/openchime`'s free
-runners against its `staging`. They gate nothing: a finding becomes a private
+runners against its `main`, what is released. It gates nothing: a finding becomes a private
 advisory and an issue (below), fixed like any other. Both write into one
 store, `build/nightly-store/`, which the workflow restores from the last
 night's Actions artifacts first (`tools/nightly/restore.sh`).
@@ -560,9 +624,9 @@ big-endian u16.
 
 **A night of one harness** (`tools/nightly/fuzz.sh`): it replays
 `tests/fuzzing/crashes/<harness>/` once, so a fixed crash that came back is
-found; fuzzes for the time it is given (`make fuzzing`'s `MINUTES`: an hour at
-night, ten minutes when the workflow is started by hand, one minute at a desk)
-on every core (`-fork`), from the store's grown
+found; fuzzes for five hours (`make test-nightly`'s fixed length)
+on every core (`-fork`; on one with `--shared`, when every harness runs at
+once), from the store's grown
 corpus -- seeded by `build/fuzz-seeds` when there is none -- with the
 dictionary and a random seed, carrying on past a crash, a timeout or running
 out of memory; minimises the grown corpus back into the store (`-merge=1`), so
@@ -653,42 +717,164 @@ byte and one eight bytes long, a sealed media key -- which `build/fuzz-seeds`
 checks with the real functions before writing, so every seed gets past the
 authentication it is there to reach.
 
+**pdfkit's harnesses** (`libs/pdfkit/tests/fuzzing/`) are `pdfkit_parse` (opening a file and
+every object in it), `pdfkit_filters` (each decoder, JBIG2 and JPEG 2000 among them),
+`pdfkit_fonts` (TrueType, CFF, Type 1 and CMaps) and `pdfkit_render` (a first page drawn).
+They run under small byte and pixel caps and a clock that moves by work done, so an input
+takes as long on any machine, and each checks that everything taken was given back. Their
+seeds are the suites' own pages. The nightly suite also draws those pages with MuPDF and
+PDFium and says where pdfkit stands alone ([PDFKIT.md](./PDFKIT.md) §8); that report gates
+nothing.
+
 **A crash.** Reproduce it with `build/fuzz/<harness> <file>`, and minimize it
 with `build/fuzz/<harness> -minimize_crash=1 -runs=10000 <file>`. The fix
 lands with the minimized input under `tests/fuzzing/crashes/<harness>/` in the
-same commit; every night replays it, so it stays a regression test.
+same commit; every night and every release-candidate replays it, so it stays a
+regression test. The release-candidate also replays the corpus the nights
+grew (`make test-rc`, `tools/nightly/replay.sh`): an input the nightly has kept
+that now fails is a regression found before a release, printed in full
+since the private repository's logs are private.
 
 ### 2.2c The nightly suite
 
-`make nightly` proves the product end to end: the daemon and the graphical
-client as programs, each started the way it starts for a person, carrying a
-conversation, with what the screen shows compared exactly against golden
-frames. It is `tests/nightly/conversation.c`, over the driver
-`tests/nightly/driver.h`, and nothing else; it runs once a night on
-`openchime/openchime` and gates nothing.
+The end-to-end proof, which `make test-rc` runs, proves the product end to end: the daemon and the graphical
+client as programs, each started the way it starts for a person or an
+operator, driven through every area of the feature list
+([FEATURES.md](./FEATURES.md)), with what the screen shows compared exactly
+against baseline frames and what the daemon stored, sent, logged or exited with
+read back. It is `tests/nightly/`, one binary, `build/tests-nightly`, over the
+driver `tests/nightly/driver.h`; it runs in every release-candidate and gates
+its tag.
 
 **The harness builds.** `make build` builds, beside the programs that ship,
 `build/harness/openchimed` and `build/harness/openchime-gui`: the same sources
 with the release's flags and the harness compiled in (`OC_HARNESS`, the
 `harness` flavour, `tools/make/libs.mk`). The harness is the client's driven
-mode (`--harness`), the daemon's barrier (SYNC, `OPENCHIME_DEV_TEST_HOOKS`)
-and its held wall clock (`OPENCHIME_HARNESS_WALL_MS`). None of it is in what
-ships: its names carry `_harness` ([STRUCTURE.md](../STRUCTURE.md) §4), the
-release's archives are checked to define none (`tools/dist/no_test_seams.sh`),
+mode (`--harness`), the daemon's barrier and clock (`SYNC`, `CLOCK_ADVANCE`,
+`OPENCHIME_DEV_TEST_HOOKS`), its held wall clock (`OPENCHIME_HARNESS_WALL_MS`)
+and the stand-ins below. The test build (`OC_TEST_SEAMS`), which `tests/test/`
+is built with, carries the same seams, so each has a unit test of its own.
+None of it is in what ships: its names carry `_harness`
+([STRUCTURE.md](../STRUCTURE.md) §4), the release's archives are checked to
+define none (`tools/dist/no_test_seams.sh`, run by `make dist PART=packages`),
 and the shipped programs refuse those options and settings.
 
-**Nothing in it waits.** No step sleeps, polls a time or has a timeout. The
-daemon is up when it says so (`READY=1` on `NOTIFY_SOCKET`); a client's step
-ends when its command is answered, and one that needs the daemon ends on the
-daemon's barrier (`sync`).
+**Linux, the desktop client and the server.** Behaviours only the Windows
+client, the browser client or the terminal client has stay in [FEATURES.md](./FEATURES.md)
+marked not yet tested, with that reason, but for what "The browser" below
+covers. The daemon's own web pages (sign-in,
+two-step, passkeys, password reset) are passed through as the person's
+browser would, by the driver, and asserted there as the browser client's work.
+
+**Nothing in it waits for a time.** No step sleeps, polls a time or has a timeout, and no
+flow clicks by position: a control is clicked by its automation id. The daemon
+is up when it says so (`READY=1` on `NOTIFY_SOCKET`); a client's step ends when
+its command is answered; one that needs the daemon ends on its barrier
+(`ui_sync`) or its clock (`ui_daemon_clock`); time passes only when a flow
+moves the clocks. A check that something did not happen stands behind a later
+answer that must follow it (§2.3).
+
+**Nothing a frame shows is random.** A frame is compared exactly, so what it
+shows is the same on every run and on every machine of the same image:
+
+- **Ports.** Every program and stand-in of a flow listens on the next port from
+  21000, from the first again at each flow (`oc_test_free_port`,
+  `tests/nightly/testenv.h`), and a client's browser sign-in on one the driver
+  names (`OPENCHIME_DEV_HARNESS_SIGNIN_PORT`). A port something else listens on
+  fails the flow: another would only show a different number.
+- **Random bytes.** The driver gives each daemon and client it starts a seed
+  (`OPENCHIME_HARNESS_SEED`, `OPENCHIME_DEV_HARNESS_SEED`), and its own draws the
+  flow's name. What a function draws then follows from the seed, the function's
+  name and how many times it has asked (`ocs/random.h`), whatever other threads
+  draw meanwhile: tokens, codes, keys and the daemon's certificate. Each start
+  has a seed of its own, so a restarted daemon draws nothing it has stored.
+- **The machine.** The daemon's memory for heavy work is set
+  (`OPENCHIME_HEAVY_MEMORY_MB`), not a share of the machine's; a client's time
+  zone is the flow's.
+- **Bars.** A driven client draws an upload's bar at where the upload is, not
+  easing towards it, and a microphone's level at half when anything is heard.
+- **Pictures and sound.** A step of a client's clock ends once every thread that
+  captures, encodes, sends, decodes or plays has done what fell due in it
+  (`ocv_media_clock_settle_harness`), and `ui_advance` ends with what one client
+  sent another taken in, so a frame shows the picture due at the time it reads.
+  The media clock starts at a fixed time, and a picture is encoded on one thread,
+  since both show in it.
+- **Waits.** A step is the act, its barrier and one look (§2.3), never a loop of
+  small clock steps until something shows. A clock goes to the moment a thing
+  falls due, in one advance; `ui_clock_upto` brings it to a fixed moment before
+  a frame.
+- **Names.** Each frame has a name of its own; one used twice in a run fails.
+
+Frames are captured and compared on the runner only: a baseline by
+`test-baseline.yml`, the comparison in the release-candidate's `make test-rc`.
+A pull request captures every flow's frames twice, on two runners, and the two
+must be the same, byte for byte: what a frame shows that differs between runs is
+found there, before it is merged. Those captures go nowhere.
+`build/tests-nightly --baseline`, and so `make test-baseline`, stops before any
+flow anywhere but on GitHub Actions, since another machine's frames are not the
+runner's. When the comparison fails, the run keeps `build/ui-out/` as its
+artifact: each frame as drawn, and under `changed/` the before and after of each
+that differs, with their trees. A difference is worked from those, and a frame
+that differs with no change meant to alter it is a fault to fix at its source.
+
+**The browser.** The `web` suite and `files/pdf_web` run the web client itself:
+what only the page's own code does, its storage and its audio, runs nowhere else.
+`tests/nightly/browser.h` starts the machine's Chrome or Chromium headless,
+speaks the DevTools protocol to it on a pair of pipes, and opens the client from
+the harness daemon that serves it: the harness build of the web client
+(`build/web-harness/`, `tools/make/web.mk`), the sources and flags of the one
+that ships with the harness compiled in, never shipped. The flow signs in on the daemon's
+own page, finds controls by their automation ids in the layer the client keeps
+for assistive technology, and presses them with the browser's own mouse.
+
+The client in the page is driven as the desktop one is (`harness.web.c`): the
+driver puts an object in the page before any of its scripts, through which the
+client takes the same commands, and it has no loop of its own. A page may not
+block, so the client waits for a command, and `sync` for its answers, with its
+stack put by, the browser's own turns between. `sync` ends when nothing is under
+way: no answer owed, no connection being made, no transfer running, and nothing
+more asked for by what came. A step is the act, a `sync` and one look. The
+page's clock, its `Date` and the client's own, is held at the run's instant,
+the daemon's with it. What is not the client has no `sync`, and is waited for by
+the browser's own event: a page loaded, a file saved, a change to the document
+of the site that embeds the chat, so much sound gone by. A page that crashes, a browser that is gone, and a client whose code
+stopped or could not load each fail the step at once, saying so.
+
+The `web/widget_*`
+flows open a site of the driver's own instead, which embeds the chat ([WEB-WIDGET.md](./WEB-WIDGET.md) §8). Each command and each wait is written to the run's trace,
+`build/ui-out/trace.log`, as a desktop client's are. What a page looks like is not compared with a baseline frame, since the
+browser's version is the machine's; the flow asserts what was drawn and saved.
+
+**The clocks are held, all of them.** The daemon holds both its clocks from its
+start, the wall clock at the run's instant, so every time it stores and sends is
+the same on every run. A client holds its wall clock from its start
+(`OPENCHIME_DEV_HARNESS_WALL_MS`) and its monotonic and media clocks from its
+first `clock` command. Two driver steps move them:
+
+- `ui_daemon_clock(d, ms)` sends the daemon `CLOCK_ADVANCE`
+  ([PROTOCOL.md](./PROTOCOL.md) §5.16s) on a connection of its own and returns
+  on `CLOCK_ADVANCE_DONE`: both clocks moved, every sweep whose interval has
+  passed run, every worker asleep until a time now passed woken and settled,
+  and everything they started done and sent.
+- `ui_advance(d, clients, n, ms, step)` (`flow_advance(f, ms, step)`) moves the daemon and every client of the
+  flow together: `ui_daemon_clock`, then each client's `clock {advance_ms}`,
+  which moves its clocks and the media clock (`ocv_media_clock_advance_us`),
+  so the synthetic camera, screen and microphone, the recorder, the player and
+  the call engine move only with it. A call, a recording or anything both
+  sides time is driven this way, in steps (`step`) no longer than the shortest timer
+  the flow is exercising: past a timer to see it fire, short of it to see that
+  it does not.
 
 **The pieces.**
 
-- The **driver** starts `build/harness/openchimed` in a process of its own,
-  as a deployment starts it: development mode, its own data directory, its
-  users from `OPENCHIME_DEV_USERS`, its wall clock held at the run's instant.
-  It learns the daemon's certificate from a first connection and pins it for
-  every one after.
+- The **driver** starts `build/harness/openchimed` in a process of its own, as
+  a deployment starts it: development mode, its own data directory, its users
+  from `OPENCHIME_DEV_USERS`, its clocks held. It learns the daemon's
+  certificate from a first connection and pins it for every one after
+  (`ui_daemon_pin` again after the certificate changes). `ui_daemon_run` starts
+  it as an operator does, with exactly the settings given, and
+  `ui_daemon_exit_code` and `ui_daemon_logged` read what became of it; the
+  server suite starts it so for each setting, command and option.
 - The **client** is `build/harness/openchime-gui` with `--harness <port>
   --harness-token <t> --harness-headless`, in a home of its own (`HOME` and the
   XDG directories under a temporary folder), drawn by SDL's software renderer
@@ -699,82 +885,203 @@ daemon's barrier (`sync`).
   `libs/ocgui/src/ocg/harness.c`; the commands are `libs/ocgui/src/ocg/main.c`'s
   (`harness_step`), because it is the app's state they change. It touches
   nothing of a person's installation: no remembered workspace, no stored
-  session, no tray, toast or link registration. `OC_UI_VISIBLE=1`, which only a
-  person sets, shows each client in a window on their display.
+  session, no tray, toast or link registration; the keyring, the
+  notification service, the clipboard, the idle monitor and focus are the
+  harness's own, read and set by `platform` and `platform_set`.
+  The clients always run headless.
 - **One command, one frame.** The loop is the client's own `pump()`: in
   harness mode each turn reads one command, applies it, takes in what the
   core has, ticks, draws exactly one frame, and answers with that frame's
   number.
-- **The clocks are held.** The daemon's wall clock is held at the run's
-  instant from its start, so every time it stores and sends is the same on
-  every run; every clock the client reads is one source the driver sets
-  (`clock {set_ms}`) and steps (`clock {advance_ms}`).
 - **The barrier.** `sync` sends `SYNC` ([PROTOCOL.md](./PROTOCOL.md) §5.16s) and answers once
   `SYNC_DONE` is folded into the model: everything the client sent before is
-  done and its results and fan-out taken in. What arrives can prompt the
-  client to ask for more, so a round is taken in, ticked and drawn, and rounds
-  repeat until one prompted no request.
+  done, the work off the daemon's writer it started included, and its results
+  and fan-out taken in. What arrives can prompt the client to ask for more, so
+  a round is taken in, ticked and drawn, and rounds repeat until one prompted
+  no request.
+- **The kits.** `flowkit.h` starts a flow's daemon and clients and ends them
+  (`flow_start`, `flow_client`, `flow_end`); `roomkit.h` opens a room of
+  alice, bob and carol, each with a protocol connection and, on asking, an app
+  (`room_open`, `app_as`); `testsignin.h` signs a client in through the
+  daemon's page as a browser would; `testpki.h` is a committed private PKI, so
+  no test makes a key.
+- **What the harness adds to the client's tree.** Some of what a person sees
+  is drawn outside the main window: the recording and sharing bars, and
+  OpenChime's own notification window. A harness build lists their buttons
+  and lines in the app's tree (`recbar.*`, `sharebar.*`, and the notification
+  window's stack in `platform`), so a flow reads and invokes them as a screen
+  reader would; a window flashed for attention, and what the idle monitor was
+  asked, are recorded there too. Nothing else differs from what ships.
+- **Raw requests.** `ui_http` sends an HTTP request over the pinned TLS
+  connection (a `Content-Length` or `Host` among its headers replaces the one
+  it would write); `ui_raw` sends exact bytes, over TLS to the main port or
+  plain to the health port, for what a well-formed client cannot send;
+  `ui_browse` follows a page as a browser would.
 
 **Settings are the run's.** `settings` takes `dpi` (96 is 100 %), `w` and `h`
 (the window, in pixels), `tz`, `theme` (`dark`, `light`), `textsize` (0-3),
 `density` (0 compact, 1 cozy), `motion` (`on`, `reduced`, `system`) and
 `front`. They are kept over whatever a workspace's stored preferences say.
 Nothing is read from the desktop, so a run is the same headless or visible.
+Every flow runs at the defaults, `UI_DEFAULT` (96 DPI, 1120×820, UTC, dark,
+text size 1, cozy); each setting's own behaviours are the shell suite's.
 
 **The commands.**
 
 | Command | Members | Does |
 |---|---|---|
 | `settings` | as above | sets them; answers once the window reports the new size and scale and every event the change caused is handled, with the pointer parked outside the window |
-| `clock` | `set_ms`, or `advance_ms` once set | holds or steps the clock |
+| `clock` | `set_ms`, or `advance_ms` once set | holds or steps the client's clocks and the media clock |
 | `signin` | `ws`, `host`, `port`, `fp`, `source`, `verifier`, `token` | signs in with a browser sign-in's result; `fp` pins the daemon's certificate |
 | `sync` | | the barrier, above |
-| `click` | `id`, or `x` and `y`; `button` (`left`, `right`), `clicks` | by automation id runs what the accessibility invoke runs (a left single click), else a click at the item's centre; by position, in the frame's pixels |
+| `settle` | | the same when connected, and answered at once when not: `ui_check` sends it to every client running, where there are several, so that what each was still sending the others is on the frame |
+| `click` | `id`, or `x` and `y`; `fx`, `fy`; `button` (`left`, `right`), `clicks` | by automation id runs what the accessibility invoke runs (a left single click), else a click in the item (at `fx`, `fy` of its width and height, its centre by default); by position, in the frame's pixels |
 | `move` | `x`, `y` | the pointer |
+| `drag` | `x`, `y`, `x2`, `y2` | the left button pressed, carried and let go, as a hand drags |
+| `drop` | `path` | a file dropped on the window from outside it, as the system delivers one |
 | `key` | `key` (an SDL key name), `ctrl`, `shift`, `alt` | one press, its text with it when it types one |
 | `text` | `s` | typed text |
+| `compose` | `s`, `start` | an input method's text still being composed; an empty `s` ends it |
 | `wheel` | `x`, `y`, `dy` | the wheel |
+| `open_url` | `url` | a link handed over as another launch of the app hands it |
+| `platform` | `clear` | what the app asked of the desktop since the last `clear`: notifications, the keyring, the desktop's other services |
+| `platform_set` | `key`, `value` | the desktop's side: a notification acted on, the keyring's answers, focus, the clipboard |
 | `frame` | | one frame, nothing else |
 | `tree` | | the accessibility items of the last frame (kind, id, name, rect in pixels) and the keyboard's place (`focus`); no frame |
 | `shot` | | the last frame's pixels: `{w, h, bytes}`, then that many bytes of RGBA; no frame |
 | `quit` | | the client ends |
 
-**The conversation proof.** Alice and bob, each in a client, signed in
-through the daemon's page; alice writes in their channel and bob sees it; bob
-answers and alice sees that. Four key frames are compared:
-`alice-before-send`, `bob-received`, `alice-reply-received` and
-`bob-after-reply`.
+A control the flows click has an automation id in the existing scheme
+(`composer.*`, `msg.react.%d`, `poll.%llu.%u`, `modal.button.%s`, `prefs.*`,
+and the like); a control that had none was given one with the flow that needed
+it.
 
-**Goldens.** `ui_check(client, test, step, settings)` compares the tree and
-the frame with `build/nightly-store/goldens/<test>/<step>_<settings>.tree.json`
-and `.png`, exactly; a golden belongs to its settings. The goldens are not in
-the tree. They are kept as the nightly's Actions artifact, `nightly-goldens`,
-restored before the run (`tools/nightly/restore.sh goldens`) and uploaded again
-by a night that passes, so they live as long as the nights do. The tree holds
-their manifest, `tests/nightly/data/goldens.manifest`: each golden's SHA-256 and
-name. Before any program starts, the suite checks the goldens against it;
-missing, extra or different, and it refuses to run, saying new goldens must be
-captured -- a failure, never a skip. A difference from a golden fails naming
-the file, and what was seen is left under `build/ui-out/` (the night uploads it
-as `nightly-ui-out`).
+**The stand-ins.** Everything outside the run is played on loopback by the
+driver, in threads of its own, or is a fixed engine in the harness daemon;
+nothing reaches a network beyond loopback, a real device, a display or the
+desktop. The daemon finds each by name through `OPENCHIME_DEV_HARNESS_RESOLVE`,
+the client through `OPENCHIME_DEV_HARNESS_CLIENT_RESOLVE`
+([CONFIG.md](./CONFIG.md)).
 
-**Capturing goldens** is done on purpose, never by a normal run.
-`OC_MODE=baseline make nightly` writes them to `build/nightly-store/goldens/`
-and prints their manifest; it never writes the manifest file. A person looks
-over the frames, commits the manifest in the change that needs it, where it is
-reviewed. The goldens the nights compare with are the runner's own: a manual
-dispatch of `nightly.yml` with `mode: baseline` runs the nightly suite alone
-with `OC_MODE=baseline` on the runner, uploads what it wrote as
-`nightly-goldens` and prints the manifest in its log, which a person then
-commits. Goldens are Linux's: the Windows client is not driven.
+| Stand-in | File | Plays |
+|---|---|---|
+| HTTP server | `stubhttp.h` | the small HTTP/1.1 server, plain or TLS, the others are built on |
+| Central | `stubcentral.h` | the OpenChime services at `OPENCHIME_ENROLL_URL`: enrollment and a managed box's claim, the address report and its proof, the box's certificates, queued invitations, push and invitation mail (recorded), release notes, the sign-in relay; any path can be made to fail |
+| A certificate authority | `stubacme.h` | an RFC 8555 ACME directory that validates by tls-alpn-01, dialling the daemon's listener as a CA does; can refuse, and offers renewal information |
+| An object store | `stubs3.h` | an S3 endpoint, objects in memory, every request's AWS signature checked; can fail on asking |
+| A sign-in provider | `stubidp.h` | an organization's OpenID provider over TLS for its name |
+| The person's devices | `stubauth.h`, `wa_fixture.h` | a passkey authenticator and an authenticator app, for the daemon's sign-in pages |
+| A summary model | `stubsummary.h` | an OpenAI-style chat-completions endpoint answering what the flow queued |
+| The web | `stubweb.h` | the sites a link preview reads, an AI client's metadata, the summary model's files, the targets an outgoing webhook posts to |
+| Speech | `OPENCHIME_DEV_HARNESS_SPEECH` | fixed read-aloud and recognition engines: a tone a segment, and the phrases `OPENCHIME_DEV_HARNESS_STT_SAY` names |
+| Cameras, screens, microphones | `OPENCHIME_DEV_AUDIO`, `OPENCHIME_DEV_CAPTURE` | the synthetic devices, and their denied variants |
+| The machine | `OPENCHIME_DEV_HARNESS_LOAD`, `OPENCHIME_DEV_HARNESS_KEYRING` | the load the summaries' gate reads, a quiet machine's when it names none; a machine with no keyring |
+
+**The suites.** One per area of [FEATURES.md](./FEATURES.md), each a `tests/nightly/<suite>.c`
+defining `run_<suite>_tests`, its flows run by `FLOW` (`check.h`); and
+`conversation.c`, the first proof: alice and bob sign in through the daemon's
+page and exchange messages. Each [FEATURES.md](./FEATURES.md) behaviour of an area names the
+flow that asserts it (`` `<suite>/<flow>` ``), or says why it is not asserted
+or not yet tested. Each flow's comment lists the behaviours it asserts, in
+[FEATURES.md](./FEATURES.md)'s words. `build/tests-nightly <suite> …` runs some
+suites, `OC_TEST_FLOW=<flow>` one flow; the runner prints each suite's flow count and
+time, and the total.
+
+| Area | Suite | Flows | Asserted | Not asserted | Not yet tested | Why not, mostly |
+|---|---|---|---|---|---|---|
+| Sign-in, accounts and sessions | `signin` | 22 | 266 | 33 | 117 | the browser and terminal clients' sign-in, not in the nightly yet; time a held clock does not measure |
+| Workspaces and connecting | `workspaces` | 15 | 152 | 9 | 22 | the browser and terminal clients |
+| Channels | `channels` | 36 | 153 | 2 | 4 | the terminal client |
+| Direct and group messages, encrypted DMs | `direct` | 16 | 140 | 14 | 9 | the terminal client; limits a 4,000-character box or 17 people cannot reach |
+| Messages: send, edit, delete, forward, move, delivery | `messages` | 24 | 183 | 17 | 26 | the terminal client |
+| Composer and formatting | `composer` | 22 | 221 | 1 | 19 | the terminal and browser clients |
+| Threads | `threads` | 8 | 60 | 1 | 5 | the terminal client |
+| Reactions and emoji | `reactions` | 8 | 83 | 1 | 4 | the terminal client |
+| Polls, to-do lists, snippets, tables | `structured` | 9 | 99 | 4 | 8 | the terminal client; the shared lexer, the unit suite's |
+| Pins, saved, reminders, drafts, scheduled messages | `keep` | 8 | 116 | 1 | 5 | the terminal client |
+| Unread and read state | `unread` | 12 | 49 | 1 | 5 | the terminal client |
+| Search | `search` | 6 | 50 | 1 | 2 | the terminal client; the shared query parser, the unit suite's |
+| Notifications, mute, block, do-not-disturb, email, push | `notifications` | 20 | 190 | 34 | 12 | the terminal client; Windows-only behaviours; the desktop's own notification service |
+| Presence, status, typing | `presence` | 7 | 40 | 1 | 6 | the terminal client; the desktop's idle monitor |
+| People, profiles, groups | `people` | 9 | 87 | 1 | 4 | the terminal client |
+| Files, images, previews | `files` | 14 | 137 | 10 | 5 | the terminal client; a decode or a store failure no test file causes |
+| Calls: audio, video, screen sharing, recording | `calls` | 31 | 247 | 95 | 10 | inside the recorder, the relay's UDP path, the call keys and the media engine, which a flow sees only as a call that works; the unit suites |
+| Video messages | `video_messages` | 8 | 70 | 39 | 5 | inside the export worker, the encoder and the player, which a flow sees as a valid video that plays; the unit suites |
+| Read-aloud | `read_aloud` | 7 | 66 | 44 | 1 | the built-in voice's pronunciation and data, replaced by the fixed engine; the unit suites |
+| Voice input | `voice_input` | 6 | 50 | 39 | 0 | the built-in recognizer and the segmenter, replaced by the fixed engine; the unit suites |
+| Summaries | `summaries` | 9 | 69 | 114 | 18 | the summary worker, its load gate and the engines, inside the daemon; the unit suites; the terminal client |
+| Client shell: navigation, sidebar, palette, keyboard, preferences, appearance, accessibility, window and platform | `shell` | 11 | 163 | 193 | 58 | the terminal and browser clients; the accessibility bus and the desktop's services a headless run lacks |
+| Administration and moderation | `admin` | 7 | 106 | 53 | 10 | the terminal client; a provider sign-in workspace; the invitation mail's unit suite |
+| Integrations: Pulse API, MCP, agents, webhooks, link previews | `integrations` | 15 | 253 | 7 | 15 | the terminal and browser clients |
+| Integrations: Block Kit's newer blocks, through apps in JavaScript and WebAssembly and over the Pulse API | `apps` | 8 | 25 | 0 | 0 | — |
+| Compliance and data: retention, audit log, export, import, legal hold | `compliance` | 4 | 11 | 1 | 0 | a call's removal with its recording, in part |
+| Running the server: settings, command line, storage, TLS, relay, central services, limits, logs, upgrades | `server` | 30 | 191 | 120 | 4 | disk pressure no setting can fake; the image's replication, checked by make dist; limits beyond a flow; the unit suites |
+
+Packaging, installing and releasing, and building, testing and contributing,
+have no suite: no client flow reaches them, and `make dist` and the release's
+checks cover them.
+
+**A screenshot per flow.** Every flow that drives a client ends on
+`ui_check_end(c, suite, "<flow>_end", &UI_DEFAULT)`, which settles the client
+first, so that what someone else did last is in the frame; a flow with no client
+(a server flow that checks an exit code or a log) ends on its assertions. A flow may
+compare key frames before its end too.
+
+**The baseline.** `ui_check(client, test, step, settings)` compares the tree and
+the frame with `build/nightly-store/baseline/<test>/<step>_<settings>.tree.json`
+and `.png`, exactly; a baseline frame belongs to its settings. Nothing of a
+baseline is in the repository, and nothing that captures or uses one commits
+anything: `tools/policy/structure.sh` refuses a frame, a tree or a manifest
+under `tests/nightly/data/`. A capture is kept in the bucket on the
+`oc-baseline` rclone remote: its frames under `baseline/<hash>/`, by the
+SHA-256 of their manifest, and the manifest, each frame's SHA-256 and name,
+under `baseline/commits/<commit>.manifest`, uploaded after the frames so a
+capture cut short is never used. A commit uses the capture of the newest
+captured commit that is it or one of its ancestors
+(`tools/nightly/baseline.sh pick`): a commit that changes no frame needs no
+capture of its own, and a capture from another line of history is never used.
+`make test-rc` fetches it before the run (`tools/nightly/baseline.sh fetch`):
+the manifest to `build/nightly-store/baseline.manifest`, the frames to
+`build/nightly-store/baseline/`, and fails, naming what to capture, when there
+is none. Before any program starts, the suite checks the baseline against it;
+missing, extra or different, and it refuses to run, saying a new baseline must be
+captured -- a failure, never a skip. A difference from a baseline frame fails naming
+the file, and what was seen is left under `build/ui-out/`.
+
+**Capturing the baseline: the baseline report.** It is done on purpose, never by a
+normal run, and only on the runner `make test-rc` compares on: `test-baseline.yml`,
+started by hand on `staging` for its tip, named as the `commit` input
+(`gh workflow run test-baseline.yml --ref staging -f commit=<tip>`), when
+`staging` holds a change that means the frames to change (a change to what a
+flow shows) or a new runner image draws differently, before the release is
+graded; never on a schedule, a feature branch, `main` or a person's machine,
+whose frames would not be the runner's. The run stops when the commit it
+checked out is not the one named, so the frames are always that commit's. It
+builds the commit, captures each group of flows (`make test-baseline
+PART=flows-<n>`) and puts them together (`PART=merge`), and keeps the frames, the manifest
+and the report as the run's artifact, `baseline-<short commit>`, where the
+frames are reviewed; it commits nothing and opens no pull request. A frame that differs in `make test-rc` with no such change is a
+regression, not a reason to capture. `make test-baseline` first fetches the capture the commit would use now, when
+there is one, then runs `build/tests-nightly --baseline`, which writes
+every screenshot to `build/nightly-store/baseline/`, writes and prints their
+manifest, `build/nightly-store/baseline.manifest`, and then reports only what a person needs to look at: the
+screenshots that are new (`ui: new screenshots:`) and those that differ from
+the ones saved before the run (`ui: changed screenshots:`), each by name, with
+a before and an after of each changed one, tree and frame, left under
+`build/ui-out/changed/`. A run that changed nothing says `none` twice.
+`make test-baseline` then uploads the frames and the manifest as the commit's
+capture (`tools/nightly/baseline.sh upload`). A person looks over the artifact
+before the release is graded; the grading names the capture the
+release-candidate will use, and approving the graded commit approves it.
+Baseline frames are Linux's: the Windows client is not driven.
 
 **Running it.**
 
-    make build
-    tools/nightly/restore.sh goldens build/nightly-store openchime/openchime   # the night's goldens (gh, signed in)
-    make nightly                                                              # headless (OC_MODE=normal)
-    OC_MODE=baseline make nightly                                             # capture goldens instead
-    OC_UI_TRACE=1 OC_TEST_ONLY=conversation build/tests-nightly               # each command and its answer
+    make test-rc                                                  # the whole release-candidate suite, the proof among it
+    gh workflow run test-baseline.yml --ref staging -f commit=<tip>   # capture a new baseline, on the runner
+    tools/nightly/baseline.sh fetch build/nightly-store <commit>   # the capture a commit uses, from the bucket
+    OC_TEST_FLOW=listeners build/tests-nightly server             # one flow
+    build/tests-nightly conversation; cat build/ui-out/trace.log  # each command and its answer
 
 ### 2.3 Determinism rules
 
@@ -795,12 +1102,27 @@ Unit tests must be reproducible and independent of wall-clock or environment:
   atomic, so the code's threads may read while the test moves it.
   `test_call_rejoin_grace` in `tests/test/netloop.c` passes a call's grace this
   way, by advancing past it. Not held, by design: how long work really took
-  (`ocs_clock_real_ns`, a render's real-time factor), a thread's CPU time, and
-  the deadline handed to the kernel for a timed wait (`ocs_clock_deadline`),
-  which waits in real time, so a worker asleep in such a wait wakes at its
-  real deadline, not at the test's advance; `clock.h` lists the rest.
-  `tests/test/clock.c` checks the clock itself against real time passing, the one
-  suite that does.
+  (`ocs_clock_real_ns`, a render's real-time factor), which no test asserts, and
+  the deadline handed to the kernel for a timed wait (`ocs_clock_deadline`);
+  `clock.h` lists the rest. A worker that sleeps until a time waits in
+  `ocs_clock_wait_until` (or `ocs_clock_sleep_ms`) instead: with the clock
+  held it ends only when the held clock reaches the time or it is signalled,
+  and `ocs_clock_advance` wakes it at once. With settling on
+  (`ocs_clock_settle_harness`, the harness and test builds), an advance returns
+  only once every thread it woke is waiting again, so what came due has been
+  done; a thread whose step needs the very loop that is advancing the clock
+  (the certificate worker, whose CA dials back into the daemon's listener) is
+  exempt (`ocs_clock_settle_exempt_harness`) and counts its own work instead.
+  `tests/test/clock.c` checks the held clock; no suite compares it with real time.
+- **An app's processor time is the test's too.** A run is stopped by the
+  processor time it uses, which differs on every machine, so in the test and
+  harness builds a run is taken to use what the test says, all of it at its
+  start (`ocd_apprt_cpu_harness(ms)`, over `wk_cpu_harness` and
+  `pyk_cpu_harness`; nothing unless a test says so): a run allowed no more than
+  that is stopped, every other runs to its end. The fuzzing builds keep the real
+  limit. The unit suites wait for apps on one barrier,
+  `ocd_netloop_seam_apprt_settle`: back once every app event handed over has
+  been run and everything it said has been taken in.
 - **Where time passing is the behaviour under test, the test moves the clock
   the code reads** rather than sitting the time out: the one clock above, which the event loop's seam and its sweeps
   (`ocd_netloop_seam_tick`) read too (a session's last-seen interval, a device
@@ -828,10 +1150,11 @@ Unit tests must be reproducible and independent of wall-clock or environment:
   connection has been written (`count_frames` in `tests/test/netloop.c`); the
   relay handles one socket's datagrams in order, so a revoked token sent before
   a valid one would reach the listener first; a queue plays in order, so what
-  is offered next shows what was queued before it. In the nightly suite, where
-  there is nothing to order against, the wait is short and says why a short
-  one is a full one. A negative check that sits out a five-second read timeout
-  costs five seconds on every run and proves no more.
+  is offered next shows what was queued before it. The nightly suite never
+  waits either: its check that something did not happen stands behind a later
+  answer that must follow it (`sync`, `ui_daemon_clock`'s `CLOCK_ADVANCE_DONE`,
+  a client's next frame), and no step sleeps or has a timeout. A negative check
+  that sits out a read timeout proves nothing: the thing may come a moment later.
 - **A recording is as long as its checks need, not longer:** the shared one
   crosses the 2 s keyframe the poster and the slow-decoder check need; the
   screen recording is a second and a half, enough for the narrator's pause and
@@ -839,14 +1162,10 @@ Unit tests must be reproducible and independent of wall-clock or environment:
 - **Every `test_dbwriter` database starts as a copy of one migrated template**
   (`start_db` in `tests/test/dbwriter.c`) rather than migrating from nothing; the
   other suites start their writers on fresh paths, which migrate on boot.
-- **A real-time rate is reported, not asserted narrowly.** Capture and recording
-  run in real time unless a test holds the media clock, so how many frames a
-  second of them yields is then a property of the machine. A narrow band around
-  the nominal count therefore tests the host. What a rate check may assert is
-  what belongs to the code: that it never runs *faster* than it was asked to,
-  that the timestamps go forwards, that there is no hole in the run, and a
-  **generous floor**. A test that asserts a recording's frame count, its length,
-  its frames' spacing or how its tracks end holds the media clock instead.
+- **No rate is measured.** How many frames a second of real time yields is a
+  property of the machine. A test of a recording's frame count, its length, its
+  frames' spacing or how its tracks end holds the media clock and asserts the
+  exact number (`CHECK_IS`, which prints the number it got).
 - Unit tests reach no network: what they open is a socket pair, or a socket
   bound to loopback (the relay's UDP socket, a loopback listener).
   **Several suites use real files on disk**, not
@@ -910,19 +1229,33 @@ A literal that is the test's own data — given to the code and looked for again
 contract whose shape is not obvious says so, on the line or the line before:
 `/* contract: <why> */` (an HTTP header, a signature, a decoded claim).
 
-**No waiting in the test suite.** A test in `tests/test/` does not wait: it
-drives the code's steps itself, on its own thread, with the clock held, and
-checks what came out ([WRITING-TESTS.md](WRITING-TESTS.md)). Nothing in it
-sleeps, polls, retries or gives up at a deadline, and
-`tools/policy/structure.sh` fails a suite that calls a sleep or starts a thread
-or a process. Elapsed time that is itself the behaviour under test is the held
-clock moved by the test (§2.3).
+**One wait, one look.** The rule for every test of every suite: act, wait for the
+event itself, look once. The wait has no limit of any kind: no timeout, no count
+of tries, no cap on a loop. A broken test waits forever, and the last line of its
+log is where it waits; a limit would turn a missing event into a guess about how
+long is long enough, and a guess fails on a slower day. What is looked for is the
+exact thing: a value, never a range it may fall in.
 
-The nightly suite does not wait either. It runs real programs, so a step ends
-on what they say: the daemon's readiness word, a command's answer, the
-daemon's barrier. Nothing in `tests/nightly/` sleeps, polls a time or gives up
-at a deadline, and neither runner has a guard against a hang: a run the
-programs never answer is stopped by the workflow's own limit.
+- **The test suite does not wait at all.** A test in `tests/test/` drives the
+  code's steps itself, on its own thread, with the clock held, and checks what
+  came out ([WRITING-TESTS.md](WRITING-TESTS.md)). A reader of frames reads until
+  the frame it wants, or until the seam says nothing more will come.
+- **The nightly suite waits on what the programs say:** the daemon's readiness
+  word, a command's answer, the client's barrier (`ui_sync`), the daemon's
+  (`ui_daemon_clock`), a process's exit, a closed connection. When one barrier
+  comes back before some work is done, that work is counted in the barrier
+  (`OCD_HARNESS_WORK_BEGIN`, the client's `hs_sync`); the test never repeats it.
+- **Time** is a held clock, moved once to the moment a thing falls due (§2.3). A
+  database another connection has locked is waited for without a limit
+  (`oc_test_db_waits`).
+- A loop may repeat an input (sixty renames, ten key presses) or walk a list; it
+  may not repeat a look.
+
+`tools/policy/structure.sh` fails a change to either suite, a library's suites or
+a helper header that calls a sleep, sets a socket's or a database's time limit,
+waits on a descriptor with a time, reads a real clock, or repeats a step up to a
+count until something is so. The test suite may not start a thread or a process
+either. Neither runner has a guard against a hang, and no workflow sets one.
 - A fake that models a slow peer on purpose says so:
   `/* slow-on-purpose: <why> */`.
 
@@ -970,7 +1303,7 @@ pipefail turns the match into a failure, so the output is captured first
 ### 2.4 Which suites run where
 
 A suite runs where its folder says (§1): `tests/test/` and the libraries'
-`tests/test/` in `make test`, `tests/nightly/` in `make nightly`. Each binary runs its suites one after
+`tests/test/` in `make test`, `tests/nightly/` in `make test-rc`. Each binary runs its suites one after
 another, in one process, and ends by printing each suite's time, slowest
 first.
 
@@ -995,7 +1328,7 @@ unknown name gets and a new password's key, where production uses 19 MiB.
 Passwords a test sets on the pages must pass the policy ([AUTH.md](./AUTH.md) §2): fifteen
 characters or more, not common, not built on the username.
 
-`make fuzzing` also runs every suite of the test suite under
+`make test-nightly` also runs every suite of the test suite under
 ThreadSanitizer (address randomization off, `tools/nightly/tsan.supp` for the
 one test-only reconfiguration), and under AddressSanitizer and
 UndefinedBehaviorSanitizer, each in one process, one suite after another
@@ -1107,13 +1440,17 @@ here.** The release-candidate builds it with buildah and, before pushing it,
 starts the amd64 image with podman twice over (`tools/dist/image.sh` and
 `db_restore.sh`):
 
-- **Plain:** no bucket and no key, so no replicator; `/healthz` answers.
+- **Plain:** no bucket and no key, so no replicator; `/healthz` answers, and the
+  image's own health check says so. The volume is one the daemon wrote as root, as
+  earlier images did, and a sign-in secret is mounted root-only: no process is
+  root, the whole volume is the account's and keeps its certificate, and the
+  secret is as it was. Once more on a new volume, on port 443 and with no health port.
 - **Replicated (ARCH-3, ARCH-39):** a bucket served as S3 on the runner by a pinned
   `rclone serve s3`, a process rather than a container (ARCH-38). A box given
   the deployment's six required `replica-*` files under `/etc/openchime`
   ([CONFIG.md](./CONFIG.md)) starts on an empty bucket, and its database and its identity
   reach the bucket under `<prefix>/db/` and `<identity prefix>/db/`, and
-  nothing outside them; after it is stopped, a box given the same files on an
+  nothing outside them, and nothing it wrote is root's; after it is stopped, a box given the same files on an
   empty volume restores both before the daemon starts and presents the first
   box's certificate — the identity (ARCH-66b) came back; a box given a data
   prefix never used beside the same identity prefix begins its data again and
@@ -1135,7 +1472,7 @@ behaviour is covered by the assertions below and by the in-process suites.
 
 ### 3.3 Scenarios
 
-The black-box run is `make nightly`'s; every in-process scenario
+The black-box run is `make test-rc`'s; every in-process scenario
 below runs in `make test`. **Which level runs it is
 the part that matters**, because the two levels reach different things: the
 black-box run drives the daemon and the client as programs, each a process of
@@ -1148,7 +1485,7 @@ is `make dist PART=image`'s to prove (§3.2).
 **Black-box, the harness daemon and two harness clients (the nightly
 `conversation` suite):** both sign in on the daemon's page as a person does,
 alice writes and bob sees it, bob answers and alice sees that, and four key
-frames match their goldens (REQ-023, REQ-090/092; §2.2c).
+frames match their baseline frames (REQ-023, REQ-090/092; §2.2c).
 
 **In-process, through the event loop's test seam over an inline writer, TLS
 over a socket pair, the stepped client and the writer's own suite (`netloop`,
@@ -1336,13 +1673,12 @@ answer in frames, a ping's pong, and an unmasked frame ending the connection.
 
 ## 4. Continuous integration
 
-**Three suites, each one make command** (§1), and the workflows call only
-the commands ([MAKE.md](../MAKE.md)). Nothing runs a test on a pull request:
-`pr-policy.yml` checks policy, the tree's layout among it
+**Three suites** (§1), and the workflows call only the make commands
+([MAKE.md](../MAKE.md)). A pull request runs the whole suite (`pr-test.yml`)
+beside the policy checks (`pr-policy.yml`), the tree's layout among them
 (`tools/policy/structure.sh`). The release-candidate
-(`release-candidate.yml`) runs `make build` and `make test` once, through
-`test.yml`, exactly as they run before a push; the workflows and what each
-job covers are [CONTRIBUTING.md](./CONTRIBUTING.md) "CI".
+(`release-candidate.yml`) runs it once more on the tip it cuts, through
+`test.yml`; the workflows and what each job covers are [CONTRIBUTING.md](./CONTRIBUTING.md) "CI".
 
 **The release's artifacts** are built and checked by `make dist
 PART=packages|image|windows|linux-client` (`tools/make/dist.mk`, the checks in
@@ -1350,22 +1686,23 @@ PART=packages|image|windows|linux-client` (`tools/make/dist.mk`, the checks in
 suite, the rest in `release-candidate.yml`'s `stage` job on the artifacts it
 then stores. That is how a release is built, not a suite.
 
-**`make nightly` and `make fuzzing`** run in `nightly.yml` on
-`openchime/openchime`, `make nightly` as one job and `make fuzzing` as one job
-a harness and one a sanitizer pass; the fuzzing and sanitizer findings are
-filed by `nightly-findings.yml` in the private repository (§2.2b). They gate
-nothing.
+**`make test-rc`**, a job a part, runs on every pull request (`pr-test.yml`) and
+in every release-candidate (`test.yml`). **`make test-nightly`**
+runs in `nightly.yml` on `openchime/openchime`, one job a shard; its findings
+are filed by `nightly-findings.yml` in the private repository (§2.2b). It
+gates nothing.
 
-Nothing is checked twice: each suite runs once in `make test`, and again only
-under the sanitizers at night, which judge races and memory and not speed (§2.4); the release compiles with the same gcc as `make build`, so
+Nothing is checked twice without a reason: each suite runs on the pull request,
+again in the release-candidate on the tip it cuts, and under the sanitizers
+(the threaded suites briefly in the release-candidate, every suite at night), which judge races and memory and not speed (§2.4); the release compiles with the same gcc as `make build`, so
 there is no second release-compiler pass, and the daemon's release compile is
 `stage`'s alone; and the conversation proof (§2.2c) is the one thing the
 in-process suites cannot show, since they link the programs' code without
 their `main()`.
 
-The tests run on `ubuntu-24.04`; the release builds on `ubuntu-22.04`
-(`stage`), whose glibc 2.35 is the release binary's floor. The native build,
-the tests use the runner's gcc, the release Ubuntu 22.04's gcc 12 and the
+Every job runs on `ubuntu-24.04`; the release builds there too (`stage`),
+and its glibc 2.39 is the release binary's floor. The native build,
+the tests use the runner's gcc, the release Ubuntu 24.04's gcc 12 and the
 arm64 release its gcc 12 cross compiler, installed from the runner's packages; Emscripten and llvm-mingw are
 fetched pinned by make ([VENDORS.md](./VENDORS.md) §2, "Toolchains"). The Linux GUI's
 system development packages, and the headers SDL3's Linux build needs, come
@@ -1559,6 +1896,36 @@ The loop's own turn is the figure to compare.
   run read like an outstanding result.
 - The memory table reports **requested vs connected** and divides by the
   connections that actually established.
+
+### Calls (REQ-305)
+
+How full a call the daemon carries, and at what cost, is measured by
+`tools/manual/call_bench.sh` with the `tools/manual/call_load.c` client. The
+client plays each participant as a client does -- the client core with a
+headless media engine, signed in on the daemon's page, its microphone a steady
+tone, so it sends Opus at the normal frame rate, encrypted, through the relay --
+fills one call a join at a time, and times each join until every participant
+holds the keys of the epoch it began (ARCH-113). Optionally some share the
+synthetic screen and some send the synthetic camera, and during the hold the
+last participant leaves and joins again every so often, so rekeying goes on
+under load. The script starts a development daemon (calls up to 32,
+`OPENCHIME_DEV_CALL_MAX`), runs the client at each size, and reports the
+daemon's CPU and peak resident memory over the hold, the relay's datagrams and
+bytes per second in and out -- a development daemon logs the relay's traffic
+every 5 s while anyone is in a call -- and the client's rekey times, loss and
+jitter-buffer targets.
+
+```
+tools/manual/call_bench.sh                     # 10, 20 and 32 participants, this machine
+PROFILE=lean tools/manual/call_bench.sh        # the daemon under the lean profile's ceiling
+HOLD=120 SHARE=0 CAMERAS=4 CHURN=0 tools/manual/call_bench.sh 10 20
+```
+
+`PROFILE=lean` runs the daemon in a systemd user scope with 256 MB, no swap and
+one CPU, as [DEVELOPMENT.md](./DEVELOPMENT.md) describes; the clients run
+outside it. Everything is on loopback, so the network costs nothing and the
+figures are the daemon's and the relay's alone. The results are in
+[CALLS.md](./CALLS.md) §9.
 
 ### Speech models' memory
 

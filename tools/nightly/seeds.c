@@ -4,7 +4,7 @@
  * and into <dir>/framebuf/, streams of those frames under a few chunkings,
  * prefixed as tests/fuzzing/framebuf.c reads them; and for each pre-authentication
  * parser and the image decoders, a few real inputs of their kind, into
- * <dir>/<harness>/. make fuzzing seeds a
+ * <dir>/<harness>/. make test-nightly seeds a
  * harness whose grown corpus is empty from it; a new message type's encoder is added
  * here as well as to tests/fuzzing/fuzz.h.
  *
@@ -18,12 +18,16 @@
 #include "ocx/noise.h"
 #include "ocx/ratchet.h"
 #include "preview_samples.h"   /* small images made in memory */
+#include "../../tests/test/wasm_mod.h"   /* WebAssembly modules made in memory */
 
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <dirent.h>
 #include <string.h>
 #include <sys/stat.h>
+
+#include "pk/pdfkit.tools.h"
 
 #define V OCW_PROTOCOL_VERSION
 
@@ -138,6 +142,14 @@ static void preauth_seeds(void) {
         "{\"kty\":\"RSA\",\"kid\":\"r1\",\"n\":\"sXchDaQebHnPiGvyDOAT4saGEUetSyo9MKLOoWFsueri23bOdgWp4Dy1Wl\",\"e\":\"AQAB\"}]}";
     seed_str("json", "claims", claims);
     seed_str("json", "jwks", jwks);
+    seed_str("feed", "rss", "<?xml version=\"1.0\"?><rss version=\"2.0\"><channel><title>News &amp; notes</title>"
+             "<item><title>Two</title><link>https://a.example/2</link><guid>2</guid><description><![CDATA[<p>x</p>]]></description></item>"
+             "<item><title>One</title><link>https://a.example/1</link></item></channel></rss>");
+    seed_str("feed", "atom", "<feed xmlns=\"http://www.w3.org/2005/Atom\"><title>Blog</title><entry><title>A</title><id>tag:a</id>"
+             "<link rel=\"alternate\" href=\"https://b.example/a?x=1&amp;y=2\"/><summary>&#x2014;</summary></entry></feed>");
+    seed_str("webapi", "form", "\x02limit=2\nchannel=C1&text=hello%20%3C%40U42%3E&ts=1780326902.000007&cursor=aDo3OjA");
+    seed_str("webapi", "json", "\x01\n{\"channel\":\"C1\",\"text\":\"a \\\"b\\\" \\u00e9\",\"limit\":20,\"inclusive\":true,\"files\":[{\"id\":\"F9\"}]}");
+    seed_str("webapi", "query", "\x04types=public_channel,private_channel&limit=0&oldest=1780326900");
     seed_str("json", "nested", "[{\"a\":[1,2,{\"b\":null}],\"c\":true,\"d\":\"\\ud83d\\ude00\\n\\\"\"},-0.5e3,18446744073709551615]");
 
     /* A "none" attestation, and a P-256 COSE key, as a browser makes them. */
@@ -157,6 +169,75 @@ static void preauth_seeds(void) {
              ".eyJpc3MiOiJodHRwczovL2F1dGgub3BlbmNoaW1lLmlvIiwiYXVkIjoiYWNtZS5leGFtcGxlIiwic3ViIjoiZ29vZ2xlfDQyIiwiZXhwIjoxODAwMDAwMjAwLCJpYXQiOjE3OTk5OTk5OTB9"
              ".AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
     seed_str("jwt", "none", "eyJhbGciOiJub25lIn0.eyJzdWIiOiJ4In0.");
+
+    /* An app's WebAssembly module, past its first eight bytes, as the wasm
+     * harness takes it: one that answers, one that calls the host, one that
+     * keeps a global and has oc_init, one that loops. */
+    {
+        static uint8_t m[2048];
+        static const wm_spec S[] = {
+            { .pages = 1, .nf = 2, .f = { WM_F("oc_alloc", 0, WM_ALLOC), WM_F("oc_dispatch", 1, WM_ECHO) } },
+            { .imports = WM_CALL | WM_RESULT, .pages = 1, .nf = 2, .f = { WM_F("oc_alloc", 0, WM_ALLOC), WM_F("oc_dispatch", 1, WM_CALLER) } },
+            { .pages = 1, .global = 1, .data_at = 2048, .data = "ready", .nf = 3,
+              .f = { WM_F("oc_alloc", 0, WM_ALLOC), WM_F("oc_dispatch", 1, WM_READY), WM_F("oc_init", 2, WM_INIT) } },
+            { .pages = 1, .nf = 2, .f = { WM_F("oc_alloc", 0, WM_ALLOC), WM_F("oc_dispatch", 1, WM_COUNT) } },
+        };
+        static const char *const NAME[] = { "echo", "caller", "init", "count" };
+        for (size_t i = 0; i < sizeof S / sizeof S[0]; i++) {
+            size_t n = wm_build(&S[i], m, sizeof m);
+            if (n > 8) seed("wasm", NAME[i], m + 8, n - 8, NULL, 0);
+        }
+    }
+
+    /* An app in Python: classes, generators, text, long integers and what each limit stops. */
+    seed_str("python", "language", "import json, re\nclass A:\n    def __init__(self, n):\n        self.n = n\n    def __repr__(self):\n        return f'<{self.n:>4}>'\n"
+             "def gen(n):\n    for i in range(n):\n        x = yield i * 2 ** 70\ntry:\n    print(sorted(gen(9), key=lambda v: -v), {**{'a': 1}}, [*'ab'])\n"
+             "except (ValueError, TypeError) as e:\n    raise\nfinally:\n    pass\ndef dispatch(s):\n    d = json.loads(s)\n    m = re.search('(\\w+)', s)\n"
+             "    return json.dumps([d, m.groups(), repr(A(3)), 'a-b'.split('-')[::-1], '%05.2f' % 1.5, b'x\\x00'.hex()])\n");
+    seed_str("python", "async", "async def f(a, *b, c=1, **d):\n    return a\nasync def g():\n    return await f(2, c=3)\ndef dispatch(s):\n    try:\n        g().send(None)\n"
+             "    except StopIteration as e:\n        return __host('ab', str(e.value))\n    with 1 as x:\n        del x\n");
+    seed_str("python", "stopped", "n = 0\ndef dispatch(s):\n    global n\n    n += 1\n    while n == 1:\n        ('a' * 200000).find('a' * 100000 + 'b')\n    a = []\n    for i in range(5000):\n        a = [a, str(i)]\n    return repr(a)\n");
+
+    /* An app's manifest, each kind, and Block Kit as an app sends it. */
+    seed_str("manifest", "external", "{\"schema\":1,\"id\":\"standup\",\"name\":\"Standup\",\"description\":\"Daily updates.\",\"version\":\"1.0.0\","
+             "\"developer\":{\"name\":\"Me\",\"url\":\"https://me.example\"},\"type\":\"external\",\"delivery\":\"http\","
+             "\"urls\":{\"events\":\"https://me.example/ev\",\"interactivity\":\"https://me.example/ix\"},\"scopes\":[\"chat:write\",\"commands\"],"
+             "\"events\":[\"message\",\"app_mention\"],\"commands\":[{\"name\":\"standup\",\"description\":\"Post\",\"scope\":\"workspace\"}],"
+             "\"shortcuts\":[{\"type\":\"message\",\"name\":\"Save\",\"callback_id\":\"save\",\"description\":\"Save it\"}]}");
+    seed_str("manifest", "in-workspace", "{\"schema\":1,\"id\":\"pager\",\"name\":\"Pager\",\"description\":\"Pages.\",\"version\":\"1.0.0\","
+             "\"developer\":{\"name\":\"Ops\",\"email\":\"ops@example.org\"},\"type\":\"in-workspace\",\"entry\":\"main.js\","
+             "\"scopes\":[\"chat:write\"],\"outbound_hosts\":[\"api.pager.example\"],\"secrets\":[{\"name\":\"KEY\",\"description\":\"k\"}],"
+             "\"schedules\":[{\"name\":\"daily\",\"cron\":\"0 9 * * 1-5\"},{\"name\":\"tick\",\"every\":60}],\"inbound_webhook\":true,"
+             "\"auth_providers\":[{\"id\":\"pager\",\"name\":\"Pager\",\"authorize_url\":\"https://pager.example/a\",\"token_url\":\"https://pager.example/t\"}]}");
+    seed_str("blocks", "message", "[{\"type\":\"header\",\"text\":{\"type\":\"plain_text\",\"text\":\"Hi\"}},{\"type\":\"section\",\"text\":{\"type\":\"mrkdwn\","
+             "\"text\":\"*b* <https://x|y>\"},\"accessory\":{\"type\":\"overflow\",\"action_id\":\"o\",\"options\":[{\"text\":{\"type\":\"plain_text\",\"text\":\"A\"},\"value\":\"a\"}]}},"
+             "{\"type\":\"actions\",\"elements\":[{\"type\":\"button\",\"action_id\":\"b\",\"text\":{\"type\":\"plain_text\",\"text\":\"Go\"},\"style\":\"primary\","
+             "\"confirm\":{\"title\":{\"type\":\"plain_text\",\"text\":\"Sure?\"},\"text\":{\"type\":\"plain_text\",\"text\":\"x\"},\"confirm\":{\"type\":\"plain_text\",\"text\":\"Yes\"},"
+             "\"deny\":{\"type\":\"plain_text\",\"text\":\"No\"}}},{\"type\":\"datepicker\",\"action_id\":\"d\",\"initial_date\":\"2026-01-02\"}]},{\"type\":\"divider\"},"
+             "{\"type\":\"context\",\"elements\":[{\"type\":\"mrkdwn\",\"text\":\"<!date^1780000000^{date}|x>\"}]},"
+             "{\"type\":\"table\",\"rows\":[[{\"type\":\"raw_text\",\"text\":\"a\"},{\"type\":\"raw_text\",\"text\":\"b\"}]]}]");
+    seed_str("blocks", "modal", "{\"type\":\"modal\",\"callback_id\":\"m\",\"title\":{\"type\":\"plain_text\",\"text\":\"T\"},\"submit\":{\"type\":\"plain_text\",\"text\":\"OK\"},"
+             "\"blocks\":[{\"type\":\"input\",\"block_id\":\"i\",\"label\":{\"type\":\"plain_text\",\"text\":\"Name\"},\"element\":{\"type\":\"plain_text_input\",\"action_id\":\"n\"}},"
+             "{\"type\":\"input\",\"block_id\":\"c\",\"label\":{\"type\":\"plain_text\",\"text\":\"Pick\"},\"element\":{\"type\":\"multi_static_select\",\"action_id\":\"p\","
+             "\"options\":[{\"text\":{\"type\":\"plain_text\",\"text\":\"1\"},\"value\":\"1\"}]}}]}");
+    /* The newer blocks: a layout holding a card carousel, a container, a data table and a chart; feedback and icon buttons; a plan. */
+    seed_str("blocks", "newer", "[{\"type\":\"layout\",\"label\":\"L\",\"grid_lines\":\"rows\",\"rows\":["
+             "{\"items\":[{\"block\":{\"type\":\"carousel\",\"elements\":[{\"type\":\"card\",\"title\":{\"type\":\"plain_text\",\"text\":\"A\"},"
+             "\"slack_icon\":{\"type\":\"icon\",\"name\":\"bot\"},\"actions\":[{\"type\":\"button\",\"action_id\":\"c\",\"text\":{\"type\":\"plain_text\",\"text\":\"Go\"}}]}]},\"width\":\"wide\"},"
+             "{\"block\":{\"type\":\"container\",\"title\":{\"type\":\"plain_text\",\"text\":\"C\"},\"is_collapsible\":true,\"child_blocks\":[{\"type\":\"divider\"}]},\"width\":\"narrow\"}]},"
+             "{\"items\":[{\"block\":{\"type\":\"data_table\",\"caption\":\"T\",\"page_size\":2,\"rows\":[[{\"type\":\"raw_text\",\"text\":\"h\"},"
+             "{\"type\":\"raw_text\",\"text\":\"n\"}],[{\"type\":\"raw_text\",\"text\":\"a\"},{\"type\":\"raw_number\",\"value\":2,\"text\":\"2\"}],"
+             "[{\"type\":\"rich_text\",\"elements\":[{\"type\":\"rich_text_section\",\"elements\":[{\"type\":\"citation\",\"url\":\"https://x\",\"text\":\"1\",\"details\":{}}]}]},"
+             "{\"type\":\"action_cell\",\"element\":{\"type\":\"button\",\"action_id\":\"r\",\"text\":{\"type\":\"plain_text\",\"text\":\"Open\"}}}]]}}]},"
+             "{\"items\":[{\"block\":{\"type\":\"data_visualization\",\"title\":\"V\",\"chart\":{\"type\":\"bar\",\"axis_config\":{\"categories\":[\"x\",\"y\"]},"
+             "\"series\":[{\"name\":\"s\",\"data\":[{\"label\":\"x\",\"value\":1},{\"label\":\"y\",\"value\":-2}]}]}},\"width\":\"wide\"}]}],"
+             "\"fallback\":[{\"type\":\"section\",\"text\":{\"type\":\"plain_text\",\"text\":\"L\"}}]},"
+             "{\"type\":\"context_actions\",\"elements\":[{\"type\":\"feedback_buttons\",\"action_id\":\"f\",\"positive_button\":{\"text\":{\"type\":\"plain_text\",\"text\":\"Up\"},\"value\":\"u\"},"
+             "\"negative_button\":{\"text\":{\"type\":\"plain_text\",\"text\":\"Down\"},\"value\":\"d\"}},{\"type\":\"icon_button\",\"icon\":\"trash\",\"action_id\":\"t\",\"text\":{\"type\":\"plain_text\",\"text\":\"Del\"},"
+             "\"visible_to_user_ids\":[\"U1\"]}]},{\"type\":\"data_visualization\",\"title\":\"P\",\"chart\":{\"type\":\"pie\",\"segments\":[{\"label\":\"a\",\"value\":1}]}},"
+             "{\"type\":\"plan\",\"title\":\"P\",\"tasks\":[{\"task_id\":\"1\",\"title\":\"t\",\"status\":\"complete\",\"sources\":[{\"type\":\"url_source\",\"url\":\"https://x\",\"text\":\"s\"}]}]}]");
+    seed_str("blocks", "home-alert", "{\"type\":\"home\",\"blocks\":[{\"type\":\"alert\",\"text\":{\"type\":\"plain_text\",\"text\":\"Careful\"},\"level\":\"warning\"},"
+             "{\"type\":\"input\",\"label\":{\"type\":\"plain_text\",\"text\":\"N\"},\"element\":{\"type\":\"rich_text_input\",\"action_id\":\"n\",\"max_lines\":4}}]}");
 
     static const char cdata[] = "{\"type\":\"webauthn.create\",\"challenge\":\"Y2hhbGxlbmdl\",\"origin\":\"https://acme.example\",\"crossOrigin\":false}";
     seed_two("webauthn", "register", cdata, strlen(cdata), att, sizeof att);
@@ -193,7 +274,7 @@ static void preauth_seeds(void) {
  * message the copy of the database is given is SESSION_FIRST_MSG, which the
  * reply, the reaction, the edit and the delete name. */
 #define SESSION_FIRST_MSG 1u
-#define SESSION_CHANNEL   1u   /* the default channel, SESSION_CHANNEL in libs/openchimed/src/ocd/dbwriter.h */
+#define SESSION_CHANNEL   1u   /* the default channel, OCD_DEFAULT_CHANNEL in libs/openchimed/src/ocd/dbwriter.h */
 static uint8_t g_sess[1u << 16];
 static size_t g_sess_len, g_sess_runs;
 static void sess_begin(uint8_t control) { g_sess[0] = control; g_sess_len = 1; g_sess_runs = 0; }
@@ -218,7 +299,7 @@ static void session_seeds(void) {
     ocw_react react = { SESSION_CHANNEL, SESSION_FIRST_MSG, ocw_slice_str("thumbsup"), OCW_REACT_ADD };
     ocw_edit edit = { SESSION_CHANNEL, SESSION_FIRST_MSG, ocw_slice_str("hello again, edited") };
     ocw_delete del = { SESSION_CHANNEL, SESSION_FIRST_MSG };
-    ocw_create_channel cc = { ocw_slice_str("release-planning"), 1 };
+    ocw_create_channel cc = { ocw_slice_str("release-planning"), 1, {0}, {0} };
     static ocw_search search; memset(&search, 0, sizeof search);
     search.query = ocw_slice_str("hello"); search.limit = 20;
 
@@ -376,17 +457,76 @@ static void hpke_seeds(void) {
 
 /* The image harness's: a small JPEG, PNG (with alpha and without) and WebP
  * (lossy and lossless), each larger than the harness's boxes so it is
- * decoded and made into previews. */
+ * decoded and made into previews; and a PDF of two pages. */
 static void seed_images(void) {
-    struct { const char *name; uint8_t *p; size_t n; } img[5];
+    struct { const char *name; uint8_t *p; size_t n; } img[6];
     img[0].name = "jpeg";          img[0].p = sample_jpeg(48, 32, &img[0].n);
     img[1].name = "png";           img[1].p = sample_png(48, 32, 0, &img[1].n);
     img[2].name = "png-alpha";     img[2].p = sample_png(48, 32, 1, &img[2].n);
     img[3].name = "webp";          img[3].p = sample_webp(48, 32, 0, &img[3].n);
     img[4].name = "webp-lossless"; img[4].p = sample_webp(48, 32, 1, &img[4].n);
-    for (int i = 0; i < 5; i++) {
+    img[5].name = "pdf";           img[5].p = sample_pdf(2, &img[5].n);
+    for (int i = 0; i < 6; i++) {
         if (img[i].p) seed("image", img[i].name, img[i].p, img[i].n, NULL, 0);
         free(img[i].p);
+    }
+}
+
+/* pdfkit's harnesses: its fixture pages as they are; the streams of filters.pdf and the
+ * fonts of embedded.pdf out of them, each after the byte that says which it is. */
+static uint8_t *file_of(const char *path, size_t *n) {
+    FILE *f = fopen(path, "rb");
+    uint8_t *b = NULL;
+    *n = 0;
+    if (f && fseek(f, 0, SEEK_END) == 0) {
+        long l = ftell(f);
+        rewind(f);
+        if (l > 0 && (b = malloc((size_t)l))) *n = fread(b, 1, (size_t)l, f);
+    }
+    if (f) fclose(f);
+    if (!b) { fprintf(stderr, "seeds: cannot read %s\n", path); g_failed++; }
+    return b;
+}
+static void pdf_seeds(void) {
+    static const char *const SUB[] = { "pdfkit_parse", "pdfkit_render", "pdfkit_filters", "pdfkit_fonts" };
+    static const char *const FROM = "libs/pdfkit/tests/test/data";
+    /* filters.pdf's streams in the order of its list, as pdfkit_filters.c numbers them; 255 for one it has no number for. */
+    static const uint8_t AS[] = { 0, 1, 2, 3, 4, 5, 255, 6, 7, 8, 9, 10, 9, 12, 12, 13, 13, 14, 14 };
+    static const struct { int num; uint8_t as; const char *name; } FONT[] = { { 5, 0, "truetype" }, { 6, 2, "type1" }, { 7, 1, "cff" }, { 9, 4, "cmap" }, { 10, 1, "cff_cid" } };
+    char path[700];
+    for (int i = 0; i < 4; i++) { snprintf(path, sizeof path, "%s/%s", g_dir, SUB[i]); if (mkdir(path, 0755) && errno != EEXIST) { g_failed++; return; } }
+    DIR *dir = opendir(FROM);
+    if (!dir) { fprintf(stderr, "seeds: no %s: run it from the tree's root\n", FROM); g_failed++; return; }
+    for (struct dirent *e; (e = readdir(dir)); ) {
+        size_t l = strlen(e->d_name), n;
+        if (l < 4 || strcmp(e->d_name + l - 4, ".pdf") != 0) continue;
+        snprintf(path, sizeof path, "%s/%s", FROM, e->d_name);
+        uint8_t *b = file_of(path, &n);
+        for (int i = 0; b && i < 2; i++) put(SUB[i], e->d_name, b, n, NULL, 0);
+        if (b) g_written += 2;
+        free(b);
+    }
+    closedir(dir);
+    for (int k = 0; k < 2; k++) {
+        size_t n;
+        snprintf(path, sizeof path, "%s/%s", FROM, k ? "embedded.pdf" : "filters.pdf");
+        uint8_t *b = file_of(path, &n);
+        pk_context *c = pk_new_context(NULL);
+        pk_err err = PK_OK;
+        pk_document *d = b ? pk_open_document(c, b, n, NULL, &err) : NULL;
+        if (!d) g_failed++;
+        else for (int i = 0; i < (int)(k ? sizeof FONT / sizeof FONT[0] : sizeof AS); i++) {
+            uint8_t as = k ? FONT[i].as : AS[i];
+            char name[32];
+            size_t sn;
+            const uint8_t *s = pk_stream_bytes(d, k ? FONT[i].num : 6 + 2 * i, &sn);
+            snprintf(name, sizeof name, "stream%02d", i);
+            if (!s) { fprintf(stderr, "seeds: %s is no stream\n", k ? FONT[i].name : name); g_failed++; continue; }
+            if (as != 255) { put(SUB[2 + k], k ? FONT[i].name : name, &as, 1, s, sn); g_written++; }
+        }
+        pk_drop_document(d);
+        pk_drop_context(c);
+        free(b);
     }
 }
 
@@ -398,6 +538,7 @@ int main(int argc, char **argv) {
     snprintf(sub, sizeof sub, "%s/frame", g_dir);    if (mkdir(sub, 0755) && errno != EEXIST) return 1;
     snprintf(sub, sizeof sub, "%s/framebuf", g_dir); if (mkdir(sub, 0755) && errno != EEXIST) return 1;
 
+    pdf_seeds();
     { static ocw_hello m; FRAME("hello", ocw_encode_hello(&w, &m)); }
     { static ocw_welcome m; FRAME("welcome", ocw_encode_welcome(&w, &m)); }
     { static ocw_reject m; FRAME("reject", ocw_encode_reject(&w, &m)); }

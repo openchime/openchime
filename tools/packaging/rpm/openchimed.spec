@@ -41,9 +41,10 @@ Summary:        OpenChime chat daemon
 # every licence is named: mbedTLS, Argon2 (CC0-1.0 or Apache-2.0, taken as
 # Apache-2.0) and the voice model (Apache-2.0); jsmn, QR Code generator,
 # utf8proc, SecLists, picohttpparser and the recognizer (MIT); the CMUdict-derived pronunciation data (BSD, two clauses); Opus (BSD,
-# three clauses); Mozilla's CA roots (MPL-2.0); and SQLite (public domain,
+# three clauses); the web widget's packages (MIT, Apache-2.0, BSD three clauses
+# and 0BSD); Mozilla's CA roots (MPL-2.0); and SQLite (public domain,
 # SPDX "blessing").
-License:        AGPL-3.0-or-later AND Apache-2.0 AND MIT AND BSD-2-Clause AND BSD-3-Clause AND MPL-2.0 AND blessing
+License:        AGPL-3.0-or-later AND Apache-2.0 AND MIT AND BSD-2-Clause AND BSD-3-Clause AND MPL-2.0 AND 0BSD AND blessing
 URL:            https://openchime.io
 # No BuildArch: that tag is for noarch packages, and set to the target it made
 # rpmbuild refuse a cross target ("No compatible architectures found for
@@ -82,6 +83,10 @@ cp -r %{_bindir_src}/tts %{buildroot}%{_datadir}/openchime/tts
 mkdir -p %{buildroot}%{_datadir}/openchime
 cp -r %{_bindir_src}/stt %{buildroot}%{_datadir}/openchime/stt
 %endif
+%if 0%{?_with_pdf}
+mkdir -p %{buildroot}%{_datadir}/openchime
+cp -r %{_bindir_src}/pdf %{buildroot}%{_datadir}/openchime/pdf
+%endif
 %if 0%{?_with_web}
 mkdir -p %{buildroot}%{_datadir}/openchime
 cp -r %{_bindir_src}/web %{buildroot}%{_datadir}/openchime/web
@@ -95,6 +100,9 @@ cp -r %{_bindir_src}/web %{buildroot}%{_datadir}/openchime/web
 %endif
 %if 0%{?_with_stt}
 %{_datadir}/openchime/stt
+%endif
+%if 0%{?_with_pdf}
+%{_datadir}/openchime/pdf
 %endif
 %if 0%{?_with_web}
 %{_datadir}/openchime/web

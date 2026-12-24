@@ -150,9 +150,11 @@ static inline int testpki_parse_key(testpki *p, mbedtls_pk_context *k, const cha
 }
 
 /* Sign a certificate for `subj_key` naming `dns` (NULL: none), by `iss_key`
- * under `iss_name`; a CA if `ca`. PEM into `out`. */
-static inline int testpki_mint(testpki *p, mbedtls_pk_context *subj_key, const char *subj, const char *dns,
-                               mbedtls_pk_context *iss_key, const char *iss_name, int ca, char *out, size_t cap) {
+ * under `iss_name`; a CA if `ca`; valid from `from` to `to` (YYYYMMDDhhmmss).
+ * PEM into `out`. */
+static inline int testpki_mint_valid(testpki *p, mbedtls_pk_context *subj_key, const char *subj, const char *dns,
+                                     mbedtls_pk_context *iss_key, const char *iss_name, int ca, const char *from, const char *to,
+                                     char *out, size_t cap) {
     mbedtls_x509write_cert w; mbedtls_x509write_crt_init(&w);
     mbedtls_x509_san_list san; memset(&san, 0, sizeof san);
     static unsigned char serial = 1; serial++;
@@ -167,12 +169,17 @@ static inline int testpki_mint(testpki *p, mbedtls_pk_context *subj_key, const c
     }
     rc = rc || mbedtls_x509write_crt_set_subject_name(&w, subj) || mbedtls_x509write_crt_set_issuer_name(&w, iss_name) ||
          mbedtls_x509write_crt_set_serial_raw(&w, &serial, 1) ||
-         mbedtls_x509write_crt_set_validity(&w, "20200101000000", "20500101000000") ||
+         mbedtls_x509write_crt_set_validity(&w, from, to) ||
          mbedtls_x509write_crt_set_basic_constraints(&w, ca, -1) ||
          (ca && mbedtls_x509write_crt_set_key_usage(&w, MBEDTLS_X509_KU_KEY_CERT_SIGN)) ||
          mbedtls_x509write_crt_pem(&w, (unsigned char *)out, cap, mbedtls_ctr_drbg_random, &p->rng);
     mbedtls_x509write_crt_free(&w);
     return rc ? -1 : 0;
+}
+/* The same, valid 2020 to 2050. */
+static inline int testpki_mint(testpki *p, mbedtls_pk_context *subj_key, const char *subj, const char *dns,
+                               mbedtls_pk_context *iss_key, const char *iss_name, int ca, char *out, size_t cap) {
+    return testpki_mint_valid(p, subj_key, subj, dns, iss_key, iss_name, ca, "20200101000000", "20500101000000", out, cap);
 }
 
 /* The root, ready to sign leaves. 0 or -1. */
@@ -199,6 +206,21 @@ static inline int testpki_leaf(testpki *p, const char *dns, int self, char *chai
     int rc = testpki_mint(p, &k, subj, dns, self ? &k : &p->key, self ? subj : "CN=Test Root", 0, leaf, sizeof leaf) ||
              strlen(kpem) >= kcap ? -1 : 0;
     if (!rc) { snprintf(chain, cap, "%s%s", leaf, self ? "" : p->pem); snprintf(key, kcap, "%s", kpem); }
+    mbedtls_pk_free(&k);
+    return rc;
+}
+
+/* A leaf for `dns` signed by the root and valid only in 2020: expired. The
+ * chain and the key, PEM, as testpki_leaf gives them. */
+static inline int testpki_expired_leaf(testpki *p, const char *dns, char *chain, size_t cap, char *key, size_t kcap) {
+    const char *kpem = testpki_leaf_key(p->next++);
+    mbedtls_pk_context k;
+    if (testpki_parse_key(p, &k, kpem)) { mbedtls_pk_free(&k); return -1; }
+    char subj[300]; snprintf(subj, sizeof subj, "CN=%s", dns);
+    char leaf[4096];
+    int rc = testpki_mint_valid(p, &k, subj, dns, &p->key, "CN=Test Root", 0, "20200101000000", "20210101000000", leaf, sizeof leaf) ||
+             strlen(kpem) >= kcap ? -1 : 0;
+    if (!rc) { snprintf(chain, cap, "%s%s", leaf, p->pem); snprintf(key, kcap, "%s", kpem); }
     mbedtls_pk_free(&k);
     return rc;
 }

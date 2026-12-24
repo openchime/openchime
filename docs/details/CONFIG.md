@@ -157,60 +157,123 @@ Everything an operator may set. A value that does not parse, is out of its range
 | `OPENCHIME_MODE` | `normal` | What the box is for: `normal` (a deployment), `development` (the tests and harnesses; the only mode that reads the Development rows) or `demo` (the public demo workspace). One of `normal`, `development`, `demo`. |
 | `OPENCHIME_BROADCAST_MENTIONS` | `everyone` | Who may notify a whole large channel with `@channel`, `@everyone` or `@here` (REQ-221): `everyone`, `admins` (owners and admins) or `nobody`. From anyone else the mention stays in the message as text and notifies nobody. One of `everyone`, `admins`, `nobody`. Clients are told it, read-only, as `broadcast_mentions`. |
 | `OPENCHIME_BROADCAST_LARGE` | `0` | The member count from which a channel is large for `OPENCHIME_BROADCAST_MENTIONS`; 0 makes every channel large. At most 500, the most members a channel's member list carries, so a client counts a channel as the daemon does. Integer 0..500. Clients are told it, read-only, as `broadcast_large`. |
-| `OPENCHIME_WELCOME_MESSAGE` | *(empty)* | The welcome each new member is sent once, as a direct message from the workspace, when their account is made: the text as it is then, in the message formatting ([MARKDOWN.md](./MARKDOWN.md)), `\n` for a line break. Empty: none is sent. |
+| `OPENCHIME_WELCOME_MESSAGE` | *(empty)* | The welcome each new member is sent once, as a direct message from the workspace, when their account is made: the text as it is then, in the message formatting (MARKDOWN.md), `\n` for a line break. Empty: none is sent. |
 | `OPENCHIME_NOTICE_MEMBER_JOINED` | *(empty)* | The public channel the workspace posts in when a new member joins, naming them. Empty: none is posted. A name that is no public, unarchived channel is said once at start, and nothing is posted. |
+| `OPENCHIME_CHANNEL_PREFIXES` | `help-:Questions and support,proj-:A project,team-:A team's own channel,ann-:Announcements,social-:Off-topic` | The channel name prefixes a client suggests while a channel is named or renamed: `prefix:description` pairs, comma-separated, at most 8 of them, a prefix at most 20 characters. Suggestions only: names are not restricted. Empty: none are suggested. Clients are told it, read-only, as `channel_prefixes`. |
 | `OPENCHIME_NOTICE_CHANNEL_CREATED` | *(empty)* | The public channel the workspace posts in when a public channel is created, naming it and who made it. Empty: none is posted. |
 | `OPENCHIME_NOTICE_CHANNEL_CHANGES` | `off` | Whether the workspace posts in a channel when its name, description, visibility or archived state changes, naming who changed it. `on` or `off`. |
 | `OPENCHIME_DEFAULT_QUIET_HOURS` | *(empty)* | The quiet hours a member follows until they set their own (REQ-136): `everyday` or `weekdays`, a space, and the hours notifications are allowed, `HH:MM-HH:MM` in each member's own time, as in `weekdays 09:00-18:00`. Empty: none, and a member without their own is never quiet. Clients are told it, read-only, as `default_quiet_hours`. |
 | `OPENCHIME_READ_RECEIPTS` | `on` | Whether members see who has read a message (seen-by, REQ-090): `on`, or `off`, when no member's read position reaches anyone else. Each member may also stop sharing their own. Turned back on, reads from while it was off are never shown. One of `on`, `off`. Clients are told it, read-only, as `read_receipts`. |
-| `OPENCHIME_DEMO_TERMS_URL` | *(empty)* | The public demo's terms, linked beside its sign-up form ([AUTH.md](./AUTH.md) §8.12): a full https URL. Empty: the page names the terms without a link. |
+| `OPENCHIME_MEMBERS_CREATE_GROUPS` | `on` | Whether any member may create a user group (REQ-307), and then rename it, change who is in it and delete it, as owners and admins may any group; at most 10 groups a person a day. Off, only owners and admins make and manage groups. `on` or `off`. Clients are told it, read-only, as `members_create_groups`. |
+| `OPENCHIME_DEMO_TERMS_URL` | *(empty)* | The public demo's terms, linked beside its sign-up form (AUTH.md §8.12): a full https URL. Empty: the page names the terms without a link. |
 | `OPENCHIME_WORKSPACE_NAME` | *(empty)* | The workspace's display name, shown to clients; unset, a client derives one from the host. Clients are told it, read-only, as `workspace_name`. |
 | `OPENCHIME_CUSTOM_EMOJI_ADD` | `everyone` | Who may add a custom emoji (REQ-072): `everyone`, or `admins` (owners and admins). Deleting stays the emoji's creator's, an admin's or an owner's. One of `everyone`, `admins`. Clients are told it, read-only, as `custom_emoji_add`. |
 | `OPENCHIME_EDIT_WINDOW` | *(empty)* | How long an author may edit their own message (REQ-051): `never`, or seconds after sending, 1 to 31536000. Empty: always. Clients are told it, read-only, as `edit_window`. |
 | `OPENCHIME_DELETE_WINDOW` | *(empty)* | How long an author may delete their own message (REQ-052): `never`, or seconds after sending, 1 to 31536000. Empty: always. An admin's or owner's delete of someone else's message is never limited. Clients are told it, read-only, as `delete_window`. |
 | `OPENCHIME_DEFAULT_CHANNELS` | *(empty)* | Public channels, by name and comma-separated, that a new member joins when their account is made, beside #general. A name that matches no public, unarchived channel is skipped, said once in the log at start. Clients are told it, read-only, as `default_channels`. |
+| `OPENCHIME_PINNED_CHANNELS` | *(empty)* | Public channels, by name and comma-separated, pinned in that order to the top of everyone's sidebar, at most 12; a name that is no public, unarchived channel is skipped and said at start. Clients are told the channels' ids. Takes effect on restart. Clients are told it, read-only, as `pinned_channels`. |
 | `OPENCHIME_MAX_VIDEO_SIZE` | `167772160` | The most bytes one video message may hold (REQ-164), at most the attachment cap of 209715200; clients learn it at sign-in and record within it. 160 MiB by default. Integer 1048576..209715200. |
+| `OPENCHIME_HEAVY_MEMORY_MB` | `0` | The memory, in MiB, the daemon's heavy work may hold at once (read-aloud, voice input, exports, call recordings, summaries): each job asks for its estimated peak first and waits while the rest would not fit, voice input and read-aloud ahead of exports, recordings and summaries. 0: 60% of the machine's memory. Never under 256. Integer 0..1048576. |
+| `OPENCHIME_SIDEBAR_FOLDER_<n>` | *(unset)* | A folder in everyone's sidebar, 1 to 16, below each person's own sections: `Name: #a #b #c`, a name of up to 32 bytes without `:` and up to 64 public channels by name. A person may collapse it but not hide it; a channel they starred or put in a section of their own stays there. A name that is no public, unarchived channel is skipped, said once in the log at start. Read at start. |
 | `OPENCHIME_IMAGE_PREVIEWS` | `on` | Whether the daemon makes previews of an uploaded JPEG, PNG or WebP (ARCH-137): two smaller copies in the image's own format, made once at upload on a transfer worker, so a reader is sent a thumbnail rather than the original. Off: none are made and every image is sent whole; previews already made are still served. `on` or `off`. |
 | `OPENCHIME_PREVIEW_INLINE_PX` | `480` | The longer side, in pixels, of the inline preview: the one a message shows in the timeline. An image that fits it and is under 256 KiB gets no preview at all. Integer 64..2048. |
 | `OPENCHIME_PREVIEW_EXPANDED_PX` | `1600` | The longer side, in pixels, of the expanded preview: the one the image viewer shows. The original is always kept and sent when asked for. Integer 256..4096. |
 | `OPENCHIME_PREVIEW_MAX_BYTES` | `33554432` | The largest image, in bytes, the daemon decodes to make a preview; a larger one gets none and is sent whole. 32 MiB by default. Integer 1048576..209715200. |
 | `OPENCHIME_PREVIEW_MAX_PIXELS` | `50000000` | The most pixels (width times height, read from the image's header before anything is decoded) an image may have to be previewed; a larger one gets none. This is what stops a decompression bomb. 50 megapixels by default. Integer 1000000..268435456. |
-| `OPENCHIME_PREVIEW_TIMEOUT_MS` | `5000` | How long, in milliseconds, making one image's previews may take before it is given up and the image gets none. Integer 100..60000. |
+| `OPENCHIME_FEED_INTERVAL_MIN` | `15` | How often, in minutes, each RSS or Atom feed a channel follows is fetched for new items. Integer 5..1440. |
 | `OPENCHIME_DATA_DIR` | `/data` | Where the daemon keeps everything: `openchime.db`, `identity/`, `blobs/`, `cert.pem`, `key.pem`, `summary/`. The packages set `/var/lib/openchime`. |
 | `OPENCHIME_PORT` | `8443` | The TLS port the protocol, the web client and the sign-in pages are served on, and the UDP port calls use (443 for a real deployment, ARCH-54). Integer 1..65535. |
 | `OPENCHIME_HEALTH_PORT` | `8080` | The plaintext port for `/healthz` and the landing page (ARCH-25); 0 opens none. Integer 0..65535. |
-| `OPENCHIME_JOIN` | *(unset)* | Who may join by signing in through a provider: `domain:`, `tenant:`, `subject:` and `owner:` rules, comma-separated ([AUTH.md](./AUTH.md) §8.4). Unset: only by invitation. |
-| `OPENCHIME_OIDC_CONNECT_<n>` | *(unset)* | A direct connection to your own provider, 1 to 4 ([SSO.md](./SSO.md)): `label=…;issuer=https://…;client_id=…;secret_file=…;subject=sub|oid;redirect=127.0.0.1|localhost`. |
+| `OPENCHIME_JOIN` | *(unset)* | Who may join by signing in through a provider: `domain:`, `tenant:`, `subject:` and `owner:` rules, comma-separated (AUTH.md §8.4). Unset: only by invitation. |
+| `OPENCHIME_OIDC_CONNECT_<n>` | *(unset)* | A direct connection to your own provider, 1 to 4 (SSO.md): `label=…;issuer=https://…;client_id=…;secret_file=…;subject=sub|oid;redirect=127.0.0.1|localhost`. |
 | `OPENCHIME_EXTRA_CA` | *(unset)* | PEM roots the daemon trusts beside the built-in ones for its own outbound connections (push, enrollment, unfurls, S3): a service behind a private CA. No client reads it: a client trusts a private CA only through the operating system's store. |
 | `OPENCHIME_TRUSTED_PROXIES` | *(unset)* | Addresses or CIDRs whose PROXY protocol v2 header is believed, comma-separated; the connection's address is then the one the proxy saw. |
 | `OPENCHIME_ALLOWED_NETWORKS` | *(unset)* | Addresses or CIDRs, IPv4 or IPv6, comma-separated, that may connect to the TLS port (REQ-192): any other client is closed before TLS or sign-in, judged by the address a trusted proxy's header names. Unset or empty: everyone. The health port is never restricted. |
+| `OPENCHIME_FILE_RECOVERY_DAYS` | `30` | How many days a file stays recoverable after the message carrying it is deleted (REQ-052): its uploader, whoever deleted it, or an owner or admin can post it again from Files, Recently deleted. 0 lets the storage pass reclaim it at once, as before. Files removed by retention or a channel purge are not kept. Integer 0..365. |
 | `OPENCHIME_RETENTION_DAYS` | `0` | How many days messages are kept (REQ-250); 0 keeps them for ever. Past it the storage pass deletes a message with its files, search entries, pins, reactions and summaries, a thread only once its newest reply is past it, and a call with its recordings and transcripts once it ended that long ago. Database backups and replicas keep their own window. Changing it is audited. Integer 0..36500. |
+| `OPENCHIME_LEGAL_HOLD` | `off` | A legal hold on the whole workspace (REQ-252): while it is on, retention removes nothing, no file is reclaimed, and the original of every message deleted or edited is kept, out of every client's reach, for compliance capture. Placing or lifting it is a restart, and is audited. `on` or `off`. |
+| `OPENCHIME_APPS_MEMORY_MB` | `48` | The memory, in MiB, every in-workspace app may hold together, in JavaScript, Python or WebAssembly; each has 16 MiB of it at most. An app that asks for more is stopped there, and counts an overrun. Integer 16..4096. |
+| `OPENCHIME_EMAIL_MENTIONS` | `on` | Whether members are emailed about a mention or a direct message they have not read after their delay (REQ-365). Each member may turn their own off; `off` turns it off for everyone. `on` or `off`. Clients are told it, read-only, as `email_mentions`. |
+| `OPENCHIME_EMAIL_DIGEST` | `on` | Whether members may have a digest by email (REQ-366), which each turns on for themselves; `off` turns it off for everyone. `on` or `off`. Clients are told it, read-only, as `email_digest`. |
+| `OPENCHIME_EMAIL_MENTION_DELAY_DEFAULT` | `30` | How many minutes a mention stays unread before it is emailed, for a member who has not chosen. One of `10`, `30`, `60`, `240`. Clients are told it, read-only, as `email_mention_delay_default`. |
+| `OPENCHIME_EMAIL_DIGEST_DAYS_DEFAULT` | `mon,tue,wed,thu,fri` | The days a digest comes on for a member who has not chosen: `sun` to `sat`, comma-separated. Clients are told it, read-only, as `email_digest_days_default`. |
+| `OPENCHIME_EMAIL_DIGEST_TIME_DEFAULT` | `08:00` | When a digest comes, in the member's own time, for one who has not chosen: HH:MM. Clients are told it, read-only, as `email_digest_time_default`. |
+| `OPENCHIME_EMAIL_EXTERNAL` | `on` | Whether members may hold a conversation by email with somebody outside the workspace (REQ-414); needs a way to send email and one to receive it. `on` or `off`. Clients are told it, read-only, as `email_external`. |
 
 ### Features
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `OPENCHIME_TLS` | `self` | The certificate the daemon presents ([TLS.md](./TLS.md)): `self` (its own, made at first run), `file` (`cert.pem` and `key.pem` in the data directory), `acme:<names>[;email=…][;directory=…]` (RFC 8555 for the comma-separated names), or `central` (through central; the default on a managed box). |
+| `OPENCHIME_TLS` | `self` | The certificate the daemon presents (TLS.md): `self` (its own, made at first run), `file` (`cert.pem` and `key.pem` in the data directory), `acme:<names>[;email=…][;directory=…]` (RFC 8555 for the comma-separated names), or `central` (through central; the default on a managed box). |
 | `OPENCHIME_AUTH` | `local` | Where accounts come from: `local` (passwords held here), `relay` (sign-in through the central service this box is enrolled with, ARCH-56), or `local,relay`. |
-| `OPENCHIME_MFA` | `optional` | Whether local accounts are asked for a second step ([AUTH.md](./AUTH.md) §8.6). One of `off`, `optional`, `required`. |
+| `OPENCHIME_MFA` | `optional` | Whether local accounts are asked for a second step (AUTH.md §8.6). One of `off`, `optional`, `required`. |
 | `OPENCHIME_S3` | *(unset)* | Attachments in S3, with `blobs/` under the data directory as their disk cache (ARCH-70): `s3://KEY:SECRET@host[:port]/bucket[/prefix][?region=…]`, or `http+s3://` for a plaintext endpoint; percent-encode `/`, `+` and `@` in the key and secret. Uploads are accepted onto the disk and sent to S3 in the background, retried until it takes them; the cache keeps to half the free space above the low-space point. A prefix puts the keys under it, so several daemons can share a bucket. Unset: local disk. |
 | `OPENCHIME_S3_FILE` | *(unset)* | `OPENCHIME_S3`'s value, read from this file instead (mode 0600; a trailing newline is ignored), so the key and secret are not in the environment. Set one or the other, not both. |
-| `OPENCHIME_TTS` | `on` | Read-aloud (ARCH-111), in a build that carries it. While it reads aloud the daemon holds up to 170 MB, against about 25 MB idle ([TESTING.md](./TESTING.md), "Speech models' memory"); off saves that. `on` or `off`. |
-| `OPENCHIME_STT` | `on` | Voice input (ARCH-112), in a build that carries it. While it hears a segment the daemon holds about 55 MB, 40 MB of it the mapped model, against about 25 MB idle ([TESTING.md](./TESTING.md), "Speech models' memory"); off saves that. `on` or `off`. |
+| `OPENCHIME_TTS` | `on` | Read-aloud (ARCH-111), in a build that carries it. While it reads aloud the daemon holds up to 170 MB, against about 25 MB idle (TESTING.md, "Speech models' memory"); off saves that. `on` or `off`. |
+| `OPENCHIME_STT` | `on` | Voice input (ARCH-112), in a build that carries it. While it hears a segment the daemon holds about 55 MB, 40 MB of it the mapped model, against about 25 MB idle (TESTING.md, "Speech models' memory"); off saves that. `on` or `off`. |
 | `OPENCHIME_H264_EXPORT` | `off` | Export of a video message as an H.264 and MP3 copy that other players open (ARCH-135), in a build that carries it. H.264 is patent-encumbered: turning this on needs the operator's own H.264 patent licence, which is why it is off. A transcode runs one at a time, below the daemon's other work, and holds up to 96 MB while it runs. `on` or `off`. |
-| `OPENCHIME_CALL_RECORDING` | `on` | Recording calls ([CALLS.md](./CALLS.md) §8). Off, nobody can record a call, and no client shows Record. A recorded call is readable by the daemon while its Recorder is in it, and everyone in it is shown so; a call nobody records stays end to end encrypted. Processing a recording holds up to 200 MB while it runs. A public demo never records. `on` or `off`. |
+| `OPENCHIME_CALL_RECORDING` | `on` | Recording calls (CALLS.md §8), in a build that carries it (CALLREC=1). Off, nobody can record a call, and no client shows Record. A recorded call is readable by the daemon while its Recorder is in it, and everyone in it is shown so; a call nobody records stays end to end encrypted. Processing a recording holds up to 200 MB while it runs. A public demo never records. `on` or `off`. |
 | `OPENCHIME_CALL_RECORDING_DAYS` | `0` | How many days a call's recording is kept, from the call's end; 0 keeps it as long as the call is. A recording past it is deleted by the storage pass. Integer 0..36500. |
-| `OPENCHIME_MCP` | `off` | The MCP endpoint, `/mcp` ([docs/details/MCP.md](./MCP.md)): an agent holding a token reads the channels it is a member of, searches them and posts as itself. Off, `/mcp` does not exist. `on` or `off`. |
+| `OPENCHIME_MCP` | `off` | The MCP endpoint, `/mcp` (docs/details/MCP.md): an agent holding a token reads the channels it is a member of, searches them and posts as itself. Off, `/mcp` does not exist. `on` or `off`. |
 | `OPENCHIME_MCP_CALLS_PER_MINUTE` | `60` | How many MCP tool calls one agent token may make a minute, refilled continuously; a search counts as three. Over it a call is answered 429 with Retry-After. Integer 1..6000. |
 | `OPENCHIME_MCP_BURST` | `20` | How many MCP tool calls one agent token may make at once before `OPENCHIME_MCP_CALLS_PER_MINUTE` paces it. Integer 1..1000. |
-| `OPENCHIME_MCP_CONNECTIONS` | `on` | Whether people may connect their own AI clients to the MCP endpoint ([docs/details/AUTH.md](./AUTH.md) §8.13): a client is approved in the person's signed-in app with a code, and acts as them. Off, `/oauth/authorize` and `/oauth/register` say so and every such connection is refused at `/mcp`; agents are not affected. Needs `OPENCHIME_MCP`. `on` or `off`. Clients are told it, read-only, as `mcp_connections`. |
+| `OPENCHIME_API` | `on` | The Pulse API, `/api/<method>` (docs/details/API.md): an agent holding a token reads, searches and posts in the channels it is a member of, in the method form apps written for the common chat platform call. Off, `/api/` does not exist. `on` or `off`. |
+| `OPENCHIME_API_READS_PER_MINUTE` | `600` | How many reading calls to the Pulse API one agent token may make a minute, refilled continuously, up to a minute's worth at once. Over it a call is answered 429 with Retry-After. Integer 1..60000. |
+| `OPENCHIME_API_SEARCHES_PER_MINUTE` | `60` | How many `search.messages` calls one agent token may make a minute, counted apart from its other reads. Integer 1..6000. |
+| `OPENCHIME_APPS_RUNTIME` | `on` | The runtime in-workspace apps run in (docs/details/APPS.md): off, none of them runs, and their events wait as an unreachable app's do. Each app has its own switch besides, an owner's or admin's in Apps. `on` or `off`. |
+| `OPENCHIME_API_POSTS_PER_MINUTE` | `60` | How many calls that post or change something one agent token may make a minute. A post also counts against the agent's sends, as a person's does. Integer 1..6000. |
+| `OPENCHIME_MCP_CONNECTIONS` | `on` | Whether people may connect their own AI clients to the MCP endpoint (docs/details/AUTH.md §8.13): a client is approved in the person's signed-in app with a code, and acts as them. Off, `/oauth/authorize` and `/oauth/register` say so and every such connection is refused at `/mcp`; agents are not affected. Needs `OPENCHIME_MCP`. `on` or `off`. Clients are told it, read-only, as `mcp_connections`. |
+| `OPENCHIME_SCIM_TOKEN` | *(empty)* | The bearer token an identity provider provisions accounts with, at `/scim/v2/` (docs/details/AUTH.md §8.14): SCIM 2.0 Users, created bound to an address, renamed, deactivated and brought back. At least 32 characters. Empty: every `/scim/` path answers 404. |
 | `OPENCHIME_CALL_RECORDING_MAX_MB` | `0` | The most space, in megabytes, the calls' recordings may take together; 0 is no cap. At the cap a recording cannot be started. Integer 0..100000000. |
+| `OPENCHIME_WIDGET` | `off` | The web widget (docs/details/WEB-WIDGET.md): a chat a website embeds, whose visitors write in without an account. Off, every `/widget/` path answers 404. Needs `OPENCHIME_WIDGET_ORIGINS` and `OPENCHIME_WIDGET_CHANNEL`. `on` or `off`. |
+| `OPENCHIME_WIDGET_ORIGINS` | *(empty)* | The websites allowed to embed the web widget: exact origins, such as `https://www.example.com`, separated by spaces or commas. A request from any other origin is refused 403. |
+| `OPENCHIME_WIDGET_LANDING` | `thread` | Where a web widget chat lands: `thread`, each a thread in `OPENCHIME_WIDGET_CHANNEL`; or `channel:<name>`, each a private channel of its own with `OPENCHIME_WIDGET_ANSWERERS` in it, named with `{visitor}` as a short id of the visitor and `{date}` as the day it began (`channel:support-{date}-{visitor}`). `{visitor}` is required. |
+| `OPENCHIME_WIDGET_CHANNEL` | *(empty)* | The public channel the web widget's chats land in, by name: each visitor's chat is a thread there. Not used when `OPENCHIME_WIDGET_LANDING` gives each chat a channel. |
+| `OPENCHIME_WIDGET_ANSWERERS` | *(empty)* | Who answers the web widget's chats: a user group's handle, or people's display names, or several of either separated by commas (`support, Dana Lee`). Each new chat mentions them, and they follow its thread. Empty: the channel's members see the chats, and nobody is notified; a chat with a channel of its own needs at least one. |
+| `OPENCHIME_WIDGET_HOURS` | *(empty)* | When the web widget is answered: days and hours, separated by commas, in the server's time zone (`TZ`), as in `Mon-Fri 09:00-17:00, Sat 10:00-14:00`. Outside them a visitor who writes is told when somebody will reply, in their own time, and may leave an email address. Empty: always. |
+| `OPENCHIME_WIDGET_IDLE_DAYS` | `30` | How many days a web widget chat is kept open with nothing said in it. Past it the chat is ended: a thread says so, a chat's own channel is archived, and the visitor is removed, with the email address they left. What was said stays. 0 keeps them open. Integer 0..36500. |
+| `OPENCHIME_WIDGET_JWT_ISSUER` | *(empty)* | Who signs the tokens a website gives the web widget for a visitor who is signed in to it: the tokens' `iss`. With `OPENCHIME_WIDGET_JWT_AUDIENCE` and `OPENCHIME_WIDGET_JWKS`, such a visitor is known by the token's subject, name and email. Empty: no token is taken. |
+| `OPENCHIME_WIDGET_JWT_AUDIENCE` | *(empty)* | The `aud` a web widget visitor's token must have: who it was made for. |
+| `OPENCHIME_WIDGET_JWKS` | *(empty)* | The file holding the key set (a JWKS document) a web widget visitor's token is checked against, read at start: nothing is fetched while a visitor waits. RS256, PS256 and ES256. |
+| `OPENCHIME_WIDGET_VERIFY_URL` | *(empty)* | The webhook asked once whether to vouch for the name and email a web widget visitor gave: a signed POST, answered `{"verified":true}` or not within 5 seconds. https, at a public address. Without it, or without its yes, the team sees the name marked unverified. |
+| `OPENCHIME_WIDGET_VERIFY_SECRET` | *(empty)* | The key requests to `OPENCHIME_WIDGET_VERIFY_URL` are signed with (HMAC-SHA-256, as outgoing webhooks are), at least 16 characters. |
+| `OPENCHIME_DLP_URL` | *(unset)* | Send-time data-loss prevention (REQ-277, docs/details/DLP.md): every message, edit and file is offered to the endpoint at this address before it is stored, and what it answers -- allow, replace the text, or block -- is what is stored. https, or http to loopback for a test. An endpoint at `OPENCHIME_ENROLL_URL`'s origin (a managed workspace's, through the OpenChime services) is signed with the enrollment key; any other needs `OPENCHIME_DLP_SECRET`. Unset: off. |
+| `OPENCHIME_DLP_SECRET` | *(empty)* | The key DLP requests are signed with (HMAC-SHA-256, docs/details/DLP.md §3), at least 16 characters; the endpoint checks it. Needed unless the endpoint is at `OPENCHIME_ENROLL_URL`'s origin. |
+| `OPENCHIME_DLP_CA` | *(unset)* | PEM roots the DLP endpoint's certificate must chain to, in place of the built-in ones: the endpoint's own trust anchor. Unset: the built-in roots and `OPENCHIME_EXTRA_CA`. |
+| `OPENCHIME_DLP_FAILURE` | `closed` | What happens when the DLP endpoint gives no verdict -- no answer in time, an error, an answer that is not one: `closed` refuses the message or file, `open` stores it unscanned. Either way it is logged and audited. One of `closed`, `open`. |
+| `OPENCHIME_DLP_TIMEOUT_MS` | `1000` | How long a message waits for the DLP endpoint's verdict, one retry included, in milliseconds; past it is a failure. Integer 100..5000. |
+| `OPENCHIME_DLP_FILE_TIMEOUT_MS` | `10000` | How long a file waits for the DLP endpoint's verdict, one retry included, in milliseconds. Integer 1000..60000. |
+| `OPENCHIME_DLP_MAX_FILE_MB` | `25` | The largest file sent to the DLP endpoint, in megabytes; a larger one is a failure, under `OPENCHIME_DLP_FAILURE`. Integer 1..100. |
+| `OPENCHIME_DLP_E2E` | `allow` | Encrypted DMs while DLP is on: the daemon cannot read them, so `allow` sends them unscanned, each audited, and `refuse` refuses them. One of `allow`, `refuse`. |
 | `OPENCHIME_SUMMARY` | `off` | Summaries (REQ-310): `off`, `local` (the model runs inside the daemon, fetched on first start), or `cloud:<url>,<model>` (a hosted API's base URL and the model there). |
 | `OPENCHIME_SUMMARY_API_KEY` | *(empty)* | The hosted API's key, for `cloud`. |
 | `OPENCHIME_ENROLL_URL` | *(unset)* | Connects this box to the OpenChime services at this origin, the OpenChime API's (`https://api.openchime.io` for the OpenChime services; ARCH-84); the daemon's paths are under `/v1/workspace/`, which it adds itself. Each service is then turned on by its own setting. https, or http to loopback for a test. Prints an `oce1.` code to the log on first run. |
 | `OPENCHIME_PUSH` | `off` | Whether mobile push (ARCH-16/85), contentless, goes through the OpenChime services at the connection's origin; needs OPENCHIME_ENROLL_URL. One of `off`, `on`. |
 | `OPENCHIME_PUSH_URL` | *(unset)* | Where push goes instead of the connection's origin; set alone, it turns push on. https, or http to loopback for a test. |
-| `OPENCHIME_INVITE_MAIL` | `off` | Whether invitations bound to an address are reported to central for it to mail (REQ-280); needs an active enrollment. One of `off`, `on`. |
+| `OPENCHIME_INVITE_MAIL` | `off` | Whether invitations bound to an address are mailed (REQ-280): by central, which each is reported to, with an active enrollment; or by your own mail server with `OPENCHIME_EMAIL_PROVIDER=smtp`. One of `off`, `on`. |
+| `OPENCHIME_EMAIL_PROVIDER` | `none` | How this server sends email (REQ-280, docs/details/EMAIL.md): `none` sends nothing, and the settings that need it say so; `null` takes every message and drops it; `openchime` relays through the OpenChime services, and needs an active enrollment; `smtp` sends through your own mail server (OPENCHIME_SMTP_HOST). One of `none`, `null`, `openchime`, `smtp`. |
+| `OPENCHIME_SMTP_HOST` | *(empty)* | The mail server email is submitted to, with `OPENCHIME_EMAIL_PROVIDER=smtp`: its name, which its certificate is checked against. |
+| `OPENCHIME_SMTP_PORT` | `465` | The mail server's port: 465 for `tls`, commonly 587 for `starttls`. Integer 1..65535. |
+| `OPENCHIME_SMTP_TLS` | `tls` | How the connection is encrypted: from its start, or after STARTTLS. Mail is never sent in the clear. One of `tls`, `starttls`. |
+| `OPENCHIME_SMTP_USER` | *(empty)* | The account signed in to the mail server; empty signs in to none. |
+| `OPENCHIME_SMTP_PASSWORD` | *(empty)* | That account's password. Not used with OPENCHIME_MAIL_OAUTH_PROVIDER. |
+| `OPENCHIME_EMAIL_FROM` | *(empty)* | Who email is from, with `smtp`: `chime@example.com`, or `Example Chime <chime@example.com>`. |
+| `OPENCHIME_EMAIL_LINKS` | *(empty)* | This workspace's address as people open it, `https://chat.example.com`: where the links in email sent with `smtp` lead. |
+| `OPENCHIME_MAIL_OAUTH_PROVIDER` | `none` | Signs in to the mail account with OAuth 2.0 in place of a password, as Google and Microsoft need: your own OAuth client, below, and one sign-in with `openchimed --mail-signin`. One of `none`, `google`, `microsoft`. |
+| `OPENCHIME_MAIL_OAUTH_CLIENT_ID` | *(empty)* | Your OAuth client's id there. |
+| `OPENCHIME_MAIL_OAUTH_CLIENT_SECRET` | *(empty)* | Its secret, where the provider gives one. |
+| `OPENCHIME_MAIL_CENTRAL` | `off` | Whether the OpenChime services receive email for this workspace (REQ-410): each message is encrypted to a key only this server has, carried here and deleted there. Needs an active enrollment; addresses are the services' own. One of `off`, `on`. |
+| `OPENCHIME_MAIL_ADDRESS_FORMAT` | *(empty)* | How an address this workspace receives email at is written, with the webhook or a mailbox: `chime+{token}@example.com`, every such address delivered to it. |
+| `OPENCHIME_MAIL_AUTHSERV_ID` | *(empty)* | The name your mail server puts first in the `Authentication-Results` header it adds (`mx.example.com`): with the webhook or a mailbox, a sender counts as proved only by that header. Empty: nobody does, and only addresses open to anyone receive. |
+| `OPENCHIME_MAIL_WEBHOOK_SECRET` | *(empty)* | Turns on `POST /mail/inbound`, which takes one raw message signed with this secret (docs/details/EMAIL.md §10.3). |
+| `OPENCHIME_MAIL_IMAP_HOST` | *(empty)* | Receives email from a mailbox there, which this server watches: the IMAP server's name, which its certificate is checked against. |
+| `OPENCHIME_MAIL_IMAP_PORT` | `993` | The IMAP server's port. Integer 1..65535. |
+| `OPENCHIME_MAIL_IMAP_TLS` | `tls` | How that connection is encrypted: from its start, or after STARTTLS. One of `tls`, `starttls`. |
+| `OPENCHIME_MAIL_IMAP_USER` | *(empty)* | The mailbox's account. With OPENCHIME_MAIL_OAUTH_PROVIDER it is signed in to with that sign-in. |
+| `OPENCHIME_MAIL_IMAP_PASSWORD` | *(empty)* | That account's password. |
+| `OPENCHIME_MAIL_IMAP_FOLDER` | `INBOX` | The folder watched. Every message in it is taken. |
+| `OPENCHIME_MAIL_IMAP_DONE_FOLDER` | *(empty)* | The folder a handled message is moved to; empty deletes it. |
+| `OPENCHIME_WEBHOOK_FORWARDING` | `off` | Whether this workspace's webhooks reach it through central when nothing outside can reach the box: it holds one connection out to central, which hands down each request sent to `https://<central>/v1/hooks/workspace/<audience id>/webhook/<token>`, and nothing is kept on the way (docs/details/PROTOCOL.md §5.15). Needs an active enrollment. One of `off`, `on`. |
 
 ## Managed
 
@@ -222,15 +285,15 @@ A managed box's rows ("A managed box", below), set only with `OPENCHIME_MANAGED_
 |---|---|---|
 | `OPENCHIME_MANAGED_TICKET` | *(unset)* | The one-time claim ticket; with it the box is managed and the other rows here may be set. |
 | `OPENCHIME_MANAGED_AUDIENCE` | *(unset)* | The audience registered with central for this workspace; the relay's tokens carry it. |
-| `OPENCHIME_MANAGED_RELAY_KEY` | *(unset)* | A relay public key, PEM, pinned beneath the keys the relay publishes ([AUTH.md](./AUTH.md) §8.3). |
-| `OPENCHIME_MANAGED_MAX_USERS` | `0` | The most registered users ([AUTH.md](./AUTH.md) §2); 0 is unlimited. Integer 0..1000000. |
+| `OPENCHIME_MANAGED_RELAY_KEY` | *(unset)* | A relay public key, PEM, pinned beneath the keys the relay publishes (AUTH.md §8.3). |
+| `OPENCHIME_MANAGED_MAX_USERS` | `0` | The most registered users (AUTH.md §2); 0 is unlimited. Integer 0..1000000. |
 | `OPENCHIME_MANAGED_ADDRESS` | *(empty)* | The workspace's canonical address, when it moved and still answers at the old one; clients re-file it under this. |
-| `OPENCHIME_MANAGED_AUDIO_ADVERTISE_PORT` | `0` | The UDP port clients are told, where a front door maps it ([AUDIO.md](./AUDIO.md) §4); 0 is the bound one. Integer 0..65535. |
+| `OPENCHIME_MANAGED_AUDIO_ADVERTISE_PORT` | `0` | The UDP port clients are told, where a front door maps it (AUDIO.md §4); 0 is the bound one. Integer 0..65535. |
 | `OPENCHIME_MANAGED_AUDIO_TOKEN_PREFIX` | *(unset)* | Hex bytes (at most 16) that lead every relay token, so a front door can route by them. |
 
 ## Development mode only
 
-Read by the daemon or a client only when `OPENCHIME_MODE=development` ([TESTING.md](./TESTING.md)): the tests, the harnesses and the scripts. In any other mode each refuses the daemon's start, and a client ignores it.
+Read by the daemon or a client only when `OPENCHIME_MODE=development` (TESTING.md): the tests, the harnesses and the scripts. In any other mode each refuses the daemon's start, and a client ignores it.
 
 ### Development
 
@@ -239,9 +302,7 @@ Read by the daemon or a client only when `OPENCHIME_MODE=development` ([TESTING.
 | `OPENCHIME_DEV_USERS` | *(unset)* | Accounts made at first start, `name:password:role,…`, for a fixture; a real deployment's first owner comes from the setup token. |
 | `OPENCHIME_DEV_FILE_PAGE` | `200` | How many files one LIST_FILES page carries, so a test sees a second page. Integer 1..200. |
 | `OPENCHIME_DEV_CALL_MAX` | `10` | The most people in one call, so a test can fill one. Integer 2..32. |
-| `OPENCHIME_DEV_LOOPBACK` | `off` | Listen on 127.0.0.1 only (the protocol, health and call-audio ports), as a development daemon run by hand does ([DEVELOPMENT.md](./DEVELOPMENT.md)), so it and its fixed passwords are not reachable from the network. `on` or `off`. |
-| `OPENCHIME_DEV_TEST_HOOKS` | `off` | The harness and test builds only ([TESTING.md](./TESTING.md) §2.2c); the daemon that ships has no such setting and refuses it. Answer a test harness's SYNC barrier ([PROTOCOL.md](./PROTOCOL.md) §5.16s): every earlier frame of a connection done and sent. Off, SYNC is refused as unknown. `on` or `off`. |
-| `OPENCHIME_HARNESS_WALL_MS` | `0` | The harness build only ([TESTING.md](./TESTING.md) §2.2c); the daemon that ships refuses it. Hold the wall clock at this instant, in milliseconds since 1970, so every time the daemon stores and sends is the same on every run; 0 lets it run. |
+| `OPENCHIME_DEV_LOOPBACK` | `off` | Listen on 127.0.0.1 only (the protocol, health and call-audio ports), as a development daemon run by hand sets it (TESTING.md §6), so it and its fixed passwords are not reachable from the network. `on` or `off`. |
 | `OPENCHIME_DEV_SEND_RATE` | `30` | Messages one connection may send in 3 seconds; 0 is no cap, for a fixture that seeds many at once. Integer 0..1000000. |
 | `OPENCHIME_DEV_CONNS_PER_IP` | `1024` | Connections one address may hold; 0 is no cap, for a load test from one host. Integer 0..1000000. |
 | `OPENCHIME_DEV_AUDIO` | *(unset)* | Clients: `synthetic` audio devices, or `mic-denied`. |
@@ -321,6 +382,7 @@ A name that was a setting once. Set, it stops the daemon with the line below; th
 | `OPENCHIME_SUMMARY_MODEL` | OPENCHIME_SUMMARY=cloud:<url>,<model> |
 | `OPENCHIME_TEST_PASSWORD_AUTH` | removed: a password is taken only on the sign-in page; tests sign in through it (tests/test/testsignin.h) |
 | `OPENCHIME_DEMO_PASSWORD_FRAMES` | removed: a password is taken only on the sign-in page; tests sign in through it (tests/test/testsignin.h) |
+| `OPENCHIME_PREVIEW_TIMEOUT_MS` | removed: making a preview has no time limit; what it may take is bounded by the image's bytes and pixels and a PDF page's drawing steps |
 | `OPENCHIME_BOOTSTRAP_USERS` | renamed OPENCHIME_DEV_USERS (OPENCHIME_MODE=development) |
 | `OPENCHIME_FILE_PAGE` | renamed OPENCHIME_DEV_FILE_PAGE (OPENCHIME_MODE=development) |
 | `OPENCHIME_UNFURL_ALLOW_PRIVATE` | nothing read it: the unfurl fetcher never reaches a private address |
@@ -346,6 +408,13 @@ A name that was a setting once. Set, it stops the daemon with the line below; th
 | `OPENCHIME_BLOB_BACKEND` | OPENCHIME_S3 set is S3; unset is local disk |
 | `OPENCHIME_STATE` | the TUI keeps its state in the credential store (ARCH-88) |
 <!-- /config-reference -->
+
+The harness builds alone read more, which no program that ships knows
+([TESTING.md](./TESTING.md) §2.2c); `build/harness/openchimed --config-reference`
+lists them all. Among them, what makes a run repeat: `OPENCHIME_HARNESS_SEED` and
+`OPENCHIME_DEV_HARNESS_SEED`, the seeds of the daemon's and a client's random
+bytes, and `OPENCHIME_DEV_HARNESS_SIGNIN_PORT`, the port a client's browser
+sign-in listens on.
 
 ## Attachments in S3
 
@@ -387,6 +456,7 @@ own, off by default:
 | `OPENCHIME_AUTH=relay` (or `local,relay`) | Sign-in through the relay (ARCH-56). |
 | `OPENCHIME_PUSH=on` | Mobile push through the push gateway at the connection's origin (ARCH-16/85); `OPENCHIME_PUSH_URL` names another place for it, and set alone turns push on. |
 | `OPENCHIME_INVITE_MAIL=on` | Invitation mail (REQ-280, ARCH-85). |
+| `OPENCHIME_WEBHOOK_FORWARDING=on` | Webhooks through central, for a box nothing outside can reach ([PROTOCOL.md](./PROTOCOL.md) §5.15). |
 | `OPENCHIME_TLS=central` | The certificate for a name under the service suffix, through central (ARCH-14, [TLS.md](./TLS.md)). |
 
 Every service needs `OPENCHIME_ENROLL_URL`: the relay, `OPENCHIME_PUSH=on` and
@@ -459,11 +529,10 @@ in the reference above:
   previews already made are still served.
 - `OPENCHIME_PREVIEW_INLINE_PX`, `OPENCHIME_PREVIEW_EXPANDED_PX` — each rung's
   longer side. An image within the inline box and under 256 KiB gets none.
-- `OPENCHIME_PREVIEW_MAX_BYTES`, `OPENCHIME_PREVIEW_MAX_PIXELS`,
-  `OPENCHIME_PREVIEW_TIMEOUT_MS` — the decode's bounds: an image over the byte
-  cap is never read, one whose header claims more pixels than the cap is never
-  decoded, and a job past its time limit is given up. Each can be tightened or
-  loosened, none removed. Refused, an image simply gets no preview.
+- `OPENCHIME_PREVIEW_MAX_BYTES`, `OPENCHIME_PREVIEW_MAX_PIXELS` — the decode's
+  bounds: an image over the byte cap is never read, and one whose header claims
+  more pixels than the cap is never decoded. Each can be tightened or loosened,
+  neither removed. Refused, an image simply gets no preview.
 
 Previews cost storage, a fraction of their originals', and are the first
 uploads reclaimed under pressure. Memory while one is made is about four bytes
@@ -472,12 +541,44 @@ most; the pixel cap is what bounds it.
 
 ## Email (REQ-280, ARCH-126)
 
-Notification email (REQ-365/366) is sent through a provider the operator
-chooses: none, a provider that accepts and drops every message (for testing),
-or OpenChime's central service, for an enrolled box and always on a managed
-one. The setting that chooses it will be a feature row in the reference above,
-documented here with what it needs, when it is built; invitation mail keeps
-`OPENCHIME_INVITE_MAIL`. The design is [EMAIL.md](./EMAIL.md) §3.
+`OPENCHIME_EMAIL_PROVIDER` chooses how the daemon sends email:
+[EMAIL.md](./EMAIL.md) §3. The daemon does not start with `openchime` and no
+enrollment, nor with `smtp` and no `OPENCHIME_SMTP_HOST`, `OPENCHIME_EMAIL_FROM` or
+`OPENCHIME_EMAIL_LINKS`.
+
+Your own mail server, with a password:
+
+```
+OPENCHIME_EMAIL_PROVIDER=smtp
+OPENCHIME_SMTP_HOST=mail.example.com
+OPENCHIME_SMTP_USER=chime@example.com
+OPENCHIME_SMTP_PASSWORD=...
+OPENCHIME_EMAIL_FROM=Example Chime <chime@example.com>
+OPENCHIME_EMAIL_LINKS=https://chat.example.com
+```
+
+A Google or Microsoft account takes `OPENCHIME_MAIL_OAUTH_PROVIDER` and your
+OAuth client's id in place of the password, and one sign-in, run as the
+daemon's user with the daemon's settings:
+
+```
+openchimed --mail-signin
+```
+
+`mail.key` and `mail-account` in the data directory are that sign-in and what
+signs the links in mail; without `mail.key`, links already sent stop working.
+To receive email ([EMAIL.md](./EMAIL.md) §10), a mailbox every
+`chime+<anything>@example.com` is delivered to:
+
+```
+OPENCHIME_MAIL_ADDRESS_FORMAT=chime+{token}@example.com
+OPENCHIME_MAIL_IMAP_HOST=mail.example.com
+OPENCHIME_MAIL_IMAP_USER=chime@example.com
+OPENCHIME_MAIL_IMAP_PASSWORD=...
+OPENCHIME_MAIL_AUTHSERV_ID=mail.example.com
+```
+
+Invitations keep their own switch, `OPENCHIME_INVITE_MAIL`.
 
 ---
 
@@ -538,7 +639,12 @@ accepts, and any other stops it with exit status 2.
 | `--version`, `-V` | Prints the version and protocol version, then exits. |
 | `--check-config [--env-file PATH]` | Loads the configuration from the environment, with PATH's `NAME=value` lines applied over it (systemd's `EnvironmentFile` grammar), prints every setting's effective value and source and the mode it would start in, and exits 0 only when the daemon would start. |
 | `--check-data PATH` | Opens the database at PATH read-only and exits 4 when a newer daemon wrote it ([SCHEMA.md](./SCHEMA.md) §1), 0 when this one would run on it or there is none, 1 when it cannot be opened. Writes nothing. The image's entrypoint asks it before Litestream starts, since Litestream exits 1 for any failure of the daemon it runs. |
+| `--export FILE` | Writes the workspace's history to FILE, one signed `.tar.gz`, as [EXPORT.md](./EXPORT.md) defines it; FILE must not be there already. The configuration is loaded as the daemon loads it, its database read in one snapshot on a read-only connection and its files read from the store (with S3, without starting the cache's uploader), so it runs beside a live daemon. Prints a line per file, and the fingerprint of the key it signed with, to stderr; exits 1 on a failure, leaving no file. It is signed, not encrypted: keep it as you keep the database. |
+| `--check-export FILE [FINGERPRINT]` | Reads the export FILE through and says whether it is whole and unchanged since it was signed, writing nothing. Exits 0 when it is and the key is the one FINGERPRINT names, or, with none given, this server's own; 3 when it is sound but signed by another key, whose fingerprint it prints to be compared; 1 when it is not sound, saying what is wrong. |
+| `--import FILE [FINGERPRINT]` | Reads the export FILE into this server's workspace, new or in use ([EXPORT.md](./EXPORT.md) §6). Run it with the daemon stopped: it refuses while one has the database open, and refuses a database this daemon has not yet been started on. FINGERPRINT is the key the export must be signed with; with none given, it must be this server's own. All of it goes in or none. Writes a log beside FILE, with a report at its end. Exits 0 when it is in, 3 when the export is another server's and no FINGERPRINT was given, 1 on any other failure. |
 | `--config-reference` | Prints the settings reference above, as markdown, from the registry. |
+| `--mail-signin` | Signs in to the mail account of `OPENCHIME_MAIL_OAUTH_PROVIDER` ([EMAIL.md](./EMAIL.md) §3). |
+| `--rotate-mail-key` | Rotates the key central encrypts mail to now, rather than at ninety days ([EMAIL.md](./EMAIL.md) §10.5). A running daemon registers the new key with central at once and keeps the one before until central holds nothing for it; refused while that one is still kept. |
 | `--config-env` | Prints the packaged environment file (`tools/packaging/openchimed.env`), from the registry. |
 | `--tts-say VOICE TEXT OUT` | Renders TEXT in VOICE to OUT with the built-in model — a WAV when OUT ends `.wav`, otherwise an MP4 — then exits. Only in a build with read-aloud. |
 | `--tts-manifest DIR` | Writes the manifest for the read-aloud data in DIR, then exits. In every build, with read-aloud or not. |

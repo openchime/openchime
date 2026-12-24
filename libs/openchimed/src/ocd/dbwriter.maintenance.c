@@ -9,14 +9,18 @@
 /* Remove a channel and every row about it: those naming it (channel_id), and
  * those naming one of its messages (message_id), whatever table they are in --
  * found from the schema, so a table added later is not missed. */
+/* Tables naming a channel or a message, at most: well above the schema's
+ * count, which a table past it would leave unpurged and its delete refused. */
+#define PURGE_TABLES_MAX 160
 static void purge_channel(sqlite3 *db, uint64_t cid) {
     sqlite3_stmt *t = NULL;
-    char names[64][64]; int is_msg[64]; int n = 0;
+    static char names[PURGE_TABLES_MAX][64];
+    int is_msg[PURGE_TABLES_MAX]; int n = 0;
     if (sqlite3_prepare_v2(db,
             "SELECT m.name, p.name FROM sqlite_master m JOIN pragma_table_info(m.name) p "
             " WHERE m.type='table' AND m.name NOT IN ('messages','channels') AND m.name NOT LIKE 'messages_fts%' "
             "   AND p.name IN ('channel_id','message_id');", -1, &t, NULL) == SQLITE_OK) {
-        while (sqlite3_step(t) == SQLITE_ROW && n < 64) {
+        while (sqlite3_step(t) == SQLITE_ROW && n < PURGE_TABLES_MAX) {
             snprintf(names[n], sizeof names[n], "%s", (const char *)sqlite3_column_text(t, 0));
             is_msg[n] = strcmp((const char *)sqlite3_column_text(t, 1), "message_id") == 0;
             n++;
@@ -101,8 +105,33 @@ static void prune_audit(sqlite3 *db, uint64_t max_age_ms) {
  * leaves an orphaned blob (which the next orphan sweep collects) rather than a
  * live row pointing at bytes that are gone. That asymmetry is deliberate:
  * dangling metadata is a visible bug, a stray blob is merely wasted space. */
+int ocd_dbw_legal_hold;
+
+void ocd_dbw_hold_original(sqlite3 *db, uint64_t mid, const char *action, uint64_t by, uint64_t at) {
+    if (!ocd_dbw_legal_hold) return;
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(db,
+            "INSERT INTO held_originals(original_id, channel_id, author_id, body, attachments, created_at_ms,"
+            "                           edited_at_ms, action, by_user, at_ms)"
+            " SELECT m.id, m.channel_id, m.author_id, m.body,"
+            "        (SELECT group_concat(a.id, ',') FROM (SELECT id FROM attachments WHERE message_id = m.id ORDER BY id) a),"
+            "        m.created_at_ms, m.edited_at_ms, ?2, ?3, ?4"
+            "   FROM messages m WHERE m.id = ?1;", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)mid);
+        sqlite3_bind_text(st, 2, action, -1, SQLITE_STATIC);
+        sqlite3_bind_int64(st, 3, (sqlite3_int64)by);
+        sqlite3_bind_int64(st, 4, (sqlite3_int64)at);
+        sqlite3_step(st);
+    }
+    sqlite3_finalize(st);
+}
+
 int ocd_dbw_reclaim_add(sqlite3 *db, ocd_dbres *r, size_t cap,
                        uint64_t aid, const char *key, uint64_t now, int reason) {
+    /* A legal hold (REQ-252) keeps every file: by age, under pressure, expired,
+     * or its call deleted. The orphan-blob sweep is not this: an orphan blob has
+     * no row to keep. */
+    if (ocd_dbw_legal_hold) return 0;
     if (r->n_reclaim >= cap) return 0;
     char *dup = key ? strdup(key) : NULL;
     if (!dup) return 0;
@@ -137,10 +166,10 @@ static void reclaim_poster_of(sqlite3 *db, ocd_dbres *r, size_t cap, uint64_t vi
     sqlite3_stmt *st = NULL;
     if (sqlite3_prepare_v2(db,
             "SELECT a.id, a.storage_key FROM attachment_media m "
-            "  JOIN attachments a ON a.id = m.poster_id "
+            "  JOIN attachments a ON a.id = m.poster_id OR a.id = m.transcript_id "
             " WHERE m.attachment_id=?1 AND a.reclaimed_at_ms = 0;", -1, &st, NULL) != SQLITE_OK) return;
     sqlite3_bind_int64(st, 1, (sqlite3_int64)video_id);
-    if (sqlite3_step(st) == SQLITE_ROW)
+    while (sqlite3_step(st) == SQLITE_ROW)   /* its poster, and its transcript */
         ocd_dbw_reclaim_add(db, r, cap, (uint64_t)sqlite3_column_int64(st, 0),
                     (const char *)sqlite3_column_text(st, 1), now, reason);
     sqlite3_finalize(st);
@@ -151,6 +180,7 @@ static void reclaim_poster_of(sqlite3 *db, ocd_dbres *r, size_t cap, uint64_t vi
  * the message that carried it showing it gone, and its row. Sixteen a pass.
  * (The space cap is kept at the start: at it, no recording starts.) */
 static void prune_recordings(sqlite3 *db, ocd_dbres *r, size_t cap, uint64_t now, uint32_t days) {
+    if (ocd_dbw_legal_hold) return;                 /* a legal hold keeps them (REQ-252) */
     uint64_t keep = (uint64_t)days * 24ull * 60 * 60 * 1000;
     sqlite3_stmt *st = NULL;
     if (sqlite3_prepare_v2(db,
@@ -183,13 +213,13 @@ static void aged_exec(sqlite3 *db, const char *sql) {
  * are detached, not deleted, so the orphan sweep reclaims their bytes. */
 static void aged_delete_named(sqlite3 *db) {
     sqlite3_stmt *t = NULL;
-    char names[64][64]; int n = 0;
+    static char names[PURGE_TABLES_MAX][64]; int n = 0;
     if (sqlite3_prepare_v2(db,
             "SELECT m.name FROM sqlite_master m JOIN pragma_table_info(m.name) p "
             " WHERE m.type='table' AND m.name NOT IN ('messages','attachments') "
             "   AND m.name NOT LIKE 'messages_fts%' AND m.name NOT LIKE 'sqlite_%' "
             "   AND p.name = 'message_id';", -1, &t, NULL) == SQLITE_OK) {
-        while (sqlite3_step(t) == SQLITE_ROW && n < 64)
+        while (sqlite3_step(t) == SQLITE_ROW && n < PURGE_TABLES_MAX)
             snprintf(names[n++], sizeof names[0], "%s", (const char *)sqlite3_column_text(t, 0));
     }
     sqlite3_finalize(t);
@@ -209,8 +239,17 @@ static void aged_delete_named(sqlite3 *db) {
  * the orphan sweep. A forward of it elsewhere keeps its excerpt: that belongs
  * to the forward, which ages out by its own time. */
 static void purge_aged(sqlite3 *db, ocd_dbres *r, size_t cap, uint64_t now, uint64_t keep_ms, uint32_t batch) {
-    if (!keep_ms) return;
+    if (!keep_ms || ocd_dbw_legal_hold) return;     /* a legal hold suspends retention (REQ-252) */
     const uint64_t cutoff = now > keep_ms ? now - keep_ms : 0;
+    /* What a hold kept goes by its message's own age, as the message would have. */
+    {
+        sqlite3_stmt *hs = NULL;
+        if (sqlite3_prepare_v2(db, "DELETE FROM held_originals WHERE created_at_ms < ?1;", -1, &hs, NULL) == SQLITE_OK) {
+            sqlite3_bind_int64(hs, 1, (sqlite3_int64)cutoff);
+            sqlite3_step(hs);
+        }
+        sqlite3_finalize(hs);
+    }
     uint64_t roots[256]; int nr = 0;
     if (batch == 0 || batch > 256) batch = 256;
     sqlite3_stmt *st = NULL;
@@ -331,7 +370,7 @@ static void aged_exec_id(sqlite3 *db, const char *sql, uint64_t id) {
  * At most `batch` calls a pass, and a call whose bytes would not fit what is
  * left of this pass's reclaim list waits for the next. */
 static void purge_aged_calls(sqlite3 *db, ocd_dbres *r, size_t cap, uint64_t now, uint64_t keep_ms, uint32_t batch) {
-    if (!keep_ms) return;
+    if (!keep_ms || ocd_dbw_legal_hold) return;     /* a legal hold suspends retention (REQ-252) */
     const uint64_t cutoff = now > keep_ms ? now - keep_ms : 0;
     uint64_t calls[256]; int nc = 0;
     if (batch == 0 || batch > 256) batch = 256;
@@ -392,6 +431,8 @@ static void purge_aged_calls(sqlite3 *db, ocd_dbres *r, size_t cap, uint64_t now
                          " JOIN channels c ON c.id = a.channel_id WHERE c.call_id = ?1);", call);
         aged_exec_id(db, "DELETE FROM attachment_media WHERE attachment_id IN (SELECT a.id FROM attachments a"
                          " JOIN channels c ON c.id = a.channel_id WHERE c.call_id = ?1) OR poster_id IN"
+                         " (SELECT a.id FROM attachments a JOIN channels c ON c.id = a.channel_id WHERE c.call_id = ?1)"
+                         " OR transcript_id IN"
                          " (SELECT a.id FROM attachments a JOIN channels c ON c.id = a.channel_id WHERE c.call_id = ?1);", call);
         uint64_t chats[8]; int nch = 0;
         if (sqlite3_prepare_v2(db, "SELECT id FROM channels WHERE call_id = ?1;", -1, &st, NULL) == SQLITE_OK) {
@@ -428,6 +469,7 @@ ocd_dbres *ocd_dbw_process_storage_maint(sqlite3 *db, const ocd_job *j) {
 
     /* Age out the audit log alongside the blobs (REQ-251a), per family. */
     prune_audit(db, j->audit_max_age_ms);
+    ocd_dbw_email_prune(db);
     /* Encrypted DMs closed a day ago (PRIVATE-DM.md). */
     purge_closed_e2e(db, now);
     /* Summary notices a day after they were seen; unseen ones stay. */
@@ -442,6 +484,7 @@ ocd_dbres *ocd_dbw_process_storage_maint(sqlite3 *db, const ocd_job *j) {
      * §8): one older, from its call's end, goes -- its bytes and its row; the
      * message that carried it shows it gone, as any file reclaimed. */
     if (j->maint_rec_days) prune_recordings(db, r, cap, now, j->maint_rec_days);
+    if (j->maint_widget_days) ocd_dbw_widget_idle(db, r, now, j->maint_widget_days, j->maint_batch ? j->maint_batch : 64);
     /* Message retention (REQ-250): messages, and calls, past the age go, in one
      * transaction, a bounded batch a pass. */
     if (j->maint_retention_days) {
@@ -595,6 +638,9 @@ ocd_dbres *ocd_dbw_process_storage_maint(sqlite3 *db, const ocd_job *j) {
             "  AND id NOT IN (SELECT avatar_attachment_id FROM users "
             "                  WHERE avatar_attachment_id IS NOT NULL) "
             "  AND id NOT IN (SELECT attachment_id FROM custom_emoji) "
+            /* A deleted message's file, kept to be restored for
+             * OPENCHIME_FILE_RECOVERY_DAYS after it was detached (REQ-052). */
+            "  AND NOT (detached_at_ms > 0 AND detached_at_ms >= ?3) "
             /* A video message's POSTER is the same case again, with a lifetime
              * that ends: it is in use for exactly as long as its video is linked
              * and not reclaimed. Once the video goes — deleted with its message,
@@ -603,11 +649,25 @@ ocd_dbres *ocd_dbw_process_storage_maint(sqlite3 *db, const ocd_job *j) {
             "  AND id NOT IN (SELECT m.poster_id FROM attachment_media m "
             "                   JOIN attachments v ON v.id = m.attachment_id "
             "                  WHERE m.poster_id IS NOT NULL "
-            "                    AND v.message_id IS NOT NULL AND v.reclaimed_at_ms = 0) "
+            "                    AND (v.message_id IS NOT NULL "
+            /* ...or kept to be restored, with its video (REQ-052) */
+            "                         OR (v.detached_at_ms > 0 AND v.detached_at_ms >= ?3)) "
+            "                    AND v.reclaimed_at_ms = 0) "
+            /* A transcript, the same: in use while its video is. */
+            "  AND id NOT IN (SELECT m.transcript_id FROM attachment_media m "
+            "                   JOIN attachments v ON v.id = m.attachment_id "
+            "                  WHERE m.transcript_id IS NOT NULL "
+            "                    AND (v.message_id IS NOT NULL "
+            "                         OR (v.detached_at_ms > 0 AND v.detached_at_ms >= ?3)) "
+            "                    AND v.reclaimed_at_ms = 0) "
             "ORDER BY created_at_ms ASC LIMIT ?2;", -1, &st, NULL) == SQLITE_OK) {
         uint64_t cutoff = (now > j->maint_grace_ms) ? now - j->maint_grace_ms : 0;
         sqlite3_bind_int64(st, 1, (sqlite3_int64)cutoff);
         sqlite3_bind_int64(st, 2, (sqlite3_int64)cap);
+        {
+            uint64_t keep = (uint64_t)ocd_config_get()->file_recovery_days * 86400000ull;
+            sqlite3_bind_int64(st, 3, (sqlite3_int64)(keep ? (now > keep ? now - keep : 0) : now + 1));
+        }
         while (sqlite3_step(st) == SQLITE_ROW && r->n_reclaim < cap) {
             if (ocd_dbw_reclaim_add(db, r, cap, (uint64_t)sqlite3_column_int64(st, 0),
                             (const char *)sqlite3_column_text(st, 1), now, OCD_RECLAIM_ORPHAN))
@@ -632,6 +692,7 @@ ocd_dbres *ocd_dbw_process_storage_maint(sqlite3 *db, const ocd_job *j) {
                  * its video (reclaim_poster_of), so a video is never left
                  * showing a blank still. */
                 "  AND id NOT IN (SELECT poster_id FROM attachment_media WHERE poster_id IS NOT NULL) "
+                "  AND id NOT IN (SELECT transcript_id FROM attachment_media WHERE transcript_id IS NOT NULL) "
                 "ORDER BY created_at_ms ASC LIMIT ?2;", -1, &st, NULL) == SQLITE_OK) {
             uint64_t cutoff = (now > j->maint_max_age_ms) ? now - j->maint_max_age_ms : 0;
             sqlite3_bind_int64(st, 1, (sqlite3_int64)cutoff);
@@ -667,6 +728,7 @@ ocd_dbres *ocd_dbw_process_storage_maint(sqlite3 *db, const ocd_job *j) {
                  * its video (reclaim_poster_of), so a video is never left
                  * showing a blank still. */
                 "  AND id NOT IN (SELECT poster_id FROM attachment_media WHERE poster_id IS NOT NULL) "
+                "  AND id NOT IN (SELECT transcript_id FROM attachment_media WHERE transcript_id IS NOT NULL) "
                 "ORDER BY created_at_ms ASC LIMIT ?2;", -1, &st, NULL) == SQLITE_OK) {
             uint64_t cutoff = (now > j->maint_grace_ms) ? now - j->maint_grace_ms : 0;
             sqlite3_bind_int64(st, 1, (sqlite3_int64)cutoff);

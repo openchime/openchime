@@ -4,6 +4,7 @@
 
 #include "ocs/clock.h"
 #include "ocd/release_notes.h"
+#include "ocd/harness.h"
 #include "ocw/central.h"
 #include "ocw/protocol.h"   /* OCW_RELEASE_NOTES_MAX */
 #include "ocd/push.h"
@@ -98,7 +99,7 @@ static entry *slot_for(ocd_release_notes_worker *w, const char *id) {
 
 static void push_done(ocd_release_notes_worker *w, const ocd_rn_answer *a) {
     done *d = malloc(sizeof *d);
-    if (!d) { free(a->body); return; }
+    if (!d) { free(a->body); OCD_HARNESS_WORK_END(); return; }
     d->a = *a;
     d->next = NULL;
     if (w->tail) w->tail->next = d; else w->head = d;
@@ -134,6 +135,7 @@ int ocd_release_notes_ask(ocd_release_notes_worker *w, const char *build_id, uin
     wt->conn_id = conn_id;
     wt->next = e->waiting;
     e->waiting = wt;
+    OCD_HARNESS_WORK_BEGIN();                /* until its answer is taken (harness.h) */
     if (!e->fetching) { e->fetching = 1; pthread_cond_signal(&w->cv); }
     pthread_mutex_unlock(&w->mu);
     return 0;
@@ -260,6 +262,7 @@ int ocd_release_notes_next(ocd_release_notes_worker *w, ocd_rn_answer *a) {
     if (!d) return 0;
     *a = d->a;
     free(d);
+    OCD_HARNESS_WORK_END();
     return 1;
 }
 

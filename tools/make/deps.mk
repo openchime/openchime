@@ -14,6 +14,10 @@ $(EMCC):
 $(MINGW_CC):
 	tools/build/llvm_mingw.sh
 	@touch -c $@
+# The web widget's packages, and esbuild, which bundles them.
+WIDGET_DEPS := build/deps/widget/.fetched
+$(WIDGET_DEPS): tools/build/widget_deps.sha512 tools/build/widget_deps.sh
+	tools/build/widget_deps.sh
 # The host's clang, for its libFuzzer runtime (the fuzzing harnesses alone).
 FUZZ_CC := $(firstword $(wildcard /usr/bin/clang /usr/local/bin/clang) clang)
 
@@ -107,6 +111,26 @@ EXT_SRC_jsmn      := external/jsmn/jsmn.h
 EXT_SRC_termbox2  := external/termbox2/termbox2.h
 EXT_SRC_miniaudio := external/miniaudio/miniaudio.h
 EXT_SRC_stbiw     := external/stb/stb_image_write.h
+# quickjs-ng's engine alone: quickjs-libc, its file, process and socket
+# modules, is not vendored and never linked (APPS.md §10.2).
+EXT_SRC_quickjs   := $(addprefix external/quickjs-ng/,quickjs.c libregexp.c libunicode.c dtoa.c)
+# WAMR's interpreter alone (APPS.md §10.2): the fast interpreter, its loader, the
+# thread manager a stop needs, the memory allocator and the Linux platform layer.
+# No AOT, JIT, WASI or libc of its own is vendored, and no assembly: the
+# daemon's imports are WAMR's "raw" natives, called from C with an array of
+# arguments, so no per-CPU call trampoline is needed and the pure-C one WAMR
+# ships stands in for it. No target is named, so nothing CPU-specific is
+# compiled (and WAMR's one inline instruction, wrgsbase, is switched off).
+WAMR_CORE := external/wamr/core
+EXT_SRC_wamr      := $(addprefix $(WAMR_CORE)/iwasm/common/,wasm_runtime_common.c wasm_exec_env.c wasm_memory.c \
+                       wasm_native.c wasm_loader_common.c wasm_blocking_op.c wasm_application.c wasm_shared_memory.c \
+                       wasm_c_api.c arch/invokeNative_general.c) \
+                     $(addprefix $(WAMR_CORE)/iwasm/interpreter/,wasm_loader.c wasm_runtime.c wasm_interp_fast.c) \
+                     $(WAMR_CORE)/iwasm/libraries/thread-mgr/thread_manager.c \
+                     $(wildcard $(WAMR_CORE)/shared/utils/*.c) $(WAMR_CORE)/shared/mem-alloc/mem_alloc.c \
+                     $(wildcard $(WAMR_CORE)/shared/mem-alloc/ems/*.c) $(WAMR_CORE)/shared/platform/linux/platform_init.c \
+                     $(addprefix $(WAMR_CORE)/shared/platform/common/posix/,posix_malloc.c posix_thread.c posix_time.c \
+                       posix_memmap.c posix_sleep.c posix_blocking_op.c)
 EXT_FLAGS_sqlite  := -DSQLITE_ENABLE_FTS5 -DSQLITE_THREADSAFE=1 -DHAVE_USLEEP=1 -DSQLITE_OMIT_LOAD_EXTENSION \
                      -DSQLITE_OMIT_DEPRECATED -DSQLITE_DQS=0 -DSQLITE_DEFAULT_MEMSTATUS=0 \
                      -DSQLITE_LIKE_DOESNT_MATCH_BLOBS -DSQLITE_OMIT_SHARED_CACHE
@@ -116,6 +140,50 @@ EXT_FLAGS_termbox2  := -DTB_IMPL
 EXT_FLAGS_miniaudio := -DMINIAUDIO_IMPLEMENTATION -DMA_NO_DECODING -DMA_NO_ENCODING -DMA_NO_GENERATION \
                        -DMA_NO_RESOURCE_MANAGER -DMA_NO_NODE_GRAPH -DMA_NO_ENGINE
 EXT_FLAGS_stbiw     := -DSTB_IMAGE_WRITE_IMPLEMENTATION -DSTBI_WRITE_NO_STDIO
-EXTERNALS := sqlite argon2 utf8proc picohttp qrcodegen fvad jsmn termbox2 miniaudio stbiw
+EXT_FLAGS_quickjs   := -D_GNU_SOURCE -Iexternal/quickjs-ng
+# What WAMR is built with. The thread manager is on because without it a loop
+# that makes no calls never sees a request to stop. Linear memory and every other
+# allocation go through the runtime's allocator (WITH_USAGE), so an app's memory
+# is all counted. Bounds are checked in software: no signal handlers, no 8 GB maps.
+WAMR_DEFS := -DBH_PLATFORM_LINUX -DBH_MALLOC=wasm_runtime_malloc -DBH_FREE=wasm_runtime_free -DWASM_HAVE_MREMAP=1 \
+             -DWASM_ENABLE_INTERP=1 -DWASM_ENABLE_FAST_INTERP=1 -DWASM_ENABLE_AOT=0 -DWASM_ENABLE_JIT=0 \
+             -DWASM_ENABLE_FAST_JIT=0 -DWASM_ENABLE_LIBC_BUILTIN=0 -DWASM_ENABLE_LIBC_WASI=0 -DWASM_ENABLE_THREAD_MGR=1 \
+             -DWASM_ENABLE_SHARED_MEMORY=0 -DWASM_ENABLE_BULK_MEMORY=1 -DWASM_ENABLE_BULK_MEMORY_OPT=0 -DWASM_ENABLE_SIMD=0 \
+             -DWASM_ENABLE_REF_TYPES=0 -DWASM_ENABLE_GC=0 -DWASM_ENABLE_EXCE_HANDLING=0 -DWASM_ENABLE_MEMORY64=0 \
+             -DWASM_ENABLE_MULTI_MEMORY=0 -DWASM_ENABLE_EXTENDED_CONST_EXPR=0 -DWASM_ENABLE_TAIL_CALL=0 \
+             -DWASM_ENABLE_MULTI_MODULE=0 -DWASM_ENABLE_MINI_LOADER=0 -DWASM_ENABLE_LIB_PTHREAD=0 \
+             -DWASM_ENABLE_LIB_WASI_THREADS=0 -DWASM_ENABLE_LOAD_CUSTOM_SECTION=0 -DWASM_ENABLE_DUMP_CALL_STACK=0 \
+             -DWASM_ENABLE_APP_FRAMEWORK=0 -DWASM_ENABLE_SPEC_TEST=0 -DWASM_ENABLE_DEBUG_INTERP=0 \
+             -DWASM_DISABLE_HW_BOUND_CHECK=1 -DWASM_DISABLE_STACK_HW_BOUND_CHECK=1 -DWASM_MEM_ALLOC_WITH_USAGE=1 \
+             -DWASM_DISABLE_WRITE_GS_BASE=1
+# Two of UndefinedBehaviorSanitizer's checks are off for WAMR's files, for what
+# WAMR does by design and no CPU it runs on minds: its loader writes compiled
+# code at any address (alignment), and it adds a zero offset to the null data
+# of a memory with no pages (pointer-overflow). AddressSanitizer, which sees any
+# read or write out of bounds, and every other check stay on.
+EXT_FLAGS_wamr      := -std=gnu11 -fno-sanitize=alignment,pointer-overflow -D_GNU_SOURCE $(WAMR_DEFS) $(addprefix -I$(WAMR_CORE)/,iwasm/include iwasm/common iwasm/interpreter \
+                       iwasm/libraries/thread-mgr shared/utils shared/mem-alloc shared/platform/linux shared/platform/include .)
+# MicroPython, the interpreter in-workspace apps in Python run on (APPS.md §10.2):
+# its language and the few modules without an operating system in them, by
+# libs/pykit's configuration (libs/pykit/src/pyk/mpconfigport.h). pykit.priv.h goes
+# before each source, so that the state MicroPython keeps in one global is the
+# running app's; mpstate.c, which would define that global, is left out. Each
+# function calls pykit as it starts (-finstrument-functions), which is what
+# bounds the stack where MicroPython does not look at it.
+MPY := external/micropython
+MPY_GEN := build/gen/micropython
+MPY_HDRS := $(addprefix $(MPY_GEN)/genhdr/,qstrdefs.generated.h moduledefs.h root_pointers.h mpversion.h)
+EXT_SRC_micropython := $(filter-out $(MPY)/py/mpstate.c,$(wildcard $(MPY)/py/*.c)) \
+                       $(addprefix $(MPY)/extmod/,modjson.c modre.c modbinascii.c modhashlib.c)
+MPY_INC := -Ilibs/pykit/src/pyk -I$(MPY) -I$(MPY)/ports/embed -I$(MPY_GEN)
+EXT_FLAGS_micropython := -std=gnu11 -finstrument-functions -Ilibs/pykit/src $(MPY_INC) -include pyk/pykit.priv.h
+EXT_DEPS_micropython := $(MPY_HDRS) $(wildcard libs/pykit/src/pyk/*.h)
+# Its version is the release's, not this repository's, and its date the release's.
+$(MPY_HDRS) &: $(wildcard $(MPY)/py/* $(MPY)/extmod/*) libs/pykit/src/pyk/mpconfigport.h libs/pykit/src/pyk/pykit.priv.h tools/make/micropython.mk
+	@mkdir -p $(MPY_GEN)
+	+MICROPY_GIT_TAG=v1.29.0 MICROPY_GIT_HASH=release SOURCE_DATE_EPOCH=1787529600 \
+	    $(MAKE) --no-print-directory -f tools/make/micropython.mk BUILD=$(MPY_GEN) all
+	@touch $(MPY_HDRS)
+EXTERNALS := sqlite argon2 utf8proc picohttp qrcodegen fvad jsmn termbox2 miniaudio stbiw quickjs wamr micropython
 # The include directories of the header-only and compiled-in ones.
-EXT_INC := $(addprefix -Iexternal/,jsmn utf8proc picohttpparser qrcodegen termbox2 stb miniaudio argon2 sqlite libfvad/include)
+EXT_INC := $(addprefix -Iexternal/,jsmn utf8proc picohttpparser qrcodegen termbox2 stb miniaudio argon2 sqlite libfvad/include miniz quickjs-ng)

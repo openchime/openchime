@@ -76,6 +76,16 @@ typedef enum {
 /* A direct connection (AUTH.md §8.5), from OPENCHIME_OIDC_CONNECT_<n>:
  * `label=…;issuer=…;client_id=…;secret_file=…;subject=sub|oid;redirect=127.0.0.1|localhost`. */
 #define OCD_OIDC_MAX_CONNECT 4
+/* Workspace sidebar folders (REQ-234): how many, how many channels each, the
+ * longest name, and the longest a folder's setting may be. */
+#define OCD_SIDEBAR_FOLDERS          16
+#define OCD_SIDEBAR_FOLDER_CHANNELS  64
+#define OCD_SIDEBAR_FOLDER_NAME      32
+#define OCD_SIDEBAR_FOLDER_SPEC      (OCD_SIDEBAR_FOLDER_NAME + OCD_SIDEBAR_FOLDER_CHANNELS * 66 + 8)
+
+/* OPENCHIME_EMAIL_PROVIDER. */
+enum { OCD_EMAIL_NONE = 0, OCD_EMAIL_NULL, OCD_EMAIL_OPENCHIME, OCD_EMAIL_SMTP };
+
 typedef struct {
     char label[64];
     char issuer[256];
@@ -120,12 +130,19 @@ typedef struct {
     int broadcast_large;                /* OPENCHIME_BROADCAST_LARGE: members from which the rule applies; 0 every channel */
     const char *welcome_message;        /* OPENCHIME_WELCOME_MESSAGE: "" ⇒ none is sent */
     const char *notice_member_joined;   /* OPENCHIME_NOTICE_MEMBER_JOINED: a public channel's name, or "" (off) */
+    const char *channel_prefixes;       /* OPENCHIME_CHANNEL_PREFIXES: "prefix:description,...", told to clients; "" (none) */
     const char *notice_channel_created; /* OPENCHIME_NOTICE_CHANNEL_CREATED: likewise */
     int notice_channel_changes;         /* OPENCHIME_NOTICE_CHANNEL_CHANGES: posted in the channel changed */
     const char *default_quiet_hours;    /* OPENCHIME_DEFAULT_QUIET_HOURS: "" ⇒ none (ocd_config_quiet_hours) */
     int read_receipts;                  /* OPENCHIME_READ_RECEIPTS: 0 on, 1 off (REQ-090 seen-by) */
+    int members_create_groups;          /* OPENCHIME_MEMBERS_CREATE_GROUPS: members may make groups (REQ-307) */
     const char *workspace_address;      /* OPENCHIME_MANAGED_ADDRESS; "" ⇒ clients keep what they dialled */
     const char *default_channels;       /* OPENCHIME_DEFAULT_CHANNELS: public channel names a new member joins */
+    const char *pinned_channels;        /* OPENCHIME_PINNED_CHANNELS: public channel names pinned for everyone */
+
+    /* OPENCHIME_SIDEBAR_FOLDER_<n>: "Name: #a #b", a folder in everyone's
+     * sidebar; "" for none. Told to clients resolved (ocd_config_sidebar_folder_set). */
+    char        sidebar_folder[OCD_SIDEBAR_FOLDERS][OCD_SIDEBAR_FOLDER_SPEC];
     const char *edit_window;            /* OPENCHIME_EDIT_WINDOW: "" always, "never", or seconds */
     const char *delete_window;          /* OPENCHIME_DELETE_WINDOW: the same, for an author's own delete */
 
@@ -168,7 +185,27 @@ typedef struct {
     /* The OpenChime services (ARCH-84/85): the connection, then each service. */
     struct { const char *url, *ticket; } enroll;
     struct { const char *url; int on; } push;   /* OPENCHIME_PUSH, OPENCHIME_PUSH_URL */
-    int invite_mail;                    /* REQ-280; needs an active enrollment */
+    int invite_mail;                    /* REQ-280; needs an active enrollment, or the smtp provider */
+    /* Email (REQ-280, EMAIL.md): the provider, the workspace's two switches, and
+     * what a member who chose nothing has -- `delay_min`, `digest_days` (bit 0
+     * Sunday) and `digest_min`. With smtp, the relay and how it is signed in to. */
+    struct {
+        int provider;                   /* OCD_EMAIL_NONE... */
+        int mentions, digest, delay, delay_min, digest_days, digest_min;
+        const char *digest_days_text, *digest_time_text;   /* as they were written, which clients are told */
+        const char *smtp_host, *smtp_user, *smtp_password, *from, *links;
+        int smtp_port, smtp_tls;
+        int oauth;                      /* 0 none, 1 google, 2 microsoft */
+        const char *oauth_client, *oauth_secret;
+    } email;
+    /* Mail in (EMAIL.md §10). */
+    struct {
+        int central, external;          /* central receives it; conversations with people outside */
+        const char *format, *authserv, *webhook_secret;
+        const char *imap_host, *imap_user, *imap_password, *imap_folder, *imap_done;
+        int imap_port, imap_tls;
+    } mail;
+    int webhook_forwarding;             /* webhooks through central (hookfwd.h); needs an active enrollment */
 
     /* The certificate's source (OPENCHIME_TLS), and for ACME its names, CA and contact. */
     struct {
@@ -195,19 +232,47 @@ typedef struct {
      * up to `burst`. */
     /* connections: people may connect their own AI clients (AUTH.md §8.13). */
     struct { int enabled; int per_minute; int burst; int connections; } mcp;
+    /* The HTTP API (docs/details/API.md): OPENCHIME_API, on unless turned off;
+     * each agent token's reads, searches and posts a minute, each its own
+     * budget, refilled continuously up to a minute's worth. */
+    struct { int enabled; int reads; int searches; int posts; } api;
+    struct { int runtime; int heap_mb; } apps;     /* in-workspace apps' runtime (apprt.h) */
+    /* OPENCHIME_SCIM_TOKEN: the bearer token an identity provider provisions
+     * accounts with at /scim/v2/ (AUTH.md §8.14); NULL, the endpoint is off. */
+    const char *scim_token;
+
+    /* The web widget (WEB-WIDGET.md): on; the sites allowed to embed it,
+     * exact origins separated by spaces or commas; the public channel its
+     * chats land in, by name; who answers them, a user group's handle or
+     * people's names; "thread", or "channel:<pattern>" for a private channel
+     * a chat; the hours it is answered in; the days an idle chat is kept; who
+     * may say who a visitor is -- a token's issuer, audience and key set (its
+     * path, and once validated the document read from it at start) -- and the
+     * webhook that vouches for a name a visitor gave, with its key. */
+    struct { int enabled; const char *origins, *channel, *answerers, *landing, *hours; int idle_days;
+             const char *jwt_issuer, *jwt_audience, *jwks, *jwks_doc, *verify_url, *verify_secret; } widget;
+    /* Send-time data-loss prevention (REQ-277, DLP.md): the endpoint content
+     * goes to before it is stored; `url` NULL is off. `central` once validated:
+     * the endpoint is at OPENCHIME_ENROLL_URL's origin and the enrollment key
+     * signs. `failure` 0 closed, 1 open; `e2e` 0 allow, 1 refuse. */
+    struct { const char *url, *secret, *ca; int failure, timeout_ms, file_timeout_ms, max_file_mb, e2e, central; } dlp;
     int retention_days;                 /* OPENCHIME_RETENTION_DAYS: messages older are deleted (REQ-250); 0 keeps them */
+    int legal_hold;                     /* OPENCHIME_LEGAL_HOLD: retention and reclaiming suspended, originals kept (REQ-252) */
+    int file_recovery_days;             /* OPENCHIME_FILE_RECOVERY_DAYS: a deleted message's files kept to restore (REQ-052) */
     /* Summaries (REQ-310, ARCH-116): OPENCHIME_SUMMARY is off, local or
      * cloud:<url>,<model>; OPENCHIME_SUMMARY_API_KEY is the hosted API's key. */
     struct { int mode; const char *url, *model, *api_key; } summary;
     uint64_t max_video_size;            /* OPENCHIME_MAX_VIDEO_SIZE: a video message's cap, sent to clients (REQ-164) */
+    int      heavy_memory_mb;           /* OPENCHIME_HEAVY_MEMORY_MB: the heavy work's budget, 0 for 60% of the machine */
     /* Image previews (ARCH-137): made at upload unless turned off; each rung's
      * box (the longer side, px), and the decode's byte cap, pixel cap and time
      * limit. CONFIG.md, "Image previews". */
-    struct { int enabled; int inline_px, expanded_px; uint64_t max_bytes, max_pixels; int timeout_ms; } previews;
+    struct { int enabled; int inline_px, expanded_px; uint64_t max_bytes, max_pixels; } previews;
 
     /* Development mode only (OPENCHIME_DEV_*). In any other mode these are the
      * constants and the variables refuse the start. */
     int call_max;                       /* OCD_CALL_MAX unless OPENCHIME_DEV_CALL_MAX */
+    int feed_interval_min;              /* OPENCHIME_FEED_INTERVAL_MIN: a channel's feeds are fetched so often */
     int file_page;                      /* the wire's maximum unless OPENCHIME_DEV_FILE_PAGE */
     int max_conns_per_ip;               /* OCD_MAX_CONNS_PER_IP unless OPENCHIME_DEV_CONNS_PER_IP */
     int send_rate_max;                  /* sends per 3 s per connection; 30 unless OPENCHIME_DEV_SEND_RATE (0: no cap) */
@@ -216,7 +281,20 @@ typedef struct {
         int         loopback;           /* OPENCHIME_DEV_LOOPBACK: listen on 127.0.0.1 only */
         int         test_hooks;         /* OPENCHIME_DEV_TEST_HOOKS (harness and test builds): answer SYNC */
         uint64_t    harness_wall_ms;    /* OPENCHIME_HARNESS_WALL_MS (harness build): the wall clock held there */
+        const char *harness_seed;       /* OPENCHIME_HARNESS_SEED (harness build): what its random bytes are made from */
     } dev;
+    /* The harness's stand-ins (harness and test builds, TESTING.md §2.2c):
+     * OPENCHIME_DEV_HARNESS_*. Zero and NULL in every other build. */
+    struct {
+        int         speech;             /* OPENCHIME_DEV_HARNESS_SPEECH: the fixed read-aloud and voice-input engines */
+        const char *speech_data;        /* OPENCHIME_DEV_HARNESS_SPEECH_DATA: their data directory */
+        const char *stt_say;            /* OPENCHIME_DEV_HARNESS_STT_SAY: what the fixed recognizer hears, '|' between */
+        const char *summary_origin;     /* OPENCHIME_DEV_HARNESS_SUMMARY_ORIGIN: where the local model is fetched */
+        const char *summary_pins;       /* OPENCHIME_DEV_HARNESS_SUMMARY_PINS: what it is checked against */
+        const char *resolve;            /* OPENCHIME_DEV_HARNESS_RESOLVE: name=address,... for the outbound resolver */
+        const char *load;               /* OPENCHIME_DEV_HARNESS_LOAD: the machine's load as the summary gate reads it */
+        const char *web;                /* OPENCHIME_DEV_HARNESS_WEB: the folder the web client's files are looked for in */
+    } harness;
 } ocd_config;
 
 /* Why a load stopped, as a kind and the names involved -- what a test or a
@@ -271,6 +349,10 @@ void ocd_config_report(void *out /* FILE* */);
 /* The workspace settings clients are told (OCD_CFG_VISIBLE rows), read-only: the
  * i-th one's key and effective value. Returns 1, or 0 past the last. */
 int ocd_config_visible(size_t i, char *key, size_t kcap, char *val, size_t vcap);
+/* OPENCHIME_PINNED_CHANNELS as clients are told it: the channels' ids,
+ * comma-separated, in order, resolved once at start (the writer's). */
+#define OCD_PINNED_MAX 12
+void ocd_config_pinned_ids_set(const char *ids);
 /* A message window's value (OPENCHIME_EDIT_WINDOW's form) in milliseconds: -1
  * for always, 0 for never, else the window. */
 int64_t ocd_config_window_ms(const char *v);
@@ -285,5 +367,12 @@ void ocd_config_print_reference(void *out /* FILE* */);
 /* The packaged environment file, from the registry: every operator row,
  * commented, at its default. */
 void ocd_config_print_env_template(void *out /* FILE* */);
+
+/* Folder `i` (0-based) as clients are told it, "Name:id,id,...", once the
+ * writer has resolved its channels at start; "" when it has none. */
+void ocd_config_sidebar_folder_set(int i, const char *resolved);
+
+/* Whether two http(s) URLs share an origin: scheme, host (any case) and port. */
+int ocd_cfg_same_origin(const char *a, const char *b);
 
 #endif /* OCD_CONFIG_H */

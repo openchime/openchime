@@ -41,6 +41,15 @@ typedef struct {
  * through `ocd_sum_probe_set_net` (the daemon passes the net loop's counter of
  * bytes read; unset, traffic is not counted). */
 const ocd_sum_probe *ocd_sum_probe_system(void);
+
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+/* The harness's readings (OPENCHIME_DEV_HARNESS_LOAD, TESTING.md §2.2c): from
+ * `spec`, `cpu=<percent>,mem=<available MB>,net=<bytes a second>` (any left out
+ * reads as idle: 0 %, plenty of memory, no traffic), the machine as if it ran
+ * so steadily; the time is the daemon's clock. NULL for a spec that does not
+ * parse. */
+const ocd_sum_probe *ocd_sum_probe_harness(const char *spec);
+#endif
 void ocd_sum_probe_set_net(int (*reader)(uint64_t *bytes));
 
 typedef struct {

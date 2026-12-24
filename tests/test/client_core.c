@@ -7,13 +7,23 @@
  * is driven frame by frame, with no UI and no daemon. */
 
 #include "ocs/clock.h"
+#include "oca/emailprefs.h"
+#include "oca/templates.h"
+#include "oca/transcript.h"
+#include "oca/wdiff.h"
 #include "oca/client.h"     /* the core facade under test */
+#include "oca/directory.h"  /* the directory's filters */
 #include "testsignin.h" /* the sign-in page's markers, read off what a browser tab is told */
 #include "oca/model.h"
+#include "oct/blocks.h"
+#include "ocw/scopes.h"
 #include "oca/emoticon.h"
+#include "oca/focus.h"
+#include "oca/smartpunct.h"
 #include "oct/richtext.h"     /* time tokens: oct_rt_time_token, oct_rt_clock */
 #include "oca/store.h"       /* to assert the persisted token/pin */
 #include "oca/resolve.h"     /* workspace resolution (REQ-010/011) */
+#include "oca/lookup.h"      /* finding a workspace without holding up the app */
 #include "oca/wellknown.h"   /* the optional `.well-known` half of REQ-010 */
 #include "oca/releasenotes.h" /* What's new: the release notes for a build */
 #include "oca/complete.h"    /* who the New message pane may address (REQ-229) */
@@ -355,6 +365,106 @@ static void emoji_ev(oca_model *m, const char *name, uint64_t aid, const char *a
     free(e.body); free(e.topic);
 }
 
+/* A word diff (REQ-051's versions): words kept, taken out and put in, in
+ * reading order, runs joined; a text too long is replaced whole. */
+static void wd_text(const char *a, const char *b, char *out, size_t cap) {
+    oca_wd_span sp[32];
+    size_t n = oca_word_diff(a, b, sp, 32), o = 0;
+    out[0] = '\0';
+    for (size_t i = 0; i < n && i < 32; i++) {
+        const char *src = sp[i].op == OCA_WD_ADDED ? b : a;
+        o += (size_t)snprintf(out + o, cap - o, "%s%.*s%s", sp[i].op == OCA_WD_REMOVED ? "[-" : sp[i].op == OCA_WD_ADDED ? "{+" : "",
+                              (int)sp[i].len, src + sp[i].start, sp[i].op == OCA_WD_REMOVED ? "-]" : sp[i].op == OCA_WD_ADDED ? "+}" : "");
+    }
+}
+static void test_word_diff(void) {
+    char t[256];
+    wd_text("the meeting is at noon", "the meeting is at one", t, sizeof t);
+    CHECK(!strcmp(t, "the meeting is at [-noon-]{+one+}"));
+    wd_text("lunch at noon today", "lunch today", t, sizeof t);
+    CHECK(!strcmp(t, "lunch [-at noon -]today"));
+    wd_text("same", "same", t, sizeof t);
+    CHECK(!strcmp(t, "same"));
+    wd_text("", "new words", t, sizeof t);
+    CHECK(!strcmp(t, "{+new words+}"));
+    oca_wd_span sp[4];
+    CHECK(oca_word_diff("a b", "a c", sp, 1) == 3);   /* counted past the room given */
+    static char big[OCA_WD_MAX_WORDS * 2 + 8];
+    for (int i = 0; i < OCA_WD_MAX_WORDS + 2; i++) { big[2 * i] = 'w'; big[2 * i + 1] = ' '; }
+    CHECK(oca_word_diff(big, "w", sp, 4) == 2 && sp[0].op == OCA_WD_REMOVED && sp[1].op == OCA_WD_ADDED);
+}
+
+/* Channels to tidy up: joined channels, not DMs or group DMs, not archived,
+ * that could be left, last visited more than thirty days ago; oldest first. */
+static void tidy_ch(oca_model *m, uint64_t id, uint8_t kind, uint8_t joined, uint8_t may_leave,
+                    uint8_t archived, uint64_t visit) {
+    oca_ev e; memset(&e, 0, sizeof e);
+    e.type = OCA_EV_CHANNEL; e.channel_id = id; e.op = kind; e.status = joined; e.is_public = 1;
+    e.archived = archived; e.visit_known = 1; e.last_visit = visit; e.may_leave = may_leave;
+    e.body = strdup("c");
+    oca_model_apply(m, &e);
+    free(e.body); free(e.topic);
+}
+static void test_tidy_candidates(void) {
+    oca_model m; oca_model_init(&m);
+    const uint64_t day = 24ull * 3600 * 1000, now = 100 * day;
+    tidy_ch(&m, 1, OCW_CHANNEL_KIND,    1, 1, 0, now - 31 * day);   /* yes */
+    tidy_ch(&m, 2, OCW_CHANNEL_KIND,    1, 1, 0, now - 29 * day);   /* visited this month */
+    tidy_ch(&m, 3, OCW_CHANNEL_KIND_DM, 1, 1, 0, now - 90 * day);   /* a DM */
+    tidy_ch(&m, 4, OCW_CHANNEL_KIND,    1, 0, 0, now - 90 * day);   /* in through a group */
+    tidy_ch(&m, 5, OCW_CHANNEL_KIND,    0, 0, 0, 0);                /* not joined */
+    tidy_ch(&m, 6, OCW_CHANNEL_KIND,    1, 1, 1, now - 90 * day);   /* archived */
+    tidy_ch(&m, 7, OCW_CHANNEL_KIND,    1, 1, 0, now - 60 * day);   /* yes, and older */
+    uint64_t ids[8] = { 0 };
+    CHECK(oca_model_tidy_candidates(&m, now, ids, 8) == 2 && ids[0] == 7 && ids[1] == 1);
+    CHECK(oca_model_tidy_candidates(&m, now, NULL, 0) == 2);   /* counted alone */
+    CHECK(m.visits_known == 1);
+    /* A group DM is a DM: left out with the rest. */
+    {
+        oca_ev g; memset(&g, 0, sizeof g);
+        g.type = OCA_EV_CHANNEL; g.channel_id = 8; g.op = OCW_CHANNEL_KIND_DM; g.status = 1; g.visit_known = 1;
+        g.last_visit = now - 90 * day; g.may_leave = 1; g.n_peers = 3; g.peers[0] = 1; g.peers[1] = 2; g.peers[2] = 3;
+        oca_model_apply(&m, &g);
+    }
+    CHECK(oca_model_tidy_candidates(&m, now, NULL, 0) == 2);
+    oca_model_free(&m);
+}
+
+/* The server's unread count, come after the newest message was read, is the
+ * badge; marking the conversation read clears it, the read marker where it was. */
+static void test_mark_read_server_count(void) {
+    oca_model m; oca_model_init(&m);
+    tidy_ch(&m, 1, OCW_CHANNEL_KIND, 1, 1, 0, 0);
+    oca_channel *c = oca_model_channel(&m, 1);
+    CHECK(c != NULL);
+    if (!c) { oca_model_free(&m); return; }
+    c->high_water = c->read_marker = 5;                  /* the newest, read here */
+    oca_ev e; memset(&e, 0, sizeof e);
+    e.type = OCA_EV_CHANNEL; e.channel_id = 1; e.op = OCW_CHANNEL_KIND; e.status = 1; e.is_public = 1; e.count = 2;
+    e.body = strdup("c");
+    oca_model_apply(&m, &e);                             /* the server's count, sent before */
+    free(e.body); free(e.topic);
+    c = oca_model_channel(&m, 1);
+    CHECK(c->unread == 2 && c->high_water == c->read_marker);
+    oca_model_mark_read(&m, 1);
+    CHECK(c->unread == 0 && c->read_marker == 5);
+    oca_model_free(&m);
+}
+
+/* A visit made here before the server's list arrives is kept: the list's
+ * older time does not offer the channel on screen for tidying. */
+static void test_tidy_visit_kept(void) {
+    oca_model m; oca_model_init(&m);
+    const uint64_t day = 24ull * 3600 * 1000, now = 100 * day;
+    tidy_ch(&m, 1, OCW_CHANNEL_KIND, 1, 1, 0, now - 31 * day);
+    oca_model_channel(&m, 1)->last_visit = now;                 /* opened here */
+    tidy_ch(&m, 1, OCW_CHANNEL_KIND, 1, 1, 0, now - 31 * day);  /* the list, sent before */
+    CHECK(oca_model_channel(&m, 1)->last_visit == now && oca_model_tidy_candidates(&m, now, NULL, 0) == 0);
+    tidy_ch(&m, 1, OCW_CHANNEL_KIND, 1, 1, 0, now + day);        /* a later visit elsewhere */
+    CHECK(oca_model_channel(&m, 1)->last_visit == now + day);
+    oca_model_free(&m);
+}
+
 static void test_emoji_aliases(void) {
     oca_model m; oca_model_init(&m);
     oca_ev b; memset(&b, 0, sizeof b); b.type = OCA_EV_EMOJI_BEGIN; oca_model_apply(&m, &b);
@@ -371,6 +481,22 @@ static void test_emoji_aliases(void) {
     oca_model_apply(&m, &b);
     emoji_ev(&m, "party", 12, NULL);
     CHECK(oca_model_custom_emoji(&m, "shipit") == 0);
+    oca_model_free(&m);
+}
+
+/* Signed in again, nobody else is present until the new session says so: the
+ * presence from before the line dropped is not shown as current. */
+static void test_presence_after_reconnect(void) {
+    oca_model m; oca_model_init(&m);
+    oca_ev a; memset(&a, 0, sizeof a); a.type = OCA_EV_AUTH_OK; a.user_id = 1;
+    oca_model_apply(&m, &a);
+    oca_ev p; memset(&p, 0, sizeof p); p.type = OCA_EV_PRESENCE; p.user_id = 2; p.status = OCW_PRESENCE_ONLINE;
+    oca_model_apply(&m, &p);
+    CHECK(oca_model_presence_of(&m, 2) == OCW_PRESENCE_ONLINE);
+    oca_model_apply(&m, &a);                                    /* back after a drop */
+    CHECK(oca_model_presence_of(&m, 2) == OCW_PRESENCE_OFFLINE && oca_model_presence_of(&m, 1) == OCW_PRESENCE_ONLINE);
+    oca_model_apply(&m, &p);                                    /* and said again */
+    CHECK(oca_model_presence_of(&m, 2) == OCW_PRESENCE_ONLINE);
     oca_model_free(&m);
 }
 
@@ -396,6 +522,14 @@ static void test_settings_snapshot_whole(void) {
     setting_ev(&m, "prefs", "t:1;N:1");
     CHECK(m.settings_synced && oca_model_setting(&m, "prefs") &&
           strcmp(oca_model_setting(&m, "prefs"), "t:1;N:1") == 0);
+    /* Another in its place: nothing it has too is ever missing, and what it has not goes. */
+    b.n_settings = 2;
+    oca_model_apply(&m, &b);
+    CHECK(oca_model_setting(&m, "prefs") && oca_model_setting(&m, "compose.emoticons"));
+    setting_ev(&m, "tour_done", "1");
+    CHECK(oca_model_setting(&m, "prefs") && strcmp(oca_model_setting(&m, "prefs"), "t:1;N:1") == 0);
+    setting_ev(&m, "prefs", "t:2");
+    CHECK(strcmp(oca_model_setting(&m, "prefs"), "t:2") == 0 && oca_model_setting(&m, "tour_done") && !oca_model_setting(&m, "compose.emoticons"));
     oca_model_free(&m);
 
     oca_model_init(&m);
@@ -422,6 +556,374 @@ static void call_state_ev(oca_model *m, uint64_t id, uint64_t at, uint64_t in, u
  * them off the asked list), is not; a history row marked missed counts when it
  * is newer than what was last seen; seeing them clears the count, and nothing
  * older than that is counted again. */
+/* Several invited at once: each answer paired with its address in order,
+ * created or refused, and one text naming both. */
+static void test_invite_batch(void) {
+    oca_model m; oca_model_init(&m);
+    oca_model_invite_batch_begin(&m, 2);
+    oca_model_invite_asked(&m, "a@example.test");
+    oca_model_invite_asked(&m, "b@example.test");
+    CHECK(!oca_model_invite_batch_done(&m));
+    oca_ev e; memset(&e, 0, sizeof e);
+    e.type = OCA_EV_INVITE; e.body = (char *)"0000"; e.op = OCW_ROLE_MEMBER;
+    oca_model_apply(&m, &e);
+    memset(&e, 0, sizeof e);
+    e.type = OCA_EV_ERROR; e.body = (char *)"admin op rejected";
+    oca_model_apply(&m, &e);
+    CHECK(oca_model_invite_batch_done(&m) && oca_model_invite_batch_created(&m) == 1);
+    char t[2000];
+    CHECK(oca_model_invitation_batch_text(&m, "ws.example.test", t, sizeof t) > 0);
+    CHECK(strstr(t, "Invited: a@example.test\n") && strstr(t, "Not invited: b@example.test (admin op rejected)"));
+    CHECK(strstr(t, "the address you were invited at"));
+    /* An answer after the batch is not taken for one of it. */
+    oca_model_invite_batch_end(&m);
+    CHECK(!oca_model_invite_batch_done(&m));
+    oca_model_free(&m);
+}
+
+/* Away when idle: over the time, away; input, back; off, never; a manual away
+ * left alone. */
+static void test_idle_presence(void) {
+    CHECK(oca_idle_presence(4 * 60000u, 5, 0, 0) == OCA_IDLE_NONE);       /* under: as is */
+    CHECK(oca_idle_presence(5 * 60000u, 5, 0, 0) == OCA_IDLE_AWAY);       /* over: away */
+    CHECK(oca_idle_presence(6 * 60000u, 5, 0, 1) == OCA_IDLE_NONE);       /* already */
+    CHECK(oca_idle_presence(1000, 5, 0, 1) == OCA_IDLE_ONLINE);           /* input: back */
+    CHECK(oca_idle_presence(3600000u, 0, 0, 0) == OCA_IDLE_NONE);         /* off */
+    CHECK(oca_idle_presence(3600000u, 5, 1, 0) == OCA_IDLE_NONE);         /* hers: left */
+    CHECK(oca_idle_presence(1000, 5, 1, 0) == OCA_IDLE_NONE);
+}
+
+/* Focus: started over a status, ended to put it back; a status changed during
+ * it left alone; run out on time; until turned off, never. */
+static void test_focus(void) {
+    oca_focus f = { 0 };
+    oca_focus_start(&f, 30, 1000, "\xF0\x9F\x8D\x94", "Lunch", 99);
+    CHECK(f.active && f.until_ms == 1000 + 30 * 60000u && !strcmp(f.prev_text, "Lunch") && f.prev_expires == 99);
+    CHECK(!oca_focus_expired(&f, 1000 + 29 * 60000u) && oca_focus_expired(&f, 1000 + 30 * 60000u));
+    CHECK(oca_focus_end(&f, OCA_FOCUS_TEXT) == 1 && !f.active);         /* still "Focusing": put back */
+    oca_focus_start(&f, 60, 0, "", "", 0);
+    CHECK(oca_focus_end(&f, "In a meeting") == 0);                      /* changed meanwhile: left */
+    oca_focus_start(&f, 0, 5000, "", "Lunch", 0);
+    CHECK(f.until_ms == 0 && !oca_focus_expired(&f, 5000 + 7ull * 86400000u));   /* until turned off */
+    oca_focus_start(&f, 30, 0, OCA_FOCUS_EMOJI, OCA_FOCUS_TEXT, 0);       /* again, during: keeps the first's */
+    CHECK(!strcmp(f.prev_text, "Lunch"));
+}
+
+/* The automatic "In a call" status: set on joining with none of your own,
+ * cleared on leaving only when it is still the automatic one. */
+static void test_auto_status_call(void) {
+    CHECK(oca_auto_status_call(1, "", "", 1, 0) == OCA_AUTO_STATUS_SET);
+    CHECK(oca_auto_status_call(1, "\xF0\x9F\x8D\x94", "Lunch", 1, 0) == OCA_AUTO_STATUS_NONE);   /* her own: left */
+    CHECK(oca_auto_status_call(1, "", "", 0, 0) == OCA_AUTO_STATUS_NONE);                            /* turned off */
+    CHECK(oca_auto_status_call(0, OCA_AUTO_STATUS_EMOJI, OCA_AUTO_STATUS_TEXT, 1, 1) == OCA_AUTO_STATUS_CLEAR);
+    CHECK(oca_auto_status_call(0, "", "Back soon", 1, 1) == OCA_AUTO_STATUS_NONE);  /* changed during the call: left */
+    CHECK(oca_auto_status_call(0, OCA_AUTO_STATUS_EMOJI, OCA_AUTO_STATUS_TEXT, 1, 0) == OCA_AUTO_STATUS_NONE);   /* another device's */
+}
+
+/* The read position from what has been on screen: forward only. */
+static void test_read_upto(void) {
+    const uint64_t on[] = { 41, 43, 42 };
+    CHECK(oca_read_upto(on, 3, 40) == 43);      /* the newest seen */
+    CHECK(oca_read_upto(on, 3, 50) == 50);      /* never back */
+    CHECK(oca_read_upto(NULL, 0, 7) == 7);      /* nothing on screen: as it was */
+}
+
+/* Smart punctuation as typed: the replacement for what is typed at the caret. */
+static void test_smart_punct(void) {
+    char out[16]; size_t st = 99;
+    CHECK(oca_smart_punct_typed(0, "say ", 4, 4, '"', &st, out, sizeof out) == 0);                    /* off */
+    CHECK(oca_smart_punct_typed(1, "say ", 4, 4, '"', &st, out, sizeof out) == 1 && st == 4 && !strcmp(out, "\xE2\x80\x9C"));
+    CHECK(oca_smart_punct_typed(1, "say \xE2\x80\x9Chi", 9, 9, '"', &st, out, sizeof out) == 1 && !strcmp(out, "\xE2\x80\x9D"));
+    CHECK(oca_smart_punct_typed(1, "", 0, 0, '\'', &st, out, sizeof out) == 1 && !strcmp(out, "\xE2\x80\x98"));
+    CHECK(oca_smart_punct_typed(1, "it", 2, 2, '\'', &st, out, sizeof out) == 1 && !strcmp(out, "\xE2\x80\x99"));   /* it’s */
+    CHECK(oca_smart_punct_typed(1, "(", 1, 1, '"', &st, out, sizeof out) == 1 && !strcmp(out, "\xE2\x80\x9C"));
+    CHECK(oca_smart_punct_typed(1, "a -", 3, 3, '-', &st, out, sizeof out) == 1 && st == 2 && !strcmp(out, "\xE2\x80\x94"));
+    CHECK(oca_smart_punct_typed(1, "b..", 3, 3, '.', &st, out, sizeof out) == 1 && st == 1 && !strcmp(out, "\xE2\x80\xA6"));
+    CHECK(oca_smart_punct_typed(1, "b.", 2, 2, '.', &st, out, sizeof out) == 0);                     /* two dots: not yet */
+    CHECK(oca_smart_punct_typed(1, "x -", 3, 3, '>', &st, out, sizeof out) == 1 && st == 2 && !strcmp(out, "\xE2\x86\x92"));
+    CHECK(oca_smart_punct_typed(1, "x <", 3, 3, '-', &st, out, sizeof out) == 1 && st == 2 && !strcmp(out, "\xE2\x86\x90"));
+    CHECK(oca_smart_punct_typed(1, "x =", 3, 3, '>', &st, out, sizeof out) == 1 && st == 2 && !strcmp(out, "\xE2\x87\x92"));
+    CHECK(oca_smart_punct_typed(1, "plain", 5, 5, 'x', &st, out, sizeof out) == 0);
+    /* Never in code: an open backtick, a closed span, a fence. */
+    CHECK(oca_smart_punct_typed(1, "`a -", 4, 4, '-', &st, out, sizeof out) == 0);
+    CHECK(oca_smart_punct_typed(1, "```\nsay ", 8, 8, '"', &st, out, sizeof out) == 0);
+    CHECK(oca_smart_punct_setting_on("on") && !oca_smart_punct_setting_on("off") && !oca_smart_punct_setting_on(NULL));
+}
+
+/* The workspace's channel name prefixes, as the setting carries them. */
+static void test_channel_prefixes(void) {
+    oca_channel_prefix p[OCA_CHANNEL_PREFIX_MAX];
+    int n = oca_channel_prefixes_parse("help-:Questions and support,proj-:A project,team-:A team's own channel", p, OCA_CHANNEL_PREFIX_MAX);
+    CHECK(n == 3 && !strcmp(p[0].prefix, "help-") && !strcmp(p[0].desc, "Questions and support") &&
+          !strcmp(p[2].prefix, "team-") && !strcmp(p[2].desc, "A team's own channel"));
+    /* No prefix, or one over 20 characters: skipped. No description: kept, bare. */
+    n = oca_channel_prefixes_parse(":nothing,abcdefghijklmnopqrstu-:too long,ops-", p, OCA_CHANNEL_PREFIX_MAX);
+    CHECK(n == 1 && !strcmp(p[0].prefix, "ops-") && p[0].desc[0] == '\0');
+    /* At most eight; empty: none. */
+    n = oca_channel_prefixes_parse("a:1,b:2,c:3,d:4,e:5,f:6,g:7,h:8,i:9", p, OCA_CHANNEL_PREFIX_MAX);
+    CHECK(n == 8 && !strcmp(p[7].prefix, "h"));
+    CHECK(oca_channel_prefixes_parse("", p, OCA_CHANNEL_PREFIX_MAX) == 0 && oca_channel_prefixes_parse(NULL, p, OCA_CHANNEL_PREFIX_MAX) == 0);
+}
+
+/* Activity's From: a person's item for People, an agent's for Agents, the
+ * workspace's own notice for Anyone alone. */
+static void user_ev(oca_model *m, uint64_t uid, const char *name, uint8_t agent, uint8_t system) {
+    oca_ev *e = oca_ev_new(OCA_EV_USER);
+    if (!e) return;
+    e->user_id = uid; e->body = strdup(name); e->user_agent = agent; e->user_system = system;
+    oca_model_apply(m, e);
+    oca_ev_free(e);
+}
+
+/* An app's bot is marked one on the roster; a message only you see is kept
+ * apart from what is stored -- the transcript and its unread count untouched
+ * -- newest last, the oldest going past the cap, and put away by its id. */
+static void test_app_bot_and_ephemeral(void) {
+    oca_model m; oca_model_init(&m);
+    oca_ev *e = oca_ev_new(OCA_EV_USER);
+    e->user_id = 9; e->body = strdup("Standup"); e->user_bot = 1;
+    oca_model_apply(&m, e);
+    oca_ev_free(e);
+    user_ev(&m, 3, "helper", 1, 0);
+    CHECK(oca_model_user_is_bot(&m, 9) && !oca_model_user_is_agent(&m, 9));
+    CHECK(!oca_model_user_is_bot(&m, 3) && oca_model_user_is_agent(&m, 3) && !oca_model_user_is_bot(&m, 77));
+    CHECK(oca_model_ephemeral(&m, 5) == NULL);
+    for (int i = 0; i < OCA_EPHEMERAL_MAX + 2; i++) {
+        e = oca_ev_new(OCA_EV_EPHEMERAL);
+        e->message_id = 100 + (uint64_t)i; e->channel_id = i % 2 ? 6 : 5; e->author_id = 9; e->server_time = 1000;
+        char said[24]; snprintf(said, sizeof said, "psst %d", i);
+        e->body = strdup(said);
+        oca_model_apply(&m, e);
+        CHECK(e->body == NULL);                       /* taken */
+        oca_ev_free(e);
+    }
+    CHECK(m.n_ephemerals == OCA_EPHEMERAL_MAX && m.ephemerals[0].id == 102);
+    const oca_ephemeral *x = oca_model_ephemeral(&m, 5);
+    CHECK(x && x->id == 116 && x->author_id == 9 && strcmp(x->body, "psst 16") == 0);
+    const oca_channel *c = oca_model_channel(&m, 5);
+    CHECK(!c || (c->n_msgs == 0 && c->unread == 0));
+    oca_model_ephemeral_dismiss(&m, 116);
+    x = oca_model_ephemeral(&m, 5);
+    CHECK(m.n_ephemerals == OCA_EPHEMERAL_MAX - 1 && x && x->id == 114);
+    oca_model_ephemeral_dismiss(&m, 4242);            /* none such: nothing */
+    CHECK(m.n_ephemerals == OCA_EPHEMERAL_MAX - 1);
+    oca_model_free(&m);
+}
+
+/* Apps' commands (docs/details/APPS.md §6): told for a conversation, they
+ * complete at a leading `/` -- one app's alone by its name, one two apps
+ * have by "/app/name" -- and a line naming one there is a run; elsewhere, or
+ * before the list has come, or "/me" and "/todo", it is a message. */
+static void test_app_commands(void) {
+    oca_model m; oca_model_init(&m);
+    oca_completion out[8]; int rs = -1, kind = -1;
+    CHECK(oca_complete(&m, "/st", out, 8, &rs, &kind) == 0);                  /* nothing told yet */
+    CHECK(oca_model_command_match(&m, 5, "/standup now") == NULL);
+    oca_ev *e = oca_ev_new(OCA_EV_APP_COMMANDS);
+    e->channel_id = 5;
+    e->n_app_cmds = 4;
+    e->app_cmds = calloc(4, sizeof *e->app_cmds);
+    oca_app_cmd *a = e->app_cmds;
+    a[0] = (oca_app_cmd){ 1, 91, OCW_APP_RUN_COMMAND, 1, 0, "standup", "Standup", "standup", "", "Post an update", "[today]" };
+    a[1] = (oca_app_cmd){ 1, 91, OCW_APP_RUN_COMMAND, 0, 0, "standup", "Standup", "deploy", "", "Ship it", "" };
+    a[2] = (oca_app_cmd){ 2, 92, OCW_APP_RUN_COMMAND, 0, 1, "ops", "Ops", "deploy", "", "Roll out", "" };
+    a[3] = (oca_app_cmd){ 1, 91, OCW_APP_RUN_GLOBAL, 0, 0, "standup", "Standup", "New update", "new_update", "", "" };
+    oca_model_apply(&m, e);
+    CHECK(e->app_cmds == NULL);                                               /* taken */
+    oca_ev_free(e);
+    CHECK(m.app_cmds_have && m.app_cmds_channel == 5 && m.n_app_cmds == 4);
+
+    size_t n = oca_complete(&m, "/st", out, 8, &rs, &kind);
+    CHECK(n == 2 && kind == OCA_AC_COMMAND && rs == 0 && strcmp(out[0].repl, "/standup") == 0 &&
+          strcmp(out[1].repl, "/standup/deploy") == 0 &&
+          strcmp(out[0].disp, "/standup [today]  Post an update (Standup)") == 0);
+    n = oca_complete(&m, "/", out, 8, &rs, &kind);
+    CHECK(n == 3);                                                            /* the shortcut is no command */
+    n = oca_complete(&m, "/ops/d", out, 8, &rs, &kind);
+    CHECK(n == 1 && strcmp(out[0].repl, "/ops/deploy") == 0);
+    n = oca_complete(&m, "/de", out, 8, &rs, &kind);
+    CHECK(n == 0);                                                            /* two apps: named in full */
+    CHECK(oca_complete(&m, "say /st", out, 8, &rs, &kind) == 0 || kind != OCA_AC_COMMAND);
+
+    const oca_app_cmd *hit = oca_model_command_match(&m, 5, "/standup today was fine");
+    CHECK(hit && hit->install_id == 1 && strcmp(hit->name, "standup") == 0);
+    hit = oca_model_command_match(&m, 5, "/ops/deploy web");
+    CHECK(hit && hit->install_id == 2);
+    CHECK(oca_model_command_match(&m, 5, "/deploy web") == NULL);             /* no alias */
+    CHECK(oca_model_command_match(&m, 5, "/standup/deploy") != NULL);
+    CHECK(oca_model_command_match(&m, 6, "/standup") == NULL);                /* another conversation */
+    CHECK(oca_model_command_match(&m, 5, "/home/me/notes.txt") == NULL);      /* a path, sent as written */
+    CHECK(oca_model_command_match(&m, 5, "standup") == NULL);
+    oca_model_free(&m);
+    CHECK(m.app_cmds == NULL && !m.app_cmds_have);
+}
+
+/* An app's blocks (MESSAGE_BLOCKS) land on their message wherever it is held,
+ * an empty list takes them away, and an ephemeral keeps its own. */
+static void test_message_blocks(void) {
+    oca_model m; oca_model_init(&m);
+    oca_ev *e = oca_ev_new(OCA_EV_CHANNEL);
+    e->channel_id = 5; e->body = strdup("general");
+    oca_model_apply(&m, e);
+    oca_ev_free(e);
+    e = oca_ev_new(OCA_EV_MESSAGE);
+    e->channel_id = 5; e->message_id = 70; e->author_id = 9; e->server_time = 1000; e->body = strdup("Standup");
+    oca_model_apply(&m, e);
+    oca_ev_free(e);
+    const oca_channel *c = oca_model_channel(&m, 5);
+    CHECK(c && c->n_msgs == 1 && c->msgs[0].blocks == NULL);
+    e = oca_ev_new(OCA_EV_MESSAGE_BLOCKS);
+    e->channel_id = 5; e->message_id = 70; e->blocks = strdup("[{\"type\":\"divider\"}]");
+    oca_model_apply(&m, e);
+    oca_ev_free(e);
+    c = oca_model_channel(&m, 5);
+    CHECK(c && c->n_msgs == 1 && c->msgs[0].blocks && !strcmp(c->msgs[0].blocks, "[{\"type\":\"divider\"}]"));
+    e = oca_ev_new(OCA_EV_MESSAGE_BLOCKS);
+    e->channel_id = 5; e->message_id = 70; e->blocks = strdup("");
+    oca_model_apply(&m, e);
+    oca_ev_free(e);
+    CHECK(c && c->msgs[0].blocks == NULL);
+    e = oca_ev_new(OCA_EV_EPHEMERAL);
+    e->message_id = 3; e->channel_id = 5; e->author_id = 9; e->body = strdup("Standup"); e->blocks = strdup("[]");
+    oca_model_apply(&m, e);
+    CHECK(e->blocks == NULL);
+    oca_ev_free(e);
+    const oca_ephemeral *x = oca_model_ephemeral(&m, 5);
+    CHECK(x && x->blocks && !strcmp(x->blocks, "[]"));
+    oca_model_free(&m);
+}
+
+/* An app's views as the daemon tells them (APP_VIEW): a modal opened is the
+ * only one, a push stacks, an update replaces in place, errors land on their
+ * view, a close takes the pushed ones with it, a clear takes all; Home tabs,
+ * one an app. The submitted values, as the frame carries them. */
+static void view_ev(oca_model *m, uint8_t op, uint64_t id, uint64_t bot, const char *json, const char *errs) {
+    oca_ev *e = oca_ev_new(OCA_EV_APP_VIEW);
+    e->app_op = op; e->message_id = id; e->app_install = 2; e->app_bot = bot;
+    e->body = strdup("Standup");
+    e->blocks = strdup(json ? json : "");
+    if (errs) e->app_errors = strdup(errs);
+    oca_model_apply(m, e);
+    oca_ev_free(e);
+}
+
+/* An external select's options (APPS.md §7.4): the request sent as the
+ * frame, and the answer kept for that request only, taken once. */
+static void test_app_options(void) {
+    oca_model m; oca_model_init(&m);
+    char *json = NULL, why[200];
+    CHECK(oca_model_take_app_options(&m, 3, &json, why, sizeof why) == 0);
+    oca_ev *e = oca_ev_new(OCA_EV_APP_OPTIONS);
+    e->req_id = 3; e->blocks = strdup("{\"options\":[]}"); e->body = strdup("");
+    oca_model_apply(&m, e);
+    oca_ev_free(e);
+    CHECK(oca_model_take_app_options(&m, 4, &json, why, sizeof why) == 0);
+    CHECK(oca_model_take_app_options(&m, 3, &json, why, sizeof why) == 1 && json && !strcmp(json, "{\"options\":[]}") && !why[0]);
+    free(json); json = NULL;
+    CHECK(oca_model_take_app_options(&m, 3, &json, why, sizeof why) == 0);
+    e = oca_ev_new(OCA_EV_APP_OPTIONS);
+    e->req_id = 5; e->blocks = strdup(""); e->body = strdup("Shop did not answer in time.");
+    oca_model_apply(&m, e);
+    oca_ev_free(e);
+    CHECK(oca_model_take_app_options(&m, 5, &json, why, sizeof why) == 1 && !json && !strcmp(why, "Shop did not answer in time."));
+    oca_model_free(&m);
+}
+
+static void test_app_views(void) {
+    oca_model m; oca_model_init(&m);
+    CHECK(oca_model_modal(&m) == NULL);
+    view_ev(&m, OCW_APP_VIEW_OPEN, 10, 5, "{\"a\":1}", NULL);
+    CHECK(m.n_modals == 1 && oca_model_modal(&m)->id == 10 && !strcmp(oca_model_modal(&m)->app_name, "Standup"));
+    view_ev(&m, OCW_APP_VIEW_PUSH, 11, 5, "{\"b\":1}", NULL);
+    view_ev(&m, OCW_APP_VIEW_PUSH, 12, 5, "{\"c\":1}", NULL);
+    CHECK(m.n_modals == 3 && oca_model_modal(&m)->id == 12);
+    view_ev(&m, OCW_APP_VIEW_ERRORS, 11, 5, NULL, "{\"note\":\"Say more\"}");
+    CHECK(m.modals[1].errors && strstr(m.modals[1].errors, "Say more") && !m.modals[2].errors);
+    view_ev(&m, OCW_APP_VIEW_UPDATE, 11, 5, "{\"b\":2}", NULL);
+    CHECK(!strcmp(m.modals[1].json, "{\"b\":2}") && !m.modals[1].errors);
+    view_ev(&m, OCW_APP_VIEW_CLOSE, 11, 5, NULL, NULL);
+    CHECK(m.n_modals == 1 && oca_model_modal(&m)->id == 10);
+    view_ev(&m, OCW_APP_VIEW_OPEN, 20, 5, "{}", NULL);
+    CHECK(m.n_modals == 1 && oca_model_modal(&m)->id == 20);
+    view_ev(&m, OCW_APP_VIEW_CLEAR, 20, 5, NULL, NULL);
+    CHECK(m.n_modals == 0 && oca_model_modal(&m) == NULL);
+    view_ev(&m, OCW_APP_VIEW_HOME, 30, 5, "{\"type\":\"home\"}", NULL);
+    view_ev(&m, OCW_APP_VIEW_HOME, 31, 6, "{\"type\":\"home\",\"x\":1}", NULL);
+    view_ev(&m, OCW_APP_VIEW_HOME, 30, 5, "{\"type\":\"home\",\"y\":1}", NULL);
+    CHECK(m.n_homes == 2 && oca_model_home(&m, 5) && strstr(oca_model_home(&m, 5)->json, "\"y\"") && oca_model_home(&m, 7) == NULL);
+    /* A picker's names as the daemon's ids. */
+    static oca_member us[2];
+    memset(us, 0, sizeof us);
+    us[0].user_id = 3; snprintf(us[0].name, sizeof us[0].name, "Ada");
+    us[1].user_id = 4; snprintf(us[1].name, sizeof us[1].name, "Bea"); us[1].disabled = 1;
+    static oca_channel cs[2];
+    memset(cs, 0, sizeof cs);
+    cs[0].channel_id = 10; cs[0].name = (char *)"general"; cs[0].kind = OCW_CHANNEL_KIND;
+    cs[1].channel_id = 11; cs[1].kind = OCW_CHANNEL_KIND_DM; cs[1].peer_id = 3;
+    oca_member *ou = m.users; size_t onu = m.n_users; oca_channel *oc = m.channels; size_t onc = m.n_channels;
+    m.users = us; m.n_users = 2; m.channels = cs; m.n_channels = 2;
+    char ids[128], why[96];
+    CHECK(oca_views_pick(&m, OCT_EL_USERS_SELECT, 0, " @ada ", ids, sizeof ids, why, sizeof why) == 0 && !strcmp(ids, "U3"));
+    CHECK(oca_views_pick(&m, OCT_EL_USERS_SELECT, 0, "Bea", ids, sizeof ids, why, sizeof why) == -1 && !strcmp(why, "no person is named Bea"));
+    CHECK(oca_views_pick(&m, OCT_EL_CONVERSATIONS_SELECT, 1, "#General, Ada", ids, sizeof ids, why, sizeof why) == 0 && !strcmp(ids, "C10\nD11"));
+    CHECK(oca_views_pick(&m, OCT_EL_CHANNELS_SELECT, 0, "general, Ada", ids, sizeof ids, why, sizeof why) == -1);
+    CHECK(oca_views_pick(&m, OCT_EL_CHANNELS_SELECT, 0, "", ids, sizeof ids, why, sizeof why) == 0 && !ids[0]);
+    m.users = ou; m.n_users = onu; m.channels = oc; m.n_channels = onc;
+    char *vals = NULL;
+    CHECK(oca_views_value_add(&vals, 0, 0, "hi") == 0 && oca_views_value_add(&vals, 2, -1, "w\nc") == 0);
+    CHECK(vals && !strcmp(vals, "0\x1f" "0\x1f" "hi\x1e" "2\x1f" "-1\x1f" "w\nc"));
+    free(vals);
+    oca_model_free(&m);
+}
+
+/* Every template is whole: what it fills fits the daemon's limits, its message
+ * is there to be pinned, and each sets what its name says. */
+static void test_channel_templates(void) {
+    static const char *const NAMES[] = { "Project", "Help requests", "Team", "Announcements", "Bug triage", "Onboarding" };
+    size_t n = 0;
+    for (const oca_channel_template *t; (t = oca_channel_template_at(n)); n++) {
+        CHECK(n < 6 && !strcmp(t->name, NAMES[n]));
+        CHECK(t->topic[0] && strlen(t->topic) <= OCW_MAX_TOPIC && !strchr(t->topic, '\n'));
+        CHECK(t->description[0] && strlen(t->description) <= OCW_MAX_DESCRIPTION);
+        CHECK(t->pinned[0] && strlen(t->pinned) <= OCW_MAX_BODY_SIZE);
+        CHECK(t->managers_post == !strcmp(t->name, "Announcements"));
+        CHECK(t->n_bookmarks == (!strcmp(t->name, "Project") ? 2 : 0));
+        for (int i = 0; i < t->n_bookmarks; i++) CHECK(t->bookmarks[i].title[0] && !strncmp(t->bookmarks[i].address, "https://", 8));
+    }
+    CHECK(n == 6);
+    const oca_channel_template *p = oca_channel_template_at(0);
+    CHECK(!strcmp(p->topic, "What we're building and by when") && !strcmp(p->bookmarks[0].title, "Plan") && !strcmp(p->bookmarks[1].title, "Tracker"));
+    CHECK(strstr(oca_channel_template_at(1)->pinned, "How to ask") && strstr(oca_channel_template_at(2)->pinned, "Team norms"));
+}
+
+static void test_activity_from(void) {
+    oca_model m; oca_model_init(&m);
+    m.user_id = 1;
+    user_ev(&m, 2, "bob", 0, 0);
+    user_ev(&m, 3, "helper", 1, 0);
+    user_ev(&m, 4, "OpenChime", 0, 1);
+    oca_activity_view bob = { .kind = OCW_ACT_MENTION, .actor_id = 2 };
+    oca_activity_view helper = { .kind = OCW_ACT_MENTION, .actor_id = 3 };
+    oca_activity_view notice = { .kind = OCW_ACT_MENTION, .actor_id = 4 };
+    CHECK(oca_model_activity_from(&m, &bob, OCA_ACT_FROM_ANYONE) && oca_model_activity_from(&m, &helper, OCA_ACT_FROM_ANYONE) &&
+          oca_model_activity_from(&m, &notice, OCA_ACT_FROM_ANYONE));
+    CHECK(oca_model_activity_from(&m, &bob, OCA_ACT_FROM_PEOPLE) && !oca_model_activity_from(&m, &helper, OCA_ACT_FROM_PEOPLE) &&
+          !oca_model_activity_from(&m, &notice, OCA_ACT_FROM_PEOPLE));
+    CHECK(!oca_model_activity_from(&m, &bob, OCA_ACT_FROM_AGENTS) && oca_model_activity_from(&m, &helper, OCA_ACT_FROM_AGENTS) &&
+          !oca_model_activity_from(&m, &notice, OCA_ACT_FROM_AGENTS));
+    oca_model_free(&m);
+}
+
+/* A preferred device: none, as preferred, gone, or there but not in use. */
+static void test_audio_pref_check(void) {
+    const uint32_t here[3] = { 11, 22, 33 };
+    CHECK(oca_audio_pref_check(0, here, 3, 11) == OCA_APREF_NONE);
+    CHECK(oca_audio_pref_check(22, here, 3, 22) == OCA_APREF_OK);
+    CHECK(oca_audio_pref_check(44, here, 3, 11) == OCA_APREF_ABSENT);
+    CHECK(oca_audio_pref_check(44, NULL, 0, 0) == OCA_APREF_ABSENT);
+    CHECK(oca_audio_pref_check(33, here, 3, 11) == OCA_APREF_NOT_SELECTED);
+}
+
 static void test_missed_calls_model(void) {
     oca_model m; oca_model_init(&m);
     m.user_id = 5;
@@ -461,6 +963,20 @@ static void lr_msg(oca_model *m, uint64_t ch, uint64_t id, uint8_t kind) {
     e.type = OCA_EV_MESSAGE; e.channel_id = ch; e.message_id = id; e.author_id = 2;
     e.server_time = 1000 + id; e.msg_kind = kind; e.body = strdup("said");
     oca_model_apply(m, &e); free(e.body); e.body = NULL;
+}
+/* What the channel list had counted when a conversation was first seen, loaded
+ * after, raises the notification mark past it; what came after the list does
+ * not. */
+static void test_notify_mark_listed(void) {
+    oca_model m; oca_model_init(&m);
+    for (uint64_t id = 1; id <= 3; id++) lr_msg(&m, 10, id, OCW_MSG_KIND_MESSAGE);   /* at 1001, 1002, 1003 */
+    const oca_channel *c = oca_model_channel(&m, 10);
+    CHECK(c && c->n_msgs == 3);
+    CHECK(oca_model_notify_mark(c, 0, 1002) == 2);    /* only the third is new */
+    CHECK(oca_model_notify_mark(c, 0, 0) == 0);       /* no listed time: the mark as it was */
+    CHECK(oca_model_notify_mark(c, 3, 1002) == 3);    /* never lowered */
+    CHECK(oca_model_notify_mark(c, 1, 1003) == 3);    /* all of it listed */
+    oca_model_free(&m);
 }
 static void lr_delete(oca_model *m, uint64_t ch, uint64_t id) {
     oca_ev e;
@@ -593,7 +1109,9 @@ static void search_ev(oca_model *m, uint64_t message_id, uint8_t status) {
 static void test_search_truncated(void) {
     oca_model m; oca_model_init(&m);
     oca_model_search_begin(&m, "q");
+    CHECK(m.search_answered == 0);                    /* asked, not yet answered */
     search_ev(&m, 10, 0); search_ev(&m, 11, 1);       /* a page of two, truncated */
+    CHECK(m.search_answered == 1);
     CHECK(m.search_truncated == 1 && m.n_search == 2);
     search_ev(&m, 12, 0); search_ev(&m, 13, 0);       /* the next page, complete */
     CHECK(m.search_truncated == 0 && m.n_search == 4);
@@ -601,6 +1119,34 @@ static void test_search_truncated(void) {
     CHECK(m.search_truncated == 1);
     search_ev(&m, 0, 0);                              /* an empty page */
     CHECK(m.search_truncated == 0 && m.n_search == 5);
+    /* A query that matches nothing is answered too: an empty page, no hits. */
+    oca_model_search_begin(&m, "nothing");
+    CHECK(m.search_answered == 0 && m.n_search == 0);
+    search_ev(&m, 0, 0);
+    CHECK(m.search_answered == 1 && m.n_search == 0);
+    oca_model_free(&m);
+}
+
+/* Two asks for the Activity list in flight (All, then a filter chosen at once):
+ * the first answer's rows and end are the superseded request's; the list is the
+ * second's, and it is loading until the second's end. */
+static void test_activity_superseded(void) {
+    oca_model m; oca_model_init(&m);
+    oca_ev e;
+    oca_model_activity_begin(&m);                     /* All */
+    oca_model_activity_begin(&m);                     /* Unreads, before All's answer */
+    memset(&e, 0, sizeof e); e.type = OCA_EV_ACTIVITY; e.status = OCW_ACT_MENTION; e.message_id = 1; e.channel_id = 9; e.user_id = 2;
+    oca_model_apply(&m, &e);                          /* All's row */
+    memset(&e, 0, sizeof e); e.type = OCA_EV_ACTIVITY_END; oca_model_apply(&m, &e);
+    CHECK(m.n_activity == 0 && m.activity_loading == 1);
+    memset(&e, 0, sizeof e); e.type = OCA_EV_ACTIVITY; e.status = OCW_ACT_UNREAD; e.message_id = 2; e.channel_id = 9; e.user_id = 2;
+    oca_model_apply(&m, &e);                          /* Unreads' row */
+    memset(&e, 0, sizeof e); e.type = OCA_EV_ACTIVITY_END; oca_model_apply(&m, &e);
+    CHECK(m.n_activity == 1 && m.activity && m.activity[0].kind == OCW_ACT_UNREAD && m.activity_loading == 0);
+    /* A drop answers nothing that was asked: not loading for ever. */
+    oca_model_activity_begin(&m);
+    memset(&e, 0, sizeof e); e.type = OCA_EV_DISCONNECTED; oca_model_apply(&m, &e);
+    CHECK(m.activity_pending == 0 && m.activity_loading == 0);
     oca_model_free(&m);
 }
 
@@ -1656,6 +2202,217 @@ static void test_table_preview(void) {
     oca_model_free(&m);
 }
 
+/* A draft written while signed out survives the list a sign-in brings (the
+ * server has not had it yet); the next list decides. One written while signed
+ * in is the server's to drop. */
+static void test_offline_draft(void) {
+    oca_model m; oca_model_init(&m);
+    m.authed = 0;
+    oca_model_draft_local(&m, 5, 0, "typed while away");
+    m.authed = 1;
+    oca_model_draft_local(&m, 6, 0, "typed while here");
+    oca_ev e;
+    oca_model_drafts_begin(&m);
+    memset(&e, 0, sizeof e); e.type = OCA_EV_DRAFTS_END;
+    oca_model_apply(&m, &e);
+    CHECK(oca_model_draft(&m, 5, 0) && !strcmp(oca_model_draft(&m, 5, 0), "typed while away"));
+    CHECK(!oca_model_draft(&m, 6, 0) || !oca_model_draft(&m, 6, 0)[0]);
+    oca_model_drafts_begin(&m);
+    oca_model_apply(&m, &e);
+    CHECK(!oca_model_draft(&m, 5, 0) || !oca_model_draft(&m, 5, 0)[0]);
+    oca_model_free(&m);
+}
+
+/* Getting back into a call (PROTOCOL.md §5.17): the next try's time is kept
+ * while it waits, and cleared once back in; a rejoin that turned the camera
+ * back on bumps the sequence the frontend starts it again on, and one that did
+ * not leaves it. */
+static void test_call_camera_resume(void) {
+    oca_model m; oca_model_init(&m);
+    oca_ev e;
+    oca_call_view *v = calloc(1, sizeof *v);
+    v->call_id = 77; v->n_parts = 1; v->parts[0] = 1;
+    memset(&e, 0, sizeof e); e.type = OCA_EV_CALL_JOINED; e.call_id = 77; e.call = v;
+    oca_model_apply(&m, &e);
+    CHECK(m.in_call && m.call_cam_seq == 0);
+    memset(&e, 0, sizeof e); e.type = OCA_EV_CALL_REJOINING; e.call_id = 77; e.server_time = 0;
+    oca_model_apply(&m, &e);
+    CHECK(!m.in_call && m.call_rejoining == 77 && m.call_rejoin_next_ms == 0);
+    e.server_time = 123456;
+    oca_model_apply(&m, &e);
+    CHECK(m.call_rejoining == 77 && m.call_rejoin_next_ms == 123456);
+    memset(&e, 0, sizeof e); e.type = OCA_EV_CALL_JOINED; e.call_id = 77; e.call = v; e.op = 1;
+    oca_model_apply(&m, &e);
+    CHECK(m.in_call && !m.call_rejoining && m.call_rejoin_next_ms == 0 && m.call_back_seq == 1 && m.call_cam_seq == 1);
+    memset(&e, 0, sizeof e); e.type = OCA_EV_CALL_REJOINING; e.call_id = 77;
+    oca_model_apply(&m, &e);
+    memset(&e, 0, sizeof e); e.type = OCA_EV_CALL_JOINED; e.call_id = 77; e.call = v; e.op = 0;
+    oca_model_apply(&m, &e);
+    CHECK(m.in_call && m.call_back_seq == 2 && m.call_cam_seq == 1);
+    free(v);
+    oca_model_free(&m);
+}
+
+/* The safety words of an encrypted DM (PRIVATE-DM.md §5): seven words of the EFF
+ * list, the same from either end, different when a key or an id differs, and
+ * for fixed inputs the sequence a second implementation of the derivation gave,
+ * so it cannot drift. */
+static int on_list(const char *w, size_t n) {
+    for (int i = 0; i < OCA_EFF_WORDS; i++)
+        if (strlen(oca_eff_words[i]) == n && !memcmp(oca_eff_words[i], w, n)) return 1;
+    return 0;
+}
+static void test_pdm_safety_words(void) {
+    uint8_t k1[32], k2[32], k3[32];
+    memset(k1, 0x11, 32); memset(k2, 0x22, 32); memset(k3, 0x23, 32);
+    char a[OCA_PDM_SAFETY_LEN], b[OCA_PDM_SAFETY_LEN], c[OCA_PDM_SAFETY_LEN], d[OCA_PDM_SAFETY_LEN];
+    oca_pdm_safety_words(7, k1, 9, k2, a);
+    oca_pdm_safety_words(9, k2, 7, k1, b);
+    CHECK(!strcmp(a, b));
+    CHECK(!strcmp(a, "lurk brought snaking presuming recolor gallantly steering"));
+    int words = 0;
+    for (const char *p = a; *p; ) {
+        const char *e = strchr(p, ' ');
+        size_t n = e ? (size_t)(e - p) : strlen(p);
+        CHECK(on_list(p, n));
+        words++;
+        p += n + (e ? 1 : 0);
+    }
+    CHECK(words == OCA_PDM_SAFETY_WORDS);
+    oca_pdm_safety_words(7, k1, 9, k3, c);      /* the other key differs */
+    oca_pdm_safety_words(7, k1, 10, k2, d);     /* the other id differs */
+    CHECK(strcmp(a, c) != 0 && strcmp(a, d) != 0);
+}
+
+/* Named drafts (REQ-223) are kept by id beside the composer's draft: one
+ * arriving does not overwrite the composer's, the composer's does not
+ * overwrite them, they list newest first, an empty body removes one, and a
+ * list that no longer mentions one drops it. */
+static void named_ev(oca_model *m, uint64_t id, uint64_t cid, uint64_t at, const char *name, const char *body) {
+    oca_ev e; memset(&e, 0, sizeof e);
+    e.type = OCA_EV_DRAFT; e.channel_id = cid; e.server_time = at;
+    e.body = (char *)body; e.draft_id = id; e.draft_name = (char *)name;
+    oca_model_apply(m, &e);
+}
+static void test_named_drafts(void) {
+    oca_model m; oca_model_init(&m);
+    m.authed = 1;
+    oca_model_draft_local(&m, 5, 0, "in the box");
+    named_ev(&m, 41, 5, 100, "plan", "set aside");
+    named_ev(&m, 42, 5, 200, "later", "for later");
+    named_ev(&m, 43, 6, 300, "elsewhere", "other room");
+    CHECK(oca_model_draft(&m, 5, 0) && !strcmp(oca_model_draft(&m, 5, 0), "in the box"));
+    const oca_draft_view *l[10];
+    CHECK(oca_model_named_drafts(&m, 5, l, 10) == 2);
+    CHECK(l[0]->id == 42 && !strcmp(l[0]->name, "later") && l[1]->id == 41 && !strcmp(l[1]->body, "set aside"));
+    oca_model_draft_local(&m, 5, 0, "changed in the box");
+    CHECK(oca_model_named_drafts(&m, 5, l, 10) == 2 && !strcmp(l[1]->body, "set aside"));
+    named_ev(&m, 41, 5, 400, "plan", "set aside again");    /* replaced by id */
+    CHECK(oca_model_named_drafts(&m, 5, l, 10) == 2 && l[0]->id == 41 && !strcmp(l[0]->body, "set aside again"));
+    named_ev(&m, 42, 5, 500, "later", "");                  /* deleted by id */
+    CHECK(oca_model_named_drafts(&m, 5, l, 10) == 1 && l[0]->id == 41);
+    CHECK(oca_model_draft(&m, 5, 0) && !strcmp(oca_model_draft(&m, 5, 0), "changed in the box"));
+    /* A list that names only 43 drops 41; the composer's was written signed in, so it goes too. */
+    oca_model_drafts_begin(&m);
+    named_ev(&m, 43, 6, 300, "elsewhere", "other room");
+    oca_ev e; memset(&e, 0, sizeof e); e.type = OCA_EV_DRAFTS_END;
+    oca_model_apply(&m, &e);
+    CHECK(oca_model_named_drafts(&m, 5, l, 10) == 0 && oca_model_named_drafts(&m, 6, l, 10) == 1);
+    CHECK(!oca_model_has_draft(&m, 6));                     /* a named one is not the composer's */
+    oca_model_free(&m);
+}
+
+/* Out of a private channel: what was loaded goes and it is forgotten (out of
+ * the lists); added again, it is back. A public one left stays readable. */
+static void test_private_left(void) {
+    oca_model m; oca_model_init(&m);
+    oca_ev e;
+    for (int k = 0; k < 2; k++) {
+        memset(&e, 0, sizeof e); e.type = OCA_EV_CHANNEL; e.channel_id = 80 + (uint64_t)k; e.status = 1; e.op = OCW_CHANNEL_KIND;
+        e.is_public = (uint8_t)k; e.body = strdup(k ? "open" : "closed");
+        oca_model_apply(&m, &e); free(e.body); e.body = NULL;
+        memset(&e, 0, sizeof e); e.type = OCA_EV_MESSAGE; e.channel_id = 80 + (uint64_t)k; e.message_id = 10 + (uint64_t)k; e.author_id = 2;
+        e.server_time = 1000; e.body = strdup("said in it");
+        oca_model_apply(&m, &e); free(e.body); e.body = NULL;
+        memset(&e, 0, sizeof e); e.type = OCA_EV_CHANNEL; e.channel_id = 80 + (uint64_t)k; e.status = 0; e.op = OCW_CHANNEL_KIND;
+        e.is_public = (uint8_t)k; e.body = strdup(k ? "open" : "closed");
+        oca_model_apply(&m, &e); free(e.body); e.body = NULL;
+    }
+    const oca_channel *priv = oca_model_channel(&m, 80), *pub = oca_model_channel(&m, 81);
+    CHECK(priv && priv->forgotten && priv->n_msgs == 0);
+    CHECK(pub && !pub->forgotten && pub->n_msgs == 1);
+    memset(&e, 0, sizeof e); e.type = OCA_EV_CHANNEL; e.channel_id = 80; e.status = 1; e.op = OCW_CHANNEL_KIND; e.body = strdup("closed");
+    oca_model_apply(&m, &e); free(e.body); e.body = NULL;
+    priv = oca_model_channel(&m, 80);
+    CHECK(priv && !priv->forgotten);
+    oca_model_free(&m);
+}
+
+/* A conversation's time follows what arrives, so the lists order by it and
+ * show it; an older message (a backfill) never moves it back. An encrypted
+ * DM's list row shows no line of what was said in it. */
+static void test_list_time_live(void) {
+    oca_model m; oca_model_init(&m);
+    oca_ev e;
+    memset(&e, 0, sizeof e); e.type = OCA_EV_CHANNEL; e.channel_id = 74; e.status = 1; e.op = OCW_CHANNEL_KIND_DM;
+    e.body = strdup("");
+    oca_model_apply(&m, &e); free(e.body); e.body = NULL;
+    memset(&e, 0, sizeof e); e.type = OCA_EV_CHANNEL; e.channel_id = 75; e.status = 1; e.op = OCW_CHANNEL_KIND_DM; e.e2e = 1;
+    e.body = strdup("");
+    oca_model_apply(&m, &e); free(e.body); e.body = NULL;
+    uint64_t at[3] = { 5000, 3000, 7000 };
+    for (int i = 0; i < 3; i++) {
+        memset(&e, 0, sizeof e); e.type = OCA_EV_MESSAGE; e.channel_id = 74; e.message_id = (uint64_t)(10 + i); e.author_id = 2;
+        e.server_time = at[i]; e.body = strdup("said");
+        oca_model_apply(&m, &e); free(e.body); e.body = NULL;
+        const oca_channel *c = oca_model_channel(&m, 74);
+        CHECK(c && c->last_message_at == (i == 2 ? 7000u : 5000u));
+    }
+    memset(&e, 0, sizeof e); e.type = OCA_EV_MESSAGE; e.channel_id = 75; e.message_id = 20; e.author_id = 2;
+    e.server_time = 8000; e.body = strdup("sealed words");
+    oca_model_apply(&m, &e); free(e.body); e.body = NULL;
+    const oca_channel *c = oca_model_channel(&m, 75);
+    CHECK(c && c->preview[0] == 0 && c->last_message_at == 8000 && c->n_msgs == 1);
+    oca_model_free(&m);
+}
+
+/* The Threads view keeps the server's order, newest activity first, however its
+ * threads arrive: one told of live goes to its place, and a list again re-sorts. */
+static void test_threads_order(void) {
+    oca_model m; oca_model_init(&m);
+    oca_ev e;
+    uint64_t at[3] = { 1000, 3000, 2000 };
+    for (int i = 0; i < 3; i++) {
+        memset(&e, 0, sizeof e); e.type = OCA_EV_THREAD_SUMMARY; e.channel_id = 1; e.message_id = (uint64_t)(10 + i);
+        e.following = 1; e.pinned_at = at[i]; e.body = strdup("t");
+        oca_model_apply(&m, &e); free(e.body);
+    }
+    CHECK(m.n_threads == 3 && m.threads[0].root_id == 11 && m.threads[1].root_id == 12 && m.threads[2].root_id == 10);
+    /* The oldest gets a new reply: first. */
+    memset(&e, 0, sizeof e); e.type = OCA_EV_THREAD_SUMMARY; e.channel_id = 1; e.message_id = 10; e.following = 1; e.pinned_at = 4000; e.body = strdup("t");
+    oca_model_apply(&m, &e); free(e.body);
+    CHECK(m.threads[0].root_id == 10 && m.threads[1].root_id == 11);
+    oca_model_free(&m);
+}
+
+/* A move done (MESSAGE_MOVED): the model names the message and counts it, so
+ * the app says "Moved to" only once the server has moved it. */
+static void test_moved_told(void) {
+    oca_model m; oca_model_init(&m);
+    oca_ev e;
+    memset(&e, 0, sizeof e); e.type = OCA_EV_CHANNEL; e.channel_id = 76; e.status = 1; e.body = strdup("");
+    oca_model_apply(&m, &e); free(e.body); e.body = NULL;
+    memset(&e, 0, sizeof e); e.type = OCA_EV_MESSAGE; e.channel_id = 76; e.message_id = 30; e.author_id = 2;
+    e.server_time = 1000; e.body = strdup("moving");
+    oca_model_apply(&m, &e); free(e.body); e.body = NULL;
+    uint32_t before = m.moved_seq;
+    memset(&e, 0, sizeof e); e.type = OCA_EV_MESSAGE_MOVED; e.channel_id = 76; e.message_id = 30; e.to_channel = 77;
+    oca_model_apply(&m, &e);
+    const oca_channel *c = oca_model_channel(&m, 76);
+    CHECK(m.moved_seq == before + 1 && m.moved_mid == 30 && c && c->n_msgs == 0);
+    oca_model_free(&m);
+}
+
 /* The workspace's settings (WORKSPACE_SETTINGS): held as told, read by key,
  * replaced whole by the next. */
 static void test_workspace_settings_model(void) {
@@ -2199,7 +2956,7 @@ static void test_time_preview(void) {
         tzset();
         oca_model m; oca_model_init(&m);
         oca_model_set_clock12(&m, Z[k].h12);
-        oct_rt_clock want_clock = { Z[k].off, !Z[k].h12, 0, now };
+        oct_rt_clock want_clock = { Z[k].off, !Z[k].h12, 0, now, NULL };
         char want[64], line[128];
         int64_t lm = now / 1000 + Z[k].off * 60;
         int hh = (int)(((lm % 86400) + 86400) % 86400 / 3600), mi = (int)(((lm % 3600) + 3600) % 3600 / 60);
@@ -2331,6 +3088,8 @@ static void test_spoiler_preview(void) {
     memset(&e, 0, sizeof e); e.type = OCA_EV_ACTIVITY; e.message_id = 6; e.channel_id = 75; e.user_id = 2;
     e.body = strdup(hid); oca_model_apply(&m, &e); free(e.body);
     CHECK(m.n_activity == 1);
+    memset(&e, 0, sizeof e); e.type = OCA_EV_ACTIVITY_END; oca_model_apply(&m, &e);
+    CHECK(m.activity_loading == 0 && m.activity_pending == 0);
     if (m.n_activity == 1) {
         oca_model_line(&m, m.activity[0].actor_id, NULL, m.activity[0].action, m.activity[0].text, line, sizeof line);
         CHECK(strcmp(line, want) == 0);
@@ -2848,6 +3607,270 @@ static void test_search_target(void) {
     oca_model_free(&m);
 }
 
+/* The workspace's pins (pinned_channels): first, in its order, a channel once
+ * even when starred too, public only; closed and opened again through the
+ * options as they are stored. */
+/* `o` stored and read back, each setting within the daemon's cap. */
+static void sb_stored(const oca_sidebar_opts *o, oca_sidebar_opts *back) {
+    char enc[4096];
+    oca_sidebar_opts_defaults(back);
+    for (int k = 0; k < OCA_SB_KEYS; k++) {
+        if (k) oca_sidebar_ids_encode(o, k, enc, sizeof enc);
+        else oca_sidebar_opts_encode(o, enc, sizeof enc);
+        CHECK(strlen(enc) <= OCW_SETTING_VALUE_MAX && strlen(oca_sidebar_key(k)) <= OCW_SETTING_KEY_MAX);
+        if (k) oca_sidebar_ids_parse(back, k, enc);
+        else CHECK(oca_sidebar_opts_parse(back, enc) == 1);
+    }
+}
+
+/* The sidebar's settings at every limit it promises: thirty-two starred, eight
+ * sections of thirty-two, each name as long as it may be and each id as large as
+ * an id gets. Nothing is dropped; one more is refused, and moves nothing. A value
+ * from before the ids had settings of their own still reads whole. */
+static void test_sidebar_limits(void) {
+    oca_sidebar_opts o, back; oca_sidebar_opts_defaults(&o);
+    uint64_t id = UINT64_MAX;
+    for (unsigned i = 0; i < OCA_SB_STARRED_MAX; i++) CHECK(oca_sidebar_toggle_star(&o, id - i) == 1);
+    for (unsigned s = 0; s < OCA_SB_CUSTOM_MAX; s++) {
+        char name[OCA_SB_NAME_MAX + 8];
+        snprintf(name, sizeof name, "%u-abcdefghijklmnopqrstuvwxyzabcdefgh", s);
+        CHECK(oca_sidebar_section_add(&o, name) == (int)s);
+        for (unsigned i = 0; i < OCA_SB_CUSTOM_IDS; i++) CHECK(oca_sidebar_assign(&o, id - 1000 * (s + 1) - i, (int)s) == 1);
+        oca_sb_set_sort(&o, OCA_SB_CUSTOM_BASE + (int)s, OCA_SB_SORT_UNREAD);
+    }
+    o.unreads_only = o.hide_muted = o.private_apart = o.mentions_first = 1; o.folder_collapsed = 0xFFFF;
+    sb_stored(&o, &back);
+    CHECK(back.n_starred == OCA_SB_STARRED_MAX && !memcmp(back.starred, o.starred, sizeof o.starred) && back.n_custom == OCA_SB_CUSTOM_MAX);
+    for (unsigned s = 0; s < OCA_SB_CUSTOM_MAX; s++)
+        CHECK(back.custom[s].n_ids == OCA_SB_CUSTOM_IDS && !strcmp(back.custom[s].name, o.custom[s].name) &&
+              !memcmp(back.custom[s].ids, o.custom[s].ids, sizeof o.custom[s].ids) && back.custom[s].sort == OCA_SB_SORT_UNREAD);
+    CHECK(back.unreads_only && back.hide_muted && back.private_apart && back.mentions_first && back.folder_collapsed == 0xFFFF);
+    /* One more: refused; one already in a section stays in it. */
+    CHECK(oca_sidebar_toggle_star(&o, 7) == 0 && o.n_starred == OCA_SB_STARRED_MAX && !oca_sidebar_is_starred(&o, 7));
+    CHECK(oca_sidebar_assign(&o, 7, 3) == 0 && oca_sidebar_section_of(&o, 7) == -1);
+    CHECK(oca_sidebar_assign(&o, id - 1000, 3) == 0 && oca_sidebar_section_of(&o, id - 1000) == 0);
+    /* The old form: one setting, its ids in it, in decimal. */
+    oca_sidebar_opts old; oca_sidebar_opts_defaults(&old);
+    CHECK(oca_sidebar_opts_parse(&old, "c:1,0,0;d:0,0,1;s:41,42;sc:1;u:Work|2,0,0|50,51,52;u:v:2|0,0,0|7") == 0);
+    CHECK(old.n_starred == 2 && old.starred[1] == 42 && old.n_custom == 2 && old.custom[0].n_ids == 3 && old.custom[0].ids[2] == 52 &&
+          old.custom[1].ids[0] == 7);
+    sb_stored(&old, &back);                          /* and the next save writes it in the new one */
+    CHECK(back.n_starred == 2 && back.custom[0].ids[2] == 52 && back.collapsed[OCA_SB_STARRED] == 1 && back.sort[OCA_SB_CHANNELS] == 1);
+    /* Read from the settings a workspace sent; with none, nothing changes. */
+    oca_model m; oca_model_init(&m);
+    oca_sidebar_opts_load(&back, &m);
+    CHECK(back.n_starred == 2);
+    oca_ev e; memset(&e, 0, sizeof e);
+    e.type = OCA_EV_SETTINGS_BEGIN; e.n_settings = 3; oca_model_apply(&m, &e);
+    static const char *const KV[3][2] = { { "sidebar", "c:0,0,0;d:0,0,0;v:2;sc:0;u:Work|0,0,0|" }, { "sidebar.s", "z,10" }, { "sidebar.u1", "1y" } };
+    for (int i = 0; i < 3; i++) {
+        memset(&e, 0, sizeof e);
+        e.type = OCA_EV_SETTING; snprintf(e.author_name, sizeof e.author_name, "%s", KV[i][0]); e.body = strdup(KV[i][1]);
+        oca_model_apply(&m, &e); free(e.body);
+    }
+    oca_sidebar_opts_load(&back, &m);
+    CHECK(back.n_starred == 2 && back.starred[0] == 35 && back.starred[1] == 36 && back.custom[0].n_ids == 1 && back.custom[0].ids[0] == 70);
+    oca_model_free(&m);
+}
+
+static void test_sidebar_pinned(void) {
+    oca_model m; oca_model_init(&m);
+    m.user_id = 1;
+    oca_ev e;
+    static const struct { uint64_t id; const char *name; uint8_t pub; } C[4] = {
+        { 20, "alpha", 1 }, { 21, "bravo", 1 }, { 22, "charlie", 1 }, { 23, "secret", 0 } };
+    for (int i = 0; i < 4; i++) {
+        memset(&e, 0, sizeof e);
+        e.type = OCA_EV_CHANNEL; e.channel_id = C[i].id; e.status = 1; e.op = OCW_CHANNEL_KIND;
+        e.is_public = C[i].pub; e.body = strdup(C[i].name); e.server_time = 100 + (uint64_t)i;
+        oca_model_apply(&m, &e); free(e.body); e.body = NULL;
+    }
+    memset(&e, 0, sizeof e); e.type = OCA_EV_WORKSPACE_SETTINGS;
+    e.body = strdup("pinned_channels\x1f" "22,23,20\x1e");   /* charlie, the private one, alpha */
+    oca_model_apply(&m, &e); free(e.body); e.body = NULL;
+    oca_sidebar_opts o; oca_sidebar_opts_defaults(&o);
+    CHECK(oca_sidebar_toggle_star(&o, 20));                       /* alpha starred and pinned */
+    oca_sidebar_row rows[16];
+    size_t n = oca_model_sidebar(&m, &o, rows, 16);
+    /* Pinned: charlie, alpha (its order; the private one never). Then Channels: bravo, secret. */
+    CHECK(n >= 3 && rows[0].is_header && rows[0].section == OCA_SB_PINNED && !strcmp(rows[0].label, "Pinned"));
+    CHECK(n >= 3 && rows[1].channel_id == 22 && rows[2].channel_id == 20);
+    int alpha = 0, starred_hdr = 0, secret_pinned = 0;
+    for (size_t i = 0; i < n; i++) {
+        if (rows[i].channel_id == 20) alpha++;
+        if (rows[i].is_header && rows[i].section == OCA_SB_STARRED) starred_hdr = 1;
+        if (rows[i].channel_id == 23 && rows[i].section == OCA_SB_PINNED) secret_pinned = 1;
+    }
+    CHECK(alpha == 1 && !starred_hdr && !secret_pinned);         /* once; Starred empty, so gone */
+    /* Closed: the header alone, and so after the options are stored and read back. */
+    oca_sb_set_collapsed(&o, OCA_SB_PINNED, 1);
+    char enc[2048];
+    oca_sidebar_opts_encode(&o, enc, sizeof enc);
+    oca_sidebar_opts back; oca_sidebar_opts_defaults(&back);
+    oca_sidebar_opts_parse(&back, enc);
+    CHECK(oca_sb_collapsed_of(&back, OCA_SB_PINNED) == 1);
+    n = oca_model_sidebar(&m, &back, rows, 16);
+    CHECK(n >= 2 && rows[0].section == OCA_SB_PINNED && rows[0].is_header && !(rows[1].section == OCA_SB_PINNED && !rows[1].is_header));
+    oca_model_free(&m);
+}
+
+/* A DM closed is out of the sidebar; a new message, a live thread reply or
+ * CONVERSATION_CLOSED with 0 brings it back; CHANNEL_INFO, which does not say,
+ * leaves it as it was. */
+static int sb_has_cid(const oca_model *m, uint64_t cid) {
+    oca_sidebar_opts o; oca_sidebar_opts_defaults(&o);
+    oca_sidebar_row rows[16];
+    size_t n = oca_model_sidebar(m, &o, rows, 16);
+    for (size_t i = 0; i < n; i++) if (!rows[i].is_header && rows[i].channel_id == cid) return 1;
+    return 0;
+}
+
+static void test_closed_sidebar(void) {
+    oca_model m; oca_model_init(&m);
+    m.user_id = 1;
+    oca_ev e;
+    memset(&e, 0, sizeof e);
+    e.type = OCA_EV_USER; e.user_id = 2; e.body = strdup("bob"); oca_model_apply(&m, &e); free(e.body); e.body = NULL;
+    memset(&e, 0, sizeof e);                       /* CHANNEL_LIST: closed */
+    e.type = OCA_EV_CHANNEL; e.channel_id = 12; e.status = 1; e.op = OCW_CHANNEL_KIND_DM; e.user_id = 2; e.ch_closed = 1;
+    oca_model_apply(&m, &e);
+    CHECK(!sb_has_cid(&m, 12));
+    e.ch_closed = 2;                               /* CHANNEL_INFO: unsaid, so still closed */
+    oca_model_apply(&m, &e);
+    CHECK(!sb_has_cid(&m, 12));
+    memset(&e, 0, sizeof e);                       /* a new message */
+    e.type = OCA_EV_MESSAGE; e.channel_id = 12; e.message_id = 50; e.author_id = 2; e.server_time = 500; e.body = strdup("hi");
+    oca_model_apply(&m, &e); free(e.body); e.body = NULL;
+    CHECK(sb_has_cid(&m, 12));
+    memset(&e, 0, sizeof e);                       /* closed from another device */
+    e.type = OCA_EV_CONV_CLOSED; e.channel_id = 12; e.op = 1; oca_model_apply(&m, &e);
+    CHECK(!sb_has_cid(&m, 12));
+    memset(&e, 0, sizeof e);                       /* a live thread reply */
+    e.type = OCA_EV_THREAD_REPLY; e.channel_id = 12; e.parent_id = 50; e.message_id = 51; e.author_id = 2; e.body = strdup("re");
+    oca_model_apply(&m, &e); free(e.body); e.body = NULL;
+    CHECK(sb_has_cid(&m, 12));
+    memset(&e, 0, sizeof e);
+    e.type = OCA_EV_CONV_CLOSED; e.channel_id = 12; e.op = 1; oca_model_apply(&m, &e);
+    e.op = 0; oca_model_apply(&m, &e);             /* opened on another device */
+    CHECK(sb_has_cid(&m, 12));
+    oca_model_free(&m);
+}
+
+/* The workspace's sidebar folders (REQ-234): after the person's own sections,
+ * in their number's order, each channel in the operator's order and once;
+ * starred and a person's own section win; a folder with nothing of the
+ * person's is not drawn; a collapsed one kept through the options' encoding. */
+static void sb_chan(oca_model *m, uint64_t id, const char *name, int pub) {
+    oca_ev e; memset(&e, 0, sizeof e);
+    e.type = OCA_EV_CHANNEL; e.channel_id = id; e.status = 1; e.op = OCW_CHANNEL_KIND;
+    e.is_public = (uint8_t)pub; e.body = strdup(name); e.server_time = 100 + id;
+    oca_model_apply(m, &e); free(e.body);
+}
+static int sb_header_at(const oca_sidebar_row *rows, size_t n, const char *label) {
+    for (size_t i = 0; i < n; i++) if (rows[i].is_header && !strcmp(rows[i].label, label)) return (int)i;
+    return -1;
+}
+static void test_sidebar_folders(void) {
+    oca_model m; oca_model_init(&m);
+    m.user_id = 1;
+    sb_chan(&m, 10, "builds", 1); sb_chan(&m, 11, "deploys", 1); sb_chan(&m, 12, "general", 1);
+    sb_chan(&m, 13, "design", 1); sb_chan(&m, 14, "starred-one", 1); sb_chan(&m, 15, "mine", 1);
+    oca_ev e; memset(&e, 0, sizeof e); e.type = OCA_EV_WORKSPACE_SETTINGS;
+    /* Folder 3 before folder 7, whatever order they come in; 99 is a channel this
+     * person does not have; folder 9's only channel is one too. */
+    e.body = strdup("sidebar_folder_7\x1f" "Design:13\x1e" "sidebar_folder_3\x1f" "Engineering:11,99,10,14,15\x1e"
+                    "sidebar_folder_9\x1f" "Elsewhere:99\x1e");
+    oca_model_apply(&m, &e); free(e.body);
+    oca_sidebar_opts o; oca_sidebar_opts_defaults(&o);
+    CHECK(oca_sidebar_toggle_star(&o, 14) == 1);
+    int mine = oca_sidebar_section_add(&o, "Mine");
+    CHECK(mine >= 0 && oca_sidebar_assign(&o, 15, mine));
+    oca_sidebar_row rows[32];
+    size_t n = oca_model_sidebar(&m, &o, rows, 32);
+    int st = sb_header_at(rows, n, "Starred"), my = sb_header_at(rows, n, "Mine");
+    int en = sb_header_at(rows, n, "Engineering"), de = sb_header_at(rows, n, "Design"), ch = sb_header_at(rows, n, "Channels");
+    CHECK(st >= 0 && my > st && en > my && de > en && ch > de && sb_header_at(rows, n, "Elsewhere") < 0);
+    /* Engineering: deploys then builds, its own order; the starred and placed ones not in it. */
+    CHECK(en >= 0 && rows[en].section_total == 2 && rows[en].section == OCA_SB_FOLDER_BASE + 0 &&
+          rows[en + 1].channel_id == 11 && rows[en + 2].channel_id == 10 && rows[en + 3].is_header);
+    CHECK(de >= 0 && rows[de + 1].channel_id == 13 && rows[de].section == OCA_SB_FOLDER_BASE + 1);
+    /* Channels holds only what no folder does. */
+    CHECK(ch >= 0 && rows[ch].section_total == 1 && rows[ch + 1].channel_id == 12);
+    /* Collapsed: its header alone, and the choice kept through the options. */
+    oca_sb_set_collapsed(&o, OCA_SB_FOLDER_BASE + 0, 1);
+    n = oca_model_sidebar(&m, &o, rows, 32);
+    en = sb_header_at(rows, n, "Engineering");
+    CHECK(en >= 0 && rows[en + 1].is_header && !strcmp(rows[en + 1].label, "Design"));
+    char enc[512];
+    oca_sidebar_opts_encode(&o, enc, sizeof enc);
+    oca_sidebar_opts o2; oca_sidebar_opts_defaults(&o2);
+    oca_sidebar_opts_parse(&o2, enc);
+    CHECK(oca_sb_collapsed_of(&o2, OCA_SB_FOLDER_BASE + 0) == 1 && oca_sb_collapsed_of(&o2, OCA_SB_FOLDER_BASE + 1) == 0);
+    /* Read back in number order, a folder with nothing at all left out. */
+    oca_sb_folder fs[OCA_SB_FOLDER_MAX];
+    CHECK(oca_model_sidebar_folders(&m, fs, (int)OCA_SB_FOLDER_MAX) == 3 && fs[0].number == 3 && fs[0].n_ids == 5);
+    oca_model_free(&m);
+}
+
+/* The sidebar's display options: hide muted, private channels apart, mentions
+ * first; saved with the rest, and read back. */
+static int sb_index(const oca_sidebar_row *rows, size_t n, const char *label, int section) {
+    for (size_t i = 0; i < n; i++)
+        if (!rows[i].is_header && rows[i].section == section && !strcmp(rows[i].label, label)) return (int)i;
+    return -1;
+}
+
+static void test_sidebar_options(void) {
+    oca_model m; oca_model_init(&m);
+    m.user_id = 1;
+    sb_chan(&m, 10, "zulu", 1);
+    sb_chan(&m, 11, "alpha", 0);    /* private */
+    sb_chan(&m, 13, "mid", 1);      /* muted */
+    sb_chan(&m, 14, "beta", 1);
+    oca_model_channel(&m, 13)->muted = 1;
+    oca_channel *z = oca_model_channel(&m, 10);
+    z->unread = 1; z->priority_unread = 1;      /* something about you in zulu */
+    oca_sidebar_opts o; oca_sidebar_opts_defaults(&o);
+    oca_sidebar_row rows[16];
+    size_t n = oca_model_sidebar(&m, &o, rows, 16);
+    CHECK(sb_index(rows, n, "alpha", OCA_SB_CHANNELS) == 1 && sb_index(rows, n, "mid", OCA_SB_CHANNELS) >= 0);
+    /* Hide muted: mid gone, but kept while it is the one open. */
+    o.hide_muted = 1;
+    n = oca_model_sidebar(&m, &o, rows, 16);
+    CHECK(sb_index(rows, n, "mid", OCA_SB_CHANNELS) < 0 && sb_index(rows, n, "zulu", OCA_SB_CHANNELS) >= 0);
+    o.keep_id = 13;
+    n = oca_model_sidebar(&m, &o, rows, 16);
+    CHECK(sb_index(rows, n, "mid", OCA_SB_CHANNELS) >= 0);
+    o.keep_id = 0; o.hide_muted = 0;
+    /* Private apart: alpha under "Private channels", after Channels, before DMs. */
+    o.private_apart = 1;
+    n = oca_model_sidebar(&m, &o, rows, 16);
+    int ph = -1, ch = -1;
+    for (size_t i = 0; i < n; i++) {
+        if (rows[i].is_header && rows[i].section == OCA_SB_PRIVATE) ph = (int)i;
+        if (rows[i].is_header && rows[i].section == OCA_SB_CHANNELS) ch = (int)i;
+    }
+    CHECK(ph > ch && ch >= 0 && !strcmp(rows[ph].label, "Private channels"));
+    CHECK(sb_index(rows, n, "alpha", OCA_SB_PRIVATE) == ph + 1 && sb_index(rows, n, "alpha", OCA_SB_CHANNELS) < 0);
+    o.private_apart = 0;
+    /* Mentions first: zulu to the top of Channels, the rest A-Z. */
+    o.mentions_first = 1;
+    n = oca_model_sidebar(&m, &o, rows, 16);
+    CHECK(sb_index(rows, n, "zulu", OCA_SB_CHANNELS) == 1 && sb_index(rows, n, "alpha", OCA_SB_CHANNELS) == 2);
+    /* Saved and read back; a string from before them reads them off. */
+    o.hide_muted = 1; o.private_apart = 1; o.sort[OCA_SB_PRIVATE] = OCA_SB_SORT_RECENT;
+    char enc[1024];
+    oca_sidebar_opts_encode(&o, enc, sizeof enc);
+    oca_sidebar_opts back; oca_sidebar_opts_defaults(&back);
+    oca_sidebar_opts_parse(&back, enc);
+    CHECK(back.hide_muted == 1 && back.private_apart == 1 && back.mentions_first == 1 && back.sort[OCA_SB_PRIVATE] == OCA_SB_SORT_RECENT);
+    oca_sidebar_opts old; oca_sidebar_opts_defaults(&old);
+    old.hide_muted = 1;
+    oca_sidebar_opts_parse(&old, "c:0,0,0;d:0,0,0;ro:1");
+    CHECK(old.hide_muted == 0 && old.private_apart == 0 && old.mentions_first == 0 && old.unreads_only == 1);
+    oca_model_free(&m);
+}
+
 static void test_sidebar(void) {
     oca_model m; oca_model_init(&m);
     m.user_id = 1;
@@ -2916,6 +3939,22 @@ static void test_sidebar(void) {
     o.keep_id = 10;                                  /* zulu is open */
     n = oca_model_sidebar(&m, &o, rows, 16);
     CHECK(n == 4 && strcmp(rows[1].label, "zulu") == 0);
+    {   /* Muted, its unread is none, as its badge says: counted before the mute
+         * was known, it still leaves Unreads only and "next unread". */
+        oca_channel *dm = oca_model_channel(&m, 12);
+        CHECK(dm && dm->unread == 3);
+        if (dm) dm->muted = 1;
+        o.keep_id = 0;
+        n = oca_model_sidebar(&m, &o, rows, 16);
+        int has_bob = 0;
+        for (size_t i = 0; i < n; i++) has_bob |= !rows[i].is_header && !strcmp(rows[i].label, "bob");
+        CHECK(!has_bob);
+        o.unreads_only = 0;
+        n = oca_model_sidebar(&m, &o, rows, 16);
+        for (size_t i = 0; i < n; i++) if (!rows[i].is_header && !strcmp(rows[i].label, "bob")) CHECK(rows[i].unread == 0);
+        o.unreads_only = 1; o.keep_id = 10;
+        if (dm) dm->muted = 0;
+    }
     {   /* It persists, and an older setting without it reads as off. */
         char enc[512]; oca_sidebar_opts_encode(&o, enc, sizeof enc);
         CHECK(strstr(enc, ";ro:1") != NULL);
@@ -2961,9 +4000,7 @@ static void test_sidebar(void) {
     CHECK(oca_sidebar_toggle_star(&o, 11) == 1);
     CHECK(oca_sidebar_toggle_star(&o, 12) == 1);
     o.collapsed[OCA_SB_STARRED] = 1;
-    char enc[256]; oca_sidebar_opts_encode(&o, enc, sizeof enc);
-    oca_sidebar_opts p2; oca_sidebar_opts_defaults(&p2);
-    oca_sidebar_opts_parse(&p2, enc);
+    oca_sidebar_opts p2; sb_stored(&o, &p2);
     CHECK(p2.sort[OCA_SB_DMS] == OCA_SB_SORT_UNREAD && p2.collapsed[OCA_SB_DMS] == 1);
     CHECK(p2.sort[OCA_SB_CHANNELS] == OCA_SB_SORT_RECENT);
     /* The starred set survives the round trip, in order, with its collapse. */
@@ -3039,9 +4076,7 @@ static void test_sidebar(void) {
     CHECK(oca_sidebar_section_add(&u, "") == -1);
 
     /* Round-trip, with the ids and each section's own sort/filter/collapse. */
-    char e2[512]; oca_sidebar_opts_encode(&u, e2, sizeof e2);
-    oca_sidebar_opts p4; oca_sidebar_opts_defaults(&p4);
-    oca_sidebar_opts_parse(&p4, e2);
+    oca_sidebar_opts p4; sb_stored(&u, &p4);
     CHECK(p4.n_custom == 3);
     CHECK(strcmp(p4.custom[0].name, "Work") == 0);
     CHECK(strcmp(p4.custom[1].name, "Later") == 0);
@@ -3460,6 +4495,11 @@ static void test_resolve(void) {
           strcmp(d, "chat.acme.com") == 0);
     /* Empty workspace is rejected distinctly. */
     CHECK(oca_resolve_domain("", "x", d, sizeof d) == -1);
+    /* Characters no name has: a bad workspace, not one to look up. */
+    CHECK(oca_resolve_domain("bad name!", "x", d, sizeof d) == -1);
+    CHECK(oca_resolve_domain("acme$", "x", d, sizeof d) == -1);
+    CHECK(oca_resolve_domain("  acme  ", "openchime.example", d, sizeof d) == 0 && strcmp(d, "acme.openchime.example") == 0);
+    CHECK(oca_resolve_domain("my_ws.example.com", "x", d, sizeof d) == 0 && strcmp(d, "my_ws.example.com") == 0);
     oca_endpoint ep;
     CHECK(oca_resolve("", NULL, &ep) == OCA_RESOLVE_BAD_WORKSPACE);
     /* An explicit host:port (literal IP resolves instantly, no DNS) pins the port. */
@@ -3522,6 +4562,14 @@ static void test_last_error(void) {
     CHECK(strcmp(m.last_error, T_ERR) == 0 && m.connected == false);   /* not overwritten */
     e = oca_ev_new(OCA_EV_AUTH_OK); e->user_id = 7; oca_model_apply(&m, e); oca_ev_free(e);
     CHECK(m.last_error[0] == '\0');                                            /* cleared on auth */
+    oca_model_free(&m);
+    /* Greeted: the workspace answered, the sign-in under way; dropped, not. */
+    oca_model_init(&m);
+    CHECK(!m.greeted);
+    e = oca_ev_new(OCA_EV_WELCOMED); oca_model_apply(&m, e); oca_ev_free(e);
+    CHECK(m.greeted && !m.connected && !m.authed);
+    e = oca_ev_new(OCA_EV_DISCONNECTED); oca_model_apply(&m, e); oca_ev_free(e);
+    CHECK(!m.greeted);
     oca_model_free(&m);
 }
 
@@ -3605,10 +4653,14 @@ static void test_store_no_persistence_without_keyring(void) {
     oca_store_save_pin(s, "acme:443", pin);
     oca_store_workspace_remember(s, "acme:443", "acme.example.com", "dana", 1000);
     CHECK(oca_store_load_session(s, "acme:443", got, NULL, 0) == 0);
-    CHECK(oca_store_load_pin(s, "acme:443", got) == 0);
+    /* A trusted certificate is held in memory for the app's run, so one
+     * sign-in does not ask about it on each connection; nothing is written. */
+    CHECK(oca_store_load_pin(s, "acme:443", got) == 1 && memcmp(got, pin, sizeof pin) == 0);
     struct book_capture b; memset(&b, 0, sizeof b);
     oca_store_workspace_each(s, book_cb, &b);
     CHECK(b.n == 0);
+    oca_store_clear_pin(s, "acme:443");
+    CHECK(oca_store_load_pin(s, "acme:443", got) == 0);
     oca_store_close(s);
 }
 
@@ -4542,7 +5594,7 @@ static void test_device_key(void) {
  * it unpaired; an ACTION for something not held stands on its own. */
 static size_t frame_of_broadcast(uint8_t *buf, size_t cap, uint64_t mid, const char *body, int with_file) {
     ocw_wbuf w; ocw_wbuf_init(&w, buf, cap);
-    ocw_broadcast b = { mid, 1, 42, 1000, OCW_MSG_KIND_MESSAGE, ocw_slice_str(body), 0, {{0}}, {0}, 0, 0, 0, {0} };
+    ocw_broadcast b = { mid, 1, 42, 1000, OCW_MSG_KIND_MESSAGE, ocw_slice_str(body), 0, {{0}}, {0}, 0, 0, 0, {0}, {0} };
     if (with_file) {
         b.n_attach = 1;
         b.attach[0].id = 9;
@@ -4618,6 +5670,61 @@ static void test_thread_meta_live(void) {
     /* The newest reply is deleted: same count and time, the repliers anew. */
     apply_meta_frame(&m, f, &q, buf, frame_of_meta_repliers(buf, sizeof buf, 100, 4, 5000, 2, 8, 7, 0));
     CHECK(p && p->reply_count == 4 && p->n_repliers == 2 && p->repliers[0] == 8 && p->repliers[1] == 7);
+
+    oca_net_frames_free(f);
+    oca_model_free(&m);
+}
+
+/* An app's post under another name and icon (docs/details/APPS.md §7.3):
+ * the frames' name and icon held on the message and on the message only one
+ * person sees; and what stands for its author -- a
+ * catalogue emoji, the workspace's own, or the author's avatar for an
+ * address, an emoji nobody knows and none. */
+static void test_author_face(void) {
+    oca_model m; oca_model_init(&m);
+    m.user_id = 1;
+    oca_ev e;
+    memset(&e, 0, sizeof e); e.type = OCA_EV_CHANNEL; e.channel_id = 40; e.status = 1; e.op = OCW_CHANNEL_KIND;
+    e.body = strdup("room");
+    oca_model_apply(&m, &e); free(e.body); e.body = NULL;
+    oca_ev b; memset(&b, 0, sizeof b); b.type = OCA_EV_EMOJI_BEGIN; oca_model_apply(&m, &b);
+    emoji_ev(&m, "shipit", 11, NULL);
+
+    oca_queue q; oca_queue_init(&q);
+    oca_net_frames *f = oca_net_frames_new(&q);
+    CHECK(f != NULL);
+    if (!f) { oca_model_free(&m); return; }
+    static uint8_t buf[2048];
+    ocw_wbuf w;
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_broadcast bc = { 200, 40, 42, 1000, OCW_MSG_KIND_MESSAGE, ocw_slice_str("status"), 0, {{0}}, ocw_slice_str("Ops Bot"),
+                         0, 0, 0, {0}, ocw_slice_str(":fire:") };
+    CHECK(ocw_encode_broadcast(&w, OCW_PROTOCOL_VERSION, &bc) == OCW_OK && oca_net_frames_push(f, buf, w.len) == 0);
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_ephemeral ep = { 7, 40, 42, 1001, 0, ocw_slice_str("only you"), ocw_slice_str(""), ocw_slice_str("Ops Bot"),
+                         ocw_slice_str("https://img.example/i.png") };
+    CHECK(ocw_encode_ephemeral(&w, OCW_PROTOCOL_VERSION, &ep) == OCW_OK && oca_net_frames_push(f, buf, w.len) == 0);
+    for (oca_ev *x; (x = oca_queue_try_pop(&q)) != NULL;) { oca_model_apply(&m, x); oca_ev_free(x); }
+
+    const oca_channel *c = oca_model_channel(&m, 40);
+    const oca_msg *msg = c && c->n_msgs ? &c->msgs[c->n_msgs - 1] : NULL;
+    CHECK(msg && msg->message_id == 200 && !strcmp(msg->author_name, "Ops Bot") && !strcmp(msg->author_icon, ":fire:"));
+    const char *glyph = NULL;
+    uint64_t custom = 0;
+    CHECK(msg && oca_msg_face(&m, msg, &glyph, &custom) == 1 && glyph && !strcmp(glyph, oca_emoji_by_name("fire")) && custom == 0);
+    const oca_ephemeral *eph = oca_model_ephemeral(&m, 40);
+    CHECK(eph && !strcmp(eph->author_name, "Ops Bot") && !strcmp(eph->author_icon, "https://img.example/i.png"));
+
+    oca_msg o;
+    memset(&o, 0, sizeof o);
+    snprintf(o.author_icon, sizeof o.author_icon, ":shipit:");
+    CHECK(oca_msg_face(&m, &o, &glyph, &custom) == 1 && glyph == NULL && custom == 11);
+    snprintf(o.author_icon, sizeof o.author_icon, "https://img.example/i.png");
+    CHECK(oca_msg_face(&m, &o, &glyph, &custom) == 0 && glyph == NULL && custom == 0);
+    snprintf(o.author_icon, sizeof o.author_icon, ":nobody_knows_this:");
+    CHECK(oca_msg_face(&m, &o, &glyph, &custom) == 0);
+    o.author_icon[0] = '\0';
+    CHECK(oca_msg_face(&m, &o, &glyph, &custom) == 0);
 
     oca_net_frames_free(f);
     oca_model_free(&m);
@@ -4962,6 +6069,7 @@ static void test_signin_frames(void) {
     }
     CHECK(sc_count(s, OCW_MSG_LIST_CHANNELS) == 1 && sc_count(s, OCW_MSG_LIST_USERS) == 1);
     CHECK(sc_count(s, OCW_MSG_LIST_DRAFTS) == 1 && sc_count(s, OCW_MSG_LIST_SCHEDULED) == 1);
+    CHECK(sc_count(s, OCW_MSG_LIST_FILE_FOLDERS) == 1);      /* my folders (REQ-143), every sign-in */
     {
         /* A cold client has no cursor: the daemon resumes from its read positions. */
         ocw_cursor cur[4]; uint16_t nc = 99;
@@ -5005,6 +6113,91 @@ static void test_send_frames(void) {
     sc_step(s);
     CHECK(channel_has_body(m, 1, "hello back") && channel_unread(m, 1) == 1);
     CHECK(channel_has_named(m, 1, "hello back", "erik"));
+    sc_stop(s);
+}
+
+/* CHANNEL_INFO for channel `id`, made by `who`. */
+static void sc_feed_made(stc *s, uint64_t id, const char *name, uint64_t who) {
+    static ocw_channel_info ci;
+    memset(&ci, 0, sizeof ci);
+    ci.channel_id = id; ci.kind = OCW_CHANNEL_KIND; ci.name = ocw_slice_str(name); ci.is_public = 1;
+    ci.joined = 1; ci.topic = ocw_slice_str(""); ci.creator_id = who;
+    FEED_STEP(s, ocw_encode_channel_info, &ci);
+}
+
+/* A channel asked for has one answer: made, refused and why, or the connection lost first.
+ * However long it takes, and nothing else that arrives meanwhile is taken for it. */
+static void test_channel_made(void) {
+    stc *s = sc_start();
+    if (!s) return;
+    sc_drop(s);
+    const oca_model *m = sc_model(s);
+    oca_client_create_channel(s->cl, "apollo");
+    sc_step(s);
+    CHECK(sc_count(s, OCW_MSG_CREATE_CHANNEL) == 1 && m->made_seq == 0);
+    sc_feed_made(s, 70, "apollo-old", DANA);                        /* another of mine, changed */
+    sc_feed_made(s, 71, "apollo", ERIK);                            /* not one I made */
+    uint8_t seven[8] = { 0, 0, 0, 0, 0, 0, 0, 7 }, none[8] = { 0 };
+    ocw_error other = { OCW_ERR_INVALID_CHANNEL, 0, { seven, 8 }, ocw_slice_str("no") };
+    FEED_STEP(s, ocw_encode_error, &other);                         /* a refusal that names a channel */
+    ocs_clock_advance(24u * 3600u * 1000u);
+    sc_step(s);
+    CHECK(m->made_seq == 0);
+    sc_feed_made(s, 72, "apollo", DANA);
+    CHECK(m->made_seq == 1 && m->made_channel == 72 && !strcmp(m->made_name, "apollo") && oca_model_channel((oca_model *)m, 72));
+    sc_feed_made(s, 72, "apollo", DANA);                            /* told of again: answered once */
+    CHECK(m->made_seq == 1);
+    /* Two at once, answered in order: the first refused, the second made. */
+    oca_client_create_channel(s->cl, "taken");
+    oca_client_create_channel(s->cl, "free");
+    sc_step(s);
+    ocw_error er = { OCW_ERR_CHANNEL_EXISTS, 0, { none, 8 }, ocw_slice_str("no") };
+    FEED_STEP(s, ocw_encode_error, &er);
+    CHECK(m->made_seq == 2 && !m->made_channel && m->made_code == OCW_ERR_CHANNEL_EXISTS && !strcmp(m->made_name, "taken"));
+    CHECK(m->last_error_code == OCW_ERR_CHANNEL_EXISTS);            /* and said, as any refusal is */
+    sc_feed_made(s, 73, "free", DANA);
+    CHECK(m->made_seq == 3 && m->made_channel == 73);
+    oca_client_create_channel(s->cl, "cut off");
+    sc_step(s);
+    oca_net_step_close(s->net);
+    sc_step(s);
+    CHECK(m->made_seq == 4 && !m->made_channel && !m->made_code && !strcmp(m->made_name, "cut off"));
+    sc_stop(s);
+}
+
+/* A message sent to be pinned is pinned once, as the message the daemon says it is, when it
+ * says so; sent again after a lost connection, it is pinned then. An ordinary one is not. */
+static void test_send_pinned(void) {
+    stc *s = sc_start();
+    if (!s) return;
+    sc_drop(s);
+    oca_client_send_pinned(s->cl, 1, "read this first");
+    oca_client_send(s->cl, 1, "read this first");
+    sc_step(s);
+    ocw_rbuf p; ocw_send snd; ocw_pin pn;
+    ocw_send_ack ack[2]; memset(ack, 0, sizeof ack);
+    for (int i = 0; i < 2; i++) {
+        CHECK(sc_read(s, OCW_MSG_SEND, &p) && ocw_decode_send(&p, &snd) == OCW_OK);
+        memcpy(ack[i].idem, snd.idem, OCW_IDEM_SIZE);
+        ack[i].channel_id = 1; ack[i].message_id = 200 + (uint64_t)i;
+    }
+    ocs_clock_advance(24u * 3600u * 1000u);
+    sc_step(s);
+    CHECK(sc_count(s, OCW_MSG_PIN) == 0);
+    FEED_STEP(s, ocw_encode_send_ack, &ack[1]);
+    CHECK(sc_count(s, OCW_MSG_PIN) == 0);                            /* the same words, not the same message */
+    /* Lost before it was acknowledged: sent again, pinned there. */
+    oca_net_step_close(s->net);
+    sc_step(s);
+    sc_drop(s);
+    sc_feed_signin(s, DANA, OCW_ROLE_OWNER, NULL);
+    oca_client_reconnect(s->cl);
+    sc_step(s);
+    sc_step(s);
+    CHECK(sc_read(s, OCW_MSG_SEND, &p) && ocw_decode_send(&p, &snd) == OCW_OK && memcmp(snd.idem, ack[0].idem, OCW_IDEM_SIZE) == 0);
+    FEED_STEP(s, ocw_encode_send_ack, &ack[0]);
+    CHECK(sc_read(s, OCW_MSG_PIN, &p) && ocw_decode_pin(&p, &pn) == OCW_OK && pn.channel_id == 1 && pn.message_id == 200 && pn.op == OCW_PIN_ADD);
+    CHECK(sc_count(s, OCW_MSG_PIN) == 0 && oca_client_outbox_pending(s->cl) == 0);
     sc_stop(s);
 }
 
@@ -5157,7 +6350,7 @@ static void test_second_device_frames(void) {
     const oca_model *m = sc_model(s);
     ocw_rbuf p;
 
-    oca_client_set_profile(s->cl, T_FULLNAME, "Engineer", "he/him", "", "Europe/Oslo", "");
+    oca_client_set_profile(s->cl, T_FULLNAME, "Engineer", "he/him", "", "Europe/Oslo", "", "");
     sc_step(s);
     ocw_set_profile sp;
     CHECK(sc_read(s, OCW_MSG_SET_PROFILE, &p) && ocw_decode_set_profile(&p, &sp) == OCW_OK);
@@ -5288,6 +6481,50 @@ static void sc_feed_summary(stc *s, uint32_t req, uint8_t status) {
  * new request; closed, it is gone. One closed while it is made is detached,
  * and its person is told when it is (SUMMARY_READY), which opens as it was
  * made; one cancelled is cancelled, and nothing it said after counts. */
+/* A text file's summary (OCW_SUM_FILE): the request names the file; the pane
+ * keeps its name; asking again names it again. */
+static void test_summary_file_frames(void) {
+    stc *s = sc_start();
+    if (!s) return;
+    sc_drop(s);
+    const oca_model *m = sc_model(s);
+    uint32_t req = oca_client_summarize_file(s->cl, 1, 0x6001, "quote.txt");
+    CHECK(req != 0 && m->summary_open && m->summary_scope == OCW_SUM_FILE && m->summary_attachment == 0x6001 &&
+          !strcmp(m->summary_file_name, "quote.txt"));
+    sc_step(s);
+    ocw_rbuf p; ocw_summarize sm;
+    CHECK(sc_read(s, OCW_MSG_SUMMARIZE, &p) && ocw_decode_summarize(&p, &sm) == OCW_OK && sm.req_id == req &&
+          sm.scope == OCW_SUM_FILE && sm.attachment_id == 0x6001 && sm.channel_id == 1);
+    CHECK(oca_client_summarize_file(s->cl, 1, 0, "none") == 0);   /* no file, no request */
+    sc_stop(s);
+}
+
+/* A thread's summary (OCW_SUM_THREAD): the request names the thread, and asking
+ * again after a failure names it again. */
+static void test_summary_thread_frames(void) {
+    stc *s = sc_start();
+    if (!s) return;
+    sc_drop(s);
+    const oca_model *m = sc_model(s);
+    uint32_t req = oca_client_summarize_thread(s->cl, 1, 900);
+    for (int again = 0; again < 2; again++) {
+        CHECK(req != 0 && m->summary_open && m->summary_scope == OCW_SUM_THREAD && m->summary_root == 900);
+        sc_step(s);
+        ocw_rbuf p; ocw_summarize sm;
+        CHECK(sc_read(s, OCW_MSG_SUMMARIZE, &p) && ocw_decode_summarize(&p, &sm) == OCW_OK && sm.req_id == req &&
+              sm.scope == OCW_SUM_THREAD && sm.thread_root == 900 && sm.attachment_id == 0 && sm.channel_id == 1);
+        if (again) break;
+        sc_feed_summary(s, req, OCW_SUM_FAILED);
+        CHECK(!m->summary_loading && m->summary_status == OCW_SUM_FAILED);
+        sc_drop(s);
+        uint32_t first = req;
+        req = oca_client_summary_retry(s->cl);
+        CHECK(req != first);
+    }
+    CHECK(oca_client_summarize_thread(s->cl, 1, 0) == 0);   /* no thread, no request */
+    sc_stop(s);
+}
+
 static void test_summary_frames(void) {
     stc *s = sc_start();
     if (!s) return;
@@ -5632,10 +6869,147 @@ static void test_settings_frames(void) {
     sc_stop(s);
 }
 
+/* What a client with settings not stored yet last asked to have kept. */
+static char g_kept[4096];
+static void keep_text(const char *name, const char *text) {
+    CHECK(strcmp(name, "ws.7") == 0);
+    snprintf(g_kept, sizeof g_kept, "%s", text);
+}
+
+/* The one SET_CLIENT_SETTING written since the last drop is `key` with `value`. */
+static int sc_sent_setting(stc *s, const char *key, const char *value) {
+    ocw_rbuf p;
+    ocw_set_client_setting cs;
+    return sc_count(s, OCW_MSG_SET_CLIENT_SETTING) == 1 && sc_read(s, OCW_MSG_SET_CLIENT_SETTING, &p) &&
+           ocw_decode_set_client_setting(&p, &cs) == OCW_OK && slice_is(cs.key, key) && slice_is(cs.value, value);
+}
+
+/* Settings changed and not stored yet: kept as they change and until a snapshot
+ * shows them; a client ended before that has the next send them, unless what is
+ * stored is no longer what they were changed from. */
+static void test_settings_unsaved(void) {
+    static const ocw_client_setting_entry WAS[] = { { { (const uint8_t *)"mouse", 5 }, { (const uint8_t *)"1", 1 } } };
+    ocw_client_setting_entry both[2] = { { ocw_slice_str("mouse"), ocw_slice_str("0") }, { ocw_slice_str("prefs"), ocw_slice_str("M:1; \xC3\xA9") } };
+    char first[4096];
+    g_kept[0] = '\0';
+    stc *s = sc_start();
+    if (!s) return;
+    oca_client_keep_unsaved(s->cl, "ws.7", NULL, keep_text);
+    CHECK(oca_client_keeps_unsaved(s->cl) && !g_kept[0]);
+    sc_feed_settings(s, "tui", WAS, 1);
+    oca_client_set_setting(s->cl, "mouse", "1");                  /* as it is stored: nothing to keep */
+    CHECK(!g_kept[0]);
+    oca_client_set_setting(s->cl, "mouse", "0");
+    snprintf(first, sizeof first, "%s", g_kept);
+    CHECK(first[0]);                                              /* at once, not at the next turn */
+    oca_client_set_setting(s->cl, "prefs", "M:2");
+    oca_client_set_setting(s->cl, "prefs", "M:1; \xC3\xA9");       /* changed again: the last */
+    CHECK(strlen(g_kept) > strlen(first));
+    char two[4096];
+    snprintf(two, sizeof two, "%s", g_kept);
+    sc_stop(s);                                                   /* ended, none of it sent */
+    CHECK(!strcmp(g_kept, two));
+
+    /* The next client: sent once the settings are here, and shown as changed meanwhile. */
+    s = sc_start();
+    if (!s) return;
+    oca_client_keep_unsaved(s->cl, "ws.7", two, keep_text);
+    sc_step(s);
+    CHECK(sc_count(s, OCW_MSG_SET_CLIENT_SETTING) == 0 && !strcmp(g_kept, two));
+    sc_feed_settings(s, "tui", WAS, 1);
+    const oca_model *m = sc_model(s);
+    CHECK(!strcmp(oca_model_setting(m, "mouse"), "0") && !strcmp(oca_model_setting(m, "prefs"), "M:1; \xC3\xA9"));
+    sc_step(s);
+    CHECK(sc_count(s, OCW_MSG_SET_CLIENT_SETTING) == 2);
+    sc_feed_settings(s, "tui", both, 1);                          /* the first stored, the second not yet */
+    CHECK(!strcmp(oca_model_setting(m, "prefs"), "M:1; \xC3\xA9") && g_kept[0] && strcmp(g_kept, two) != 0);
+    sc_feed_settings(s, "tui", both, 2);
+    CHECK(!g_kept[0]);                                            /* both stored: nothing kept */
+    sc_stop(s);
+
+    /* Changed elsewhere since, or stored after all: not sent, and no longer kept. */
+    for (int i = 0; i < 2; i++) {
+        s = sc_start();
+        if (!s) return;
+        sc_drop(s);
+        ocw_client_setting_entry now = { ocw_slice_str("mouse"), ocw_slice_str(i ? "0" : "2") };
+        sc_feed_settings(s, "tui", &now, 1);                      /* here before what was kept is given */
+        oca_client_keep_unsaved(s->cl, "ws.7", first, keep_text);
+        sc_step(s);
+        CHECK(sc_count(s, OCW_MSG_SET_CLIENT_SETTING) == 0 && !g_kept[0]);
+        CHECK(!strcmp(oca_model_setting(sc_model(s), "mouse"), i ? "0" : "2"));
+        sc_stop(s);
+    }
+
+    /* Changed twice and ended with only the first stored: the second is still sent. */
+    s = sc_start();
+    if (!s) return;
+    oca_client_keep_unsaved(s->cl, "ws.7", NULL, keep_text);
+    sc_feed_settings(s, "tui", WAS, 1);
+    oca_client_set_setting(s->cl, "mouse", "0");
+    oca_client_set_setting(s->cl, "mouse", "2");
+    sc_feed_settings(s, "tui", both, 1);
+    sc_stop(s);
+    snprintf(two, sizeof two, "%s", g_kept);
+    s = sc_start();
+    if (!s) return;
+    oca_client_keep_unsaved(s->cl, "ws.7", two, keep_text);
+    sc_feed_settings(s, "tui", both, 1);
+    sc_drop(s);
+    sc_step(s);
+    CHECK(sc_sent_setting(s, "mouse", "2"));
+    sc_stop(s);
+
+    /* Changed here before what was kept is given: this change, not that one. */
+    s = sc_start();
+    if (!s) return;
+    sc_feed_settings(s, "tui", WAS, 1);
+    sc_drop(s);
+    oca_client_set_setting(s->cl, "mouse", "3");
+    oca_client_keep_unsaved(s->cl, "ws.7", first, keep_text);
+    sc_step(s);
+    CHECK(sc_sent_setting(s, "mouse", "3"));
+    sc_stop(s);
+
+    /* A key taken away is sent as that, and is gone here too. Text that is not settings is nothing. */
+    s = sc_start();
+    if (!s) return;
+    sc_feed_settings(s, "tui", WAS, 1);
+    oca_client_keep_unsaved(s->cl, "ws.7", "6d6f757365 31 \n6d6f7 not", keep_text);
+    CHECK(!oca_model_setting(sc_model(s), "mouse"));
+    sc_drop(s);
+    sc_step(s);
+    CHECK(sc_sent_setting(s, "mouse", ""));
+    sc_feed_settings(s, "tui", NULL, 0);
+    CHECK(!g_kept[0]);
+    sc_stop(s);
+}
+
 /* An error the daemon answers with. */
 static void sc_feed_error(stc *s, uint16_t code) {
     ocw_error er = { code, 0, ocw_slice_str(""), ocw_slice_str("refused") };
     FEED(s, ocw_encode_error, &er);
+}
+
+/* An error that is not fatal is said as a notice; a fatal one ends the
+ * connection, which says it, and raises no notice as well. */
+static void test_fatal_error_no_notice(void) {
+    stc *s = sc_start();
+    if (!s) return;
+    const oca_model *m = sc_model(s);
+    sc_drop(s);
+    uint32_t seq = m->error_seq;
+    sc_feed_error(s, OCW_ERR_INTERNAL);
+    sc_step(s);
+    CHECK(m->error_seq != seq && m->last_error_kind == OCA_CERR_REFUSED && m->last_error_code == OCW_ERR_INTERNAL &&
+          strcmp(m->last_error, ocw_error_text(OCW_ERR_INTERNAL)) == 0 && m->connected);
+    seq = m->error_seq;
+    ocw_error fatal = { OCW_ERR_INTERNAL, 1, ocw_slice_str(""), ocw_slice_str("injected") };
+    FEED(s, ocw_encode_error, &fatal);
+    sc_step(s);
+    /* One error, the lost connection's: no refusal said before it. */
+    CHECK(!m->connected && m->error_seq == seq + 1 && m->last_error_kind == OCA_CERR_RECONNECTING);
+    sc_stop(s);
 }
 
 /* A channel as CHANNEL_INFO describes it, the ack for create, join and DM. */
@@ -5930,8 +7304,10 @@ static void test_logout_frames(void) {
     oca_client_logout(s->cl, OCW_LOGOUT_THIS);
     CHECK(sc_step(s) == 0);
     ocw_logout lo;
+    /* contract: this session named by its token (PROTOCOL.md §4.4); without
+     * it the daemon revokes nothing and the session outlives the sign-out. */
     CHECK(sc_read(s, OCW_MSG_LOGOUT, &p) && ocw_decode_logout(&p, &lo) == OCW_OK && lo.scope == OCW_LOGOUT_THIS &&
-          lo.session_token.len == 0);
+          lo.session_token.len == OCW_SESSION_TOKEN_LEN && memcmp(lo.session_token.ptr, SC_SESSION, OCW_SESSION_TOKEN_LEN) == 0);
     CHECK(!m->connected);
     CHECK(oca_net_step_connections(s->net) == 1);
     sc_stop(s);
@@ -5943,12 +7319,15 @@ static void test_logout_frames(void) {
  * it is used, and UPLOAD_OK once it ends. The bytes, as they came, into `*got`
  * (heap) and `*len`. 1 if the client stayed inside every window and sent the
  * size it declared, in order. */
+/* The description the last UPLOAD_BEGIN declared (an image's). */
+static char g_sc_upload_alt[OCW_ALT_TEXT_MAX + 1];
 static int sc_serve_upload(stc *s, uint64_t aid, uint32_t chunk, uint32_t win,
                            char *name, size_t ncap, char *mime, size_t mcap, uint64_t *declared,
                            uint8_t **got, size_t *len) {
     ocw_rbuf p; ocw_upload_begin ub;
     sc_step(s);
     if (!sc_read(s, OCW_MSG_UPLOAD_BEGIN, &p) || ocw_decode_upload_begin(&p, &ub) != OCW_OK) return 0;
+    snprintf(g_sc_upload_alt, sizeof g_sc_upload_alt, "%.*s", (int)ub.alt.len, (const char *)ub.alt.ptr);
     if (name) snprintf(name, ncap, "%.*s", (int)ub.filename.len, (const char *)ub.filename.ptr);
     if (mime) snprintf(mime, mcap, "%.*s", (int)ub.mime.len, (const char *)ub.mime.ptr);
     if (declared) *declared = ub.total_size;
@@ -6071,6 +7450,73 @@ static void sc_feed_file(stc *s, uint64_t aid, uint64_t created) {
     fe.size = 1; fe.created_at = created;
     fe.filename = ocw_slice_str("page.bin"); fe.mime = ocw_slice_str("application/octet-stream");
     FEED(s, ocw_encode_file_entry, &fe);
+}
+
+/* My file folders (REQ-143): FILE_FOLDERS replaces the model's whole; a
+ * change asked for goes as SET_FILE_FOLDER or FILE_FOLDER_ITEM; a folder's
+ * files are asked for by folder, and its "more" carries the folder too. */
+static void test_file_folder_frames(void) {
+    stc *s = sc_start();
+    if (!s) return;
+    sc_drop(s);
+    const oca_model *m = sc_model(s);
+    ocw_rbuf p;
+    ocw_file_folder_entry e[2] = { { 5, ocw_slice_str("Contracts"), 0, 2, 0 }, { 8, ocw_slice_str("Design"), 1, 0, 0 } };
+    ocw_file_folders ff = { 2, e, 0, NULL };
+    FEED_STEP(s, ocw_encode_file_folders, &ff);
+    CHECK(m->n_file_folders == 2 && m->file_folders[0].id == 5 && !strcmp(m->file_folders[0].name, "Contracts") &&
+          m->file_folders[0].count == 2 && m->file_folders[1].position == 1);
+    ocw_file_folders one = { 1, &e[1], 0, NULL };
+    FEED_STEP(s, ocw_encode_file_folders, &one);
+    CHECK(m->n_file_folders == 1 && m->file_folders[0].id == 8);
+    /* Starred and Recent by their kinds, and which files are starred; the next one says it all again. */
+    ocw_file_folder_entry rs[3] = { { 11, ocw_slice_str("Starred"), 0, 2, OCW_FOLDER_KIND_STARRED },
+                                    { 12, ocw_slice_str("Recent"), 0, 1, OCW_FOLDER_KIND_RECENT }, e[1] };
+    const uint64_t star[2] = { 77, 79 };
+    ocw_file_folders res = { 3, rs, 2, star };
+    FEED_STEP(s, ocw_encode_file_folders, &res);
+    CHECK(m->n_file_folders == 3 && m->file_folders[0].kind == OCW_FOLDER_KIND_STARRED && m->file_folders[1].kind == OCW_FOLDER_KIND_RECENT &&
+          oca_model_file_starred(m, 77) && oca_model_file_starred(m, 79) && !oca_model_file_starred(m, 78));
+    FEED_STEP(s, ocw_encode_file_folders, &one);
+    CHECK(!oca_model_file_starred(m, 77) && m->n_file_folders == 1);
+    for (int k = 0; k < 3; k++) {
+        static const uint8_t OP[3] = { OCW_FOLDER_ITEM_STAR, OCW_FOLDER_ITEM_UNSTAR, OCW_FOLDER_ITEM_OPENED };
+        if (k == 2) oca_client_file_opened(s->cl, 77); else oca_client_file_star(s->cl, 77, !k);
+        sc_step(s);
+        ocw_file_folder_item it;
+        CHECK(sc_read(s, OCW_MSG_FILE_FOLDER_ITEM, &p) && ocw_decode_file_folder_item(&p, &it) == OCW_OK &&
+              it.op == OP[k] && it.folder_id == 0 && it.attachment_id == 77);
+    }
+
+    oca_client_file_folder(s->cl, OCW_FOLDER_RENAME, 8, "Design reviews", 0);
+    sc_step(s);
+    ocw_set_file_folder sf;
+    CHECK(sc_read(s, OCW_MSG_SET_FILE_FOLDER, &p) && ocw_decode_set_file_folder(&p, &sf) == OCW_OK &&
+          sf.op == OCW_FOLDER_RENAME && sf.folder_id == 8 && sf.name.len == 14 && !memcmp(sf.name.ptr, "Design reviews", 14));
+    oca_client_folder_item(s->cl, OCW_FOLDER_ITEM_ADD, 8, 77);
+    sc_step(s);
+    ocw_file_folder_item fi;
+    CHECK(sc_read(s, OCW_MSG_FILE_FOLDER_ITEM, &p) && ocw_decode_file_folder_item(&p, &fi) == OCW_OK &&
+          fi.op == OCW_FOLDER_ITEM_ADD && fi.folder_id == 8 && fi.attachment_id == 77);
+
+    ocw_list_files lf;
+    oca_client_list_folder_files(s->cl, 8);
+    sc_step(s);
+    CHECK(m->filelist_open && m->filelist_folder == 8);
+    CHECK(sc_read(s, OCW_MSG_LIST_FILES, &p) && ocw_decode_list_files(&p, &lf) == OCW_OK &&
+          lf.folder_id == 8 && lf.channel_id == 0 && lf.before_ms == 0);
+    sc_feed_file(s, 4, 4000);
+    ocw_files fe = { 0, 1, 1 };
+    FEED_STEP(s, ocw_encode_files, &fe);
+    CHECK(m->n_files == 1 && m->files_more == 1);
+    oca_client_list_files_more(s->cl);
+    sc_step(s);
+    CHECK(sc_read(s, OCW_MSG_LIST_FILES, &p) && ocw_decode_list_files(&p, &lf) == OCW_OK &&
+          lf.folder_id == 8 && lf.before_ms == 4000 && lf.before_id == 4);
+    /* A channel's list after it is not the folder's. */
+    oca_client_list_files(s->cl, 1);
+    CHECK(m->filelist_folder == 0);
+    sc_stop(s);
 }
 
 /* The files list pages (REQ-143): the first page says there are more, the
@@ -6198,8 +7644,104 @@ static void test_preview_frames(void) {
     sc_stop(s);
 }
 
+/* A fetch that ended with nothing, taken: 1 when it was the one told of, and the only one. */
+static int only_missing(stc *s, uint64_t id, uint8_t rung) {
+    uint64_t got = 0; uint8_t at = 0, more = 0; uint64_t other = 0;
+    oca_model *m = (oca_model *)oca_client_model(s->cl);
+    return oca_model_take_missing(m, &got, &at) && got == id && at == rung && !oca_model_take_missing(m, &other, &more);
+}
+
+/* A fetch refused as the daemon does it, naming the attachment. */
+static void sc_feed_refusal(stc *s, uint16_t code, uint64_t id) {
+    uint8_t at[8];
+    for (int i = 0; i < 8; i++) at[i] = (uint8_t)(id >> (56 - 8 * i));
+    ocw_error er = { code, 0, { at, 8 }, ocw_slice_str("transfer error") };
+    FEED_STEP(s, ocw_encode_error, &er);
+}
+
+/* Every fetch into memory ends by being told of: its bytes, or that there are none, whatever
+ * the daemon's reason. A lost connection is not an end; the fetch goes out again on the next. */
+static void test_fetches_answered(void) {
+    stc *s = sc_start();
+    if (!s) return;
+    sc_drop(s);
+    oca_model *m = (oca_model *)oca_client_model(s->cl);
+    static const uint16_t WHY[] = { OCW_ERR_PREVIEW_MISSING, OCW_ERR_ATTACHMENT_GONE, OCW_ERR_UNKNOWN_ATTACHMENT, OCW_ERR_TRANSFER_PROTOCOL, OCW_ERR_INTERNAL };
+    uint64_t id; uint8_t rung; ocw_rbuf p;
+    for (size_t k = 0; k < sizeof WHY / sizeof WHY[0]; k++) {
+        oca_client_fetch_page(s->cl, 70, 4);
+        sc_step(s);
+        CHECK(sc_read(s, OCW_MSG_PREVIEW_PAGE, &p) && !oca_model_take_missing(m, &id, &rung));   /* asked, and nothing said yet */
+        sc_feed_refusal(s, WHY[k], 70);
+        CHECK(only_missing(s, OCA_PAGE_ID(70, 4), OCW_PREVIEW_RUNG_PAGE_WIRE));
+        oca_client_fetch_pdf(s->cl, 70);
+        sc_step(s);
+        CHECK(sc_read(s, OCW_MSG_PREVIEW_BEGIN, &p));
+        sc_feed_refusal(s, WHY[k], 70);
+        CHECK(only_missing(s, 70, OCW_PREVIEW_RUNG_INLINE_WIRE));
+        if (!k) continue;                                        /* an image's has its original in its place */
+        oca_client_fetch_image(s->cl, 71, OCW_PREVIEW_RUNG_EXPANDED_WIRE);
+        sc_step(s);
+        CHECK(sc_read(s, OCW_MSG_PREVIEW_BEGIN, &p));
+        sc_feed_refusal(s, WHY[k], 71);
+        CHECK(only_missing(s, 71, OCW_PREVIEW_RUNG_EXPANDED_WIRE));
+        oca_client_fetch_attachment(s->cl, 72);
+        sc_step(s);
+        CHECK(sc_read(s, OCW_MSG_DOWNLOAD_BEGIN, &p));
+        sc_feed_refusal(s, WHY[k], 72);
+        CHECK(only_missing(s, 72, 0));
+    }
+    /* Cut short: no picture, and said. */
+    oca_client_fetch_image(s->cl, 71, OCW_PREVIEW_RUNG_INLINE_WIRE);
+    sc_step(s);
+    CHECK(sc_read(s, OCW_MSG_PREVIEW_BEGIN, &p));
+    ocw_preview_info pi = { 71, OCW_PREVIEW_RUNG_INLINE_WIRE, 10, 10, ocw_slice_str("image/png"), 500 };
+    FEED(s, ocw_encode_preview_info, &pi);
+    ocw_preview_end pe = { 71, OCW_PREVIEW_RUNG_INLINE_WIRE };
+    FEED_STEP(s, ocw_encode_preview_end, &pe);
+    CHECK(only_missing(s, 71, OCW_PREVIEW_RUNG_INLINE_WIRE));
+
+    /* Nobody wants the document's pages any more: the daemon is told, what waited is forgotten,
+     * nothing is said of either, and the next page goes out on the answer and not before. */
+    oca_client_fetch_page(s->cl, 70, 1);
+    oca_client_fetch_page(s->cl, 70, 2);
+    sc_step(s);
+    CHECK(sc_read(s, OCW_MSG_PREVIEW_PAGE, &p));
+    oca_client_drop_pages(s->cl, 70);
+    oca_client_fetch_page(s->cl, 70, 1);
+    sc_step(s);
+    ocw_transfer_cancel tc = { 0 };
+    CHECK(sc_read(s, OCW_MSG_TRANSFER_CANCEL, &p) && ocw_decode_transfer_cancel(&p, &tc) == OCW_OK && tc.attachment_id == 70);
+    CHECK(sc_count(s, OCW_MSG_PREVIEW_PAGE) == 0);
+    sc_feed_refusal(s, OCW_ERR_PREVIEW_MISSING, 70);
+    ocw_preview_page pp = { 0 };
+    CHECK(!oca_model_take_missing(m, &id, &rung));
+    CHECK(sc_read(s, OCW_MSG_PREVIEW_PAGE, &p) && ocw_decode_preview_page(&p, &pp) == OCW_OK && pp.page == 1 && sc_count(s, OCW_MSG_PREVIEW_PAGE) == 0);
+
+    /* The connection goes while it waits: nothing said, and asked for again on the next. */
+    oca_net_step_close(s->net);
+    CHECK(sc_step(s) == 1 && !oca_model_take_missing(m, &id, &rung));
+    sc_drop(s);
+    sc_feed_signin(s, DANA, OCW_ROLE_OWNER, NULL);
+    oca_client_reconnect(s->cl);
+    sc_step(s);
+    sc_step(s);
+    CHECK(sc_read(s, OCW_MSG_PREVIEW_PAGE, &p) && ocw_decode_preview_page(&p, &pp) == OCW_OK && pp.attachment_id == 70 && pp.page == 1);
+    sc_feed_refusal(s, OCW_ERR_PREVIEW_MISSING, 70);
+    CHECK(only_missing(s, OCA_PAGE_ID(70, 1), OCW_PREVIEW_RUNG_PAGE_WIRE));
+    sc_stop(s);
+}
+
+/* The daemon has the message `idem` names. */
+static void sc_ack(stc *s, const uint8_t *idem, uint64_t cid) {
+    ocw_send_ack ack; memset(&ack, 0, sizeof ack);
+    memcpy(ack.idem, idem, OCW_IDEM_SIZE);
+    ack.channel_id = cid; ack.message_id = 5000; ack.server_time = 1;
+    FEED_STEP(s, ocw_encode_send_ack, &ack);
+}
+
 /* The video message the daemon was asked to post: ATTACH_MEDIA_SET read,
- * ATTACH_MEDIA_OK answered, and the SEND that posts it read. 1 if all three
+ * ATTACH_MEDIA_OK answered, and the SEND that posts it read and acknowledged. 1 if all three
  * were as `aid`, `poster` and the message's `body` say. */
 static int sc_serve_video_post(stc *s, uint64_t aid, uint64_t poster, uint32_t dur, uint16_t w, uint16_t h,
                                const char *body) {
@@ -6210,8 +7752,10 @@ static int sc_serve_video_post(stc *s, uint64_t aid, uint64_t poster, uint32_t d
     ocw_attach_media_ok mo = { aid };
     FEED_STEP(s, ocw_encode_attach_media_ok, &mo);
     ocw_send snd;
-    return ok && sc_read(s, OCW_MSG_SEND, &p) && ocw_decode_send(&p, &snd) == OCW_OK && snd.n_attach == 1 &&
-           snd.attach_ids[0] == aid && slice_is(snd.body, body);
+    if (!sc_read(s, OCW_MSG_SEND, &p) || ocw_decode_send(&p, &snd) != OCW_OK) return 0;
+    ok = ok && snd.n_attach == 1 && snd.attach_ids[0] == aid && slice_is(snd.body, body);
+    sc_ack(s, snd.idem, snd.channel_id);
+    return ok;
 }
 
 /* Whether `name` is a recording's upload name: "<who>-video-<YYYYMMDDHHMMSS>"
@@ -6222,6 +7766,137 @@ static int video_name_is(const char *name, const char *ext) {
     const char *d = v + 7;
     for (int i = 0; i < 14; i++) if (d[i] < '0' || d[i] > '9') return 0;
     return strcmp(d + 14, ext) == 0;
+}
+
+/* May I start a call from here (REQ-301): from everywhere, but a channel kept
+ * to its managers and admins, where a member may not unless a manager of it
+ * and an owner may, and one kept to nobody, where no one may. */
+static void test_may_call(void) {
+    for (int as_owner = 0; as_owner < 2; as_owner++) {
+        stc *s = as_owner ? sc_start() : sc_start_as(ERIK, OCW_ROLE_MEMBER, NULL, NULL);
+        if (!s) return;
+        sc_drop(s);
+        const oca_model *m = sc_model(s);
+        static ocw_channel_info ci;
+        memset(&ci, 0, sizeof ci);
+        ci.channel_id = 61; ci.kind = OCW_CHANNEL_KIND; ci.name = ocw_slice_str("all-hands");
+        ci.is_public = 1; ci.joined = 1; ci.topic = ocw_slice_str("");
+        FEED_STEP(s, ocw_encode_channel_info, &ci);
+        CHECK(oca_model_may_call(m, 61));                         /* everyone, to start */
+        ci.call_policy = OCW_CALLS_MANAGERS;
+        FEED_STEP(s, ocw_encode_channel_info, &ci);
+        CHECK(oca_model_may_call(m, 61) == as_owner);             /* the owner may; a member not */
+        CHECK(oca_model_may_call(m, 1));                          /* elsewhere, as before */
+        if (!as_owner) {                                          /* made its manager: may */
+            ci.n_managers = 1; ci.managers[0] = ERIK;
+            FEED_STEP(s, ocw_encode_channel_info, &ci);
+            CHECK(oca_model_may_call(m, 61));
+        }
+        ci.call_policy = OCW_CALLS_NOBODY;                        /* nobody: not even them */
+        FEED_STEP(s, ocw_encode_channel_info, &ci);
+        CHECK(!oca_model_may_call(m, 61));
+        sc_stop(s);
+    }
+}
+
+/* An audio clip (REQ-273): its MP4 up as audio/mp4 named "<who>-audio-<when>.m4a",
+ * marked an audio clip with its length alone, posted in its thread; what comes
+ * back is said as an audio clip with its length; a clip past the length cap
+ * is refused before anything goes out. */
+static void test_audio_clip_frames(void) {
+    stc *s = sc_start();
+    if (!s) return;
+    sc_drop(s);
+    const oca_model *m = sc_model(s);
+    const size_t AN = 2500;
+    uint8_t *clip = malloc(AN), copy[2500];
+    CHECK(clip != NULL);
+    if (!clip) { sc_stop(s); return; }
+    for (size_t k = 0; k < AN; k++) clip[k] = (uint8_t)(k * 7u + 3u);
+    memcpy(copy, clip, AN);
+    uint8_t *toolong = malloc(10);
+    CHECK(oca_client_post_audio_clip(s->cl, 1, 0, toolong, 10, OCW_MEDIA_MAX_DURATION_MS + 1, "", 0) == 0);
+    uint64_t tag = oca_client_post_audio_clip(s->cl, 1, 900, clip, AN, 42000, "listen", 0);
+    CHECK(tag != 0);
+    char name[128], mime[64]; uint8_t *got = NULL; size_t len = 0;
+    CHECK(sc_serve_upload(s, 81, 1024, 2, name, sizeof name, mime, sizeof mime, NULL, &got, &len));
+    CHECK(!strcmp(mime, "audio/mp4") && len == AN && got && !memcmp(got, copy, AN));
+    const char *a = strstr(name, "-audio-");
+    CHECK(a && a != name && strlen(a) == 7 + 14 + 4 && !strcmp(a + 21, ".m4a"));
+    free(got);
+    ocw_rbuf p; ocw_attach_media_set ms;
+    CHECK(sc_read(s, OCW_MSG_ATTACH_MEDIA_SET, &p) && ocw_decode_attach_media_set(&p, &ms) == OCW_OK &&
+          ms.attachment_id == 81 && ms.media_kind == OCW_MEDIA_AUDIO_CLIP && ms.duration_ms == 42000 &&
+          ms.width == 0 && ms.height == 0 && ms.poster_id == 0);
+    ocw_attach_media_ok mo = { 81 };
+    FEED_STEP(s, ocw_encode_attach_media_ok, &mo);
+    ocw_send_reply sr;
+    CHECK(sc_read(s, OCW_MSG_SEND_REPLY, &p) && ocw_decode_send_reply(&p, &sr) == OCW_OK && sr.parent_id == 900 &&
+          sr.n_attach == 1 && sr.attach_ids[0] == 81 && slice_is(sr.body, "listen"));
+    CHECK(sc_count(s, OCW_MSG_UPLOAD_BEGIN) == 0);   /* the refused one never went out */
+    sc_ack(s, sr.idem, 1);
+    CHECK(m->media_posted_tag == tag);
+    /* What comes back: said as an audio clip, with its length. */
+    ocw_attach_entry at; memset(&at, 0, sizeof at);
+    at.id = 81; at.filename = ocw_slice_str("dana-audio-20261202093000.m4a"); at.mime = ocw_slice_str("audio/mp4");
+    at.size = AN; at.media_kind = OCW_MEDIA_AUDIO_CLIP; at.duration_ms = 42000;
+    at.title = at.language = ocw_slice_str("");
+    sc_feed_files_msg(s, 121, "", &at, 1);
+    sc_step(s);
+    const oca_msg *am = NULL;
+    for (size_t i = 0; i < m->n_channels; i++)
+        for (size_t j = 0; m->channels[i].channel_id == 1 && j < m->channels[i].n_msgs; j++)
+            if (m->channels[i].msgs[j].n_attach && m->channels[i].msgs[j].attach[0].media_kind == OCW_MEDIA_AUDIO_CLIP)
+                am = &m->channels[i].msgs[j];
+    CHECK(am && am->attach[0].duration_ms == 42000);
+    if (am) {
+        char prev[96];
+        oca_model_msg_preview(m, am, prev, sizeof prev);
+        CHECK(strstr(prev, "Audio clip (0:42)") != NULL);
+    }
+    sc_stop(s);
+}
+
+/* A snippet edited (REQ-226): the new text uploaded and marked as a snippet's
+ * is; then EDIT_SNIPPET, not a message, names the message and the snippet it
+ * replaces; SNIPPET_EDITED puts the new one in the old one's place, edited. */
+static void test_snippet_edit_frames(void) {
+    stc *s = sc_start();
+    if (!s) return;
+    sc_drop(s);
+    const oca_model *m = sc_model(s);
+    ocw_attach_entry at; memset(&at, 0, sizeof at);
+    at.id = 41; at.filename = ocw_slice_str("notes.txt"); at.mime = ocw_slice_str("text/plain"); at.size = 12;
+    at.media_kind = OCW_MEDIA_SNIPPET; at.title = ocw_slice_str("Notes"); at.language = ocw_slice_str("");
+    sc_feed_files_msg(s, 900, "", &at, 1);
+    sc_step(s);
+    uint64_t tag = oca_client_edit_snippet(s->cl, 1, 900, 41, "Notes v2", "c", "int main(void) { return 0; }");
+    CHECK(tag != 0);
+    char name[128], mime[64]; uint8_t *got = NULL; size_t len = 0;
+    CHECK(sc_serve_upload(s, 42, 1024, 2, name, sizeof name, mime, sizeof mime, NULL, &got, &len));
+    CHECK(len == strlen("int main(void) { return 0; }") && !strcmp(mime, "text/plain"));
+    free(got);
+    ocw_rbuf p; ocw_attach_media_set ms;
+    CHECK(sc_read(s, OCW_MSG_ATTACH_MEDIA_SET, &p) && ocw_decode_attach_media_set(&p, &ms) == OCW_OK &&
+          ms.attachment_id == 42 && ms.media_kind == OCW_MEDIA_SNIPPET);
+    ocw_attach_media_ok mo = { 42 };
+    FEED_STEP(s, ocw_encode_attach_media_ok, &mo);
+    ocw_edit_snippet es;
+    CHECK(sc_read(s, OCW_MSG_EDIT_SNIPPET, &p) && ocw_decode_edit_snippet(&p, &es) == OCW_OK &&
+          es.message_id == 900 && es.attachment_id == 41 && es.new_attachment_id == 42);
+    CHECK(sc_count(s, OCW_MSG_SEND) == 0);
+    /* Told: the new one in the old one's place, edited. */
+    ocw_snippet_edited se; memset(&se, 0, sizeof se);
+    se.message_id = 900; se.channel_id = 1; se.attachment_id = 41;
+    se.entry = at; se.entry.id = 42; se.entry.title = ocw_slice_str("Notes v2"); se.entry.language = ocw_slice_str("c");
+    se.entry.edited_at_ms = 5000;
+    FEED_STEP(s, ocw_encode_snippet_edited, &se);
+    const oca_channel *c = oca_model_channel((oca_model *)m, 1);
+    const oca_msg *msg = NULL;
+    for (size_t i = 0; c && i < c->n_msgs; i++) if (c->msgs[i].message_id == 900) msg = &c->msgs[i];
+    CHECK(msg && msg->n_attach == 1 && msg->attach[0].id == 42 && !strcmp(msg->attach[0].title, "Notes v2") &&
+          !strcmp(msg->attach[0].language, "c") && msg->attach[0].edited_at == 5000);
+    sc_stop(s);
 }
 
 /* Video messages (REQ-162/165): a post asked for while another transfer
@@ -6340,6 +8015,687 @@ static void test_video_frames(void) {
  * cannot be read posts nothing; no more than the wire carries, and nothing
  * empty; and bytes held in memory beside a file on disk go up under the name
  * given -- copied, so the caller's buffer may go at once. */
+/* The daily recap (REQ-310): RECAP kept in the model; a channel toggled in and
+ * out sends the whole recap with this machine's offset; one told with another
+ * offset is sent back with this one's. */
+static ocw_result enc_recap(ocw_wbuf *w, uint16_t v, const ocw_recap *m) { return ocw_encode_recap(w, v, OCW_MSG_RECAP, m); }
+static void test_recap_core(void) {
+    stc *s = sc_start();
+    if (!s) return;
+    sc_drop(s);
+    const oca_model *m = sc_model(s);
+    CHECK(m->recap_time == OCW_RECAP_DEFAULT_TIME && m->recap_days == OCW_RECAP_DEFAULT_DAYS && m->recap_n == 0);
+    int off = ocs_utc_offset_min();
+    ocw_recap rc; memset(&rc, 0, sizeof rc);
+    rc.time_min = 420; rc.days = 0x02; rc.tz_offset_min = (int16_t)off; rc.count = 1; rc.channels[0] = 30;
+    FEED_STEP(s, enc_recap, &rc);
+    CHECK(m->recap_known && m->recap_time == 420 && m->recap_days == 0x02 && oca_model_recap_has(m, 30) && !oca_model_recap_has(m, 31));
+    CHECK(sc_count(s, OCW_MSG_RECAP_SET) == 0);            /* its offset is this machine's: nothing sent */
+    CHECK(oca_client_recap_toggle(s->cl, 31) == 1);
+    sc_step(s);
+    ocw_rbuf p; ocw_recap out;
+    CHECK(sc_read(s, OCW_MSG_RECAP_SET, &p) && ocw_decode_recap(&p, &out) == OCW_OK && out.count == 2 &&
+          out.channels[0] == 30 && out.channels[1] == 31 && out.time_min == 420 && out.days == 0x02 && out.tz_offset_min == off);
+    CHECK(oca_client_recap_toggle(s->cl, 30) == 0);        /* taken out, the rest kept */
+    sc_step(s);
+    CHECK(sc_read(s, OCW_MSG_RECAP_SET, &p) && ocw_decode_recap(&p, &out) == OCW_OK && out.count == 0);
+    /* Told with an offset that is not this machine's: sent back with it. */
+    rc.tz_offset_min = (int16_t)(off + 60);
+    FEED_STEP(s, enc_recap, &rc);
+    CHECK(sc_read(s, OCW_MSG_RECAP_SET, &p) && ocw_decode_recap(&p, &out) == OCW_OK && out.tz_offset_min == off && out.count == 1);
+    sc_stop(s);
+}
+
+/* To-do (REQ-231): TODO_ITEM adds, replaces and removes the model's tasks; a
+ * saved item checked off on another device shows as done; a to-do's reminder
+ * come due is told once with its text; the calls' frames. */
+static void test_tasks_model(void) {
+    stc *s = sc_start();
+    if (!s) return;
+    sc_drop(s);
+    const oca_model *m = sc_model(s);
+    ocw_todo_item ti = { 7, ocw_slice_str("Send the report"), 1000, 0, 0, 5, 0 };
+    FEED_STEP(s, ocw_encode_todo_item, &ti);
+    ti.id = 8; ti.text = ocw_slice_str("Book the room");
+    FEED_STEP(s, ocw_encode_todo_item, &ti);
+    CHECK(m->n_tasks == 2 && m->tasks[0].id == 7 && !strcmp(m->tasks[0].text, "Send the report") && m->tasks[0].due_at == 1000);
+    ti.id = 7; ti.text = ocw_slice_str("Send the Q3 report"); ti.done_at_ms = 2000;      /* edited and done elsewhere */
+    FEED_STEP(s, ocw_encode_todo_item, &ti);
+    CHECK(m->n_tasks == 2 && !strcmp(m->tasks[0].text, "Send the Q3 report") && m->tasks[0].done_at == 2000);
+    ti.id = 8; ti.deleted = 1;
+    FEED_STEP(s, ocw_encode_todo_item, &ti);
+    CHECK(m->n_tasks == 1 && m->tasks[0].id == 7);
+    /* A reminder on one, come due: told with its text. */
+    uint32_t seq = m->reminder_seq;
+    ocw_activity_entry ae = { OCW_ACT_TODO, 7, 0, 0, 3000, ocw_slice_str("Send the Q3 report"), 0 };
+    FEED_STEP(s, ocw_encode_activity_entry, &ae);
+    CHECK(m->reminder_seq == seq + 1 && m->reminder_todo == 7 && m->reminder_mid == 0 &&
+          !strcmp(m->reminder_todo_text, "Send the Q3 report"));
+    /* The calls: add, done, a saved message checked off. */
+    oca_client_set_todo(s->cl, OCW_TODO_ADD, 0, "Call the plumber", 4000, 3500);
+    oca_client_set_todo(s->cl, OCW_TODO_DONE, 7, NULL, 0, 0);
+    oca_client_saved_done(s->cl, 900, 1);
+    sc_step(s);
+    ocw_rbuf p; ocw_set_todo st; ocw_save_item si;
+    CHECK(sc_read(s, OCW_MSG_SET_TODO, &p) && ocw_decode_set_todo(&p, &st) == OCW_OK && st.op == OCW_TODO_ADD &&
+          st.id == 0 && slice_is(st.text, "Call the plumber") && st.due_ms == 4000 && st.remind_at_ms == 3500);
+    CHECK(sc_read(s, OCW_MSG_SET_TODO, &p) && ocw_decode_set_todo(&p, &st) == OCW_OK && st.op == OCW_TODO_DONE && st.id == 7);
+    CHECK(sc_read(s, OCW_MSG_SAVE_ITEM, &p) && ocw_decode_save_item(&p, &si) == OCW_OK && si.message_id == 900 && si.op == OCW_SAVE_DONE);
+    /* A listing starts afresh: the tasks go, and come back with it. */
+    oca_client_list_saved(s->cl);
+    CHECK(m->n_tasks == 0);
+    sc_stop(s);
+}
+
+/* HEAVY_QUEUED and USAGE's heavy work: a waiting render or export is kept on
+ * the model, its sequence moving each time; USAGE's budget, what is held and
+ * what waits per stream reach the Usage tab's view. */
+static void test_heavy_queued_model(void) {
+    stc *s = sc_start();
+    if (!s) return;
+    sc_drop(s);
+    const oca_model *m = sc_model(s);
+    uint32_t seq0 = m->heavy_queued_seq;
+    ocw_heavy_queued hq = { OCW_HEAVY_KIND_TTS, 4242 };
+    FEED_STEP(s, ocw_encode_heavy_queued, &hq);
+    CHECK(m->heavy_queued_seq == seq0 + 1 && m->heavy_queued_kind == OCW_HEAVY_KIND_TTS && m->heavy_queued_id == 4242);
+    hq.kind = OCW_HEAVY_KIND_EXPORT; hq.id = 77;
+    FEED_STEP(s, ocw_encode_heavy_queued, &hq);
+    CHECK(m->heavy_queued_seq == seq0 + 2 && m->heavy_queued_kind == OCW_HEAVY_KIND_EXPORT && m->heavy_queued_id == 77);
+    ocw_usage us; memset(&us, 0, sizeof us);
+    us.days = 7; us.heavy_budget_mb = 4096; us.heavy_held_mb = 170;
+    us.heavy_waiting[1] = 2; us.heavy_waiting[4] = 1;
+    FEED_STEP(s, ocw_encode_usage, &us);
+    CHECK(m->usage_have && m->usage.heavy_budget_mb == 4096 && m->usage.heavy_held_mb == 170 &&
+          m->usage.heavy_waiting[1] == 2 && m->usage.heavy_waiting[4] == 1 && m->usage.heavy_waiting[2] == 0);
+    sc_stop(s);
+}
+
+/* A DM's conversion: the proposal kept on the conversation as DM_CONVERSION
+ * says, cleared when it says none; the three calls' frames. */
+static void test_dm_conversion_model(void) {
+    stc *s = sc_start();
+    if (!s) return;
+    sc_drop(s);
+    const oca_model *m = sc_model(s);
+    sc_feed_channel(s, 30, "", OCW_CHANNEL_KIND_DM, ERIK);
+    sc_step(s);
+    static ocw_dm_conversion dc;
+    memset(&dc, 0, sizeof dc);
+    dc.channel_id = 30; dc.proposed_by = ERIK; dc.name = ocw_slice_str("design-crew"); dc.count = 1; dc.agreed[0] = ERIK;
+    FEED_STEP(s, ocw_encode_dm_conversion, &dc);
+    const oca_channel *c = oca_model_channel((oca_model *)m, 30);
+    CHECK(c && c->dmc_proposer == ERIK && !strcmp(c->dmc_name, "design-crew") && c->dmc_n == 1);
+    CHECK(oca_model_dmconv_agreed(m, 30, ERIK) && !oca_model_dmconv_agreed(m, 30, DANA));
+    /* The calls: agree, decline, withdraw, propose. */
+    oca_client_dmconv_answer(s->cl, 30, 1);
+    oca_client_dmconv_answer(s->cl, 30, 0);
+    oca_client_dmconv_withdraw(s->cl, 30);
+    oca_client_dmconv_propose(s->cl, 30, "crew");
+    sc_step(s);
+    ocw_rbuf p; ocw_answer_dm_conversion an; uint64_t cid = 0; ocw_propose_dm_conversion pr;
+    CHECK(sc_read(s, OCW_MSG_ANSWER_DM_CONVERSION, &p) && ocw_decode_answer_dm_conversion(&p, &an) == OCW_OK && an.agree == 1);
+    CHECK(sc_read(s, OCW_MSG_ANSWER_DM_CONVERSION, &p) && ocw_decode_answer_dm_conversion(&p, &an) == OCW_OK && an.agree == 0);
+    CHECK(sc_read(s, OCW_MSG_WITHDRAW_DM_CONVERSION, &p) && ocw_decode_withdraw_dm_conversion(&p, &cid) == OCW_OK && cid == 30);
+    CHECK(sc_read(s, OCW_MSG_PROPOSE_DM_CONVERSION, &p) && ocw_decode_propose_dm_conversion(&p, &pr) == OCW_OK &&
+          slice_is(pr.name, "crew"));
+    /* None waiting now. */
+    memset(&dc, 0, sizeof dc);
+    dc.channel_id = 30; dc.name = ocw_slice_str("");
+    FEED_STEP(s, ocw_encode_dm_conversion, &dc);
+    c = oca_model_channel((oca_model *)m, 30);
+    CHECK(c && c->dmc_proposer == 0 && !oca_model_dmconv_agreed(m, 30, ERIK));
+    sc_stop(s);
+}
+
+/* May I post here: everywhere, but in a channel kept to its managers and
+ * admins, where a member may not unless a manager of it; an owner may. */
+static void test_may_post(void) {
+    for (int as_owner = 0; as_owner < 2; as_owner++) {
+        stc *s = as_owner ? sc_start() : sc_start_as(ERIK, OCW_ROLE_MEMBER, NULL, NULL);
+        if (!s) return;
+        sc_drop(s);
+        const oca_model *m = sc_model(s);
+        static ocw_channel_info ci;
+        memset(&ci, 0, sizeof ci);
+        ci.channel_id = 60; ci.kind = OCW_CHANNEL_KIND; ci.name = ocw_slice_str("announcements");
+        ci.is_public = 1; ci.joined = 1; ci.topic = ocw_slice_str("");
+        FEED_STEP(s, ocw_encode_channel_info, &ci);
+        CHECK(oca_model_may_post(m, 60));                         /* everyone, to start */
+        ci.post_policy = OCW_POST_MANAGERS;
+        FEED_STEP(s, ocw_encode_channel_info, &ci);
+        CHECK(oca_model_may_post(m, 60) == as_owner);             /* the owner may; a member not */
+        CHECK(oca_model_may_post(m, 1));                          /* elsewhere, as before */
+        if (!as_owner) {                                          /* made its manager: may */
+            ci.n_managers = 1; ci.managers[0] = ERIK;
+            FEED_STEP(s, ocw_encode_channel_info, &ci);
+            CHECK(oca_model_may_post(m, 60));
+        }
+        sc_stop(s);
+    }
+}
+
+/* A bulk action: one per-member frame at a time, the next once the last is
+ * answered; changed and refused counted, the first reason kept. */
+static void test_admin_bulk(void) {
+    stc *s = sc_start();
+    if (!s) return;
+    sc_drop(s);
+    const oca_model *m = sc_model(s);
+    uint64_t ids[3] = { ERIK, FAYE, DANA };
+    oca_client_admin_bulk(s->cl, OCA_BULK_ROLE, OCW_ROLE_ADMIN, ids, 3);
+    sc_step(s);
+    ocw_rbuf p; ocw_set_role sr;
+    CHECK(sc_read(s, OCW_MSG_SET_ROLE, &p) && ocw_decode_set_role(&p, &sr) == OCW_OK && sr.user_id == ERIK && sr.role == OCW_ROLE_ADMIN);
+    oca_client_admin_bulk_step(s->cl);                   /* not answered yet: nothing more */
+    sc_step(s);
+    CHECK(sc_count(s, OCW_MSG_SET_ROLE) == 0);                 /* the first was read: no second yet */
+    { ocw_user_updated u = { ERIK, OCW_ROLE_ADMIN, 0 }; FEED_STEP(s, ocw_encode_user_updated, &u); }
+    CHECK(m->bulk.ok == 1 && !m->bulk.awaiting);
+    sc_drop(s);
+    oca_client_admin_bulk_step(s->cl);
+    sc_step(s);
+    CHECK(sc_read(s, OCW_MSG_SET_ROLE, &p) && ocw_decode_set_role(&p, &sr) == OCW_OK && sr.user_id == FAYE);
+    { ocw_error e = { OCW_ERR_FORBIDDEN, 0, { NULL, 0 }, ocw_slice_str("not allowed") }; FEED_STEP(s, ocw_encode_error, &e); }
+    CHECK(m->bulk.failed == 1 && m->bulk.first_reason[0]);
+    sc_drop(s);
+    oca_client_admin_bulk_step(s->cl);
+    sc_step(s);
+    CHECK(sc_read(s, OCW_MSG_SET_ROLE, &p) && ocw_decode_set_role(&p, &sr) == OCW_OK && sr.user_id == DANA);
+    { ocw_user_updated u = { DANA, OCW_ROLE_ADMIN, 0 }; FEED_STEP(s, ocw_encode_user_updated, &u); }
+    oca_client_admin_bulk_step(s->cl);
+    CHECK(m->bulk.ok == 2 && m->bulk.failed == 1 && !m->bulk.running);
+    sc_stop(s);
+}
+
+/* Search's other kinds: files by name into a list of their own, beside the
+ * Files view's, even with both in flight or one refused; channels and people
+ * matched from what the client holds, never one it may not see. */
+static void test_search_kinds(void) {
+    stc *s = sc_start();
+    if (!s) return;
+    sc_drop(s);
+    const oca_model *m = sc_model(s);
+    ocw_rbuf p; ocw_list_files lf;
+    /* Both asked; the replies, in order, go each to their own list. */
+    oca_client_list_files(s->cl, 1);
+    oca_client_search_files(s->cl, "Rep");
+    sc_step(s);
+    CHECK(sc_read(s, OCW_MSG_LIST_FILES, &p) && ocw_decode_list_files(&p, &lf) == OCW_OK && lf.channel_id == 1 && lf.name.len == 0);
+    CHECK(sc_read(s, OCW_MSG_LIST_FILES, &p) && ocw_decode_list_files(&p, &lf) == OCW_OK && lf.channel_id == 0 && slice_is(lf.name, "Rep"));
+    sc_feed_file(s, 1, 1000);
+    { ocw_files f = { 1, 1, 0 }; FEED(s, ocw_encode_files, &f); }
+    sc_feed_file(s, 2, 2000);
+    { ocw_files f = { 0, 1, 1 }; FEED(s, ocw_encode_files, &f); }
+    sc_step(s);
+    CHECK(m->n_files == 1 && m->files[0].id == 1);
+    CHECK(m->n_sfiles == 1 && m->sfiles[0].id == 2 && !m->sfiles_loading && m->sfiles_more);
+    /* A list refused (a bare error, no end): the next search still lands right. */
+    sc_drop(s);
+    oca_client_list_files(s->cl, 99);
+    oca_client_search_files(s->cl, "page");
+    sc_step(s);
+    sc_feed_file(s, 3, 3000);
+    { ocw_files f = { 0, 1, 0 }; FEED(s, ocw_encode_files, &f); }
+    sc_step(s);
+    CHECK(m->n_sfiles == 1 && m->sfiles[0].id == 3 && !m->sfiles_more && !strcmp(m->sfiles[0].filename, "page.bin"));
+    /* Channels: by name or topic, joined or public; never a private one not joined. */
+    {
+        static ocw_channel_list_entry e[3];
+        memset(e, 0, sizeof e);
+        const char *nm[3] = { "launch-day", "random", "ops-private" };
+        const char *tp[3] = { "", "Friday release talk", "" };
+        for (int i = 0; i < 3; i++) {
+            e[i].channel_id = 40 + (uint64_t)i; e[i].name = ocw_slice_str(nm[i]); e[i].kind = OCW_CHANNEL_KIND;
+            e[i].topic = ocw_slice_str(tp[i]); e[i].preview = ocw_slice_str("");
+        }
+        e[0].is_public = 1; e[0].joined = 0;      /* public, not joined: may join */
+        e[1].is_public = 1; e[1].joined = 1;
+        e[2].is_public = 0; e[2].joined = 0;      /* private, not in it */
+        e[1].member_count = 17;
+        ocw_channel_list l = { 3, e };
+        FEED_STEP(s, ocw_encode_channel_list, &l);
+    }
+    {   /* Each channel's member count, from the list (protocol 92). */
+        const oca_channel *rc = oca_model_channel((oca_model *)m, 41);
+        CHECK(rc && rc->member_count == 17);
+    }
+    size_t ix[8];
+    size_t n = oca_model_search_channels(m, "LAUNCH", ix, 8);
+    CHECK(n == 1 && m->channels[ix[0]].channel_id == 40);
+    n = oca_model_search_channels(m, "friday", ix, 8);
+    CHECK(n == 1 && m->channels[ix[0]].channel_id == 41);
+    CHECK(oca_model_search_channels(m, "ops", ix, 8) == 0);
+    /* People: by name. */
+    n = oca_model_search_people(m, "ERI", ix, 8);
+    CHECK(n == 1 && m->users[ix[0]].user_id == ERIK);
+    CHECK(oca_model_search_people(m, "", ix, 8) == 0);
+    sc_stop(s);
+}
+
+/* An image's description: declared with its upload (a file that is not an
+ * image declares none), carried on the message as it comes back, changed by
+ * SET_ALT_TEXT, and updated in the model by ALT_TEXT. */
+static void test_alt_text_frames(void) {
+    stc *s = sc_start();
+    if (!s) return;
+    sc_drop(s);
+    const oca_model *m = sc_model(s);
+    const char *txt = tpath("core_alt.txt");
+    CHECK(write_file(txt, (const uint8_t *)"notes", 5) == 0);
+    uint8_t img[200];
+    for (size_t i = 0; i < sizeof img; i++) img[i] = (uint8_t)i;
+    oca_post_item items[2];
+    memset(items, 0, sizeof items);
+    items[0].data = img; items[0].len = sizeof img; items[0].name = "cat.png"; items[0].alt = "A cat asleep";
+    items[1].path = txt; items[1].alt = "Not an image";
+    CHECK(oca_client_post_items(s->cl, 1, 0, items, 2, "", 0) != 0);
+    char name[128], mime[64]; uint8_t *got = NULL; size_t len = 0;
+    CHECK(sc_serve_upload(s, 301, 1000, 2, name, sizeof name, mime, sizeof mime, NULL, &got, &len));
+    CHECK(strcmp(name, "cat.png") == 0 && strcmp(g_sc_upload_alt, "A cat asleep") == 0);
+    free(got); got = NULL;
+    CHECK(sc_serve_upload(s, 302, 1000, 2, name, sizeof name, mime, sizeof mime, NULL, &got, &len));
+    CHECK(strcmp(name, "core_alt.txt") == 0 && g_sc_upload_alt[0] == '\0');
+    free(got);
+    ocw_attach_entry at[2];
+    memset(at, 0, sizeof at);
+    at[0].id = 301; at[0].filename = ocw_slice_str("cat.png"); at[0].mime = ocw_slice_str("image/png");
+    at[0].size = sizeof img; at[0].alt = ocw_slice_str("A cat asleep");
+    at[1].id = 302; at[1].filename = ocw_slice_str("core_alt.txt"); at[1].mime = ocw_slice_str("text/plain");
+    at[1].size = 5;
+    for (int k = 0; k < 2; k++) { at[k].title = at[k].language = ocw_slice_str(""); if (k) at[k].alt = ocw_slice_str(""); }
+    sc_feed_files_msg(s, 140, "", at, 2);
+    sc_step(s);
+    const oca_msg *pm = NULL;
+    const oca_channel *ch = oca_model_channel((oca_model *)m, 1);
+    for (size_t i = 0; ch && i < ch->n_msgs; i++) if (ch->msgs[i].message_id == 140) pm = &ch->msgs[i];
+    CHECK(pm && pm->n_attach == 2);
+    if (pm && pm->n_attach == 2)
+        CHECK(strcmp(pm->attach[0].alt, "A cat asleep") == 0 && pm->attach[1].alt[0] == '\0');
+    /* Changed: the frame sent, and the change as the daemon tells it. */
+    oca_client_set_alt_text(s->cl, 301, "A grey cat asleep");
+    sc_step(s);
+    ocw_rbuf p; ocw_set_alt_text sa;
+    CHECK(sc_read(s, OCW_MSG_SET_ALT_TEXT, &p) && ocw_decode_set_alt_text(&p, &sa) == OCW_OK &&
+          sa.attachment_id == 301 && slice_is(sa.alt, "A grey cat asleep"));
+    ocw_alt_text ta = { 1, 140, 301, ocw_slice_str("A grey cat asleep") };
+    FEED_STEP(s, ocw_encode_alt_text, &ta);
+    if (pm) CHECK(strcmp(pm->attach[0].alt, "A grey cat asleep") == 0);
+    unlink(txt);
+    sc_stop(s);
+}
+
+/* A channel made with its topic and a description longer than a small frame. */
+static void test_create_channel_frame(void) {
+    stc *s = sc_start();
+    if (!s) return;
+    sc_drop(s);
+    char descr[OCW_MAX_DESCRIPTION + 1];
+    memset(descr, 'd', OCW_MAX_DESCRIPTION); descr[OCW_MAX_DESCRIPTION] = '\0';
+    oca_client_create_channel_with(s->cl, "launch", 0, "Ship on Friday", descr);
+    sc_step(s);
+    ocw_rbuf p; ocw_create_channel cc;
+    CHECK(sc_read(s, OCW_MSG_CREATE_CHANNEL, &p) && ocw_decode_create_channel(&p, &cc) == OCW_OK &&
+          slice_is(cc.name, "launch") && cc.is_public == 0 && slice_is(cc.topic, "Ship on Friday") &&
+          cc.description.len == OCW_MAX_DESCRIPTION);
+    sc_stop(s);
+}
+
+/* A channel's feeds (REQ-403): each list replaces the one before; asking,
+ * adding and removing go as their frames. */
+static void test_channel_feeds_model(void) {
+    stc *s = sc_start();
+    if (!s) return;
+    sc_drop(s);
+    const oca_model *m = sc_model(s);
+    ocw_channel_feed_entry e[2] = {
+        { 3, ocw_slice_str("https://a.example.test/rss"), ocw_slice_str("A news"), 11, 0, 1751200500000ull },
+        { 4, ocw_slice_str("https://b.example.test/atom"), ocw_slice_str(""), 12, 1, 0 },
+    };
+    ocw_channel_feeds cf = { 1, 2, e };
+    FEED_STEP(s, ocw_encode_channel_feeds, &cf);
+    const oca_channel *ch = oca_model_channel((oca_model *)m, 1);
+    CHECK(ch && ch->feeds_known && ch->n_feeds == 2 && ch->feeds[0].id == 3 && !strcmp(ch->feeds[0].title, "A news") &&
+          !strcmp(ch->feeds[1].url, "https://b.example.test/atom") && ch->feeds[1].paused == 1 && ch->feeds[1].added_by == 12 &&
+          ch->feeds[0].last_ok_ms == 1751200500000ull);
+    cf.n = 1; cf.entries = &e[1];
+    FEED_STEP(s, ocw_encode_channel_feeds, &cf);
+    ch = oca_model_channel((oca_model *)m, 1);
+    CHECK(ch && ch->n_feeds == 1 && ch->feeds[0].id == 4);
+    cf.n = 0;
+    FEED_STEP(s, ocw_encode_channel_feeds, &cf);
+    ch = oca_model_channel((oca_model *)m, 1);
+    CHECK(ch && ch->n_feeds == 0 && ch->feeds_known);
+    sc_drop(s);
+    oca_client_list_channel_feeds(s->cl, 1);
+    oca_client_add_channel_feed(s->cl, 1, "https://c.example.test/feed");
+    oca_client_remove_channel_feed(s->cl, 1, 4);
+    sc_step(s);
+    ocw_rbuf p;
+    ocw_list_channel_feeds lf; ocw_set_channel_feed sf;
+    CHECK(sc_read(s, OCW_MSG_LIST_CHANNEL_FEEDS, &p) && ocw_decode_list_channel_feeds(&p, &lf) == OCW_OK && lf.channel_id == 1);
+    CHECK(sc_read(s, OCW_MSG_SET_CHANNEL_FEED, &p) && ocw_decode_set_channel_feed(&p, &sf) == OCW_OK && sf.op == OCW_FEED_ADD &&
+          sf.channel_id == 1 && slice_is(sf.url, "https://c.example.test/feed"));
+    CHECK(sc_read(s, OCW_MSG_SET_CHANNEL_FEED, &p) && ocw_decode_set_channel_feed(&p, &sf) == OCW_OK && sf.op == OCW_FEED_REMOVE &&
+          sf.channel_id == 1 && sf.feed_id == 4);
+    sc_stop(s);
+}
+
+/* The sidebar's suggestions: asked for, and held as the daemon answered; the
+ * next answer takes the whole place of it. */
+static void test_suggestions_model(void) {
+    stc *s = sc_start();
+    if (!s) return;
+    sc_drop(s);
+    const oca_model *m = sc_model(s);
+    CHECK(!m->suggest_known);
+    oca_client_sidebar_suggestions(s->cl);
+    sc_step(s);
+    CHECK(sc_count(s, OCW_MSG_GET_SIDEBAR_SUGGESTIONS) == 1);
+    static ocw_sidebar_suggestions sg = { 1, { { OCW_SUGGEST_ANNOUNCEMENTS, 2, { 5, 9 } } } }, none;
+    FEED_STEP(s, ocw_encode_sidebar_suggestions, &sg);
+    CHECK(m->suggest_known && m->suggest.n == 1 && m->suggest.items[0].kind == OCW_SUGGEST_ANNOUNCEMENTS && m->suggest.items[0].ids[1] == 9);
+    FEED_STEP(s, ocw_encode_sidebar_suggestions, &none);
+    CHECK(m->suggest_known && m->suggest.n == 0);
+    sc_stop(s);
+}
+
+/* Who can see a file (REQ-143): asked as its frame; the answer kept in the model. */
+static void test_file_access_model(void) {
+    stc *s = sc_start();
+    if (!s) return;
+    sc_drop(s);
+    const oca_model *m = sc_model(s);
+    oca_client_file_access(s->cl, 41);
+    sc_step(s);
+    ocw_rbuf p;
+    ocw_file_access fa;
+    CHECK(sc_read(s, OCW_MSG_FILE_ACCESS, &p) && ocw_decode_file_access(&p, &fa) == OCW_OK && fa.attachment_id == 41);
+    ocw_file_access_info fi = { 41, 7, OCW_CHANNEL_KIND, ocw_slice_str("design"), 12 };
+    FEED_STEP(s, ocw_encode_file_access_info, &fi);
+    CHECK(m->file_access_id == 41 && m->file_access_channel == 7 && m->file_access_kind == OCW_CHANNEL_KIND &&
+          !strcmp(m->file_access_name, "design") && m->file_access_members == 12);
+    ocw_file_access_info dm = { 42, 9, OCW_CHANNEL_KIND_DM, ocw_slice_str(""), 2 };
+    FEED_STEP(s, ocw_encode_file_access_info, &dm);
+    CHECK(m->file_access_id == 42 && m->file_access_kind == OCW_CHANNEL_KIND_DM && !m->file_access_name[0] &&
+          m->file_access_members == 2);
+    sc_stop(s);
+}
+
+/* The directory's filters and sorts, over a model of five people, five
+ * channels and three groups: each filter keeps only what it says, each sort
+ * orders as it says, and a DM, an agent and a call's chat are never listed. */
+static void test_directory_filters(void) {
+    static oca_model m;
+    memset(&m, 0, sizeof m);
+    static oca_member users[6];
+    memset(users, 0, sizeof users);
+    struct { uint64_t id; const char *name, *title, *tz; uint8_t role, disabled, agent; uint64_t seen; } U[6] = {
+        { 1, "Ada",   "Engineer",        "Europe/London", OCW_ROLE_OWNER,  0, 0, 500 },
+        { 2, "bea",   "Senior engineer", "America/Denver", OCW_ROLE_MEMBER, 0, 0, 900 },
+        { 3, "Cal",   "Designer",        "Europe/London", OCW_ROLE_ADMIN,  0, 0, 100 },
+        { 4, "Dee",   "Engineer",        "Asia/Tokyo",    OCW_ROLE_MEMBER, 1, 0, 700 },
+        { 5, "Eve",   "",                "",              OCW_ROLE_MEMBER, 0, 0, 0 },
+        { 6, "Robot", "Engineer",        "Europe/London", OCW_ROLE_MEMBER, 0, 1, 999 },
+    };
+    for (int i = 0; i < 6; i++) {
+        users[i].user_id = U[i].id; users[i].role = U[i].role; users[i].disabled = U[i].disabled; users[i].agent = U[i].agent;
+        users[i].last_seen = U[i].seen;
+        snprintf(users[i].name, sizeof users[i].name, "%s", U[i].name);
+        snprintf(users[i].title, sizeof users[i].title, "%s", U[i].title);
+        snprintf(users[i].timezone, sizeof users[i].timezone, "%s", U[i].tz);
+    }
+    m.users = users; m.n_users = 6;
+    static oca_channel ch[7];
+    memset(ch, 0, sizeof ch);
+    struct { uint64_t id; const char *name; uint8_t kind, pub, joined, archived; uint32_t members; uint64_t last; uint64_t call; } C[7] = {
+        { 10, "general",  OCW_CHANNEL_KIND, 1, 1, 0, 40, 300, 0 },
+        { 11, "design",   OCW_CHANNEL_KIND, 1, 0, 0, 12, 900, 0 },
+        { 12, "secret",   OCW_CHANNEL_KIND, 0, 1, 0, 3,  500, 0 },
+        { 13, "old-news", OCW_CHANNEL_KIND, 1, 1, 1, 25, 100, 0 },
+        { 14, "Budget",   OCW_CHANNEL_KIND, 0, 1, 0, 8,  800, 0 },
+        { 15, "ada-bea",  OCW_CHANNEL_KIND_DM, 0, 1, 0, 2, 999, 0 },
+        { 16, "call-chat", OCW_CHANNEL_KIND, 0, 1, 0, 4, 999, 77 },
+    };
+    for (int i = 0; i < 7; i++) {
+        ch[i].channel_id = C[i].id; ch[i].name = (char *)C[i].name; ch[i].kind = C[i].kind; ch[i].is_public = C[i].pub;
+        ch[i].joined = C[i].joined; ch[i].archived = C[i].archived; ch[i].member_count = C[i].members;
+        ch[i].last_message_at = C[i].last; ch[i].call_id = C[i].call;
+    }
+    m.channels = ch; m.n_channels = 7;
+    static oca_group_view g[3];
+    memset(g, 0, sizeof g);
+    static oca_group_view *gp[3];
+    const char *gn[3] = { "Platform", "design-team", "Ops" };
+    uint16_t gs[3] = { 4, 9, 4 };
+    for (int i = 0; i < 3; i++) {
+        g[i].id = (uint64_t)(20 + i); g[i].n_members = gs[i];
+        snprintf(g[i].name, sizeof g[i].name, "%s", gn[i]);
+        snprintf(g[i].handle, sizeof g[i].handle, "%s", gn[i]);
+        gp[i] = &g[i];
+    }
+    m.groups = gp; m.n_groups = 3;
+
+    size_t ix[8]; uint64_t ids[8];
+    /* People: by name, the agent left out. */
+    oca_dir_people p = { -1, OCA_DIR_ANY_STATE, NULL, NULL, NULL, OCA_DIR_BY_NAME };
+    size_t n = oca_dir_filter_people(&m, &p, ix, 8);
+    CHECK(n == 5 && ix[0] == 0 && ix[1] == 1 && ix[2] == 2 && ix[3] == 3 && ix[4] == 4);
+    /* By role; by state; by title; by time zone; by name. */
+    p.role = OCW_ROLE_MEMBER;
+    n = oca_dir_filter_people(&m, &p, ix, 8);
+    CHECK(n == 3 && ix[0] == 1 && ix[1] == 3 && ix[2] == 4);
+    p.role = -1; p.state = OCA_DIR_DEACTIVATED;
+    n = oca_dir_filter_people(&m, &p, ix, 8);
+    CHECK(n == 1 && ix[0] == 3);
+    p.state = OCA_DIR_ACTIVE; p.title = "engineer";
+    n = oca_dir_filter_people(&m, &p, ix, 8);
+    CHECK(n == 2 && ix[0] == 0 && ix[1] == 1);
+    p.title = NULL; p.tz = "Europe/London";
+    n = oca_dir_filter_people(&m, &p, ix, 8);
+    CHECK(n == 2 && ix[0] == 0 && ix[1] == 2);
+    p.tz = NULL; p.q = "ev";
+    n = oca_dir_filter_people(&m, &p, ix, 8);
+    CHECK(n == 1 && ix[0] == 4);                 /* Eve */
+    /* What is typed finds a title and a status too. */
+    p.q = "ENGINEER";
+    n = oca_dir_filter_people(&m, &p, ix, 8);
+    CHECK(n == 2 && ix[0] == 0 && ix[1] == 1);   /* Ada and bea; Dee is deactivated */
+    snprintf(users[4].status_text, sizeof users[4].status_text, "At lunch");
+    p.q = "lunch";
+    n = oca_dir_filter_people(&m, &p, ix, 8);
+    CHECK(n == 1 && ix[0] == 4);
+    /* Recently active first. */
+    p.q = NULL; p.state = OCA_DIR_ANY_STATE; p.sort = OCA_DIR_BY_ACTIVE;
+    n = oca_dir_filter_people(&m, &p, ix, 8);
+    CHECK(n == 5 && ix[0] == 1 && ix[1] == 3 && ix[2] == 0 && ix[3] == 2 && ix[4] == 4);
+
+    /* Channels: by name, never a DM or a call's chat; archived left out by default. */
+    oca_dir_channels c = { OCA_DIR_ANY, OCA_DIR_ANY, OCA_DIR_LIVE, NULL, OCA_DIR_BY_NAME };
+    n = oca_dir_filter_channels(&m, &c, ids, 8);
+    CHECK(n == 4 && ids[0] == 14 && ids[1] == 11 && ids[2] == 10 && ids[3] == 12);
+    /* Private ones you are in, by members. */
+    c.vis = OCA_DIR_PRIVATE; c.sort = OCA_DIR_BY_MEMBERS;
+    n = oca_dir_filter_channels(&m, &c, ids, 8);
+    CHECK(n == 2 && ids[0] == 14 && ids[1] == 12);
+    /* Public, not a member. */
+    c.vis = OCA_DIR_PUBLIC; c.member = OCA_DIR_NOT_MEMBER; c.sort = OCA_DIR_BY_NAME;
+    n = oca_dir_filter_channels(&m, &c, ids, 8);
+    CHECK(n == 1 && ids[0] == 11);
+    /* Archived only; either, by latest activity. */
+    c.vis = OCA_DIR_ANY; c.member = OCA_DIR_ANY; c.archived = OCA_DIR_ARCHIVED;
+    n = oca_dir_filter_channels(&m, &c, ids, 8);
+    CHECK(n == 1 && ids[0] == 13);
+    c.archived = OCA_DIR_EITHER; c.sort = OCA_DIR_BY_ACTIVE;
+    n = oca_dir_filter_channels(&m, &c, ids, 8);
+    CHECK(n == 5 && ids[0] == 11 && ids[1] == 14 && ids[2] == 12 && ids[3] == 10 && ids[4] == 13);
+    c.sort = OCA_DIR_BY_MEMBERS; c.q = "e";
+    n = oca_dir_filter_channels(&m, &c, ids, 8);
+    CHECK(n == 5 && ids[0] == 10 && ids[1] == 13 && ids[2] == 11 && ids[3] == 14 && ids[4] == 12);
+
+    /* Groups: by name; by size, the largest first; by a part of the name. */
+    n = oca_dir_filter_groups(&m, NULL, OCA_DIR_BY_NAME, ix, 8);
+    CHECK(n == 3 && ix[0] == 1 && ix[1] == 2 && ix[2] == 0);
+    n = oca_dir_filter_groups(&m, NULL, OCA_DIR_BY_MEMBERS, ix, 8);
+    CHECK(n == 3 && ix[0] == 1 && ix[1] == 2 && ix[2] == 0);
+    n = oca_dir_filter_groups(&m, "PLAT", OCA_DIR_BY_NAME, ix, 8);
+    CHECK(n == 1 && ix[0] == 0);
+}
+
+/* Someone this person invited has joined (protocol 93): the model keeps who,
+ * and counts each, for the frontend's one "say hello" each. */
+static void test_invitee_joined_model(void) {
+    stc *s = sc_start();
+    if (!s) return;
+    sc_drop(s);
+    const oca_model *m = sc_model(s);
+    uint32_t seq0 = m->invitee_joined_seq;
+    ocw_invitee_joined ij = { 77 };
+    FEED_STEP(s, ocw_encode_invitee_joined, &ij);
+    CHECK(m->invitee_joined_user == 77 && m->invitee_joined_seq == seq0 + 1);
+    ij.user_id = 78;
+    FEED_STEP(s, ocw_encode_invitee_joined, &ij);
+    CHECK(m->invitee_joined_user == 78 && m->invitee_joined_seq == seq0 + 2);
+    sc_stop(s);
+}
+
+/* People added to a DM: the frame asked for, the conversation grown in place by
+ * the CHANNEL_INFO that answers it, and the refusal that those people have one
+ * already, which names it and changes nothing. */
+static void test_add_to_dm(void) {
+    stc *s = sc_start();
+    if (!s) return;
+    sc_drop(s);
+    const oca_model *m = sc_model(s);
+    ocw_rbuf p; ocw_add_to_dm ad;
+    ocw_channel_info ci; memset(&ci, 0, sizeof ci);
+    ci.channel_id = 70; ci.kind = OCW_CHANNEL_KIND_DM; ci.joined = 1; ci.peer_id = 2; ci.name = ocw_slice_str("");
+    FEED_STEP(s, ocw_encode_channel_info, &ci);
+    const oca_channel *c = oca_model_channel((oca_model *)m, 70);
+    CHECK(c && c->peer_id == 2 && !c->n_peers);
+    uint64_t who[2] = { 3, 4 };
+    oca_client_add_to_dm(s->cl, 70, OCW_DM_HISTORY_FROM_NOW, who, 2);
+    sc_step(s);
+    CHECK(sc_read(s, OCW_MSG_ADD_TO_DM, &p) && ocw_decode_add_to_dm(&p, &ad) == OCW_OK);
+    CHECK(ad.channel_id == 70 && ad.history == OCW_DM_HISTORY_FROM_NOW && ad.count == 2 && ad.user_ids[0] == 3 && ad.user_ids[1] == 4);
+    ci.peer_id = 0; ci.n_peers = 4;
+    for (int i = 0; i < 4; i++) ci.peers[i] = (uint64_t)i + 1;
+    FEED_STEP(s, ocw_encode_channel_info, &ci);
+    c = oca_model_channel((oca_model *)m, 70);
+    CHECK(c && c->n_peers == 4 && !c->peer_id && m->dm_exists_seq == 0);
+    /* Refused: the other conversation, each time it happens; this one as it was. */
+    uint8_t id[8] = { 0, 0, 0, 0, 0, 0, 1, 44 };
+    ocw_error er = { OCW_ERR_DM_EXISTS, 0, { id, sizeof id }, ocw_slice_str("exists") };
+    uint32_t errs = m->error_seq;
+    for (uint32_t k = 1; k <= 2; k++) {
+        oca_client_add_to_dm(s->cl, 70, OCW_DM_HISTORY_FULL, who, 1);
+        sc_step(s);
+        CHECK(sc_read(s, OCW_MSG_ADD_TO_DM, &p) && ocw_decode_add_to_dm(&p, &ad) == OCW_OK && ad.history == OCW_DM_HISTORY_FULL && ad.count == 1);
+        FEED_STEP(s, ocw_encode_error, &er);
+        CHECK(m->dm_exists == 300 && m->dm_exists_seq == k && m->error_seq == errs);
+    }
+    c = oca_model_channel((oca_model *)m, 70);
+    CHECK(c && c->n_peers == 4);
+    /* Nobody, or nowhere: nothing asked. */
+    oca_client_add_to_dm(s->cl, 70, OCW_DM_HISTORY_FULL, who, 0);
+    oca_client_add_to_dm(s->cl, 0, OCW_DM_HISTORY_FULL, who, 1);
+    sc_step(s);
+    CHECK(!sc_read(s, OCW_MSG_ADD_TO_DM, &p));
+    sc_stop(s);
+}
+
+/* A send the workspace's content check refused (DLP.md): it leaves the
+ * outbox, never to be resent; its text and channel are kept for the composer,
+ * and the reason said. Unavailable says to try again. */
+static void test_send_refused_model(void) {
+    stc *s = sc_start();
+    if (!s) return;
+    sc_drop(s);
+    const oca_model *m = sc_model(s);
+    uint32_t seq0 = m->refused_seq;
+    oca_client_send(s->cl, 1, "the merger is on");
+    sc_step(s);
+    ocw_rbuf p; ocw_send snd;
+    CHECK(sc_read(s, OCW_MSG_SEND, &p) && ocw_decode_send(&p, &snd) == OCW_OK);
+    CHECK(oca_client_outbox_pending(s->cl) == 1);
+    uint8_t idem[OCW_IDEM_SIZE];
+    memcpy(idem, snd.idem, OCW_IDEM_SIZE);
+    ocw_error er = { OCW_ERR_DLP_BLOCKED, 0, { idem, OCW_IDEM_SIZE }, ocw_slice_str("that is not allowed here") };
+    FEED_STEP(s, ocw_encode_error, &er);
+    CHECK(oca_client_outbox_pending(s->cl) == 0);
+    CHECK(m->refused_seq == seq0 + 1 && m->refused_channel == 1 && m->refused_text && !strcmp(m->refused_text, "the merger is on"));
+    CHECK(!strcmp(m->last_error, "Not sent: that is not allowed here") && m->last_error_code == OCW_ERR_DLP_BLOCKED);
+    CHECK(!channel_has_body(m, 1, "the merger is on"));
+    oca_client_send(s->cl, 1, "second try");
+    sc_step(s);
+    CHECK(sc_read(s, OCW_MSG_SEND, &p) && ocw_decode_send(&p, &snd) == OCW_OK);
+    memcpy(idem, snd.idem, OCW_IDEM_SIZE);
+    ocw_error un = { OCW_ERR_DLP_UNAVAILABLE, 0, { idem, OCW_IDEM_SIZE }, ocw_slice_str("ignored") };
+    FEED_STEP(s, ocw_encode_error, &un);
+    CHECK(oca_client_outbox_pending(s->cl) == 0);
+    CHECK(m->refused_seq == seq0 + 2 && !strcmp(m->refused_text, "second try"));
+    CHECK(!strcmp(m->last_error, "Not sent: content checking is unavailable, try again"));
+    sc_stop(s);
+}
+
+/* A channel's bookmarks: asked for once as it is first opened; each list
+ * replaces the one before; changes go as their frames. */
+static void test_bookmarks_model(void) {
+    stc *s = sc_start();
+    if (!s) return;
+    sc_drop(s);
+    const oca_model *m = sc_model(s);
+    oca_client_backfill(s->cl, 1);
+    sc_step(s);
+    ocw_rbuf p;
+    ocw_list_bookmarks lb;
+    CHECK(sc_read(s, OCW_MSG_LIST_BOOKMARKS, &p) && ocw_decode_list_bookmarks(&p, &lb) == OCW_OK && lb.channel_id == 1);
+    sc_drop(s);
+    oca_client_backfill(s->cl, 1);                       /* once */
+    sc_step(s);
+    CHECK(sc_count(s, OCW_MSG_LIST_BOOKMARKS) == 0);
+    static ocw_bookmarks bl;
+    memset(&bl, 0, sizeof bl);
+    bl.channel_id = 1; bl.n = 2;
+    bl.items[0].id = 5; bl.items[0].title = ocw_slice_str("Design"); bl.items[0].address = ocw_slice_str("https://example.com/d");
+    bl.items[1].id = 6; bl.items[1].title = ocw_slice_str("Board"); bl.items[1].address = ocw_slice_str("https://example.com/b");
+    bl.items[1].as_tab = 1;
+    FEED_STEP(s, ocw_encode_bookmarks, &bl);
+    const oca_channel *ch = oca_model_channel((oca_model *)m, 1);
+    CHECK(ch && ch->bookmarks_known && ch->n_bookmarks == 2 && ch->bookmarks[1].id == 6 &&
+          !strcmp(ch->bookmarks[0].title, "Design") && !strcmp(ch->bookmarks[1].address, "https://example.com/b") &&
+          !ch->bookmarks[0].as_tab && ch->bookmarks[1].as_tab);
+    /* The tabs hidden in it, as CHANNEL_INFO says. */
+    {
+        ocw_channel_info hi; memset(&hi, 0, sizeof hi);
+        hi.channel_id = 1; hi.kind = OCW_CHANNEL_KIND; hi.name = ocw_slice_str("general"); hi.is_public = hi.joined = 1;
+        hi.hidden_tabs = OCW_TAB_FILES;
+        FEED_STEP(s, ocw_encode_channel_info, &hi);
+        ch = oca_model_channel((oca_model *)m, 1);
+        CHECK(ch && ch->hidden_tabs == OCW_TAB_FILES && ch->n_bookmarks == 2);
+    }
+    bl.n = 1; bl.items[0] = bl.items[1];
+    FEED_STEP(s, ocw_encode_bookmarks, &bl);
+    ch = oca_model_channel((oca_model *)m, 1);
+    CHECK(ch && ch->n_bookmarks == 1 && ch->bookmarks[0].id == 6);
+    bl.n = 0;
+    FEED_STEP(s, ocw_encode_bookmarks, &bl);
+    ch = oca_model_channel((oca_model *)m, 1);
+    CHECK(ch && ch->n_bookmarks == 0 && ch->bookmarks_known);
+    /* Changes, as frames. */
+    sc_drop(s);
+    oca_client_set_bookmark(s->cl, 1, 0, "Plan", "https://example.com/p", 1);
+    oca_client_move_bookmark(s->cl, 1, 6, 0);
+    oca_client_remove_bookmark(s->cl, 1, 6);
+    sc_step(s);
+    ocw_set_bookmark sb; ocw_move_bookmark mb; ocw_remove_bookmark rb;
+    CHECK(sc_read(s, OCW_MSG_SET_BOOKMARK, &p) && ocw_decode_set_bookmark(&p, &sb) == OCW_OK && sb.bookmark_id == 0 &&
+          slice_is(sb.title, "Plan") && slice_is(sb.address, "https://example.com/p") && sb.as_tab == 1);
+    CHECK(sc_read(s, OCW_MSG_MOVE_BOOKMARK, &p) && ocw_decode_move_bookmark(&p, &mb) == OCW_OK && mb.bookmark_id == 6 && mb.position == 0);
+    CHECK(sc_read(s, OCW_MSG_REMOVE_BOOKMARK, &p) && ocw_decode_remove_bookmark(&p, &rb) == OCW_OK && rb.bookmark_id == 6);
+    sc_stop(s);
+}
+
 static void test_multi_file_frames(void) {
     stc *s = sc_start();
     if (!s) return;
@@ -6366,7 +8722,10 @@ static void test_multi_file_frames(void) {
           snd.attach_ids[0] == 91 && snd.attach_ids[1] == 92 && snd.attach_ids[2] == 93 &&
           slice_is(snd.body, "three files"));
     const oca_xfer_state *xs = oca_model_xfer(m, tag);
-    CHECK(xs && xs->phase == 1 && xs->file == 2 && xs->done == 1 && xs->total == 1);
+    CHECK(xs && xs->phase == 0 && xs->file == 3);       /* written, and past its last file */
+    sc_ack(s, snd.idem, 1);
+    xs = oca_model_xfer(m, tag);
+    CHECK(xs && xs->phase == 1 && xs->file == 2 && xs->done == 1 && xs->total == 1 && !strcmp(m->status, "posted 3 files"));
     {   /* As it comes back: the files in order, named and sized. */
         ocw_attach_entry at[3];
         memset(at, 0, sizeof at);
@@ -6394,6 +8753,7 @@ static void test_multi_file_frames(void) {
     CHECK(sc_read(s, OCW_MSG_SEND_REPLY, &p) && ocw_decode_send_reply(&p, &sr) == OCW_OK && sr.parent_id == 130 &&
           sr.n_attach == 1 && sr.attach_ids[0] == 94 && slice_is(sr.body, "one in the thread"));
     CHECK(sc_count(s, OCW_MSG_SEND) == 0);
+    sc_ack(s, sr.idem, 1);
     CHECK(oca_model_xfer(m, rt) && oca_model_xfer(m, rt)->phase == 1);
     /* A file missing from the middle: a failure at it, and no message. */
     const char *bad[3] = { fp3[0], tpath("core_pf_missing.txt"), fp3[2] };
@@ -6438,9 +8798,9 @@ static void test_multi_file_frames(void) {
         }
         /* Exactly one of a path and bytes, and bytes need a name. */
         uint8_t one = 1;
-        oca_post_item both = { fp3[0], &one, 1, "x.png" };
-        oca_post_item unnamed = { NULL, &one, 1, NULL };
-        oca_post_item neither = { NULL, NULL, 0, "x.png" };
+        oca_post_item both = { fp3[0], &one, 1, "x.png", NULL };
+        oca_post_item unnamed = { NULL, &one, 1, NULL, NULL };
+        oca_post_item neither = { NULL, NULL, 0, "x.png", NULL };
         CHECK(oca_client_post_items(s->cl, 1, 0, &both, 1, "", 0) == 0);
         CHECK(oca_client_post_items(s->cl, 1, 0, &unnamed, 1, "", 0) == 0);
         CHECK(oca_client_post_items(s->cl, 1, 0, &neither, 1, "", 0) == 0);
@@ -6825,6 +9185,92 @@ static void sc_feed_heard(stc *s, uint32_t seg, uint64_t posted, const char *tex
     FEED_STEP(s, ocw_encode_stt_text, &st);
 }
 
+/* A video message's transcript (VIDEO-MESSAGES.md §10b): each segment of the
+ * recording's speech goes to the recognizer in transcript mode, its words come
+ * back by segment -- neither the composer's nor posted -- and with their start
+ * times become the transcript, which is uploaded after the video as a text
+ * file and named, with its words, in the video's media facts. Read back, it is
+ * its lines, and the caption at a time is the line then. */
+static void test_vm_transcript_frames(void) {
+    /* The transcript's form. */
+    uint32_t at[3] = { 0, 1800, 4200 };
+    const char *said[3] = { "  hello there ", "", "and\tagain\n" };
+    char t[256];
+    size_t tn = oca_transcript_build(at, said, 3, t, sizeof t);
+    CHECK(tn == strlen(t) && !strcmp(t, "0\thello there\n4200\tand again\n"));
+    CHECK(oca_transcript_build(at, said, 3, t, 20) == 14 && !strcmp(t, "0\thello there\n"));   /* whole lines only */
+    oca_tline ln[8];
+    const char *T = "0\thello there\nnot a line\n4200\tand again\n";
+    CHECK(oca_transcript_parse(T, strlen(T), ln, 8) == 2 && ln[1].start_ms == 4200 && ln[1].len == 9 &&
+          !memcmp(ln[1].text, "and again", 9));
+    CHECK(oca_transcript_line_at(ln, 2, 0) == 0 && oca_transcript_line_at(ln, 2, 4199) == 0 &&
+          oca_transcript_line_at(ln, 2, 4200) == 1 && oca_transcript_line_at(ln, 2, 4200 + OCA_CAPTION_MAX_MS + 1) == -1);
+
+    stc *s = sc_start();
+    if (!s) return;
+    const oca_model *m = sc_model(s);
+    static const char *const caps[] = { OCW_CAP_STT };
+    sc_feed_caps(s, caps, 1);
+    ocw_stt_info si = { ocw_slice_str(CORE_STT_VERSION), ocw_slice_str(CORE_STT_LANG), 30000 };
+    FEED_STEP(s, ocw_encode_stt_info, &si);
+    sc_drop(s);
+    /* Two segments in transcript mode: their words come back by segment, for
+     * no composer, and nothing is posted. */
+    stt_say(s->cl, OCW_STT_MODE_TRANSCRIPT, 1, 1, 5);
+    stt_say(s->cl, OCW_STT_MODE_TRANSCRIPT, 1, 1, 6);
+    sc_step(s);
+    uint32_t a = sc_stt_read(s, OCW_STT_MODE_TRANSCRIPT, 1, 1), b = sc_stt_read(s, OCW_STT_MODE_TRANSCRIPT, 1, 1);
+    CHECK(a && b && a != b);
+    const char *w = NULL;
+    CHECK(!oca_model_transcript_seg(m, a, &w));
+    sc_feed_heard(s, a, 0, "hello there");
+    sc_feed_heard(s, b, 0, "and again");
+    CHECK(oca_model_transcript_seg(m, a, &w) && !strcmp(w, "hello there"));
+    CHECK(oca_model_transcript_seg(m, b, &w) && !strcmp(w, "and again"));
+    char *words = NULL;
+    CHECK(!oca_model_stt_take_words((oca_model *)m, 1, 0, &words));
+    CHECK(sc_count(s, OCW_MSG_SEND) == 0);
+
+    /* Posted with it: poster, video, the transcript as a text file, then the
+     * media facts naming it with its words, then the message. */
+    const char *ts[2] = { "hello there", "and again" };
+    uint32_t st2[2] = { 0, 1800 };
+    tn = oca_transcript_build(st2, ts, 2, t, sizeof t);
+    uint8_t *video = malloc(2000), *poster = malloc(200);
+    if (!video || !poster) { free(video); free(poster); sc_stop(s); return; }
+    memset(video, 7, 2000); memset(poster, 8, 200);
+    uint64_t tag = oca_client_post_video_t(s->cl, 1, 0, video, 2000, poster, 200, 4000, 640, 360, "", 0, t);
+    CHECK(tag != 0);
+    char name[128], mime[64]; uint8_t *got = NULL; size_t len = 0;
+    CHECK(sc_serve_upload(s, 91, 1024, 2, name, sizeof name, mime, sizeof mime, NULL, &got, &len));
+    free(got);
+    CHECK(sc_serve_upload(s, 92, 1024, 2, name, sizeof name, mime, sizeof mime, NULL, &got, &len));
+    free(got);
+    CHECK(sc_serve_upload(s, 93, 1024, 2, name, sizeof name, mime, sizeof mime, NULL, &got, &len));
+    CHECK(!strcmp(mime, "text/plain") && video_name_is(name, ".txt") && got && len == tn && !memcmp(got, t, tn));
+    free(got);
+    ocw_rbuf p; ocw_attach_media_set ms;
+    CHECK(sc_read(s, OCW_MSG_ATTACH_MEDIA_SET, &p) && ocw_decode_attach_media_set(&p, &ms) == OCW_OK);
+    CHECK(ms.attachment_id == 92 && ms.poster_id == 91 && ms.transcript_id == 93 && ms.transcript.len == tn &&
+          !memcmp(ms.transcript.ptr, t, tn));
+    ocw_attach_media_ok mo = { 92 };
+    FEED_STEP(s, ocw_encode_attach_media_ok, &mo);
+    ocw_send snd;
+    CHECK(sc_read(s, OCW_MSG_SEND, &p) && ocw_decode_send(&p, &snd) == OCW_OK && snd.n_attach == 1 && snd.attach_ids[0] == 92);
+    /* What comes back names the transcript. */
+    ocw_attach_entry ae; memset(&ae, 0, sizeof ae);
+    ae.id = 92; ae.filename = ocw_slice_str("v.mp4"); ae.mime = ocw_slice_str("video/mp4"); ae.size = 2000;
+    ae.media_kind = OCW_MEDIA_VIDEO_MESSAGE; ae.duration_ms = 4000; ae.width = 640; ae.height = 360;
+    ae.poster_id = 91; ae.transcript_id = 93; ae.title = ae.language = ocw_slice_str("");
+    sc_feed_files_msg(s, 130, "", &ae, 1);
+    sc_step(s);
+    const oca_msg *vm = channel_video(m, 1);
+    CHECK(vm && vm->attach[0].transcript_id == 93);
+    oca_model_transcript_forget((oca_model *)m);
+    CHECK(!oca_model_transcript_seg(m, a, &w));
+    sc_stop(s);
+}
+
 /* Voice input (REQ-296-300, ARCH-112): offered with its limits; push to
  * talk sends the segment and the words come back for the composer they were
  * spoken into, nothing posted; words for another conversation wait for it;
@@ -7055,6 +9501,276 @@ static void test_reconnect_frames(void) {
     ocs_clock_release();
 }
 
+/* The daemon gone in the middle of a post of two files, found out by a write that
+ * fails, at each write there is: nothing is said to have failed or been sent,
+ * the post goes again from its first file on the next connection, and is one
+ * message. One for a file that cannot be read still fails. */
+static void test_post_over_a_lost_write(void) {
+    ocs_clock_hold(OC_TEST_MONO_MS, OC_TEST_WALL_MS);
+    const char *two[2] = { tpath("core_lw0.txt"), tpath("core_lw1.txt") };
+    uint8_t b[1500];
+    memset(b, 'w', sizeof b);
+    CHECK(write_file(two[0], b, sizeof b) == 0 && write_file(two[1], b, 7) == 0);
+    for (int at = 0; at < 5; at++) {
+        stc *s = sc_start_as(FAYE, OCW_ROLE_MEMBER, NULL, NULL);
+        if (!s) break;
+        const oca_model *m = sc_model(s);
+        uint8_t *got = NULL; size_t len = 0;
+        ocw_rbuf p; ocw_send snd;
+        sc_drop(s);
+        if (at == 0) oca_net_step_gone(s->net);                     /* declaring the first */
+        uint64_t tag = oca_client_post_files(s->cl, 1, 0, two, 2, "over a restart", 0);
+        CHECK(tag != 0);
+        if (at == 1 || at == 2) {
+            ocw_upload_ready rd = { 91, 1000, 1000 };
+            sc_step(s);
+            CHECK(sc_count(s, OCW_MSG_UPLOAD_BEGIN) == 1);
+            if (at == 2) {                                          /* its second part */
+                FEED_STEP(s, ocw_encode_upload_ready, &rd);
+                CHECK(sc_count(s, OCW_MSG_UPLOAD_CHUNK) == 1);
+            }
+            oca_net_step_gone(s->net);
+            ocw_upload_ack ack = { 91, 1 };
+            if (at == 1) FEED(s, ocw_encode_upload_ready, &rd);     /* its first */
+            else         FEED(s, ocw_encode_upload_ack, &ack);
+        }
+        if (at >= 3) {
+            CHECK(sc_serve_upload(s, 91, 1000, 2, NULL, 0, NULL, 0, NULL, &got, &len));
+            free(got); got = NULL;
+            ocw_upload_ready rd = { 92, 1000, 1000 };
+            if (at == 4) {                                          /* the message itself */
+                FEED_STEP(s, ocw_encode_upload_ready, &rd);
+                CHECK(sc_count(s, OCW_MSG_UPLOAD_END) == 1);
+            }
+            oca_net_step_gone(s->net);
+            ocw_upload_ok uok = { 92, 7, ocw_slice_str("") };
+            if (at == 3) FEED(s, ocw_encode_upload_ready, &rd);     /* the second file */
+            else         FEED(s, ocw_encode_upload_ok, &uok);
+        }
+        CHECK(sc_step(s) == 1);
+        const oca_xfer_state *xs = oca_model_xfer(m, tag);
+        CHECK(!m->connected && (!xs || xs->phase == 0));            /* lost, and the post neither sent nor failed */
+        CHECK(sc_count(s, OCW_MSG_SEND) == 0);
+
+        ocs_clock_advance(m->reconnect_at_ms - oca_model_now_ms());
+        sc_drop(s);
+        sc_feed_signin(s, FAYE, OCW_ROLE_MEMBER, NULL);
+        char name[128] = "";
+        CHECK(sc_serve_upload(s, 101, 1000, 2, name, sizeof name, NULL, 0, NULL, &got, &len) && len == sizeof b && !strcmp(name, "core_lw0.txt"));
+        free(got); got = NULL;
+        CHECK(sc_serve_upload(s, 102, 1000, 2, name, sizeof name, NULL, 0, NULL, &got, &len) && len == 7 && !strcmp(name, "core_lw1.txt"));
+        free(got); got = NULL;
+        CHECK(sc_count(s, OCW_MSG_SEND) == 1 && sc_read(s, OCW_MSG_SEND, &p) && ocw_decode_send(&p, &snd) == OCW_OK &&
+              snd.n_attach == 2 && snd.attach_ids[0] == 101 && snd.attach_ids[1] == 102 && slice_is(snd.body, "over a restart"));
+        sc_ack(s, snd.idem, 1);
+        xs = oca_model_xfer(m, tag);
+        CHECK(xs && xs->phase == 1);
+        sc_step(s);
+        CHECK(sc_count(s, OCW_MSG_UPLOAD_BEGIN) == 0);              /* and nothing goes twice */
+        sc_stop(s);
+    }
+    unlink(two[0]); unlink(two[1]);
+    ocs_clock_release();
+}
+
+/* One post of each kind that a message carries (REQ-093), by `k`: its tag. */
+#define POST_KINDS 6
+static uint64_t post_a(stc *s, int k, const char *const *two) {
+    uint8_t *v = malloc(900), *p = malloc(100);
+    CHECK(v && p);
+    if (!v || !p) { free(v); free(p); return 0; }
+    memset(v, 'v', 900); memset(p, 'p', 100);
+    if (k == 4) return oca_client_post_video(s->cl, 1, 0, v, 900, p, 100, 1000, 640, 360, "kept", 0);
+    free(p);
+    if (k == 3) return oca_client_post_audio_clip(s->cl, 1, 900, v, 900, 1000, "kept", 0);
+    free(v);
+    if (k == 0) return oca_client_post_files(s->cl, 1, 0, two, 2, "kept", 0);
+    if (k == 1) return oca_client_post_files(s->cl, 1, 900, two, 1, "kept", 0);
+    if (k == 2) return oca_client_post_snippet(s->cl, 1, 0, "T", "c", "int x;");
+    return oca_client_upload(s->cl, 1, two[0]);
+}
+
+/* The daemon's side of it up to its message, which is read and not answered: 1 with its token and its first file's id. */
+static int post_serve(stc *s, int k, uint64_t aid, uint8_t *idem, uint64_t *file) {
+    uint8_t *got = NULL; size_t len = 0;
+    ocw_rbuf p;
+    const int ups = k == 0 || k == 4 ? 2 : 1;
+    for (int u = 0; u < ups; u++) {
+        if (!sc_serve_upload(s, aid + (uint64_t)u, 1000, 2, NULL, 0, NULL, 0, NULL, &got, &len)) return 0;
+        free(got); got = NULL;
+    }
+    if (k >= 2 && k <= 4) {
+        ocw_attach_media_ok mo = { aid + (uint64_t)ups - 1 };
+        if (!sc_read(s, OCW_MSG_ATTACH_MEDIA_SET, &p)) return 0;
+        FEED_STEP(s, ocw_encode_attach_media_ok, &mo);
+    }
+    if (k == 1 || k == 3) {
+        ocw_send_reply sr;
+        if (!sc_read(s, OCW_MSG_SEND_REPLY, &p) || ocw_decode_send_reply(&p, &sr) != OCW_OK || sr.parent_id != 900) return 0;
+        memcpy(idem, sr.idem, OCW_IDEM_SIZE); *file = sr.attach_ids[0];
+    } else {
+        ocw_send snd;
+        if (!sc_read(s, OCW_MSG_SEND, &p) || ocw_decode_send(&p, &snd) != OCW_OK) return 0;
+        memcpy(idem, snd.idem, OCW_IDEM_SIZE); *file = snd.attach_ids[0];
+    }
+    return 1;
+}
+
+static int post_phase(const oca_model *m, uint64_t tag) {
+    const oca_xfer_state *xs = oca_model_xfer(m, tag);
+    return xs ? xs->phase : -1;
+}
+
+/* A post is sent when the daemon says it has the message, not when that is
+ * written: other transfers go on meanwhile, and a connection that ends first
+ * has the post go again on the next, ahead of those, under the same token. */
+static void test_post_unacknowledged(void) {
+    ocs_clock_hold(OC_TEST_MONO_MS, OC_TEST_WALL_MS);
+    const char *two[2] = { tpath("core_un0.txt"), tpath("core_un1.txt") };
+    CHECK(write_file(two[0], (const uint8_t *)"first", 5) == 0 && write_file(two[1], (const uint8_t *)"second", 6) == 0);
+    for (int k = 0; k < POST_KINDS; k++) {
+        stc *s = sc_start_as(FAYE, OCW_ROLE_MEMBER, NULL, NULL);
+        if (!s) break;
+        const oca_model *m = sc_model(s);
+        uint8_t idem[OCW_IDEM_SIZE], again[OCW_IDEM_SIZE], other[OCW_IDEM_SIZE];
+        uint64_t file = 0;
+        sc_drop(s);
+        uint64_t tag = post_a(s, k, two), tag2 = oca_client_post_files(s->cl, 1, 0, two + 1, 1, "after", 0);
+        CHECK(tag && tag2);
+        CHECK(post_serve(s, k, 91, idem, &file));
+        sc_step(s);
+        CHECK(post_phase(m, tag) == 0 && m->media_posted_tag != tag);    /* written, and not called sent */
+        CHECK(post_serve(s, 5, 95, other, &file) && memcmp(idem, other, sizeof idem) != 0);
+        oca_client_cancel_transfer(s->cl, tag);                          /* too late to take back */
+        sc_step(s);
+        CHECK(post_phase(m, tag) == 0);
+        sc_ack(s, other, 1);
+        CHECK(post_phase(m, tag2) == 1 && post_phase(m, tag) == 0);      /* the later one answered first */
+        uint64_t tag3 = oca_client_post_files(s->cl, 1, 0, two + 1, 1, "last", 0);
+        sc_step(s);
+        CHECK(sc_count(s, OCW_MSG_UPLOAD_BEGIN) == 1);                   /* one uploading as it ends */
+
+        oca_net_step_close(s->net);
+        CHECK(sc_step(s) == 1 && !m->connected && post_phase(m, tag) == 0);
+        ocs_clock_advance(m->reconnect_at_ms - oca_model_now_ms());
+        sc_drop(s);
+        sc_feed_signin(s, FAYE, OCW_ROLE_MEMBER, NULL);
+        CHECK(post_serve(s, k, 101, again, &file) && file >= 101);       /* its files anew */
+        CHECK(memcmp(idem, again, sizeof idem) == 0);
+        CHECK(post_phase(m, tag) == 0);
+        sc_ack(s, again, 1);
+        CHECK(post_phase(m, tag) == 1 && (k < 2 || k > 4 || m->media_posted_tag == tag));
+        CHECK(post_serve(s, 5, 105, other, &file));
+        sc_ack(s, other, 1);
+        CHECK(post_phase(m, tag3) == 1);
+        sc_step(s);
+        CHECK(sc_count(s, OCW_MSG_UPLOAD_BEGIN) == 0 && sc_count(s, OCW_MSG_SEND) == 0 && sc_count(s, OCW_MSG_SEND_REPLY) == 0);
+        sc_stop(s);
+    }
+    /* Two waiting as it ends go again in the order they went, and one never answered goes with the client. */
+    stc *s = sc_start_as(FAYE, OCW_ROLE_MEMBER, NULL, NULL);
+    if (s) {
+        uint8_t a[OCW_IDEM_SIZE], b[OCW_IDEM_SIZE], c[OCW_IDEM_SIZE];
+        uint64_t file = 0;
+        sc_drop(s);
+        CHECK(post_a(s, 0, two) && post_a(s, 1, two));
+        CHECK(post_serve(s, 0, 91, a, &file) && post_serve(s, 1, 95, b, &file));
+        oca_net_step_close(s->net);
+        sc_step(s);
+        ocs_clock_advance(sc_model(s)->reconnect_at_ms - oca_model_now_ms());
+        sc_drop(s);
+        sc_feed_signin(s, FAYE, OCW_ROLE_MEMBER, NULL);
+        CHECK(post_serve(s, 0, 101, c, &file) && memcmp(a, c, sizeof a) == 0);
+        CHECK(post_serve(s, 1, 105, c, &file) && memcmp(b, c, sizeof b) == 0);
+        sc_stop(s);
+    }
+    unlink(two[0]); unlink(two[1]);
+    ocs_clock_release();
+}
+
+/* A post whose message the daemon refuses has failed, with no file of its to
+ * blame: it does not go again, and a transfer running meanwhile goes on. */
+static void test_post_refused(void) {
+    ocs_clock_hold(OC_TEST_MONO_MS, OC_TEST_WALL_MS);
+    static const uint16_t why[] = { OCW_ERR_CHANNEL_ARCHIVED, OCW_ERR_SEND_RATE_LIMITED, OCW_ERR_DLP_BLOCKED, OCW_ERR_UNKNOWN_ATTACHMENT };
+    const char *two[2] = { tpath("core_rf0.txt"), tpath("core_rf1.txt") };
+    CHECK(write_file(two[0], (const uint8_t *)"first", 5) == 0 && write_file(two[1], (const uint8_t *)"second", 6) == 0);
+    for (int k = 0; k < POST_KINDS; k++) {
+        stc *s = sc_start_as(FAYE, OCW_ROLE_MEMBER, NULL, NULL);
+        if (!s) break;
+        const oca_model *m = sc_model(s);
+        uint8_t idem[OCW_IDEM_SIZE], other[OCW_IDEM_SIZE];
+        uint64_t file = 0;
+        sc_drop(s);
+        uint64_t tag = post_a(s, k, two);
+        CHECK(post_serve(s, k, 91, idem, &file));
+        uint64_t tag2 = oca_client_post_files(s->cl, 1, 0, two + 1, 1, "after", 0);
+        sc_step(s);
+        uint32_t errs = m->error_seq;
+        ocw_error er = { why[k % 4], 0, { idem, OCW_IDEM_SIZE }, ocw_slice_str("no") };
+        FEED_STEP(s, ocw_encode_error, &er);
+        const oca_xfer_state *xs = oca_model_xfer(m, tag);
+        CHECK(xs && xs->phase == 2 && xs->file == (k == 0 ? 2 : 1) && m->media_posted_tag != tag);
+        CHECK(m->error_seq == errs + 1 && m->last_error[0]);             /* and why is said, once */
+        CHECK(post_serve(s, 5, 95, other, &file));
+        sc_ack(s, other, 1);
+        CHECK(post_phase(m, tag2) == 1);
+
+        oca_net_step_close(s->net);
+        sc_step(s);
+        ocs_clock_advance(m->reconnect_at_ms - oca_model_now_ms());
+        sc_drop(s);
+        sc_feed_signin(s, FAYE, OCW_ROLE_MEMBER, NULL);
+        sc_step(s);
+        CHECK(m->connected && sc_count(s, OCW_MSG_UPLOAD_BEGIN) == 0 && post_phase(m, tag) == 2);
+        sc_stop(s);
+    }
+    unlink(two[0]); unlink(two[1]);
+    ocs_clock_release();
+}
+
+/* An upload the daemon refuses to begin, whatever its reason, has failed at
+ * that file, and what waits behind it goes on; so has one it gave up on once
+ * begun. A refusal of something else leaves it alone. */
+static void test_upload_refused(void) {
+    static const uint16_t why[] = { OCW_ERR_CHANNEL_ARCHIVED, OCW_ERR_NOT_A_MEMBER, OCW_ERR_UNKNOWN_CHANNEL, OCW_ERR_WORKSPACE_SENDER,
+                                    OCW_ERR_FORBIDDEN, OCW_ERR_INTERNAL, OCW_ERR_MEDIA_INVALID, OCW_ERR_DEMO_LIMIT, OCW_ERR_STORAGE_FULL };
+    const char *two[2] = { tpath("core_ub0.txt"), tpath("core_ub1.txt") };
+    CHECK(write_file(two[0], (const uint8_t *)"first", 5) == 0 && write_file(two[1], (const uint8_t *)"second", 6) == 0);
+    for (size_t k = 0; k <= sizeof why / sizeof why[0]; k++) {
+        stc *s = sc_start_as(FAYE, OCW_ROLE_MEMBER, NULL, NULL);
+        if (!s) break;
+        const oca_model *m = sc_model(s);
+        const int begun = k == sizeof why / sizeof why[0];
+        uint8_t *got = NULL, idem[OCW_IDEM_SIZE]; size_t len = 0;
+        uint64_t file = 0;
+        sc_drop(s);
+        uint64_t tag = oca_client_post_files(s->cl, 1, 0, two, 2, "two", 0), next = oca_client_post_files(s->cl, 1, 0, two, 1, "next", 0);
+        CHECK(sc_serve_upload(s, 91, 1000, 2, NULL, 0, NULL, 0, NULL, &got, &len));
+        free(got);
+        sc_step(s);
+        CHECK(sc_count(s, OCW_MSG_UPLOAD_BEGIN) == 1);
+        sc_feed_refusal(s, OCW_ERR_CHANNEL_EXISTS, 0);              /* a channel's, not its */
+        sc_feed_refusal(s, OCW_ERR_FORBIDDEN, 7);
+        if (begun) {
+            ocw_upload_ready rd = { 92, 1000, 1 };
+            FEED_STEP(s, ocw_encode_upload_ready, &rd);
+            sc_feed_refusal(s, OCW_ERR_FORBIDDEN, 92);              /* a conversation's of that number */
+            sc_feed_refusal(s, OCW_ERR_INTERNAL, 0);
+        }
+        CHECK(post_phase(m, tag) == 0);
+        sc_drop(s);
+        sc_feed_refusal(s, begun ? OCW_ERR_INTERNAL : why[k], begun ? 92 : 0);
+        const oca_xfer_state *xs = oca_model_xfer(m, tag);
+        CHECK(xs && xs->phase == 2 && xs->file == 1);
+        CHECK(post_serve(s, 5, 95, idem, &file));
+        sc_ack(s, idem, 1);
+        CHECK(post_phase(m, next) == 1 && post_phase(m, tag) == 2);
+        sc_stop(s);
+    }
+    unlink(two[0]); unlink(two[1]);
+}
+
 /* Where a client resumes (ARCH-88, REQ-090): one that keeps no history
  * asks with no cursor, and the daemon resumes from its read position, which
  * the client moves by reading; whatever arrived while it was away is what that
@@ -7160,6 +9876,122 @@ static void test_offline_outbox_frames(void) {
     CHECK(sc_read(s, OCW_MSG_SEND, &p) && ocw_decode_send(&p, &again) == OCW_OK && slice_is(again.body, "queued while offline"));
     CHECK(oca_client_outbox_pending(s->cl) == 2);
     sc_stop(s);
+}
+
+/* Drop the connection and sign in on the next, with nothing read from before. */
+static void sc_again(stc *s) {
+    oca_net_step_close(s->net);
+    sc_step(s);
+    CHECK(!sc_model(s)->connected);
+    ocs_clock_advance(sc_model(s)->reconnect_at_ms - oca_model_now_ms());
+    sc_drop(s);
+    sc_feed_signin(s, FAYE, OCW_ROLE_MEMBER, NULL);
+    sc_step(s);
+    CHECK(sc_model(s)->authed);
+}
+
+/* What the outbox keeps (REQ-102): a message, a reply and a poll, each counted
+ * until the daemon has it, and each written again whole on the next connection
+ * under its own token, in the order they went. */
+static void test_outbox_kinds(void) {
+    ocs_clock_hold(OC_TEST_MONO_MS, OC_TEST_WALL_MS);
+    stc *s = sc_start_as(FAYE, OCW_ROLE_MEMBER, NULL, NULL);
+    if (!s) { ocs_clock_release(); return; }
+    sc_drop(s);
+    const char *opts[2] = { "tea", "coffee" };
+    uint8_t idem[4][OCW_IDEM_SIZE];
+    oca_client_reply(s->cl, 1, 900, "a reply", 1);
+    CHECK(oca_client_post_poll(s->cl, 1, 0, "which?", opts, 2, OCW_POLL_MULTI, 77) == 0);
+    oca_client_send(s->cl, 1, "a message");
+    oca_client_reply(s->cl, 1, 901, "another", 0);
+    sc_step(s);
+    CHECK(oca_client_outbox_pending(s->cl) == 4);
+    static const uint16_t order[4] = { OCW_MSG_SEND_REPLY, OCW_MSG_POST_POLL, OCW_MSG_SEND, OCW_MSG_SEND_REPLY };
+    for (int go = 0; go < 2; go++) {
+        int at = 0;
+        sc_pull(s);
+        for (int i = 0; i < s->n_fr; i++) {
+            uint16_t t = (uint16_t)frame_type(s->fr[i], s->frn[i]);
+            if (t == OCW_MSG_SEND || t == OCW_MSG_SEND_REPLY || t == OCW_MSG_POST_POLL) { CHECK(at < 4 && t == order[at]); at++; }
+        }
+        CHECK(at == 4);
+        ocw_rbuf p; ocw_send_reply sr; ocw_post_poll pp; ocw_send sd;
+        uint8_t now[4][OCW_IDEM_SIZE];
+        CHECK(sc_read(s, OCW_MSG_SEND_REPLY, &p) && ocw_decode_send_reply(&p, &sr) == OCW_OK && sr.channel_id == 1 && sr.parent_id == 900 &&
+              sr.also_channel == 1 && sr.n_attach == 0 && slice_is(sr.body, "a reply"));
+        memcpy(now[0], sr.idem, OCW_IDEM_SIZE);
+        CHECK(sc_read(s, OCW_MSG_POST_POLL, &p) && ocw_decode_post_poll(&p, &pp) == OCW_OK && pp.channel_id == 1 && pp.parent_id == 0 &&
+              slice_is(pp.question, "which?") && pp.n_options == 2 && slice_is(pp.options[0], "tea") && slice_is(pp.options[1], "coffee") &&
+              pp.flags == OCW_POLL_MULTI && pp.close_at_ms == 77);
+        memcpy(now[1], pp.idem, OCW_IDEM_SIZE);
+        CHECK(sc_read(s, OCW_MSG_SEND, &p) && ocw_decode_send(&p, &sd) == OCW_OK && slice_is(sd.body, "a message"));
+        memcpy(now[2], sd.idem, OCW_IDEM_SIZE);
+        CHECK(sc_read(s, OCW_MSG_SEND_REPLY, &p) && ocw_decode_send_reply(&p, &sr) == OCW_OK && sr.parent_id == 901 && sr.also_channel == 0 &&
+              slice_is(sr.body, "another"));
+        memcpy(now[3], sr.idem, OCW_IDEM_SIZE);
+        if (go == 0) {
+            memcpy(idem, now, sizeof idem);
+            for (int a = 0; a < 4; a++) for (int b = 0; b < a; b++) CHECK(memcmp(idem[a], idem[b], OCW_IDEM_SIZE) != 0);
+            sc_again(s);
+        } else CHECK(memcmp(idem, now, sizeof idem) == 0);
+    }
+    for (int k = 0; k < 4; k++) {
+        CHECK(oca_client_outbox_pending(s->cl) == 4 - k);
+        sc_ack(s, idem[k], 1);
+    }
+    CHECK(oca_client_outbox_pending(s->cl) == 0);
+    sc_again(s);
+    CHECK(sc_count(s, OCW_MSG_SEND) == 0 && sc_count(s, OCW_MSG_SEND_REPLY) == 0 && sc_count(s, OCW_MSG_POST_POLL) == 0);
+    sc_stop(s);
+    ocs_clock_release();
+}
+
+/* A message, reply or poll refused for good leaves the outbox: said once, not
+ * sent again, and a written one's text kept with where it was written. Past the
+ * rate, or on the daemon's own fault, it stays and goes on the next connection.
+ * None of it is about the transfer running meanwhile. */
+static void test_outbox_refused(void) {
+    ocs_clock_hold(OC_TEST_MONO_MS, OC_TEST_WALL_MS);
+    static const struct { uint16_t code; int stays; } why[] = {
+        { OCW_ERR_CHANNEL_ARCHIVED, 0 }, { OCW_ERR_UNKNOWN_MESSAGE, 0 }, { OCW_ERR_NOT_A_MEMBER, 0 }, { OCW_ERR_FORBIDDEN, 0 },
+        { OCW_ERR_DLP_BLOCKED, 0 }, { OCW_ERR_SEND_RATE_LIMITED, 1 }, { OCW_ERR_INTERNAL, 1 },
+    };
+    static const uint16_t kind[3] = { OCW_MSG_SEND, OCW_MSG_SEND_REPLY, OCW_MSG_POST_POLL };
+    const char *copy = tpath("core_ob.mp4");
+    const char *opts[2] = { "tea", "coffee" };
+    for (size_t w = 0; w < sizeof why / sizeof why[0]; w++)
+        for (int k = 0; k < 3; k++) {
+            stc *s = sc_start_as(FAYE, OCW_ROLE_MEMBER, NULL, NULL);
+            if (!s) break;
+            const oca_model *m = sc_model(s);
+            sc_drop(s);
+            oca_client_export(s->cl, 700, copy);                     /* a transfer running */
+            if (k == 0) oca_client_send(s->cl, 1, "said");
+            else if (k == 1) oca_client_reply(s->cl, 1, 900, "said", 0);
+            else CHECK(oca_client_post_poll(s->cl, 1, 0, "said", opts, 2, 0, 0) == 0);
+            sc_step(s);
+            ocw_rbuf p; ocw_send sd; ocw_send_reply sr; ocw_post_poll pp;
+            uint8_t idem[OCW_IDEM_SIZE];
+            memset(idem, 0, sizeof idem);
+            CHECK(sc_read(s, kind[k], &p));
+            if (k == 0 && ocw_decode_send(&p, &sd) == OCW_OK) memcpy(idem, sd.idem, sizeof idem);
+            if (k == 1 && ocw_decode_send_reply(&p, &sr) == OCW_OK) memcpy(idem, sr.idem, sizeof idem);
+            if (k == 2 && ocw_decode_post_poll(&p, &pp) == OCW_OK) memcpy(idem, pp.idem, sizeof idem);
+            uint32_t errs = m->error_seq, refused = m->refused_seq;
+            ocw_error er = { why[w].code, 0, { idem, OCW_IDEM_SIZE }, ocw_slice_str("no") };
+            FEED_STEP(s, ocw_encode_error, &er);
+            CHECK(m->error_seq == errs + 1 && m->last_error[0] && m->last_error_code == why[w].code);
+            CHECK(post_phase(m, OCA_EXPORT_TAG(700)) == 0);                    /* the transfer goes on */
+            CHECK(oca_client_outbox_pending(s->cl) == why[w].stays);
+            CHECK(m->refused_seq == refused + (why[w].stays ? 0 : 1));
+            if (!why[w].stays && k < 2)
+                CHECK(m->refused_channel == 1 && m->refused_thread == (k ? 900u : 0u) && m->refused_text && !strcmp(m->refused_text, "said"));
+            if (!why[w].stays && k == 2) CHECK(m->refused_channel == 0 && !m->refused_text);
+            sc_again(s);
+            CHECK(sc_count(s, kind[k]) == why[w].stays);
+            sc_stop(s);
+        }
+    ocs_clock_release();
 }
 
 /* ---- signing in, and whom to trust ------------------------------------------ */
@@ -7279,6 +10111,86 @@ static int sc_browser_back(stc *s, const char *cb, const char *host, const char 
     char req[1024];
     int n = snprintf(req, sizeof req, "GET %s?%s HTTP/1.1\r\nHost: %s\r\n\r\n", cb, query, host);
     return oca_net_step_browser(s->net, req, (size_t)n);
+}
+
+/* Finding a workspace (lookup.h), its steps this test's own. */
+typedef struct {
+    char               order[8];       /* 'r' and 'p' as each step ran */
+    oca_resolve_status answer;
+    int                sources, saw_cancel, trusted;
+    char               fp[96];         /* the published fingerprint the probe was given */
+    oca_lookup        *give_up;        /* let go of by the owner during the first step, or NULL */
+} lk_steps;
+
+static oca_resolve_status lk_resolve(void *ctx, const char *ws, oca_endpoint *out, oca_cancel *cancel) {
+    lk_steps *k = ctx;
+    strcat(k->order, "r");
+    CHECK(strcmp(ws, "acme.example") == 0 && !oca_cancelled(cancel));
+    snprintf(out->host, sizeof out->host, "chat.acme.example");
+    out->port = 8443;
+    snprintf(out->fingerprint, sizeof out->fingerprint, "ab12");
+    if (k->give_up) { oca_lookup_end(k->give_up); k->saw_cancel = oca_cancelled(cancel); }
+    return k->answer;
+}
+
+static int lk_probe(void *ctx, const oca_endpoint *ep, const unsigned char *trusted_fp, oca_signin_source *out, int max,
+                    oca_cert_seen *seen, oca_cancel *cancel) {
+    lk_steps *k = ctx;
+    (void)seen; (void)cancel;
+    strcat(k->order, "p");
+    CHECK(strcmp(ep->host, "chat.acme.example") == 0 && ep->port == 8443 && max == OCA_LOOKUP_SOURCES);
+    snprintf(k->fp, sizeof k->fp, "%s", ep->fingerprint);
+    k->trusted = trusted_fp ? trusted_fp[0] : -1;
+    if (k->sources > 0) snprintf(out[0].id, sizeof out[0].id, "local");
+    return k->sources;
+}
+
+/* A lookup finds the server, then asks it how it signs people in, with the
+ * fingerprint the workspace published and the one the person trusted. It is
+ * not done until both have answered, however that went; with no server, or
+ * asked only for one, nobody is probed; and one given up on asks nothing more. */
+static void test_lookup(void) {
+    unsigned char fp[32] = { 7 };
+    lk_steps k = { .answer = OCA_RESOLVE_OK, .sources = 1 };
+    oca_lookup_steps steps = { lk_resolve, lk_probe, &k };
+    oca_lookup *l = oca_lookup_seam_start("acme.example", 1, fp, &steps);
+    CHECK(l && !oca_lookup_done(l));
+    oca_lookup_seam_run(l);
+    const oca_lookup_result *r = oca_lookup_done(l);
+    CHECK(r && r->status == OCA_RESOLVE_OK && r->n == 1 && strcmp(r->src[0].id, "local") == 0);
+    CHECK(r && strcmp(r->ep.host, "chat.acme.example") == 0 && r->ep.port == 8443);
+    CHECK(strcmp(k.order, "rp") == 0 && strcmp(k.fp, "ab12") == 0 && k.trusted == 7);
+    oca_lookup_end(l);
+    /* Each way the server's answer can go is told as it came. */
+    static const int ENDS[] = { OCA_PROBE_UNREACHABLE, OCA_PROBE_VERSION, OCA_PROBE_UNTRUSTED, OCA_PROBE_UNPUBLISHED };
+    for (size_t i = 0; i < sizeof ENDS / sizeof ENDS[0]; i++) {
+        k = (lk_steps){ .answer = OCA_RESOLVE_OK, .sources = ENDS[i] };
+        l = oca_lookup_seam_start("acme.example", 1, NULL, &steps);
+        oca_lookup_seam_run(l);
+        r = oca_lookup_done(l);
+        CHECK(r && r->n == ENDS[i] && k.trusted == -1);
+        oca_lookup_end(l);
+    }
+    /* No server found, or only that asked for: the probe is not made. */
+    k = (lk_steps){ .answer = OCA_RESOLVE_NOT_FOUND, .sources = 1 };
+    l = oca_lookup_seam_start("acme.example", 1, NULL, &steps);
+    oca_lookup_seam_run(l);
+    r = oca_lookup_done(l);
+    CHECK(r && r->status == OCA_RESOLVE_NOT_FOUND && strcmp(k.order, "r") == 0);
+    oca_lookup_end(l);
+    k = (lk_steps){ .answer = OCA_RESOLVE_OK, .sources = 1 };
+    l = oca_lookup_seam_start("acme.example", 0, NULL, &steps);
+    oca_lookup_seam_run(l);
+    r = oca_lookup_done(l);
+    CHECK(r && r->status == OCA_RESOLVE_OK && r->n == 0 && strcmp(k.order, "r") == 0);
+    oca_lookup_end(l);
+    /* Given up while the first step waits: it is told, and the server is never
+     * asked. Nothing of it is left to the one who gave up. */
+    k = (lk_steps){ .answer = OCA_RESOLVE_OK, .sources = 1 };
+    l = oca_lookup_seam_start("acme.example", 1, NULL, &steps);
+    k.give_up = l;
+    oca_lookup_seam_run(l);
+    CHECK(k.saw_cancel && strcmp(k.order, "r") == 0);
 }
 
 /* A browser sign-in (AUTH.md §8.1, §8.2), the listener's requests
@@ -7931,8 +10843,7 @@ static int pdm_fan_send(stc *from, uint64_t author, uint64_t id, uint64_t mid, s
 
 /* An encrypted DM between two clients, the test relaying for the daemon:
  * opening one with oneself is refused, and said; asked and accepted, the
- * handshake is carried and both have the same safety number, twelve groups of
- * five digits; its channel is a DM with the other, marked e2e, on both; text
+ * handshake is carried and both have the same seven safety words; its channel is a DM with the other, marked e2e, on both; text
  * goes out sealed and is read on both -- the sender its own, kept, not
  * opened -- and an edit, a reaction and a delete work as in any DM; closed,
  * the other is told, nothing more is sent, and both forget it with its text;
@@ -7978,8 +10889,12 @@ static void test_pdm_frames(void) {
     CHECK(pdm_relay(a, OCW_MSG_PDM_HS, b));      /* the last of the handshake */
     CHECK(pdm_relay(a, OCW_MSG_PDM_SEND, b));    /* the opener's first, empty, message */
     CHECK(pdm_of(ma, ERIK)->state == OCA_PDM_EV_OPEN && pdm_of(mb, DANA)->state == OCA_PDM_EV_OPEN);
-    /* The same safety number, twelve groups of five digits, on both. */
-    CHECK(strlen(pdm_of(ma, ERIK)->safety) == 71);
+    /* The same safety words, seven, on both. */
+    {
+        int spaces = 0;
+        for (const char *p = pdm_of(ma, ERIK)->safety; *p; p++) spaces += *p == ' ';
+        CHECK(pdm_of(ma, ERIK)->safety[0] && spaces == OCA_PDM_SAFETY_WORDS - 1);
+    }
     CHECK(strcmp(pdm_of(ma, ERIK)->safety, pdm_of(mb, DANA)->safety) == 0);
     /* Its channel: a DM with the other, marked e2e, on both. */
     {
@@ -8005,6 +10920,20 @@ static void test_pdm_frames(void) {
     CHECK(pdm_fan_send(b, ERIK, id, 951, a, b));
     CHECK(channel_has_body(ma, id, "and a private answer"));
     CHECK(channel_has_body(mb, id, "and a private answer"));
+    /* One refused: what was sealed is not put back as text. */
+    {
+        uint32_t seq = ma->refused_seq;
+        int held = oca_client_outbox_pending(a->cl);
+        ocw_send sd;
+        oca_client_send(a->cl, id, "refused words");
+        sc_step(a);
+        CHECK(sc_read(a, OCW_MSG_SEND, &p) && ocw_decode_send(&p, &sd) == OCW_OK && oca_client_outbox_pending(a->cl) == held + 1);
+        uint8_t idem[OCW_IDEM_SIZE];
+        memcpy(idem, sd.idem, sizeof idem);
+        ocw_error er = { OCW_ERR_DLP_UNAVAILABLE, 0, { idem, OCW_IDEM_SIZE }, ocw_slice_str("") };
+        FEED_STEP(a, ocw_encode_error, &er);
+        CHECK(ma->refused_seq == seq + 1 && !ma->refused_text && ma->refused_channel == 0 && oca_client_outbox_pending(a->cl) == held);
+    }
 
     /* An edit, a reaction, a delete. */
     uint64_t m1 = body_id(ma, id, "the **private** words");
@@ -8189,6 +11118,16 @@ static void test_pdm_tick(void) {
     char *sealed = oca_pdm_seal(&da, 700, "open");
     CHECK(sealed != NULL);                  /* both open: it seals */
     free(sealed);
+    /* A message's text is at most OCA_PDM_MAX_TEXT bytes: one more is not sealed. */
+    {
+        static char big[OCA_PDM_MAX_TEXT + 2];
+        memset(big, 'x', OCA_PDM_MAX_TEXT); big[OCA_PDM_MAX_TEXT] = 0;
+        sealed = oca_pdm_seal(&da, 700, big);
+        CHECK(sealed != NULL);
+        free(sealed);
+        big[OCA_PDM_MAX_TEXT] = 'x'; big[OCA_PDM_MAX_TEXT + 1] = 0;
+        CHECK(oca_pdm_seal(&da, 700, big) == NULL);
+    }
     /* A third, asked for and never answered: not open, so not the tick's. */
     {
         oca_cmd *c = oca_cmd_new(OCA_CMD_PDM_OPEN);
@@ -8291,6 +11230,200 @@ static void test_call_relay_family(void) {
     occ_call_set_resolver(NULL, NULL);
 }
 
+/* The call engine's tap for a call's transcript (CALLS.md §8.5): every frame
+ * the call sends reaches it, as the call sends it; while muted, only word
+ * that a frame was not sent; and none once it is taken away. */
+static pthread_mutex_t g_hd_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t  g_hd_cv = PTHREAD_COND_INITIALIZER;
+static int g_hd_frames, g_hd_quiet, g_hd_odd;
+static void hd_source(void *ctx, int16_t *pcm, int n) {
+    (void)ctx;
+    for (int i = 0; i < n; i++) pcm[i] = (int16_t)(i & 1 ? 3000 : -3000);
+}
+static void hd_sink(void *ctx, const int16_t *pcm, int n) { (void)ctx; (void)pcm; (void)n; }
+static void hd_heard(void *ctx, const int16_t *frame) {
+    (void)ctx;
+    pthread_mutex_lock(&g_hd_mu);
+    if (frame) g_hd_frames++; else g_hd_quiet++;
+    if (frame && frame[0] == 0 && frame[1] == 0) g_hd_odd++;     /* nothing came through */
+    pthread_cond_broadcast(&g_hd_cv);
+    pthread_mutex_unlock(&g_hd_mu);
+}
+/* Until the engine has told `quiet` frames not sent, or `frames` sent ones:
+ * an outcome either way, so no wait is timed. */
+static void hd_wait(int frames, int quiet) {
+    pthread_mutex_lock(&g_hd_mu);
+    while (g_hd_frames < frames && g_hd_quiet < quiet) pthread_cond_wait(&g_hd_cv, &g_hd_mu);
+    pthread_mutex_unlock(&g_hd_mu);
+}
+
+static void test_call_engine_heard(void) {
+    int s = socket(AF_INET, SOCK_DGRAM, 0);
+    struct sockaddr_in a;
+    memset(&a, 0, sizeof a);
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    socklen_t al = sizeof a;
+    CHECK(s >= 0 && bind(s, (struct sockaddr *)&a, sizeof a) == 0 && getsockname(s, (struct sockaddr *)&a, &al) == 0);
+    occ_call_engine_opts o;
+    memset(&o, 0, sizeof o);
+    o.source = hd_source;
+    o.sink = hd_sink;
+    occ_call_engine *e = occ_call_engine_new(&o);
+    CHECK(e != NULL);
+    if (!e || s < 0) { if (s >= 0) close(s); return; }
+    const occ_call_media *md = occ_call_engine_media();
+    static const uint8_t tok[16] = { 1, 2, 3 };
+    g_hd_frames = g_hd_quiet = g_hd_odd = 0;
+    occ_call_engine_set_heard(e, hd_heard, NULL);
+    CHECK(md->start(e, "127.0.0.1", ntohs(a.sin_port), tok, sizeof tok, 42, 0) == 0);
+    hd_wait(3, 1 << 30);
+    pthread_mutex_lock(&g_hd_mu);
+    CHECK(g_hd_frames >= 3 && g_hd_quiet == 0);
+    int base = g_hd_frames;
+    pthread_mutex_unlock(&g_hd_mu);
+    /* Muted: told within a few frames, and from the first frame not sent on,
+     * no sent one follows. */
+    occ_call_engine_set_mute(e, 1);
+    hd_wait(base + 50, 1);
+    pthread_mutex_lock(&g_hd_mu);
+    CHECK(g_hd_quiet >= 1);
+    int sent = g_hd_frames;
+    pthread_mutex_unlock(&g_hd_mu);
+    hd_wait(sent + 1, 4);
+    pthread_mutex_lock(&g_hd_mu);
+    CHECK(g_hd_quiet >= 4 && g_hd_frames == sent && g_hd_odd == 0);
+    pthread_mutex_unlock(&g_hd_mu);
+    /* Taken away: nothing more, though the call goes on. */
+    occ_call_engine_set_heard(e, NULL, NULL);
+    pthread_mutex_lock(&g_hd_mu);
+    int was = g_hd_frames + g_hd_quiet;
+    pthread_mutex_unlock(&g_hd_mu);
+    occ_call_engine_set_mute(e, 0);
+    md->stop(e);
+    CHECK(g_hd_frames + g_hd_quiet == was);
+    occ_call_engine_free(e);
+    close(s);
+}
+
+/* The email settings as the terminal's one line: written, read back, a part
+ * left out kept, and what is not understood changing nothing. */
+/* Apps in the model (docs/details/APPS.md §9): the list replaces the last one
+ * only when it is whole; an install's secrets are taken once; a refusal is
+ * kept until it is shown; a manifest reads in words, each scope by what it
+ * allows, and a broken one says what is wrong. */
+static void test_apps_model(void) {
+    oca_model m; oca_model_init(&m);
+    static const char MF[] = "{\"schema\":1,\"id\":\"standup\",\"name\":\"Standup\",\"description\":\"Daily updates.\","
+        "\"version\":\"1.0.0\",\"developer\":{\"name\":\"Me\",\"url\":\"https://me.example\"},\"type\":\"in-workspace\","
+        "\"entry\":\"main.js\",\"scopes\":[\"chat:write\",\"commands\",\"app_mentions:read\"],\"outbound_hosts\":[\"api.example.com\"],"
+        "\"secrets\":[{\"name\":\"PAGER_KEY\",\"description\":\"The pager's key\"}],"
+        "\"commands\":[{\"name\":\"standup\",\"description\":\"Post today's update\",\"scope\":\"workspace\"}],\"events\":[\"app_mention\"]}";
+    char words[2048];
+    CHECK(oca_app_describe(MF, sizeof MF - 1, words, sizeof words) == 1);
+    const ocw_scope *cw = ocw_scope_find("chat:write", 10);
+    CHECK(cw && strstr(words, "Standup 1.0.0, an app that runs inside this workspace, by Me.") && strstr(words, cw->desc) &&
+          strstr(words, "  - api.example.com") && strstr(words, "PAGER_KEY: The pager's key") &&
+          strstr(words, "/standup: Post today's update") && strstr(words, "It is told of: app_mention"));
+    CHECK(oca_app_describe("{\"schema\":1}", 12, words, sizeof words) == -1 && strstr(words, "Not an app's manifest: ") && strstr(words, "`id`"));
+
+    oca_ev e; memset(&e, 0, sizeof e);
+    for (int k = 0; k < 2; k++) {
+        e.type = OCA_EV_APP_ROW;
+        e.app = calloc(1, sizeof *e.app);
+        e.app->id = (uint64_t)(k + 1);
+        e.app->pending = (uint8_t)(k == 0);
+        snprintf(e.app->app_key, sizeof e.app->app_key, "%s", k ? "oncall" : "standup");
+        oca_model_apply(&m, &e);
+        free(e.app); e.app = NULL;
+        CHECK(!m.apps_have && m.n_apps == 0);   /* not yet whole */
+    }
+    e.type = OCA_EV_APPS_END; oca_model_apply(&m, &e);
+    CHECK(m.apps_have && m.n_apps == 2 && m.apps[0].pending && strcmp(m.apps[1].app_key, "oncall") == 0);
+    oca_model_apply(&m, &e);   /* an empty list, whole */
+    CHECK(m.n_apps == 0 && m.apps_have);
+
+    char bot[96], lvl[96], sig[96], cli[96];
+    uint64_t inst = 0;
+    CHECK(oca_model_take_app_secrets(&m, bot, lvl, sig, cli, sizeof bot, &inst) == 0);
+    e.type = OCA_EV_APP_SECRETS; e.message_id = 9;
+    e.body = strdup("ocpt_bot"); e.topic = strdup(""); e.preview = strdup("00ff"); e.blocks = strdup("c1c1");
+    oca_model_apply(&m, &e);
+    free(e.body); free(e.topic); free(e.preview); free(e.blocks); e.body = e.topic = e.preview = e.blocks = NULL;
+    CHECK(oca_model_take_app_secrets(&m, bot, lvl, sig, cli, sizeof bot, &inst) == 1 && inst == 9 && strcmp(bot, "ocpt_bot") == 0 &&
+          lvl[0] == '\0' && strcmp(sig, "00ff") == 0 && strcmp(cli, "c1c1") == 0);
+    CHECK(oca_model_take_app_secrets(&m, bot, lvl, sig, cli, sizeof bot, &inst) == 0 && m.app_bot_token[0] == '\0' &&
+          m.app_client_secret[0] == '\0');
+    /* Only a client secret, as an upload or a regeneration sends it. */
+    e.type = OCA_EV_APP_SECRETS; e.message_id = 12; e.blocks = strdup("c2c2");
+    oca_model_apply(&m, &e);
+    free(e.blocks); e.blocks = NULL;
+    CHECK(oca_model_take_app_secrets(&m, bot, lvl, sig, cli, sizeof bot, &inst) == 1 && inst == 12 && bot[0] == '\0' &&
+          strcmp(cli, "c2c2") == 0);
+
+    e.type = OCA_EV_APP_REFUSED; e.body = strdup("it is not signed");
+    oca_model_apply(&m, &e);
+    free(e.body); e.body = NULL;
+    char why[300];
+    CHECK(oca_model_take_app_refusal(&m, why, sizeof why) == 1 && strcmp(why, "it is not signed") == 0);
+    CHECK(oca_model_take_app_refusal(&m, why, sizeof why) == 0);
+
+    e.type = OCA_EV_APP_DELEGATES; e.dels = calloc(1, sizeof *e.dels); e.n_dels = 1;
+    snprintf(e.dels[0].fingerprint, sizeof e.dels[0].fingerprint, "aa:bb");
+    oca_model_apply(&m, &e);
+    CHECK(e.dels == NULL && m.app_dels_have && m.n_app_dels == 1 && strcmp(m.app_dels[0].fingerprint, "aa:bb") == 0);
+
+    /* An inbound webhook's address, shown once and gone when taken. */
+    char url[300];
+    CHECK(oca_model_take_app_hook(&m, url, sizeof url, &inst) == 0);
+    e.type = OCA_EV_APP_HOOK; e.message_id = 4; e.body = strdup("https://chat.example/hooks/abcd");
+    oca_model_apply(&m, &e);
+    free(e.body); e.body = NULL;
+    CHECK(oca_model_take_app_hook(&m, url, sizeof url, &inst) == 1 && inst == 4 && strcmp(url, "https://chat.example/hooks/abcd") == 0);
+    CHECK(oca_model_take_app_hook(&m, url, sizeof url, &inst) == 0 && m.app_hook_url[0] == '\0');
+    /* The accounts connected to apps: the list taken from the event, whole. */
+    e.type = OCA_EV_APP_LINKS; e.status = 1; e.links = calloc(2, sizeof *e.links); e.n_links = 2;
+    e.links[1].install_id = 4;
+    oca_model_apply(&m, &e);
+    CHECK(e.links == NULL && m.app_links_have && m.app_links_all && m.n_app_links == 2 && m.app_links[1].install_id == 4);
+    /* The apps acting as me: the list taken from the event, whole, and replaced by the next. */
+    CHECK(!m.app_grants_have);
+    e.type = OCA_EV_APP_GRANTS; e.grants = calloc(2, sizeof *e.grants); e.n_grants = 2;
+    e.grants[1].install_id = 6;
+    snprintf(e.grants[1].scopes, sizeof e.grants[1].scopes, "todos:read");
+    oca_model_apply(&m, &e);
+    CHECK(e.grants == NULL && m.app_grants_have && m.n_app_grants == 2 && m.app_grants[1].install_id == 6 &&
+          strcmp(m.app_grants[1].scopes, "todos:read") == 0);
+    e.type = OCA_EV_APP_GRANTS; e.grants = NULL; e.n_grants = 0;   /* the last one revoked */
+    oca_model_apply(&m, &e);
+    CHECK(m.app_grants_have && m.n_app_grants == 0 && m.app_grants == NULL);
+    /* A code naming an app that asks only to act as me: mine to approve. */
+    e.type = OCA_EV_APP_CODE; e.status = 1; e.app = calloc(1, sizeof *e.app);
+    snprintf(e.app->name, sizeof e.app->name, "Standup");
+    e.body = strdup("BCDFGHJK"); e.topic = strdup("https://svc.example/cb");
+    oca_model_apply(&m, &e);
+    free(e.app); e.app = NULL; free(e.body); e.body = NULL; free(e.topic); e.topic = NULL; e.status = 0;
+    CHECK(m.app_code_have && m.app_code_as_me && strcmp(m.app_code, "BCDFGHJK") == 0);
+    oca_model_clear_app_code(&m);
+    CHECK(!m.app_code_have && !m.app_code_as_me);
+    oca_model_free(&m);
+}
+
+static void test_email_prefs_line(void) {
+    ocw_email_prefs p = { 7, 1, 30, 0, 0x3E, 480, 1 }, q = p;
+    char s[96];
+    oca_email_prefs_words(&p, s, sizeof s);
+    CHECK(strcmp(s, "mentions 30; digest off; devices on") == 0);
+    CHECK(oca_email_prefs_read("digest mon,wed 17:05; devices off", &p) == 0 && p.mentions && p.delay_min == 30 && p.digest && p.digest_days == 0x0A &&
+          p.digest_min == 17 * 60 + 5 && !p.new_signin);
+    oca_email_prefs_words(&p, s, sizeof s);
+    CHECK(strcmp(s, "mentions 30; digest mon,wed 17:05; devices off") == 0 && oca_email_prefs_read(s, &q) == 0 && memcmp(&p, &q, sizeof p) == 0);
+    CHECK(oca_email_prefs_read("mentions off; digest daily", &p) == 0 && !p.mentions && p.digest_days == 0x7F && p.digest_min == 17 * 60 + 5);
+    static const char *const BAD[] = { "mentions 45", "mentions", "digest someday 08:00", "digest daily 24:00", "digest daily 8", "devices maybe", "hello", "digest daily 08:00 please" };
+    q = p;
+    for (size_t i = 0; i < sizeof BAD / sizeof BAD[0]; i++) CHECK(oca_email_prefs_read(BAD[i], &p) == -1 && memcmp(&p, &q, sizeof p) == 0);
+}
+
 int run_client_core_tests(void) {
     printf("test_client_core: sidebar, resolve, .well-known metadata, a published fingerprint, last-error, secret-routing, connect+auth, channel-list, send round-trip, unread (what a badge counts), thread-reply notices, backfill, attachments, webhooks, client-settings, profile, seen-by, catch-up, channel description, persisted store, v3 workspace upgrade, workspace book, cached history, session reconnect, offline outbox, a channel list past one frame\n");
     if (oc_test_mkdtemp("client_core", g_dir, sizeof g_dir) != 0) {
@@ -8299,13 +11432,34 @@ int run_client_core_tests(void) {
     }
 
     test_group_dm_title();
+    test_call_engine_heard();
     test_missed_calls_model();
+    test_invite_batch();
+    test_idle_presence();
+    test_focus();
+    test_auto_status_call();
+    test_read_upto();
+    test_sidebar_options();
+    test_smart_punct();
+    test_channel_prefixes();
+    test_channel_templates();
+    test_message_blocks();
+    test_app_views();
+    test_app_options();
+    test_app_commands();
+    test_app_bot_and_ephemeral();
+    test_activity_from();
+    test_audio_pref_check();
     test_last_reactable();
     test_snippet_offer();
     test_action_pairing();
     test_groups_model();
     test_chanmem_overlap();
     test_sidebar();
+    test_sidebar_folders();
+    test_closed_sidebar();
+    test_sidebar_limits();
+    test_sidebar_pinned();
     test_search_target();
     test_timed_mute_model();
     test_rail_opts();
@@ -8317,6 +11471,14 @@ int run_client_core_tests(void) {
     test_restore_model();
     test_poll_model();
     test_table_preview();
+    test_list_time_live();
+    test_moved_told();
+    test_threads_order();
+    test_private_left();
+    test_offline_draft();
+    test_named_drafts();
+    test_call_camera_resume();
+    test_pdm_safety_words();
     test_workspace_settings_model();
     test_change_windows_model();
     test_broadcast_model();
@@ -8327,6 +11489,7 @@ int run_client_core_tests(void) {
     test_id_mentions();
     test_spoiler_mentions_me();
     test_thread_meta_live();
+    test_author_face();
     test_broadcast_stored_model();
     test_muted_people_model();
     test_workspace_sender_model();
@@ -8343,11 +11506,13 @@ int run_client_core_tests(void) {
     test_capabilities();
     test_emoji_aliases();
     test_settings_snapshot_whole();
+    test_presence_after_reconnect();
     test_server_build();
     test_deployment_name();
     test_invitation_text();
     test_reset_text();
     test_search_truncated();
+    test_activity_superseded();
     test_emoticons();
     test_addressable_targets();
     test_pins();
@@ -8395,6 +11560,7 @@ int run_client_core_tests(void) {
     test_poll_frames();
     test_notify_prefs_frames();
     test_settings_frames();
+    test_settings_unsaved();
     test_password_change_frames();
     test_thread_reply_frames();
     test_search_frames();
@@ -8402,13 +11568,43 @@ int run_client_core_tests(void) {
     test_logout_frames();
     test_upload_frames();
     test_file_paging_frames();
+    test_file_folder_frames();
     test_preview_frames();
+    test_fetches_answered();
+    test_channel_made();
+    test_send_pinned();
     test_video_frames();
+    test_vm_transcript_frames();
+    test_may_call();
+    test_audio_clip_frames();
+    test_snippet_edit_frames();
     test_multi_file_frames();
+    test_post_over_a_lost_write();
+    test_post_unacknowledged();
+    test_post_refused();
+    test_upload_refused();
+    test_recap_core();
+    test_tasks_model();
+    test_heavy_queued_model();
+    test_dm_conversion_model();
+    test_may_post();
+    test_admin_bulk();
+    test_search_kinds();
+    test_alt_text_frames();
+    test_create_channel_frame();
+    test_bookmarks_model();
+    test_invitee_joined_model();
+    test_send_refused_model();
+    test_add_to_dm();
+    test_directory_filters();
+    test_file_access_model();
+    test_suggestions_model();
+    test_channel_feeds_model();
     test_agent_frames();
     test_mcp_frames();
     test_webhook_frames();
     test_roles_frames();
+    test_fatal_error_no_notice();
     test_read_aloud_frames();
     test_voice_input_frames();
     test_session_persistence_frames();
@@ -8416,6 +11612,8 @@ int run_client_core_tests(void) {
     test_cursor_resume_frames();
     test_outbox_count_frames();
     test_offline_outbox_frames();
+    test_outbox_kinds();
+    test_outbox_refused();
     test_pdm_frames();
     test_pdm_tick();
     test_call_relay_family();
@@ -8426,12 +11624,22 @@ int run_client_core_tests(void) {
     else                 unsetenv("TZ");
     tzset();
 
+    test_lookup();
     test_browser_signin();
     test_big_channel_list();
     test_published_fingerprint();
     test_cert_trust();
     test_out_of_office();
     test_device_client();
+    test_word_diff();
+    test_tidy_candidates();
+    test_notify_mark_listed();
+    test_tidy_visit_kept();
+    test_mark_read_server_count();
+    test_email_prefs_line();
+    test_apps_model();
     oc_test_rmtree(g_dir);
+    test_summary_file_frames();
+    test_summary_thread_frames();
     return failures;
 }

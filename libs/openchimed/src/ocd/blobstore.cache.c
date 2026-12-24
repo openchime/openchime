@@ -35,7 +35,9 @@
  * named again. */
 
 #include "ocs/clock.h"
+#include "ocs/random.h"
 #include "ocd/blobstore.h"
+#include "ocd/harness.h"
 #include "ocd/blob_backend.h"
 #include "ocd/blobstore.priv.h"
 
@@ -68,6 +70,7 @@ typedef struct cache {
     pthread_mutex_t mu;
     pthread_cond_t  cv;
     int             started, stop, kick;
+    int             kick_counted;   /* a kick counted as work until a pass has followed it (harness.h) */
 
     ocd_blob_cache_policy pol;    /* under mu */
     ocd_blob_cache_stats  st;     /* under mu */
@@ -75,7 +78,7 @@ typedef struct cache {
     unsigned             seq;    /* fetch staging names */
 } cache;
 
-typedef struct { const ocd_blob_backend *be; void *h; cache *c; char key[256]; uint64_t bytes; } cache_writer;
+typedef struct { const ocd_blob_backend *be; void *h; cache *c; char key[256]; uint64_t bytes; int held; } cache_writer;
 typedef struct { const ocd_blob_backend *be; void *h; } cache_reader;
 
 static uint64_t now_ms(void) { return ocs_clock_wall_ms(); }
@@ -125,6 +128,7 @@ static void queue_drop(cache *c, const char *key, const char *op) {
 
 static void wake(cache *c) {
     pthread_mutex_lock(&c->mu);
+    if (!c->kick_counted) { c->kick_counted = 1; OCD_HARNESS_WORK_BEGIN(); }
     c->kick = 1;
     pthread_cond_signal(&c->cv);
     pthread_mutex_unlock(&c->mu);
@@ -183,11 +187,48 @@ static void count_queued(cache *c, uint64_t bytes, int pending) {
     pthread_mutex_unlock(&c->mu);
 }
 
+void *ocd_blob_cache_put_begin_held(void *store, const char *key, uint64_t size_hint) {
+    cache *c = store;
+    if (!c || !ocd_blob_key_ok(key) || strlen(key) >= sizeof ((cache_writer *)0)->key) return NULL;
+    pthread_mutex_lock(&c->mu);
+    uint64_t floor = c->pol.floor_bytes;
+    pthread_mutex_unlock(&c->mu);
+    /* Held means staged here: with no room for it, it is refused rather than
+     * sent to the store before its check (DLP.md). */
+    uint64_t avail = avail_bytes(c);
+    if (avail != UINT64_MAX && avail < floor + size_hint) return NULL;
+    cache_writer *w = calloc(1, sizeof *w);
+    if (!w) return NULL;
+    w->c = c;
+    w->held = 1;
+    snprintf(w->key, sizeof w->key, "%s", key);
+    w->be = &ocd_blob_backend_fs;
+    w->h = w->be->put_begin(c->fs, key, size_hint);
+    if (!w->h) { free(w); return NULL; }
+    return w;
+}
+
+int ocd_blob_cache_release(void *store, const char *key) {
+    cache *c = store;
+    if (!c || !ocd_blob_key_ok(key)) return -1;
+    char path[1400];
+    struct stat sb;
+    if (path_of(path, sizeof path, c->base, key, "") != 0 || stat(path, &sb) != 0) return -1;
+    if (queue_add(c, key, "put") != 0) return -1;
+    queue_drop(c, key, "del");
+    count_queued(c, (uint64_t)sb.st_size, 1);
+    wake(c);
+    return 0;
+}
+
 static int cache_put_commit(void *wv) {
     cache_writer *w = wv;
     if (!w) return -1;
     int rc;
-    if (w->be == &ocd_blob_backend_fs) {
+    if (w->held) {
+        /* Published, not queued: ocd_blob_cache_release queues it. */
+        rc = w->be->put_commit(w->h);
+    } else if (w->be == &ocd_blob_backend_fs) {
         /* Queued before it is published: a crash between the two leaves an
          * entry with no blob, which the uploader drops, never a blob the store
          * will not be sent. */
@@ -417,8 +458,8 @@ static void note_failure(cache *c, const char *what, const char *key, uint64_t n
     if (d > cap || d / f / f != base) d = cap;
     /* Up to a fifth either way, so many daemons that lost the store together
      * do not come back to it together. */
-    uint64_t j = d / 5;
-    if (j) d = d - j + (uint64_t)rand() % (2 * j + 1);
+    uint64_t j = d / 5, r = 0;
+    if (j && ocs_random_bytes((uint8_t *)&r, sizeof r) == 0) d = d - j + r % (2 * j + 1);
     c->st.next_try_ms = now + d;
     c->st.last_error_ms = now;
     snprintf(c->st.last_error, sizeof c->st.last_error, "could not %s %.64s", what, key);
@@ -714,19 +755,22 @@ static uint64_t pass(cache *c, uint64_t rnow, uint64_t mnow) {
 
 static void *uploader(void *arg) {
     cache *c = arg;
+    int seen = 1;       /* a counted kick this pass has followed; the first, its start */
     for (;;) {
         uint64_t wait = pass(c, now_ms(), mono_ms());
+        if (seen) { seen = 0; OCD_HARNESS_WORK_END(); }
         pthread_mutex_lock(&c->mu);
-        struct timespec dl;
-        ocs_clock_deadline(&dl, CLOCK_REALTIME, wait);
+        uint64_t due = ocs_clock_mono_ms() + wait;
         while (!c->stop && !c->kick) {
-            if (pthread_cond_timedwait(&c->cv, &c->mu, &dl) != 0) break;
+            if (ocs_clock_wait_until(&c->cv, &c->mu, CLOCK_REALTIME, due) != 0) break;
         }
         int stop = c->stop;
         /* A kick while backing off only recounts; the wait is the store's. */
         c->kick = 0;
+        seen = c->kick_counted;
+        c->kick_counted = 0;
         pthread_mutex_unlock(&c->mu);
-        if (stop) break;
+        if (stop) { if (seen) OCD_HARNESS_WORK_END(); break; }
     }
     return NULL;
 }
@@ -781,7 +825,9 @@ void *ocd_blob_cache_open(const char *base_dir, const ocd_s3_config *s3, int thr
     adopt(c);
     tend(c);
     if (!threaded) return c;   /* the passes are ocd_blob_cache_step's */
+    OCD_HARNESS_WORK_BEGIN();   /* its first pass */
     if (pthread_create(&c->th, NULL, uploader, c) != 0) {
+        OCD_HARNESS_WORK_END();
         pthread_cond_destroy(&c->cv); pthread_mutex_destroy(&c->mu);
         ocd_blob_backend_s3.close(c->s3); ocd_blob_backend_fs.close(c->fs); free(c); return NULL;
     }

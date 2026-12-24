@@ -126,3 +126,46 @@ ocd_tts_status ocd_tts_render(const ocd_tts_engine *e, void *engine, const char 
     if (ocm_mp4_writer_finish(w, mp4, len, duration_ms) != 0) { seterr(err, errcap, "writing the file failed"); return OCD_TTS_FAILED; }
     return OCD_TTS_OK;
 }
+
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+/* The harness's fixed engine (tts_render.h). */
+#include <ctype.h>
+#include <math.h>
+
+static const char *harness_voice_id(int v) { return v == 0 ? "harness-f" : v == 1 ? "harness-m" : NULL; }
+static const char *harness_voice_label(int v) { return v == 0 ? "Harness F" : v == 1 ? "Harness M" : NULL; }
+
+static int g_harness_engine_token;
+
+static void *harness_open(void *ctx, char *err, size_t errcap) {
+    (void)ctx; (void)err; (void)errcap;
+    return &g_harness_engine_token;
+}
+
+static void harness_close(void *engine) { (void)engine; }
+
+static int harness_say(void *engine, const char *segment, int voice, float **pcm, size_t *samples,
+                       char *err, size_t errcap) {
+    (void)engine;
+    size_t letters = 0;
+    for (const unsigned char *p = (const unsigned char *)(segment ? segment : ""); *p; p++)
+        if (isalnum(*p)) letters++;
+    if (!letters) return 1;
+    size_t n = letters * 24000u * 60u / 1000u;
+    float *out = malloc(n * sizeof *out);
+    if (!out) { seterr(err, errcap, "out of memory"); return -1; }
+    double hz = voice == 1 ? 330.0 : 440.0;
+    for (size_t i = 0; i < n; i++) out[i] = (float)(0.2 * sin(2.0 * 3.14159265358979323846 * hz * (double)i / 24000.0));
+    *pcm = out;
+    *samples = n;
+    return 0;
+}
+
+static const ocd_tts_engine g_harness_engine = {
+    OCD_TTS_HARNESS_VERSION, "en-US", 24000, 2, NULL,
+    harness_voice_id, harness_voice_label, "This is how this voice sounds.",
+    harness_open, harness_close, harness_say,
+};
+
+const ocd_tts_engine *ocd_tts_engine_harness(void) { return &g_harness_engine; }
+#endif

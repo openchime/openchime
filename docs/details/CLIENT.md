@@ -235,9 +235,14 @@ reason the nightly `e2e` suite reuses `libs/ocwire/src/ocw/protocol.c`).
   uploads, downloads, in-memory fetches and video posts — instead of refusing a
   second one as busy. Each carries a tag its `OCA_EV_XFER` progress (at most ten
   a second) and completion events repeat, and `oca_client_cancel_transfer` drops a
-  queued one or aborts the running one. A fetch already queued for the same
+  queued one or aborts the running one. A post is finished when the daemon
+  acknowledges its message, not when that is written: meanwhile it waits beside
+  the queue, which goes on, and can no longer be cancelled. A refusal naming the message fails it; a link
+  that drops first puts it back at the front, and it goes again with the same
+  idempotency token, so one that had arrived is not posted twice (REQ-093). A fetch already queued for the same
   attachment is not queued twice. The queue outlives a connection: the job
-  running when the link drops goes back to the front and starts over.
+  running when the link drops goes back to the front and starts over, a write of
+  its own that fails being the link dropping and no fault of the job's.
   `oca_client_post_files` is one job for up to `OCW_MAX_ATTACH` files and a line of
   text, and `oca_client_post_items` the same job whose files may also be bytes in
   memory under a name -- an image pasted from the clipboard, which the core copies
@@ -264,14 +269,17 @@ reason the nightly `e2e` suite reuses `libs/ocwire/src/ocw/protocol.c`).
 - **Video messages** (`libs/ocav/src/ocv/`, ARCH-110). The media library —
   capture, the audio device layer, VP9 and Opus, the restricted MP4 writer and
   reader, the recorder and the player — is kept out of `CORE_SRC`, so a frontend
-  that records nothing (the TUI) links no codec. `oca_client_post_video` takes the
+  links it for what it does: the TUI records nothing, and links the player and the
+  audio device layer to read messages aloud ([READ-ALOUD.md](./READ-ALOUD.md) §7). `oca_client_post_video` takes the
   recorder's MP4 and poster (in memory: ARCH-88) and runs one queued job: upload
   the poster, upload the video, `ATTACH_MEDIA_SET`, then `SEND` or `SEND_REPLY`;
   `OCA_EV_MEDIA_POSTED` says it went. `oca_client_fetch_media` fetches a video into
   memory under the attachment ceiling rather than the 8 MiB inline one.
+  `oca_client_post_audio_clip` is its audio clip (REQ-273): the recorder's
+  audio-only MP4 uploaded, `ATTACH_MEDIA_SET` with its length, then the message.
   `oca_model_msg_preview` is the one-line summary of a message — its text, or
-  "🎥 Video message (m:ss)" — for sidebars and notifications. See
-  [VIDEO-MESSAGES.md](./VIDEO-MESSAGES.md).
+  "🎥 Video message (m:ss)", or "🎙 Audio clip (m:ss)" — for sidebars and
+  notifications. See [VIDEO-MESSAGES.md](./VIDEO-MESSAGES.md).
 - **Voice input** (`libs/ocvoice/src/ocvo/`, ARCH-112). The dictation
   session, the libfvad segmenter and the speexdsp echo canceller, over the media
   library's device layer — linked by the GUI (Win32 and web) and the tests. Segments go to the daemon
@@ -299,7 +307,7 @@ reason the nightly `e2e` suite reuses `libs/ocwire/src/ocw/protocol.c`).
   cameras it drew, when that changed ([CALLS.md](./CALLS.md) §2, §7). The audio is the
   engine's (`libs/occall/src/occ/`, linked by the GUI (Win32 and web) and the tests),
   plugged in with `oca_client_set_call_media` behind the `occ_call_media` seam, so
-  the TUI links no codec. See [CALLS.md](./CALLS.md) and [AUDIO.md](./AUDIO.md).
+  the TUI links no call engine. See [CALLS.md](./CALLS.md) and [AUDIO.md](./AUDIO.md).
 
 **Headless-testable.** `tests/test/client_core.c` starts the daemon's netloop
 in-process (like the itest) and drives real `oca_client`s against it — connect +
@@ -324,8 +332,9 @@ model; translate input to intents }, stop.
   **notcurses is rejected on licensing** — it hard-depends on libunistring
   (LGPL); termbox2 + utf8proc keep the whole client permissive. **The TUI is
   text-only and never renders graphics — no images, ever.** Built on the host
-  like the daemon (`make build/openchime-tui`), with no dependency beyond termbox2, utf8proc
-  and the vendored mbedTLS except an optional link to libsecret-1 (and its glib stack) where
+  like the daemon (`make build/openchime-tui`), with no dependency beyond termbox2, utf8proc,
+  the vendored mbedTLS and, for reading aloud, the media library with miniaudio, Opus and
+  libvpx (`libs/ocav/`), except an optional link to libsecret-1 (and its glib stack) where
   `pkg-config` finds it, for the keyring. The widget/
   formatting layer above termbox2 is the in-tree **`tuikit`** toolbox (ARCH-83,
   [TUIKIT.md](./TUIKIT.md)): panels, modal lists, a command palette, text
@@ -380,6 +389,9 @@ model; translate input to intents }, stop.
   opens a modal prompt dialog for one needing an argument.
   **Emoji picker:** `r` on a selected message opens a filterable emoji popup
   (type a shortcode name, Enter reacts with the real Unicode emoji, toggling).
+  **Calls:** audio only, with Ctrl+Y and Ctrl+N to answer or decline, Ctrl+U to
+  mute, Ctrl+D held to talk while muted and Ctrl+E to leave ([CALLS.md](./CALLS.md) §2).
+  **Voice input:** Ctrl+D held is push to talk, Ctrl+G free talk ([VOICE-INPUT.md](./VOICE-INPUT.md) §2a).
   **Mouse + config:** the TUI enables mouse input (click a channel to open it or a
   member to message them, wheel to scroll the messages) and reads machine-local prefs from a
   hand-edited config file (`libs/octui/src/ocui/config.c`, created with commented defaults
@@ -504,6 +516,16 @@ model; translate input to intents }, stop.
   - **who-reacted** — `w` on a selected message (or the message menu's "Who
     reacted") overlays the full reactor list, each reactor paired with the emoji
     they used (REQ-071).
+  - **email settings** — "Email settings" in the launcher edits them as one
+    line, `mentions 30; digest weekdays 08:00; devices on`
+    (`libs/ocapp/src/oca/emailprefs.c`), and "Notifications" shows it, or that the
+    workspace sends none. The graphical client has them as rows of Preferences,
+    Notifications, and Admin shows the workspace's in Email, read-only;
+  - **email in** — a channel's address is on its About tab; one's own
+    is in Preferences, Notifications; New message offers an email address typed in To
+    as "by email". In the terminal, the launcher's "Forward email here", "This
+    channel's email address" and "Message somebody outside by email", the addresses
+    themselves shown under Notifications;
   - **notification prefs + DND** — the launcher's "Notifications" overlays the DND
     window + per-channel levels; the channel menu's "Notify: all|mentions|none"
     sets the focused channel; the launcher's "Do not disturb" sets the
@@ -656,7 +678,7 @@ model; translate input to intents }, stop.
   **User groups (REQ-307–309)** appear in these places:
   - **Admin → Groups** lists every group with its handle, name and size. New, Edit and Delete (confirmed) act on a group, and **People** opens its members, with Remove on each. Add people above them is the target picker New message uses (REQ-229), limited to people, yourself included, and to those not yet in the group. Up to 32 can be chosen, and Add (or Enter on an empty query) adds them in one go. The two uses share one picker, which belongs to one of them at a time: opening a group's people takes it, and New message's recipients stay in its draft.
   - A channel's menu gains **Add a group** and **Remove a group**, each a pick from the groups it lacks or has. In the members pane, groups sit under a quiet **GROUPS** subheading whose **+** (tooltip "Add a group") adds one; there are no rows of buttons — every action is beside what it acts on.
-  - **Add someone** (the channel menu) and **Add people** — a person-with-a-plus icon in the channel header beside the member count, tooltip "Add people", not in DMs — open the people picker in the members pane — the target picker New message uses (REQ-229), limited to people not already in the channel, directly or through a group. Several can be chosen, and Add (or Enter on an empty query) invites them all; Escape on an empty query, or Cancel under it, closes it. A click anywhere else gives the keys back, so typing in the composer never lands in the picker. A narrow window, where the pane yields to the conversation, says so. The roster on screen asks for the channel's members again whenever a `CHANNEL_INFO` for the channel arrives (the model's `info_seq`), as it does when the channel's groups change: an invite and a removal are each answered with one and nothing else, and the pane kept showing the channel as it was.
+  - **Add someone** (the channel menu) and **Add people** — a person-with-a-plus icon in the channel header beside the member count, tooltip "Add people" — open the people picker in the members pane — the target picker New message uses (REQ-229), limited to people not already in the channel, directly or through a group. Several can be chosen, and Add (or Enter on an empty query) invites them all; Escape on an empty query, or Cancel under it, closes it. A click anywhere else gives the keys back, so typing in the composer never lands in the picker. A narrow window, where the pane yields to the conversation, says so. The roster on screen asks for the channel's members again whenever a `CHANNEL_INFO` for the channel arrives (the model's `info_seq`), as it does when the channel's groups change: an invite and a removal are each answered with one and nothing else, and the pane kept showing the channel as it was.
   - **Remove someone** opens the members pane on the roster: a person's Remove is on their row when hovered, dimmed with the reason for anyone a group keeps in. Both icons are named on hover after the toolbar's dwell, below the button, and have accessible names.
   - The members pane heads the roster with the channel's groups. Each group row has a Remove, which asks first, since everyone in the channel only through that group leaves with it; the menu's Remove a group asks the same way.
   - A hovered member row offers Remove, and the member menu offers Remove from channel. Someone in only through a group is marked "via @handle"; their Remove is dimmed and says why when clicked, and the member menu shows the reason in its place.
@@ -934,10 +956,13 @@ a silent reconnect — gets whoever signed in last at that address. Two accounts
 one machine therefore means naming the account each time.
 
 **Cached history does not exist**, and the **offline outbox is in memory** on the
-net thread for the life of the process (ARCH-88). Every send is recorded there
-with its idempotency token before it goes out and cleared on its `SEND_ACK`, so a
-message composed while disconnected, or in flight when the connection dropped, is
-resent on reconnect and deduped by the daemon — but **a message still queued when
+net thread for the life of the process (ARCH-88). Every message, thread
+reply and poll is kept there with its idempotency token until its `SEND_ACK`, so one
+composed while disconnected, or in flight when the connection dropped, is
+resent on reconnect and deduped by the daemon. One the daemon refuses for good
+leaves it too, and its text goes back to the composer it was written in, or to that
+conversation's or thread's draft; one refused for the send rate, or for a fault of the
+daemon's, stays for the next connection. But **a message still queued when
 the process exits is lost**, which is why a frontend warns on quit while the
 outbox is non-empty.
 
@@ -981,6 +1006,22 @@ a frontend with several workspaces signed in adds them up (the Win32 quit prompt
 does). A single global written by every net thread would make the answer
 whichever thread published last — a workspace holding unsent messages reporting
 none, which is exactly the case the prompt exists for.
+
+**Finding a workspace never holds up the app, and has no time limit**
+(`libs/ocapp/src/oca/lookup.c`). Resolving the name and probing the server run
+on a thread of the lookup's own; the app polls for the result and draws
+"Connecting to <host>" with a way to cancel. The wait ends when the server
+answers, refuses or hangs up, or the person cancels (`oca_lookup_end`, which
+wakes the socket wait through `cancel.c`): a slow server is not an unreachable
+one, and how long to wait is the person's to say. The `.well-known` document is
+waited for too, since it may name the certificate the server must present. A
+workspace with a stored session is opened by `oca_client_start_named`, whose
+network thread makes the lookup; the sign-in that follows has no limit either,
+short of the five minutes in the browser. "Remove unreachable" counts no time
+either: it looks up every remembered workspace not connected at once, each row
+"checking…" until it answers or is "not reachable" (refused, dropped or not
+found), and the person picks which to remove, any of them at any moment; one
+not reachable is picked as it is found, and closing the dialog gives up the rest.
 
 **Workspace resolution (REQ-010/011,** `libs/ocapp/src/oca/resolve.c`**).** A
 user-typed workspace — a full domain (`chat.acme.com`) or a bare
@@ -1065,8 +1106,25 @@ never one above, so there is no cycle (`tools/policy/structure.sh` checks it):
 |---|---|
 | The platform | `platform`, `gfx`, `theme`, `typeface`, `motion`, `a11y`, `keys`, `harness` |
 | The base | `ui` (the shared state, the scale, the clock, invalidation, and the hooks below), `crash`, `draw` (primitives, text, glyphs, icons, avatars, the image cache), `field`, `history`, `feedback`, `menu`, `modal` (the frame, forms, confirm), `reactions`, `emoji`, `msgtext` (a message laid out and drawn, for every view that shows messages) |
-| The features | `composer` (and its parts: dictation, New message, the poll composer, send later, the table editor, the upload tray, video messages), `calls`, `bars`, `transcript`, `thread`, `sidebar`, `header`, `palette`, `search`, `members`, `dms`, `files`, `activity`, `summary`, `status`, `reminders`, `jumpcal`, `prefs`, `shortcuts`, `about`, `admin`, `messagemenu`, `voice`, `lightbox`, `notify`, `toasts`, `workspaces` (and `workspaces.signin`), `wsmgr` -- a feature uses another only one way: never one that uses it |
+| The features | `composer` (and its parts: dictation, New message, the poll composer, send later, the table editor, the upload tray, video messages), `calls`, `bars`, `transcript`, `thread`, `sidebar`, `header`, `palette`, `search`, `members`, `dms`, `files`, `activity`, `summary`, `status`, `reminders`, `jumpcal`, `prefs`, `shortcuts`, `about`, `chprops`, `admin`, `messagemenu`, `voice`, `lightbox`, `notify`, `toasts`, `workspaces` (and `workspaces.signin`), `wsmgr` -- a feature uses another only one way: never one that uses it |
 | The program | `access`: the window's accessibility tree, published after every frame (ARCH-99); `dispatch` (and `dispatch.modal`): what only the program may do -- the command dispatch, the modal frame's dispatch, opening a conversation, changing workspace -- registered by `main()`; and `main.c`: `main()`, the loop, the inbox and the window's events, the click and key dispatch, `paint()`, and the test harness |
+
+**Channel properties** (`chprops`) is a channel's details and settings in one
+dialog, opened by clicking the channel's name in its header, from the About
+tab's "Channel properties…", or from the channel menu ("Channel properties…";
+"Webhooks" opens it on Integrations). A DM opens
+none. Its header has the star, the notification level and Start a call; its
+tabs are About (name, topic, description, who created it and who manages it,
+Leave), Members (the roster, searched, with Add people and each person's
+Remove), Integrations (the channel's webhooks) and Settings (visibility and
+archive); its footer copies the channel's id. A change is offered only to
+whoever the daemon lets make it, and only to a member of the channel: the topic
+and description to any member, rename and archive to a manager of the channel,
+an admin or an owner, visibility to an admin or an owner. Its actions are the
+About tab's (`ocg_about_act`); a form or a confirm opened from it is drawn in
+its place and gives it back when it closes. Left and Right move between its
+tabs, Tab and Shift+Tab between its controls, Enter or Space presses the one
+reached; the search box takes the keys once it is clicked.
 
 A feature that needs something only `main.c` can do -- open another feature's dialog,
 run a command, change the conversation, quit -- calls the base's entry point for it
@@ -1527,6 +1585,28 @@ is what is shown. **Copy** puts the whole as one line on the clipboard --
 `OpenChime client <build> (win32), server <build>, protocol <n>` -- for pasting
 into a report.
 
+### Help: articles and a first-run tour
+
+The Help menu offers **Help articles**, **Show the tour**, Keyboard shortcuts, What's new and
+About; the palette (Ctrl+K) offers the first two as well.
+
+- **The articles** are twelve short pages written for the app and shipped with it, in the
+  message format: getting started, channels and DMs, threads, search and its operators,
+  files, calls, video messages, reading aloud, voice input, notifications and do not
+  disturb, keyboard and screen readers, and your account. They are kept in
+  `libs/ocgui/data/help/`, one file each whose first line is `# <title>`, in the order of
+  their names, and compiled into the client by `tools/build/help_table.sh`
+  (`libs/ocgui/src/ocg/help.h`); nothing is fetched. **Help articles** opens the palette in
+  its help mode: what is typed is looked for in the titles and texts, any case, and choosing
+  one shows it in the About card, its title as the card's, its text drawn by the message
+  renderer and named whole for a screen reader, with "All articles" back to the list.
+- **The tour** (`libs/ocgui/src/ocg/tour.c`): three steps pointing at the sidebar, the
+  message box and the search field, each with Next and Skip (Done on the last); Enter goes
+  on and Esc skips. It shows once the synced settings have arrived when `tour_done` is not
+  among them, and finishing or skipping sets it, so it is not shown again on any device of
+  this client type; **Show the tour** shows it again. Under the test harness it is off unless
+  `OPENCHIME_DEV_HARNESS_TOUR=on`, so a flow not about it never meets it.
+
 ### What's new: this build's release notes
 
 **What's new** is in the workspace menu after About OpenChime, in the palette
@@ -1701,6 +1781,18 @@ the one SDL application:
 The terminal client draws no images (ARCH-75): an image is its attachment line,
 and it attaches by path.
 
+**A PDF** is drawn as an image is, by its first page's inline rung with a "PDF" tag on it;
+when there is none, by the tag and "Open to view". It opens in the same viewer
+(`lightbox.pages.c`), which then shows one page at a time, fitted to the window, under the
+file's name and "Page N of M": the arrows, Left and Right, Up and Down, Page Up and Page
+Down and Space turn it, Home and End go to the first and last, and Save keeps the file. The
+page after the one shown is asked for ahead. A page or an image that is being fetched says
+"Loading…" until it comes or the core says there is none to show: every fetch ends in one or
+the other (`oca_model_take_image`, `oca_model_take_missing`), a lost connection asks again, and
+no client guesses from how long one has taken. Closing the viewer gives up the page it waited
+for, and opening it again tries what failed. A press on the page does nothing; off it, the
+viewer closes. The original is fetched only to save it (REQ-415, REQ-416).
+
 ### Agents: administration and the tag
 
 **Administration** is an owner's or an admin's (REQ-321, [docs/details/MCP.md](./MCP.md) §3.1):
@@ -1753,6 +1845,42 @@ A link arrives by a click (a message's link, a toast) or on the command line, as
 the first argument or after `--open`; the web client takes it as `?open=`
 ([WEB.md](./WEB.md)). One that arrives before there is anything to open it into waits until
 the workspace is signed in.
+
+### The directory
+
+People, channels and user groups are one view, the Directory, with a tab for
+each (People, Channels, Groups) and one search across them: the top bar's
+field. The rail's People and the People command open it on People; "Browse
+channels" on Channels. Each tab's filters and sort are buttons that step
+through their values, applied in the client to what it already holds, by
+`oca_dir_filter_people`, `oca_dir_filter_channels` and `oca_dir_filter_groups`
+(`libs/ocapp/src/oca/directory.c`):
+
+- People by role; by account state, active or deactivated, for owners and
+  admins (others see only active accounts); by title and by time zone, each
+  stepping through the values the roster holds; sorted by name or by most
+  recently active. Agents are not listed.
+- Channels: public, or private ones you are in; member or not; archived or
+  not; sorted by name, latest activity or members -- each channel's member
+  count rides `CHANNEL_LIST` ([PROTOCOL.md](./PROTOCOL.md), since version 92). Each has Join, or
+  Open when you are in it; joining keeps you in the directory.
+- Groups by name or by size.
+
+DMs and calls' chats are never listed.
+
+### A channel's bookmarks (REQ-397)
+
+A channel's bookmarks sit on its tab row, after the tabs and a thin rule, as
+Slack has them: a chip each, in order, opening a web address through the same
+"Open this link?" check a labelled link takes, and a permalink in the app.
+Those that do not fit are behind "+N"; when none fits (the members pane beside
+a narrow conversation) one pill holds them all, named "N bookmarks", or with
+the count alone. A chip's menu (a right-click) has Open and Copy address, and
+for its managers, admins and owners Edit, Move left, Move right and Remove; +
+after them adds one, for those alone. The core asks for a channel's list once,
+as it is first opened; every change after that comes by itself, whole. The
+terminal client lists them under "Bookmarks" in the launcher, opening a web
+address in the browser and showing a permalink by its address.
 
 ### Two standing UI rules
 
@@ -1886,6 +2014,35 @@ set. Consequences worth knowing before touching it:
   written ([MARKDOWN.md](./MARKDOWN.md) §5), so its message box is already
   what the conversation will show.
 
+### Spelling
+
+The message box checks spelling as you write, in English: American and British
+spellings both, from SCOWL's word lists to size 60 (`external/scowl/`, about
+124,000 words), which the build compiles into the client
+(`tools/build/spell_words.sh`). The checker is our own, `libs/octext/src/oct/spell.c`:
+a binary search per word, so a whole 4,000-character message is checked on every
+edit. It is not in the terminal client.
+
+- **What is checked.** Words of letters, with apostrophes inside them; one in
+  title case or all capitals as its lower case. Never a word with a digit or an
+  underscore, one letter alone, an @mention, a #channel, an `:emoji:` shortcode,
+  or anything in code, a link or a time token. Words of another script are not
+  English's to judge.
+- **The underline.** A dotted red line under each unknown word once the caret
+  has left it, so a word is not flagged while it is being typed. Each is a
+  control named for the word (`composer.spell.<n>`).
+- **The menu.** Right-clicking an underlined word offers up to five known words
+  within two edits of it (a letter added, removed or changed, or two swapped),
+  nearest first, then a word of the same letters, then the commoner; then "Add
+  to dictionary" and "Ignore". A suggestion replaces the word as one edit, so
+  Ctrl+Z puts it back. Ignore lasts until the app closes.
+- **Your own dictionary.** At most 1,000 words (and 9,000 bytes), kept in the
+  client settings `spell.words.0` to `spell.words.19`, one word to a line: a
+  setting holds 512 bytes, so the list is spread over as many as it needs. Like
+  every client setting it follows you to your other desktop clients.
+- **Turning it off.** Preferences › Messages › Check spelling, the client
+  setting `spell` (`on`, the default, or `off`).
+
 ### Replies also sent to the channel (REQ-062)
 
 While the composer replies in a thread, an **Also send to #channel** check box
@@ -1900,6 +2057,20 @@ or the message menu's "Open thread", opens that thread. The client core puts
 the reply in the scroll once, whether it arrives live or with the history,
 counts it toward unread once, and notifies it once: as a thread notice when
 the thread is one of yours, otherwise as a channel message.
+
+### The sidebar's settings
+
+What a person does to their sidebar -- sorts, filters, what is collapsed and
+shown, starred conversations, sections of their own -- follows their account, in
+the settings of the client type they did it in. A setting holds 512 bytes, so it
+is several (`oca_sidebar_opts_load`, `oca_client_save_sidebar`): `sidebar`, the
+choices and the sections' names; `sidebar.s`, the starred conversations' ids; and
+`sidebar.u1` to `sidebar.u8`, each section's. The ids are in base 36, so the 32
+starred and the 32 in each of eight sections fit whatever the ids are. A 33rd is
+refused -- "Starred is full (32).", "That section is full (32)." -- and stays where
+it was. A `sidebar` written before the ids had settings of their own, with the ids
+in it, still reads, and the next change writes the new form; a client from before
+reads the choices from the new form, without the ids.
 
 ### Channel colours
 
@@ -1920,6 +2091,82 @@ client type keeps its own bucket, so the graphical client's colours and the
 terminal client's are separate: the terminal client has its own **Colour**
 action in its channel menu and draws the mark as the 256-colour cell nearest
 each colour. Nothing is written before the account's settings have arrived.
+
+### Getting started
+
+A new workspace and a new channel say what to set up next, from what the
+client already knows (`libs/ocapp/src/oca/onboarding.c`,
+`libs/ocgui/src/ocg/checklist.c`):
+
+- **The workspace checklist.** An owner or an admin sees "Set up your
+  workspace" at the foot of the sidebar, with five steps that tick
+  themselves -- create a channel, invite someone (someone else is here), post a
+  message, set your profile picture, turn on notifications on this device --
+  and how many are done ("3 of 5"). A step once ticked stays ticked; × puts the
+  checklist away for good; it goes when all five are done. The ticks are kept in
+  the workspace's client setting `ws_checklist` and its putting away in
+  `ws_checklist_done`, so every device agrees.
+- **A channel from a template.** Create a channel offers "Start from a template"
+  (`libs/ocapp/src/oca/templates.c`): Blank, or one of six that set the channel
+  up for its purpose. Choosing one fills the topic and description, which stay
+  editable; once the channel is made the app posts and pins the template's
+  message, adds its bookmarks and sets who may post, each with the request the
+  app already makes for it. **Project** pins how the channel is used, with
+  placeholder bookmarks Plan and Tracker to edit; **Help requests** pins "How to
+  ask"; **Team**, "Team norms"; **Announcements** lets only managers and admins
+  post; **Bug triage** pins the steps for each bug; **Onboarding**, a first-week
+  checklist.
+  Each step follows an answer, not a time: the channel opens when the daemon says it is
+  made (the model's `made_*`, which also says it was refused, or that the connection was
+  lost first), and the message is pinned when the daemon acknowledges it with its id, on
+  this connection or the one that sends it again (`oca_client_send_pinned`).
+- **A new channel's cards.** A channel with no messages yet shows, under "No
+  messages yet", cards for Add people, Add a description and Add a bookmark,
+  each opening the action it names; they go with its first message.
+- **Saying hello.** When someone this person invited joins (`INVITEE_JOINED`,
+  [PROTOCOL.md](./PROTOCOL.md)), a notice says "Dana Lee joined. Say hello?",
+  and its Message opens a DM with them.
+
+### Split view
+
+A second conversation can sit beside the one open now: "Open in split" on a
+conversation's menu, or Alt+click on its row in the sidebar. It takes the right of the conversation column, 40% of it,
+resizable between 30% and 60% by dragging its divider, and has its own header
+with Close, its own transcript and scroll position, and its own message box,
+where Enter sends to its conversation. It marks what it shows read, as the
+main pane does. F6 moves the keyboard between the two panes' message boxes.
+The window must be at least 1,100 points wide; narrower, the command says so
+and nothing opens. Opening a thread, from either pane, closes the split, and
+closing the thread does not bring it back. One split at a time
+(`libs/ocgui/src/ocg/split.c`).
+
+### Closing a conversation (REQ-399)
+
+**Adding people to a DM.** "Add people…" in a DM's or group DM's menu, and the
+same icon in its header, open the picker in the members pane, and then ask "Let
+them see earlier messages?": Yes, or Only from now. The conversation grows in
+place (`ADD_TO_DM`), up to nine people in all. Where those people have a
+conversation already, the client says so and opens that one. It is not offered
+in an encrypted DM, in your own notes or in a full one. The terminal client has
+it in the conversation's actions, picking one person at a time.
+
+**The sidebar's suggestions.** A person with no sections of their own sees
+"Organise your sidebar?" at the sidebar's foot when the daemon sees sections
+their channels could have (`SIDEBAR_SUGGESTIONS`, asked for once each sign-in):
+Unread often, Announcements and Quiet, each with its channels and a box, ticked.
+Channels already starred or in a section are left out, and one with fewer than
+two left is not offered. Create makes the ticked ones as any section is made;
+Not now puts the card away for good, in the client setting
+`sb.suggest_dismissed`. A channel joined later is never moved. The setup
+checklist, where it shows, comes first. The desktop app alone has it.
+
+A DM's or group DM's menu, but an end-to-end one's, has "Close conversation":
+it leaves the sidebar at once, the core marking it before the daemon answers,
+and if it was on screen the first channel the person is in takes its place.
+The sidebar (`oca_model_sidebar`) leaves out what is closed; the DMs view does
+not, and opening one from there opens it again. A message in it, or a live
+thread reply, brings it back; a history replay does not. The terminal client's
+actions offer the same, in place of Leave.
 
 ### Muting a conversation for a set time (REQ-137)
 
@@ -1949,7 +2196,10 @@ it is this view's alone — nothing is stored or sent — and lasts until the
 client closes. The rule is the clients', the same in both: the graphical client
 measures lines at the width the message is drawn at; the terminal client counts
 the rows a body wraps to, and `z` shows it whole. A cut message is cut on its
-prefix, so formatting still applies to what shows.
+prefix, so formatting still applies to what shows. The cut never falls inside
+a table: in the graphical client it moves back to the table's start, so the
+table shows whole, as a grid, once the message is opened, and a message that
+starts with a table shows only "Show more" until then.
 
 Both are reachable without a pointer: the message's menu (Ctrl+Up to the
 message, Shift+F10) offers Collapse or Expand, and each "Show …" is a button

@@ -66,6 +66,14 @@ typedef enum {
     OCD_XFER_PREVIEW,     /* read the original at key, make its previews and store
                           * them (ARCH-137); its result comes back whatever
                           * conn_id is, since it belongs to no connection */
+    OCD_XFER_PAGE,        /* read the PDF at key and draw its page pv->page: `br` is the
+                           * picture, in memory, and pv->rung_*[0] what it is. rc is
+                           * OCD_XFER_GONE where there is no such page to show. It holds
+                           * no handle of the transfer's, which may go on meanwhile */
+    OCD_XFER_RELEASE,     /* ocd_blob_release(key): a held upload, allowed (DLP.md) */
+    OCD_XFER_PUT,         /* store `data` (len bytes) under key, whole: an app's icon
+                           * (docs/details/APPS.md §4), attachment_id its bot; its result
+                           * comes back whatever conn_id is, as PREVIEW's does */
 } ocd_xfer_op;
 
 /* A preview job's input and output (OCD_XFER_PREVIEW). The worker reads the
@@ -83,6 +91,11 @@ typedef struct {
     uint64_t          rung_size[OCD_PREVIEW_RUNGS];
     const char       *rung_mime[OCD_PREVIEW_RUNGS];   /* static strings */
     int               stored;                   /* 1: both rungs are in the store   */
+    /* PAGE: which is wanted, the first 0; and how many there are. `stop`
+     * is set, from the loop's thread while a worker draws, when nobody wants it
+     * any more. */
+    uint32_t          page, pages;
+    _Atomic int       stop;
 } ocd_xfer_preview;
 
 /* An OPEN_R whose blob the store does not have, as against one it could not
@@ -96,6 +109,7 @@ typedef struct ocd_xfer_job {
 
     char      *key;            /* OPEN_*: heap, freed with the job              */
     uint64_t   size_hint;      /* OPEN_W: declared object size                  */
+    int        held;           /* OPEN_W: kept from the store until released (ocd_blob_put_begin_held) */
 
     /* WRITE: bytes to store (heap, owned by the job — the caller's frame buffer
      * is reused before the worker runs). READ: the buffer the worker fills. */

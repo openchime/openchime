@@ -19,7 +19,7 @@
 #include "ocg/toasts.h"
 
 /* Encrypted DMs (PRIVATE-DM.md): an ordinary DM, shown as one, whose session's
- * controls (accept, decline, trust, the safety number, end, put away) are call
+ * controls (accept, decline, trust, the safety words, end, put away) are call
  * buttons (ocg_msgtext_call_btn_add) in a command range of their own, so they are clicked,
  * spoken and scripted as a call's are. Accept and decline name an invitation by
  * its index in m->pdms; the rest act on the conversation shown. One asked for
@@ -74,6 +74,11 @@ float    ocg_calls_share_sy(void);
 void     ocg_calls_share_sy_set(float y);
 ocg_gfx_tex *ocg_calls_share_tex(void);
 ocg_rectf       ocg_calls_share_stage(void);
+/* Drawing on someone else's share with the pointer (CALLS.md §6.10): a press,
+ * a move and a release over the picture; 1 when it was theirs. */
+int             ocg_calls_draw_down(float x, float y);
+int             ocg_calls_draw_move(float x, float y);
+int             ocg_calls_draw_up(void);
 void     ocg_calls_share_pick_pending_set(int on);
 ocg_rectf       ocg_calls_home_list(void);
 int ocg_calls_nc_btn_from(void);
@@ -139,6 +144,14 @@ void ocg_calls_pdm_cmd(ocg_window *hwnd, int cmd);
  * sent; a refusal or an end said. */
 void ocg_calls_pdm_tick(ocg_window *hwnd);
 void ocg_calls_call_cmd(ocg_window *hwnd, int cmd);
+/* Start a call from a thread (REQ-304): the picker, with the thread's people. */
+void ocg_calls_call_start_thread(ocg_window *hwnd, uint64_t ch, uint64_t root);
+/* The preferred microphone (and speaker) checked, asking when one is missing
+ * or not in use: before a call or voice input. */
+void ocg_calls_device_check(ocg_window *hwnd, int speaker_too);
+/* A notice the in-call poll found due, and its action. */
+void ocg_calls_device_due_show(ocg_window *hwnd);
+void ocg_calls_device_notice_act(ocg_window *hwnd, int capture);
 /* A click in the call's parts of the window; 1 if it was one. */
 int ocg_calls_call_click(ocg_window *hwnd, int x, int y);
 /* Push to talk in a call: the chord that dictates outside one (CALLS.md §2). */

@@ -16,6 +16,7 @@ channel or DM the person can read, over one of five spans ([PROTOCOL.md](./PROTO
 | Since yesterday | The reader's yesterday and today, up to now |
 | Last 7 days | The last seven of the reader's days, today included |
 | Custom date range | `[start_ms, end_ms)` as given |
+| Thread | A thread's root and every reply, from its pane; kept as a period node with the thread's `root_id`, from the root to the newest reply, so it answers only for that thread and a new reply makes it again |
 
 Days are the reader's, by the time-zone offset their client reports
 (`users.tz_offset_min`). The answer is the summary as JSON (§3); a summary not
@@ -60,6 +61,15 @@ was in it, what happened and its details, what needs attention, and the titles
 of further topics; each line cites its messages as [n], a citation showing the
 message it cites and going to it. It is shown only to the person who asked, and
 forgotten when they close it or leave the conversation.
+
+**A text file.** A text file or snippet of up to 1 MB can be summarized from
+"Summarize <name>" on its message's menu (`SUMMARIZE` scope 5). The worker reads
+its text from the blob store and makes it as it makes a long message's notes:
+the text whole when it fits a call, otherwise notes on each part of it, merged,
+then the summary, under the same limits, queue, cancel and detach as a
+conversation's. It cites the file's message, is stored under the file (`f:<id>`)
+and answered from storage after that; the pane is titled with the file's name,
+without a span's dates or counts. PDFs and Office documents are not summarized.
 
 ## 2. How a summary is made
 
@@ -286,14 +296,24 @@ kernel gives it CPU only when nothing else wants it. It holds the engine, loaded
 on first use and unloaded after `SUM_UNLOAD_IDLE_MS` without work. One model call
 at a time, computing on one thread.
 
+**A call's notes before anything.** A call's transcript waits on its notes to be
+posted ([CALLS.md](./CALLS.md) §8.5): its lines, "Name: text", are queued in memory with
+the worker (`ocd_sum_worker_call_notes`) and taken ahead of requests and idle work. They
+are read as a conversation's lines are, cut where a prompt is full, and each part's notes
+are written with the notes prompt and read back by the same checks; the notes go back
+through the sink one line each, "(kind) topic: fact", to be posted with the transcript.
+None are stored. When the model fails, or the worker stops with one waiting, the
+transcript is posted without them.
+
 **Requests first.** A SUMMARIZE with no stored answer is a row of
 `summary_requests` ([SCHEMA.md](./SCHEMA.md) §3ax), its asker's, not their connection's:
 `queued` until the worker takes it, `running` while it is made, deleted when it
 is answered or cancelled. The writer adds the row; the worker takes the oldest
 through its own connection and has the writer mark it running; the store that
 answers it deletes it. At most `SUM_QUEUE_MAX` (64) wait; more are told to try
-again shortly. The same person asking for the same span again joins the row
-already there. Each request is told where it is — `SUMMARY_QUEUED` ([PROTOCOL.md](./PROTOCOL.md)
+again shortly. The same person asking for the same span again, from another
+device say, joins the row already there (`summary_watchers` holds the others
+watching it), and each of them is answered. Each request is told where it is — `SUMMARY_QUEUED` ([PROTOCOL.md](./PROTOCOL.md)
 §5.16m), how many are ahead of it, 0 when it is being made — when it joins and
 whenever the queue moves, and a line in the log marks it queued, started and
 answered with how long it took. `SELECT * FROM summary_requests` shows the queue
@@ -588,6 +608,30 @@ allowed, and keep the integration-post channels, where the small models failed
 most. A pair is valid only for the prompt version it was made with: a new
 `SUM_PROMPT_VERSION` means new pairs. The base model's licence travels with the
 tuned file (Qwen3.5 is Apache 2.0).
+
+## 7a. The daily recap
+
+A person picks channels for a daily recap ("Add to my daily recap" on a
+channel's menu, up to 20), a time and days (Preferences → Notifications →
+Per-conversation levels; 08:00, Monday to Friday, until they change them). They
+are kept on the daemon (`recap_channels`, and the person's `recap_time_min`,
+`recap_days`, `recap_tz_min`, `recap_last_ms`; [SCHEMA.md](./SCHEMA.md) migration 0111), set
+whole by `RECAP_SET` and told by `RECAP` ([PROTOCOL.md](./PROTOCOL.md) §5.16m).
+The time is the person's local time by the offset their client sends; a client
+whose offset is not the one kept sends it again.
+
+On the scheduled-message tick (`OCD_JOB_RECAP_DUE`), when summaries are on, a
+person whose time has come on a chosen day and who has had no recap yet that
+local day gets one: an ordinary summary request (`summary_requests`, with
+`recap_run` set and no connection) for each chosen channel they are still in
+with messages since their last recap (the last 24 hours the first time, a week
+at most), queued as any other. Their last recap is then, whether or not
+anything was new. Each answer is kept as a part (`recap_parts`); when the run's
+last is in, one message is posted from the person into their notes-to-self
+conversation: "**Daily recap**", then each channel's name with its summary's
+overview and its topics' titles and text, or the reason its summary could not be
+made. The conversation's `CHANNEL_INFO` is sent to the person ahead of it, so it
+is in their sidebar.
 
 ## 8. Settings
 

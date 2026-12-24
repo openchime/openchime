@@ -355,6 +355,24 @@ void ocg_gfx_line(ocg_gfx *g, float x0, float y0, float x1, float y1, float w,
     geometry(g, NULL, v, 4, idx, 6);
 }
 
+void ocg_gfx_fill_poly(ocg_gfx *g, const float *xy, int n, uint32_t rgb, float a)
+{
+    enum { MAXV = 96 };
+    if (n < 3 || n > MAXV)
+        return;
+    SDL_FColor c = fcol(rgb, a);
+    SDL_Vertex v[MAXV];
+    int idx[(MAXV - 2) * 3];
+    for (int i = 0; i < n; i++) {
+        v[i].position.x = (xy[2 * i] + g->ox) * g->scale;
+        v[i].position.y = (xy[2 * i + 1] + g->oy) * g->scale;
+        v[i].color = c;
+        v[i].tex_coord.x = v[i].tex_coord.y = 0.0f;
+    }
+    for (int i = 1; i + 1 < n; i++) { idx[(i - 1) * 3] = 0; idx[(i - 1) * 3 + 1] = i; idx[(i - 1) * 3 + 2] = i + 1; }
+    geometry(g, NULL, v, n, idx, (n - 2) * 3);
+}
+
 enum { ESEG = 28 };
 
 /* Small circles — presence dots, avatar discs, radio marks — get ANALYTIC
@@ -373,6 +391,10 @@ static SDL_Texture *disc_tex(ocg_gfx *g, float rpx, float wpx)
         else if (lru->tex && c->stamp < lru->stamp) lru = c;
     }
     if (!e) {
+        /* Drawn at the size it is kept under, not the one that first asked for
+         * it: otherwise the same entry is a different disc on another run. */
+        rpx = rk / 10.0f;
+        wpx = wk / 10.0f;
         int side = (int)ceilf(rpx * 2.0f) + 2;
         SDL_Surface *sf = SDL_CreateSurface(side, side, SDL_PIXELFORMAT_RGBA32);
         if (!sf)
@@ -725,7 +747,7 @@ void ocg_gfx_icon(ocg_gfx *g, int icon_id, ocg_gfx_rect box, float stroke_w, uin
         else if (lru->tex && c->stamp < lru->stamp) lru = c;
     }
     if (!e) {
-        SDL_Texture *t = icon_raster(g, icon_id, pw, stroke_w);
+        SDL_Texture *t = icon_raster(g, icon_id, pw, sw10 / 10.0f);   /* at the width it is kept under, as a disc is */
         if (!t)
             return;
         if (lru->tex)

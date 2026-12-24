@@ -12,14 +12,15 @@
 /* The OS notification is told the same choice by meaning (OCP_OSN_SOUND_*, in
  * this order) and names it the platform's way; only our own window plays one,
  * by alias. */
-typedef struct { const char *label, *alias; } sndv;
 
 #define OSN_SOUND_GAP_MS 5000
 
 static void own_toast_show(const char *title, const char *body,
                            uint64_t ws_slot, uint64_t channel_id);
 
+#ifdef OC_HARNESS
 static int       g_harness;
+#endif
 
 static uint64_t g_last_notify_ws;
 
@@ -35,31 +36,6 @@ static uint64_t g_last_notify_cid;
  * everything trains you to ignore it. An empty path means "the system default
  * for this event", which on the OS backend means letting Windows play the
  * toast's own sound rather than layering a second one over it. */
-/* THE SYSTEM'S OWN SOUNDS, named rather than shipped. Windows already has a set
- * of notification sounds, the user has already chosen how they should behave,
- * and both surfaces can ask for one BY NAME -- the toast XML through
- * `ms-winsoundevent:`, PlaySound through SND_ALIAS. So there is nothing to
- * bundle, nothing to install, and a person who has quietened or changed their
- * notification sound is followed rather than talked over.
- *
- * The alternative was shipping .wav files, which would have meant carrying
- * audio in the installer to reproduce, worse, a sound the machine already had.
- *
- * Per event, because REQ-138 argues the point directly: a cue is only useful if
- * it distinguishes, and one sound for everything trains you to ignore it. The
- * names are Windows' own event names, so "a message" and "a mention" differ the
- * way the OS already differentiates them. */
-static const sndv g_sndv[OCG_SNDV_COUNT] = {
-    /* label        PlaySound SND_ALIAS */
-    { "Default",   "Notification.Default"  },
-    { "Message",   "Notification.IM"       },
-    { "Mail",      "Notification.Mail"     },
-    { "Reminder",  "Notification.Reminder" },
-    { "Silent",    NULL                    },
-};
-
-static int  g_snd_choice[OCG_OCSND_COUNT] = { OCG_SNDV_IM, OCG_SNDV_REMINDER, OCG_SNDV_MAIL, OCG_SNDV_DEFAULT };
-
 static int  g_badge_shown = -1;     /* overlay count last applied; -1 = never */
 
 void ocg_notify_tray_menu_open(void) {
@@ -76,17 +52,18 @@ void ocg_notify_tray_menu_open(void) {
 int ocg_notify_sound_choice_for(int is_priority, int is_dm) {
     if (ocg_prefs_snd_muted()) return OCG_SNDV_SILENT;
     int which = is_priority ? OCG_OCSND_PRIORITY : is_dm ? OCG_OCSND_DM : OCG_OCSND_MESSAGE;
-    return g_snd_choice[which];
+    return ocg_prefs_snd_choice()[which];
 }
 
 /* Play one ourselves. Only the client's OWN notification window needs this: the
  * OS toast is told which sound to use and Windows plays it, which is both one
  * fewer thing to get wrong and the only way the sound obeys Focus Assist. */
 static void sound_play(int v) {
-    if (v < 0 || v >= OCG_SNDV_COUNT || !g_sndv[v].alias) return;
+    const char *alias = ocg_prefs_sound_alias(v);
+    if (!alias) return;
     /* A registered system event by name, so a user who has silenced
      * notification sounds is silenced here too (the platform plays it). */
-    ocg_plat_sound(g_sndv[v].alias);
+    ocg_plat_sound(alias);
 }
 
 int ocg_notify_plain(const char *title, const char *body) {
@@ -202,8 +179,11 @@ void ocg_notify_taskbar_badge_apply(ocg_window *hwnd, int count) {
 
 void ocg_notify_taskbar_flash(ocg_window *hwnd) {
     if (ocg_prefs_pref_flash() == OCG_FLASH_NEVER) return;
-    if (ocg_prefs_pref_flash() == OCG_FLASH_IDLE && !g_harness && ocg_plat_idle_ms() < 30000) return;
-    SDL_FlashWindow(hwnd->sdl, SDL_FLASH_UNTIL_FOCUSED);
+    /* "When idle": no input for 30 seconds, as the desktop answers it (the
+     * harness's desktop included, which used to be skipped, so the rule went
+     * unasked there). */
+    if (ocg_prefs_pref_flash() == OCG_FLASH_IDLE && ocg_plat_idle_ms() < 30000) return;
+    ocg_plat_flash(hwnd->sdl);
 }
 
 /* Push one. Newest at the bottom, oldest falls off the top, and a second
@@ -218,6 +198,7 @@ static void own_toast_show(const char *title, const char *body,
             snprintf(ocg_toasts_nt()[i].body,  sizeof ocg_toasts_nt()[i].body,  "%s", body ? body : "");
             ocg_toasts_nt()[i].born = ocg_ui_now_ms();
             ocg_toasts_nt_layout(); ocg_toasts_nt_paint();
+            ocg_toasts_nt_report();
             return;
         }
     if (ocg_toasts_n_nt() == OCG_NTOAST_MAX) {
@@ -233,6 +214,7 @@ static void own_toast_show(const char *title, const char *body,
     ocg_toasts_nt_layout();
     SDL_ShowWindow(ocg_toasts_nt_win()->sdl);
     ocg_toasts_nt_paint();
+    ocg_toasts_nt_report();
 }
 
 /* This component's state, as the other components reach it. */
@@ -244,6 +226,5 @@ uint64_t ocg_notify_last_notify_ws(void) { return g_last_notify_ws; }
 void     ocg_notify_last_notify_ws_set(uint64_t ws) { g_last_notify_ws = ws; }
 uint64_t ocg_notify_last_notify_cid(void) { return g_last_notify_cid; }
 void     ocg_notify_last_notify_cid_set(uint64_t cid) { g_last_notify_cid = cid; }
-int *ocg_notify_snd_choice(void) { return g_snd_choice; }
 int  ocg_notify_badge_shown(void) { return g_badge_shown; }
 void ocg_notify_badge_shown_set(int n) { g_badge_shown = n; }

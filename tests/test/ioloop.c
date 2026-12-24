@@ -18,6 +18,8 @@
  * rest on the turns after; and the WebSocket transport, the browser client's. */
 
 #include "ocd/ioloop.h"
+#include "ocd/appsocket.h"
+#include "ocd/config.h"
 #include "ocd/netloop.h"   /* ocd_netloop_stats: what each turn read */
 #include "ocs/clock.h"
 #include "ocw/framebuf.h"
@@ -36,12 +38,10 @@
 #include <unistd.h>
 
 /* Turns of the pool until a turn finds nothing to do: everything sent to it
- * has been taken in, and everything it could write is written. 0, or -1 if it
- * never came to rest. */
+ * has been taken in, and everything it could write is written. */
 static int settle(ocd_ioloop *io) {
-    for (int turns = 0; turns < 100000; turns++)
-        if (ocd_ioloop_step(io) == 0) return 0;
-    return -1;
+    while (ocd_ioloop_step(io)) { }
+    return 0;
 }
 
 /* After a settle: the next event of `kind`, skipping any other, or NULL when
@@ -628,6 +628,92 @@ static void test_ioloop_read_budget(void) {
     ocs_clock_release();
 }
 
+/* A streamed route (OCD_HTTP_STREAM, the HTTP API's uploads): the request is
+ * reported as soon as its head is whole, with its body's declared length and
+ * none of the body; the body follows in BODY events, in order, exactly to its
+ * declared end and no further; while the loop pauses the connection nothing
+ * is read and no deadline runs; a sender gone quiet past the timeout while it
+ * is read is finished. */
+static const ocd_http_route S_ROUTES[] = {
+    { "POST", "/up/", 1, OCD_HTTP_STREAM, 1u << 20, NULL, NULL, 0, NULL, NULL, 0, NULL, NULL },
+};
+static const ocd_http_site S_SITE = { S_ROUTES, 1, NULL };
+
+/* The BODY bytes waiting for `id`, appended to `got` (cap `cap`); how many events. */
+static int take_body(ocd_ioloop *io, uint64_t id, uint8_t *got, size_t *glen, size_t cap) {
+    int n = 0;
+    if (settle(io) != 0) return -1;
+    for (ocd_io_event *e; (e = ocd_ioloop_next(io)) != NULL; ocd_io_event_free(e)) {
+        if (e->kind != OCD_IO_BODY || e->conn_id != id) continue;
+        if (*glen + e->len <= cap) memcpy(got + *glen, e->data, e->len);
+        *glen += e->len;
+        n++;
+    }
+    return n;
+}
+
+static void test_ioloop_stream(void) {
+    ocs_clock_hold(OC_TEST_MONO_MS, OC_TEST_WALL_MS);
+    ocn_tls_server srv;
+    CHECK(ocn_tls_server_init(&srv, g_cert, g_key) == 0);
+    ocd_ioloop *io = ocd_ioloop_start(0, &srv, NULL, &T_SITE, &S_SITE);
+    CHECK(io != NULL);
+    if (!io) { ocn_tls_server_free(&srv); ocs_clock_release(); return; }
+    ocd_ioloop_set_http_timeout_ms(300);
+    static uint8_t body[10000], got[10100];
+    for (size_t i = 0; i < sizeof body; i++) body[i] = (uint8_t)(i * 7 + 3);
+    int cfd = -1, sfd = -1;
+    CHECK(plain_open(io, 71, &cfd, &sfd) == 0);
+    char head[160];
+    int hl = snprintf(head, sizeof head, "POST /up/t1 HTTP/1.1\r\nHost: h\r\nContent-Length: %zu\r\n\r\n", sizeof body);
+    static uint8_t first[300];
+    memcpy(first, head, (size_t)hl);
+    memcpy(first + hl, body, 100);
+    CHECK(send(cfd, first, (size_t)hl + 100, 0) == hl + 100);
+    ocd_io_event *e = take_kind(io, OCD_IO_HTTP_REQ);
+    CHECK(e && e->conn_id == 71 && e->stream_len == sizeof body && e->body_len == 0);
+    CHECK(e && e->path_len == 6 && memcmp(e->data + e->method_len, "/up/t1", 6) == 0);
+    ocd_io_event_free(e);
+    /* What came with the head follows it. */
+    size_t glen = 0;
+    CHECK(take_body(io, 71, got, &glen, sizeof got) == 1 && glen == 100);
+
+    /* Paused: nothing is read, and the quiet does not end it. */
+    ocd_ioloop_pause(io, 71, sfd, 1);
+    CHECK(settle(io) == 0);
+    CHECK(send(cfd, body + 100, 5000, 0) == 5000);
+    CHECK(take_body(io, 71, got, &glen, sizeof got) == 0);
+    ocs_clock_advance(1000);
+    CHECK(count_kind(io, OCD_IO_CLOSED, 71) == 0);
+    /* Resumed: what waited is read, in order. */
+    ocd_ioloop_pause(io, 71, sfd, 0);
+    CHECK(take_body(io, 71, got, &glen, sizeof got) > 0 && glen == 5100);
+    /* The rest and more: the body to its end, and nothing past it. */
+    static uint8_t tail[5000];
+    memcpy(tail, body + 5100, 4900);
+    memset(tail + 4900, 'x', 100);
+    CHECK(send(cfd, tail, sizeof tail, 0) == (ssize_t)sizeof tail);
+    CHECK(take_body(io, 71, got, &glen, sizeof got) > 0 && glen == sizeof body);
+    CHECK(memcmp(got, body, sizeof body) == 0);
+    ocd_ioloop_close(io, 71, sfd);
+    close(cfd);
+
+    /* A sender gone quiet mid-body, while it is read: finished. */
+    CHECK(plain_open(io, 72, &cfd, &sfd) == 0);
+    CHECK(send(cfd, head, (size_t)hl, 0) == hl && send(cfd, body, 10, 0) == 10);
+    CHECK(count_kind(io, OCD_IO_HTTP_REQ, 72) == 1);
+    ocs_clock_advance(299);
+    CHECK(count_kind(io, OCD_IO_CLOSED, 72) == 0);
+    ocs_clock_advance(250);
+    CHECK(finished(io, 72, sfd));
+    close(cfd);
+
+    ocd_ioloop_set_http_timeout_ms(0);
+    ocd_ioloop_stop(io);
+    ocn_tls_server_free(&srv);
+    ocs_clock_release();
+}
+
 /* What a plaintext peer has been sent so far, without waiting: its length. */
 static size_t plain_take(int fd, uint8_t *buf, size_t cap) {
     size_t got = 0;
@@ -756,6 +842,132 @@ static void test_ioloop_websocket(void) {
     ocs_clock_release();
 }
 
+/* The web widget's WebSocket (WEB-WIDGET.md): refused 403 from a site not
+ * allowed; from one allowed, OPENED as the widget's, carrying the site; a text
+ * message reaches the loop whole; what the loop sends goes out as a text
+ * frame; a binary frame ends it. */
+static const ocd_http_route WT_ROUTES[] = {
+    { "GET", "/widget/v1/ws", 0, OCD_HTTP_WS_TEXT, 0, NULL, NULL, 0, NULL, NULL, 0, NULL, NULL },
+};
+static const ocd_http_site WT_SITE = { WT_ROUTES, 1, NULL };
+
+static void test_ioloop_widget_ws(void) {
+    setenv("OPENCHIME_WIDGET_ORIGINS", "https://shop.test", 1);
+    char cfgerr[128];
+    CHECK(ocd_config_load(cfgerr, sizeof cfgerr) == 0);
+    ocs_clock_hold(OC_TEST_MONO_MS, OC_TEST_WALL_MS);
+    ocn_tls_server srv;
+    CHECK(ocn_tls_server_init(&srv, g_cert, g_key) == 0);
+    ocd_ioloop *io = ocd_ioloop_start(0, &srv, NULL, &T_SITE, &WT_SITE);
+    CHECK(io != NULL);
+    if (io) {
+        static const char UP[] = "GET /widget/v1/ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                                 "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nOrigin: %s\r\n\r\n";
+        char up[400];
+        static uint8_t rb[4096];
+        int ws = -1, sfd = -1;
+        CHECK(plain_open(io, 81, &ws, &sfd) == 0);
+        int n = snprintf(up, sizeof up, UP, "https://evil.test");
+        CHECK(send(ws, up, (size_t)n, 0) == n && settle(io) == 0);
+        size_t got = plain_take(ws, rb, sizeof rb - 1);
+        rb[got] = 0;
+        CHECK(strncmp((char *)rb, "HTTP/1.1 403 ", 13) == 0);
+        close(ws);
+        CHECK(plain_open(io, 82, &ws, &sfd) == 0);
+        n = snprintf(up, sizeof up, UP, "https://shop.test");
+        CHECK(send(ws, up, (size_t)n, 0) == n);
+        ocd_io_event *e = take_kind(io, OCD_IO_OPENED);
+        CHECK(e && e->conn_id == 82 && e->http == 2 && e->len == 17 && memcmp(e->data, "https://shop.test", 17) == 0);
+        ocd_io_event_free(e);
+        got = plain_take(ws, rb, sizeof rb - 1);
+        rb[got] = 0;
+        CHECK(strncmp((char *)rb, "HTTP/1.1 101 ", 13) == 0);
+        /* A masked text message reaches the loop whole. */
+        static const char MSG[] = "{\"type\":\"typing\"}";
+        uint8_t fr[64]; size_t fl = 0;
+        fr[fl++] = 0x81; fr[fl++] = (uint8_t)(0x80 | (sizeof MSG - 1));
+        uint8_t mask[4] = { 9, 8, 7, 6 };
+        memcpy(fr + fl, mask, 4); fl += 4;
+        for (size_t i = 0; i < sizeof MSG - 1; i++) fr[fl++] = (uint8_t)MSG[i] ^ mask[i & 3];
+        CHECK(send(ws, fr, fl, 0) == (ssize_t)fl);
+        e = take_kind(io, OCD_IO_FRAME);
+        CHECK(e && e->conn_id == 82 && e->len == sizeof MSG - 1 && memcmp(e->data, MSG, sizeof MSG - 1) == 0);
+        ocd_io_event_free(e);
+        /* The loop's answer goes out as one unmasked text frame. */
+        static const char OUT[] = "{\"type\":\"ready\",\"visitor\":7}\n";
+        CHECK(ocd_ioloop_send(io, 82, sfd, (const uint8_t *)OUT, sizeof OUT - 1, 0) == 0 && settle(io) == 0);
+        got = plain_take(ws, rb, sizeof rb);
+        CHECK(got == 2 + sizeof OUT - 1 && rb[0] == 0x81 && rb[1] == sizeof OUT - 1 && memcmp(rb + 2, OUT, sizeof OUT - 1) == 0);
+        /* A binary frame is not the widget's: the connection ends. */
+        uint8_t bin[8] = { 0x82, 0x82, 1, 2, 3, 4, 0, 0 };
+        CHECK(send(ws, bin, 8, 0) == 8);
+        CHECK(finished(io, 82, sfd));
+        close(ws);
+        ocd_ioloop_stop(io);
+    }
+    ocn_tls_server_free(&srv);
+    ocs_clock_release();
+    unsetenv("OPENCHIME_WIDGET_ORIGINS");
+    CHECK(ocd_config_load(cfgerr, sizeof cfgerr) == 0);
+}
+
+/* An app's Socket Mode connection (appsocket.h): from anywhere, no Origin
+ * needed; OPENED as an app's, carrying the path with its ticket; a text
+ * message reaches the loop whole, one over the cap ends it; the loop's
+ * answers go out as text frames. */
+static const ocd_http_route AS_ROUTES[] = {
+    { "GET", OCD_APPSOCK_PATH, 0, OCD_HTTP_WS_APP, 0, NULL, NULL, 0, NULL, NULL, 0, NULL, NULL },
+};
+static const ocd_http_site AS_SITE = { AS_ROUTES, 1, NULL };
+
+static void test_ioloop_app_ws(void) {
+    ocs_clock_hold(OC_TEST_MONO_MS, OC_TEST_WALL_MS);
+    ocn_tls_server srv;
+    CHECK(ocn_tls_server_init(&srv, g_cert, g_key) == 0);
+    ocd_ioloop *io = ocd_ioloop_start(0, &srv, NULL, &T_SITE, &AS_SITE);
+    CHECK(io != NULL);
+    if (io) {
+        static const char UP[] = "GET /apps/socket?ticket=abc HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                                 "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n";
+        static uint8_t rb[4096];
+        int ws = -1, sfd = -1;
+        CHECK(plain_open(io, 83, &ws, &sfd) == 0);
+        CHECK(send(ws, UP, sizeof UP - 1, 0) == (ssize_t)(sizeof UP - 1));
+        ocd_io_event *e = take_kind(io, OCD_IO_OPENED);
+        CHECK(e && e->conn_id == 83 && e->http == 3 && e->len == 23 && memcmp(e->data, "/apps/socket?ticket=abc", 23) == 0);
+        ocd_io_event_free(e);
+        size_t got = plain_take(ws, rb, sizeof rb - 1);
+        rb[got] = 0;
+        CHECK(strncmp((char *)rb, "HTTP/1.1 101 ", 13) == 0);
+        /* An acknowledgement, masked, reaches the loop whole. */
+        static const char MSG[] = "{\"envelope_id\":\"e1\"}";
+        uint8_t fr[64]; size_t fl = 0;
+        fr[fl++] = 0x81; fr[fl++] = (uint8_t)(0x80 | (sizeof MSG - 1));
+        uint8_t mask[4] = { 9, 8, 7, 6 };
+        memcpy(fr + fl, mask, 4); fl += 4;
+        for (size_t i = 0; i < sizeof MSG - 1; i++) fr[fl++] = (uint8_t)MSG[i] ^ mask[i & 3];
+        CHECK(send(ws, fr, fl, 0) == (ssize_t)fl);
+        e = take_kind(io, OCD_IO_FRAME);
+        CHECK(e && e->conn_id == 83 && e->len == sizeof MSG - 1 && memcmp(e->data, MSG, sizeof MSG - 1) == 0);
+        ocd_io_event_free(e);
+        /* hello goes out as one text frame. */
+        static const char OUT[] = "{\"type\":\"hello\"}\n";
+        CHECK(ocd_ioloop_send(io, 83, sfd, (const uint8_t *)OUT, sizeof OUT - 1, 0) == 0 && settle(io) == 0);
+        got = plain_take(ws, rb, sizeof rb);
+        CHECK(got == 2 + sizeof OUT - 1 && rb[0] == 0x81 && rb[1] == sizeof OUT - 1 && memcmp(rb + 2, OUT, sizeof OUT - 1) == 0);
+        /* A message over the cap ends it. */
+        uint8_t big[14] = { 0x81, 0xFF, 0, 0, 0, 0, 0, 0x01, 0x00, 0x01, 1, 2, 3, 4 };   /* 65537 bytes, masked */
+        CHECK(send(ws, big, sizeof big, 0) == (ssize_t)sizeof big);
+        static uint8_t pad[OCD_APPSOCK_MSG_MAX + 1];
+        CHECK(send(ws, pad, sizeof pad, 0) > 0);
+        CHECK(finished(io, 83, sfd));
+        close(ws);
+        ocd_ioloop_stop(io);
+    }
+    ocn_tls_server_free(&srv);
+    ocs_clock_release();
+}
+
 int run_ioloop_tests(void) {
     printf("test_ioloop: the I/O threads' work, stepped -- the negotiated protocol, frames in order both ways, "
            "pause, written reports, close_after, a peer's close, stale commands, HTTP and its deadlines, "
@@ -768,7 +980,10 @@ int run_ioloop_tests(void) {
     }
     test_ioloop_all();
     test_ioloop_read_budget();
+    test_ioloop_stream();
     test_ioloop_websocket();
+    test_ioloop_widget_ws();
+    test_ioloop_app_ws();
     oc_test_rmtree(g_dir);
     return failures;
 }

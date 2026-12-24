@@ -12,6 +12,7 @@
  * store when the disk is short, and the sweep of objects no row names. */
 
 #include "ocs/clock.h"
+#include "ocs/random.h"
 #include "ocd/blobstore.h"
 #include "check.h"
 #include "s3peer.h"
@@ -294,6 +295,7 @@ static void writes_survive_a_store_that_is_down(fake *f, const char *dir) {
     ocd_blob_cache_policy p = quick();
     ocd_blobstore_cache_policy(bs, &p);
 
+    ocs_random_seed_harness("blob cache");         /* what each wait is lengthened or shortened by, the same on every run */
     fk_set_fail(f, 1);
     /* Accepted at once, though the store is down, and readable from disk. */
     CHECK(put(bs, "a1", "first attachment") == 0);
@@ -305,7 +307,7 @@ static void writes_survive_a_store_that_is_down(fake *f, const char *dir) {
     ocd_blob_cache_stats s = stats(bs);
     CHECK(s.pending_count == 1 && s.failures == 1);
     uint64_t wait1 = s.next_try_ms - now();
-    CHECK(s.next_try_ms > now() && wait1 >= 8 && wait1 <= 12);   /* base x 1, a fifth either way */
+    CHECK_IS(wait1, 10);                            /* base x 1, a fifth either way: 8 to 12 */
     unsigned puts = fk_puts(f);
     step(bs);                                       /* backing off: the store is not asked */
     CHECK(stats(bs).failures == 1 && fk_puts(f) == puts);
@@ -315,7 +317,7 @@ static void writes_survive_a_store_that_is_down(fake *f, const char *dir) {
     s = stats(bs);
     CHECK(s.pending_count == 1 && s.failures == 2);
     uint64_t wait2 = s.next_try_ms - now();
-    CHECK(wait2 >= 32 && wait2 <= 48 && wait2 > wait1);           /* base x 4 */
+    CHECK_IS(wait2, 45);                            /* base x 4, a fifth either way: 32 to 48 */
     CHECK(s.pending_bytes == strlen("first attachment"));
     CHECK(s.oldest_queued_ms > 0);
     CHECK(s.next_try_ms > 0);
@@ -325,6 +327,7 @@ static void writes_survive_a_store_that_is_down(fake *f, const char *dir) {
     fk_set_fail(f, 0);
     ocs_clock_advance(wait2);
     step(bs);
+    ocs_random_seed_harness(NULL);
     CHECK(fk_has(f, "ws/a1") && settled(bs));
     CHECK(fk_body_is(f, "ws/a1", "first attachment"));
     s = stats(bs);

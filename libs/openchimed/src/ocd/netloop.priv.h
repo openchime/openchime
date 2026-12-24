@@ -9,6 +9,7 @@
 
 #include "ocs/clock.h"
 #include "ocw/central.h"
+#include "ocd/activity.h"
 #include "ocd/netloop.h"
 #include "oct/notify.h"
 #include "ocd/audio.h"
@@ -17,7 +18,9 @@
 #include "ocw/build_id.h"   /* OCW_BUILD_ID: SERVER_BUILD */
 #include "ocd/config.h"
 #include "ocd/push.h"
-#include "ocd/invite_mail.h"
+#include "ocd/email.h"
+#include "ocd/mail_in.h"
+#include "ocd/hookfwd.h"
 #include "ocd/central_invites.h"
 #include "ocd/webhooks_out.h"
 #include "ocd/release_notes.h"
@@ -45,8 +48,10 @@
 #include "ocd/webstep.h"     /* a local account's second step (AUTH.md §8.6) */
 #include "ocx/hpke.h"  /* ocx_e2e_wipe */
 #include "ocw/protocol.h"
+#include "ocw/scopes.h"     /* ocw_scopes_has: what a token may do (MCP, the HTTP API) */
 #include "ocd/ratelimit.h"
 #include "ocd/mcp.h"
+#include "ocd/webapi.h"   /* the HTTP API (API.md) */
 #include "ocd/oauth.h"   /* the MCP authorization server (AUTH.md §8.13) */
 #include "ocd/https_client.h"
 #include <netdb.h>
@@ -196,6 +201,10 @@ typedef struct {
      * job and must NOT be released here (xferpool.h), and the connection stops
      * being read so the client cannot outrun the store (ARCH-69). */
     int              in_flight;
+    /* A PDF's page a worker is drawing (ocd_xfer_preview), or NULL. It holds
+     * none of the handles above, so the connection is read meanwhile; the job's
+     * own, it is there until the job's result is delivered. */
+    ocd_xfer_preview *drawing;
     /* DOWNLOAD_INFO fields, stashed from the DB result because it is freed
      * before the blob finishes opening. */
     char            *dl_filename;
@@ -213,12 +222,17 @@ typedef struct {
      * preview), and its dimensions for PREVIEW_INFO; dl_mime is its type. */
     uint8_t          preview;
     uint32_t         pv_w, pv_h;
+    uint32_t         pv_page;         /* rung 3: the page of a PDF that was asked for */
     /* Which transfer this is: advanced whenever one ends (ocd_nl_xfer_reset), stamped
      * on each database job the transfer submits and echoed on its result, so a
      * result is acted on only by the transfer that asked for it. A cancelled
      * upload's create, answered after the next UPLOAD_BEGIN, is otherwise the
      * next upload's (REQ-140); its row stays unlinked, for the storage sweep. */
     uint32_t         gen;
+    /* An upload's channel, name, type and storage key, for its DLP scan
+     * (DLP.md): heap, freed when the transfer ends. */
+    uint64_t         up_channel;
+    char            *up_name, *up_mime, *up_key;
 } conn_xfer;
 
 /* A page's post, kept while the writer checks it: what the answer needs. */
@@ -250,6 +264,7 @@ typedef struct conn_s {
      * definition, whatever it happens to parse as. */
     uint16_t     version;
     int          authed;
+    int          busy;         /* counted among the sessions that keep the daemon busy (activity.h) */
     uint64_t     user_id;
     uint64_t     session_id;   /* REQ-182: which sessions row this conn uses */
     uint64_t     accepted_ms;  /* when accepted, or last polled a live device code: one
@@ -257,6 +272,7 @@ typedef struct conn_s {
     uint64_t     seen_ms;      /* when its session's last_seen_ms was last written */
     int          used;         /* a frame since then: the session is in use */
     char         source[46]; /* peer IP string, for per-source rate limiting */
+    char           device[96];       /* what it calls itself (HELLO's client_info); "" for nothing */
     char         ws_host[260]; /* a WebSocket peer: the Host its page was served from (webapp.h) */
     uint8_t     *out;       /* growable pending-output buffer (capped, see ocd_nl_out_append) */
     size_t       out_cap, out_len, out_sent;
@@ -319,8 +335,17 @@ typedef struct conn_s {
     int          http_pending;
     struct web_req *web;         /* a sign-in page's post awaiting its check (AUTH.md §8.10) */
     struct mcp_req *mcp;         /* an MCP request awaiting the writer (docs/details/MCP.md) */
+    struct wa_req  *wa;          /* an HTTP API call awaiting the writer (docs/details/API.md) */
     struct oa_req *oa;           /* an OAuth request awaiting the writer (AUTH.md §8.13) */
+    struct wg_req *wg;           /* a web widget request awaiting the writer (WEB-WIDGET.md) */
+    struct app_up *app_up;       /* an app package arriving in pieces (netloop.apps.c) */
+    int          app_ws;         /* an app's Socket Mode connection (appsocket.h) */
+    int          app_call;       /* no socket: an in-workspace app's Web API call (netloop.apprt.c) */
+    char        *apphook;        /* an inbound webhook's request, or a connect page's state (netloop.apprt.c) */
+    int          widget_ws;      /* the web widget's WebSocket: its frames are the widget's JSON;
+                                  * 2 once its session is known */
     int          groups_sent;    /* this session's groups have followed its user list (REQ-307) */
+    int          cursors_sent;   /* this session's read positions have followed its first channel list (REQ-201) */
     /* The indexes (below): where this connection sits in the live list, its
      * neighbours among its user's connections once authenticated, and the last
      * fan-out that reached it, so a member listed twice is written to once. */
@@ -350,6 +375,15 @@ typedef struct conn_s {
      * SYNC_DONE once the connection's earlier work is done (ocd_nl_sync_try). */
     uint64_t     sync_token;
     uint8_t      sync_pending;
+    /* A test harness's CLOCK_ADVANCE waiting (test hooks): its token, answered
+     * with CLOCK_ADVANCE_DONE once what the advance brought due is done. */
+    uint64_t     clock_token;
+    uint8_t      clock_pending;
+    uint64_t     io_settle;   /* the I/O threads' barrier either waits for (ioloop.h) */
+    /* It has moved the clock: the driver's own connection, kept for the daemon's
+     * life and never signed in, so no sign-in deadline closes it and it takes no
+     * place under its address's cap. */
+    uint8_t      clock_conn;
 } conn;
 
 /* Scratch for encoding one outgoing frame; net thread only, so a single static
@@ -412,6 +446,8 @@ typedef struct stt_pend {
     char           **names;        /* the conversation's members, for mentions */
     size_t           n_names;
     char            *text;         /* STT_AT_POST: the words being posted */
+    uint64_t         user_id;      /* OCW_STT_MODE_CALL: the speaker, and when */
+    uint64_t         heard_ms;     /* the segment ended (its last chunk came) */
     int              stage;
     struct stt_pend *next;
 } stt_pend;
@@ -472,12 +508,26 @@ typedef struct {
     uint64_t *invitees;            /* heap: everyone ever asked, the starter first --
                                     * who may join, and who is told about the call */
     size_t    n_invitees, cap_invitees;
-    uint64_t  sharer_conn;         /* the participant sharing a screen, 0 for none; one
-                                    * at a time (REQ-161) */
+    uint64_t  sharers[OCW_MAX_CALL_SHARERS];   /* the participants sharing a screen, by
+                                    * connection, in the order they began (REQ-161) */
+    int       n_sharers;
     ocd_callrec *rec;               /* its Recorder while it is being recorded (CALLS.md §8) */
     uint64_t  rec_id;              /* ...the recording's row */
     uint64_t  rec_by;              /* who started it */
     int       rec_pending;         /* a start asked for, its row not yet made */
+    /* Its transcript (REQ-306, CALLS.md §8.5): whether a run is on, and stopping
+     * while what was said before the stop is still being heard; who started
+     * it; who consents, whose speech alone is taken; every line heard in the
+     * call (heap; the store is replaced with all of them at each run's end);
+     * and where this run began, by line and by ms into the call. */
+    uint8_t   tr_on, tr_stopping;
+    uint64_t  tr_by;
+    uint64_t  tr_consent[OCW_MAX_CALL_PARTICIPANTS];
+    int       tr_n_consent;
+    ocd_transcript_line *tr_lines;
+    size_t    tr_n, tr_cap, tr_run_first;
+    size_t    tr_checked;        /* lines before it passed a content check (DLP.md) */
+    uint32_t  tr_from_ms;
 } call_t;
 
 /* A creation waiting on its endpoint check: what the writer checked, and who
@@ -618,7 +668,7 @@ typedef struct landing_kept { const ocd_http_route *rt; struct landing_kept *nex
 typedef struct mcp_req {
     ocd_mcp_call call;
     uint64_t    agent, token_id;  /* agent: the account acted as, an agent's or a person's */
-    char        scopes[512];
+    char        scopes[1024];
     uint64_t    channel_id;
     char        channel[160];    /* "#name" or "@alice", as answered and audited */
     /* A person's access token (AUTH.md §8.13): acting as them, through `via`,
@@ -635,7 +685,7 @@ typedef struct { uint64_t token_id, used_ms; ocd_mcp_bucket bucket; struct rate_
 
 #define OA_FETCH_MAX 8   /* metadata documents being fetched at once */
 
-enum { OA_AUTHORIZE = 1, OA_TOKEN, OA_REGISTER };
+enum { OA_AUTHORIZE = 1, OA_TOKEN, OA_REGISTER, OA_APP_AUTHORIZE, OA_APP_ACCESS };
 
 typedef struct oa_req {
     int                kind;
@@ -654,7 +704,7 @@ typedef struct { ocd_dbwriter *dbw; uint64_t conn_id; char url[OCD_OAUTH_URI_MAX
  * link previews, the forwards, the actions and the polls for them -- a
  * BROADCAST carries none of those, so a replay without them loses each on
  * reload -- then BACKFILL_DONE. */
-enum { BF_MSG, BF_META, BF_PIN, BF_SAVED, BF_COLLAPSED, BF_REACT, BF_UNFURL, BF_FWD, BF_ACT, BF_POLL, BF_TODO, BF_DONE, BF_END };
+enum { BF_MSG, BF_BLOCKS, BF_META, BF_EDITED, BF_PIN, BF_SAVED, BF_COLLAPSED, BF_REACT, BF_UNFURL, BF_FWD, BF_ACT, BF_POLL, BF_TODO, BF_DONE, BF_END };
 
 /* Every startup failure says what failed and why, on stderr (ARCH-53), before
  * returning. A daemon that cannot serve used to be indistinguishable from one
@@ -697,6 +747,10 @@ typedef struct {
     size_t       hlen, hcap, need;
     const ocd_http_route *route;
     int          http_done;
+    uint64_t     stream_left;   /* an OCD_HTTP_STREAM body still to come, as BODY events */
+    /* The web widget's WebSocket, upgraded: each feed one text message, and
+     * what the loop writes left as it wrote it (JSON, a line an object). */
+    int          ws_text;
     uint8_t     *out;
     size_t       out_len, out_cap;
 } seam_conn;
@@ -712,6 +766,7 @@ struct ocd_netloop_test {
     int          max_per_ip;
     uint32_t     send_rate_max;
     int          own_demo_limits;
+    int          hold_transfers;  /* ocd_netloop_seam_hold_transfers */
 };
 
 /* The loop's state the parts share. */
@@ -777,7 +832,15 @@ extern __thread ocd_relay *ocd_nl_relay;
 extern __thread int       ocd_nl_loop_udp;
 extern __thread uint16_t  ocd_nl_loop_udp_port;
 extern int ocd_nl_syncs_pending;
-extern ocd_invite_mail *ocd_nl_invite_mail;
+extern ocd_email *ocd_nl_email;   /* the outbox's worker, NULL = none: netloop.notify.c */
+void ocd_nl_email_wake(void);
+extern const uint8_t *ocd_nl_mail_key;   /* what the links in mail are signed with (smtp), or NULL */
+/* Webhook forwarding (hookfwd.h): the worker, set once it starts, and its
+ * eventfd as this loop's epoll set holds it (-1 until it is added). */
+extern ocd_hookfwd *ocd_nl_hfw;
+extern __thread int ocd_nl_hfw_fd;
+void ocd_nl_hfw_sync(int ep);
+void ocd_nl_hfw_drain(int ep, conn **conns, ocd_dbwriter *dbw);
 extern ocd_central_invites *ocd_nl_central_invites;
 extern ocd_webhooks_out *ocd_nl_owh;
 extern __thread ocd_release_notes_worker *ocd_nl_rn_held;
@@ -816,6 +879,11 @@ int ocd_nl_drain_frames(int ep, conn **conns, conn *c, ocd_dbwriter *dbw);
 int ocd_nl_encode_action_entry(ocw_wbuf *w, const struct ocd_replay_action *a);
 int ocd_nl_encode_poll_entry(ocw_wbuf *w, const struct ocd_replay_poll *e, int mine);
 int ocd_nl_encode_todo_entry(ocw_wbuf *w, const struct ocd_replay_todo *e);
+/* HEAVY_QUEUED to `c` (netloop.transfer.c). */
+void ocd_nl_send_heavy_queued(int ep, conn **conns, conn *c, uint8_t kind, uint64_t id);
+/* A snippet's edit (netloop.transfer.c). */
+int ocd_nl_frame_edit_snippet(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
+void ocd_nl_result_snippet_edited(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
 int ocd_nl_export_gate(void *ctx);
 int ocd_nl_flush_out(conn *c);
 int ocd_nl_frame_add_emoji(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
@@ -835,10 +903,21 @@ int ocd_nl_frame_call_key(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, cons
 int ocd_nl_frame_call_leave(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_call_media(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_call_record(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
+int ocd_nl_frame_call_transcribe(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
+/* A call's transcript (CALLS.md §8.5): whether `user_id` on `conn_id` may send
+ * speech for call `call_id` now; a line heard for it; and a segment of it
+ * that will never be heard (its connection went), after which a stopping run
+ * may be told. */
+int  ocd_nl_call_tr_may_send(uint64_t conn_id, uint64_t user_id, uint64_t call_id);
+void ocd_nl_call_tr_heard(int ep, conn **conns, uint64_t call_id, uint64_t speaker, uint64_t heard_ms, size_t samples, const char *text);
+void ocd_nl_call_tr_settle(uint64_t call_id);
+/* Segments of call `call_id` still on their way to words. */
+size_t ocd_nl_stt_for_call(uint64_t call_id);
 int ocd_nl_frame_call_share(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_call_start(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_call_start_2(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_call_subject(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
+int ocd_nl_frame_call_share_sub(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_call_video_sub(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_cancel_scheduled(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_channel_add_group(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
@@ -846,9 +925,19 @@ int ocd_nl_frame_channel_add_manager(int ep, conn **conns, conn *c, ocd_dbwriter
 int ocd_nl_frame_client_ack(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_connection_code(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_create_agent(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
+/* Search channels (netloop.search.c, SEARCH-CHANNELS.md). */
+int  ocd_nl_frame_create_search_channel(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
+int  ocd_nl_frame_set_search_query(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
+void ocd_nl_result_search_channel(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
+void ocd_nl_search_list_infos(int ep, conn **conns, conn *c, const ocd_dbres *r);
+void ocd_nl_search_hits_fanout(int ep, conn **conns, const ocd_dbres *r);
 int ocd_nl_frame_create_channel(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_create_group(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_create_outgoing_webhook(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
+/* Apps (docs/details/APPS.md §9): every app frame from a client. */
+int ocd_nl_frame_app(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, ocw_header hdr, ocw_rbuf p);
+/* A connection's package half arrived, dropped as it closes. */
+void ocd_nl_app_up_free(conn *c);
 int ocd_nl_frame_create_webhook(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_deactivate_self(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_delete(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
@@ -862,6 +951,7 @@ int ocd_nl_frame_enable_user(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, c
 int ocd_nl_frame_export_get(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_find_at_time(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_get_channel_description(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
+int ocd_nl_frame_get_channel_info(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_get_profile(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_group_add_members(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_history_around(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
@@ -869,6 +959,7 @@ int ocd_nl_frame_history_request(int ep, conn **conns, conn *c, ocd_dbwriter *db
 int ocd_nl_frame_invite_to_channel(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_invite_user(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_join_channel(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
+int ocd_nl_frame_channel_visited(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_list_activity(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_list_blocks(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_list_channels(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
@@ -877,6 +968,14 @@ int ocd_nl_frame_list_drafts(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, c
 int ocd_nl_frame_list_emoji(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_list_file_channels(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_list_files(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
+int ocd_nl_frame_file_folders(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
+/* A channel's feeds (netloop.feeds.c, REQ-403). */
+int ocd_nl_frame_channel_feeds(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
+void ocd_nl_result_channel_feeds(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
+void ocd_nl_feeds_tick(ocd_dbwriter *dbw);
+extern __thread int      ocd_nl_feeds_taking;
+extern __thread uint64_t ocd_nl_feeds_last_take;
+int ocd_nl_frame_file_access(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_list_groups(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_list_invites(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_list_members(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
@@ -891,15 +990,26 @@ int ocd_nl_frame_list_thread(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, c
 int ocd_nl_frame_list_threads(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_list_users(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_list_webhooks(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
+int ocd_nl_frame_message_versions(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
+void ocd_nl_result_message_versions(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
+int ocd_nl_frame_set_reminder(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
+void ocd_nl_result_reminders(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
+int ocd_nl_frame_deleted_files(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
+void ocd_nl_result_deleted_files(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
+int ocd_nl_frame_set_linkifier(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
+void ocd_nl_result_linkifiers(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
+size_t ocd_nl_linkifiers_frame(const ocd_dbres *r);
 int ocd_nl_frame_logout(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_mark_all_read(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_mark_thread_read(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_move_message(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_open_dm(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_open_group_dm(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
+int ocd_nl_frame_add_to_dm(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_pdm_open(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_pin(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_post_poll(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
+int ocd_nl_frame_preview_page(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_preview_begin(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_react(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_read_receipts(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
@@ -926,6 +1036,9 @@ int ocd_nl_frame_set_dm_privacy(int ep, conn **conns, conn *c, ocd_dbwriter *dbw
 int ocd_nl_frame_set_draft(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_set_email(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_set_keywords(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
+int ocd_nl_frame_set_closed(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
+void ocd_nl_result_conv_closed(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
+void ocd_nl_send_conv_closed(int ep, conn **conns, uint64_t uid, uint64_t channel_id, uint8_t closed, uint64_t except_conn);
 int ocd_nl_frame_set_mute(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_set_notify_default(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_set_notify_pref(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
@@ -949,10 +1062,20 @@ int ocd_nl_frame_stt_begin(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, con
 int ocd_nl_frame_stt_chunk(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_stt_end(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_summarize(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
+/* The daily recap (REQ-310): netloop.summaries.c. */
+int  ocd_nl_frame_recap_set(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
+void ocd_nl_result_recap(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
+void ocd_nl_result_recap_queued(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
+void ocd_nl_recap_signed_in(ocd_dbwriter *dbw, conn *c);
 int ocd_nl_frame_summary_detach(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_summary_open(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 #if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
 int ocd_nl_frame_harness_sync(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+/* CLOCK_ADVANCE (netloop.harness.c): the clocks moved, the sweeps run, and the
+ * answer left to ocd_nl_sync_try. */
+int ocd_nl_frame_clock_advance_harness(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, ocw_rbuf p);
+#endif
 #endif
 int ocd_nl_frame_todo_add(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_transfer_cancel(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
@@ -970,6 +1093,29 @@ int ocd_nl_handle_hello(conn *c, ocw_rbuf *payload, ocd_dbwriter *dbw);
 int ocd_nl_hex_decode(const char *hex, size_t hexlen, uint8_t *out, size_t outcap);
 int ocd_nl_index_add(conn *c);
 int ocd_nl_mcp_result(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
+/* The HTTP API (netloop.webapi.c, API.md): a result for a connection carrying
+ * a call, 1 when consumed; a call's state freed; the budgets forgotten. */
+int ocd_nl_webapi_result(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
+/* An API post the content check refused (`blocked`, with its reason) or could
+ * not check: answered and audited. */
+void ocd_nl_webapi_refused(int ep, conn **conns, ocd_dbwriter *dbw, uint64_t conn_id, int blocked, const char *reason);
+/* A post over MCP the content check refused: answered as a tool error, "blocked: <reason>"
+ * or the check unavailable. 0 when `conn_id` carries no MCP request. */
+int ocd_nl_mcp_refused(int ep, conn **conns, ocd_dbwriter *dbw, uint64_t conn_id, int blocked, const char *reason);
+void ocd_nl_webapi_req_free(struct wa_req *w);
+/* Files over HTTP (netloop.webapi.c, API.md §9). Whether the connection is
+ * held unread while an upload's address is looked up; a streamed body's
+ * piece (0, or -1 to close); a transfer result for an API connection (1 if
+ * taken); the download pump's; an upload finalized, or refused by the content
+ * check; and whether a download is all written, so its connection may close. */
+int  ocd_nl_webapi_hold(const conn *c);
+int  ocd_nl_webapi_body(int ep, conn **conns, ocd_dbwriter *dbw, conn *c, const uint8_t *data, size_t len);
+int  ocd_nl_webapi_xfer(int ep, conn **conns, ocd_dbwriter *dbw, conn *c, ocd_xfer_job *j);
+void ocd_nl_webapi_pump(conn *c);
+void ocd_nl_webapi_uploaded(int ep, conn **conns, ocd_dbwriter *dbw, conn *c, uint64_t attachment_id, uint64_t size);
+void ocd_nl_webapi_upload_refused(int ep, conn **conns, ocd_dbwriter *dbw, conn *c, int blocked, const char *reason);
+int  ocd_nl_webapi_sent(const conn *c);
+void ocd_nl_webapi_reset(void);
 int ocd_nl_network_allowed(const ocd_trusted_proxies *allowed, const struct sockaddr_storage *ss);
 int ocd_nl_network_allowed_text(const ocd_trusted_proxies *allowed, const char *src);
 int ocd_nl_oa_result(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
@@ -988,6 +1134,12 @@ int ocd_nl_send_transfer_error(conn *c, uint64_t aid, uint16_t code);
 int ocd_nl_stt_post_failed(int ep, conn **conns, conn *c, const ocd_dbres *r);
 int ocd_nl_sum_offered(void);
 int ocd_nl_sync_try(conn *c, ocd_dbwriter *dbw);
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+/* The loop's own part of a barrier: the I/O threads asked to settle for `c`,
+ * whether they have, and the media waiting in the relay's socket relayed. */
+void ocd_nl_io_settle_harness(conn *c);
+int  ocd_nl_io_settled_harness(const conn *c);
+#endif
 int ocd_nl_tts_warm(ocd_dbwriter *dbw);
 int ocd_nl_win_ok(struct rate_win *w, uint32_t max, uint32_t window_ms);
 int ocd_nl_xfer_current(const conn_xfer *x, const ocd_dbres *r);
@@ -1002,6 +1154,7 @@ uint64_t ocd_nl_now_ms(void);
 uint8_t ocd_nl_presence_of(conn **conns, uint64_t uid);
 void ocd_nl_live_note_walk(void);
 void ocd_nl_backfill_accept(int ep, conn **conns, ocd_dbres *r);
+void ocd_nl_presence_set_user(int ep, conn **conns, uint64_t uid, uint8_t status);
 void ocd_nl_broadcast_presence(int ep, conn **conns, uint64_t uid, uint8_t status);
 void ocd_nl_broadcast_set_attach(ocw_broadcast *b, const ocd_attach_meta *att, size_t n);
 void ocd_nl_cache_schedule(conn **conns, uint64_t uid, const ocd_dbres *r);
@@ -1024,6 +1177,12 @@ void ocd_nl_encode_presence(uint8_t *buf, size_t cap, size_t *outlen, uint64_t u
 void ocd_nl_expire_snoozes(int ep, conn **conns);
 void ocd_nl_fanout_actions(int ep, conn **conns, const ocd_dbres *r);
 void ocd_nl_fanout_members(int ep, conn **conns, const uint64_t *m, size_t n, uint64_t except_uid, const uint8_t *buf, size_t len);
+/* A message's blocks (MESSAGE_BLOCKS, APPS.md §7) encoded into ocd_nl_enc: its length, or 0. */
+size_t ocd_nl_encode_blocks(uint64_t channel_id, uint64_t message_id, const char *blocks);
+/* As ocd_nl_fanout_members, but skipping one connection -- the one that asked,
+ * answered on its own -- and not the rest of that person's: their other
+ * devices hear what they did. */
+void ocd_nl_fanout_members_but(int ep, conn **conns, const uint64_t *m, size_t n, const conn *except, const uint8_t *buf, size_t len);
 void ocd_nl_fanout_polls(int ep, conn **conns, const ocd_dbres *r);
 void ocd_nl_fanout_thread_meta(int ep, conn **conns, const ocd_dbres *r);
 void ocd_nl_fanout_todos(int ep, conn **conns, const ocd_dbres *r);
@@ -1034,6 +1193,11 @@ void ocd_nl_handle_device_begin(conn *c, const ocw_auth_device_begin *b, ocd_dbw
 void ocd_nl_handle_device_poll(conn *c, const ocw_auth_device_poll *dp);
 void ocd_nl_hex_encode(const uint8_t *in, size_t n, char *out);
 void ocd_nl_http_reply(conn *c, int status, const char *ctype, const char *body, size_t blen);
+/* The token of a request's `Authorization: Bearer <token>`, the scheme in
+ * any case and spaces after it skipped: 1 with *tok and *len set, or 0 when
+ * there is none. Every surface a token opens (MCP, the HTTP API, SCIM) reads
+ * it here. */
+int ocd_nl_bearer(const ocd_http_req *req, const char **tok, size_t *len);
 void ocd_nl_live_compact(void);
 void ocd_nl_loop_state_free(conn **conns);
 void ocd_nl_loop_sweeps(int ep, conn **conns, ocd_dbwriter *dbw, uint64_t *last_sweep);
@@ -1057,6 +1221,11 @@ void ocd_nl_relay_record(void *ctx, uint64_t call_id, uint64_t sender, uint16_t 
 void ocd_nl_relay_tcp_send(void *ctx, uint64_t conn_id, uint64_t sender, uint16_t seq, uint8_t stream, const uint8_t *ct, size_t len);
 void ocd_nl_result_activity(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
 void ocd_nl_result_agent_err(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
+void ocd_nl_result_apps(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
+/* An app's icon stored (OCD_XFER_PUT): its bot's picture, by the writer. */
+void ocd_nl_app_icon_stored(ocd_dbwriter *dbw, const struct ocd_xfer_job *j);
+/* A message one person sees (chat.postEphemeral): EPHEMERAL to their connections. */
+void ocd_nl_result_ephemeral(int ep, conn **conns, const ocd_dbres *r);
 void ocd_nl_result_agent_token(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
 void ocd_nl_result_alert_prefs(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
 void ocd_nl_result_alerts(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
@@ -1097,6 +1266,8 @@ void ocd_nl_result_export_err(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres
 void ocd_nl_result_export_meta(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
 void ocd_nl_result_file_channels(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
 void ocd_nl_result_file_list(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
+void ocd_nl_result_file_folders(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
+void ocd_nl_result_file_access(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
 void ocd_nl_result_found_at_time(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
 void ocd_nl_result_group_changed(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
 void ocd_nl_result_group_err(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
@@ -1112,6 +1283,8 @@ void ocd_nl_result_member_list(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbre
 void ocd_nl_result_message_moved(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
 void ocd_nl_result_move_err(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
 void ocd_nl_result_muted_users(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
+void ocd_nl_result_search_excluded(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
+int ocd_nl_frame_set_search_exclude(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 void ocd_nl_result_notice(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
 void ocd_nl_result_notify_err(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
 void ocd_nl_result_notify_prefs(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
@@ -1127,6 +1300,39 @@ void ocd_nl_result_outwh_secret(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbr
 void ocd_nl_result_own_read_cursor(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
 void ocd_nl_result_pin_err(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
 void ocd_nl_result_pin_ok(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
+/* An image's description (SET_ALT_TEXT, ALT_TEXT): netloop.transfer.c. */
+int ocd_nl_frame_set_alt_text(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
+void ocd_nl_result_alt_text(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
+void ocd_nl_result_alt_text_err(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
+
+/* Mail in: netloop.mail.c. `submit` is called off the loop and hands the job to it. */
+extern int ocd_nl_mail_fd;                    /* readable while posts wait for the loop */
+void ocd_nl_mail_sync(int ep);
+void ocd_nl_mail_drain(int ep, conn **conns, ocd_dbwriter *dbw);
+void ocd_nl_mail_storage(void);               /* the blob store is open: the sources may start */
+int  ocd_nl_on_mail_inbound(conn *c, const ocd_http_req *req);
+void ocd_nl_mail_refused(uint64_t ticket, int status);
+int  ocd_nl_frame_mail_address(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
+int  ocd_nl_frame_open_email_conversation(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
+void ocd_nl_result_mail_address(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
+void ocd_nl_result_mail_posted(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
+/* A person's email settings, and the mail links' pages: netloop.notify.c. */
+int ocd_nl_frame_set_email_prefs(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
+void ocd_nl_result_email_prefs(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
+/* A query's or a form's field, decoded, into `out` ("" when absent): 0, or -1 when it does not fit. */
+int ocd_nl_query_get(const char *q, const char *key, char *out, size_t cap);
+int ocd_nl_on_mail_link(conn *c, const ocd_http_req *req, ocd_dbwriter *dbw);
+/* The sidebar's suggestions: netloop.channels.c. */
+int ocd_nl_frame_sidebar_suggestions(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
+void ocd_nl_result_sidebar_suggestions(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
+/* A channel's bookmarks: netloop.channels.c. */
+int ocd_nl_frame_bookmarks(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
+void ocd_nl_result_bookmarks(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
+void ocd_nl_result_bookmark_err(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
+
+/* A DM's conversion: netloop.channels.c. */
+int ocd_nl_frame_dm_conversion(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
+void ocd_nl_result_dmconv(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
 void ocd_nl_result_pins(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
 void ocd_nl_result_poll(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
 void ocd_nl_result_poll_err(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
@@ -1143,12 +1349,85 @@ void ocd_nl_result_reactions(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres 
 void ocd_nl_result_read_cursor(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
 void ocd_nl_result_read_receipts(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
 void ocd_nl_result_rec_people(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
+/* The web widget (netloop.widget.c, WEB-WIDGET.md): a request for one of its
+ * paths (0 keep, -1 close); the writer's answers to one, 1 when consumed; what
+ * every result is also looked at for (a visitor's chat begun, a reply in a
+ * chat); a closing connection's request let go; and the polls whose time ran
+ * out, answered empty. */
+int  ocd_nl_on_widget(conn *c, const ocd_http_req *req, ocd_dbwriter *dbw);
+int  ocd_nl_widget_result(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
+void ocd_nl_widget_after(int ep, conn **conns, ocd_dbwriter *dbw, const ocd_dbres *r);
+/* What `visitor` wrote was not posted: its WebSockets are told. */
+void ocd_nl_widget_refused(conn **conns, uint64_t visitor);
+void ocd_nl_widget_req_free(struct wg_req *w);
+void ocd_nl_widget_tick(int ep, conn **conns);
+/* The widget's WebSocket: opened from the site `origin` (its limits counted),
+ * and each message the visitor sends (-1 to close). */
+void ocd_nl_widget_ws_opened(int ep, conn **conns, conn *c, const uint8_t *origin, size_t n);
+/* Socket Mode (netloop.appsock.c, appsocket.h). */
+void ocd_nl_appsock_opened(int ep, conn **conns, ocd_dbwriter *dbw, conn *c, const uint8_t *path, size_t n);
+int  ocd_nl_appsock_frame(int ep, conn **conns, ocd_dbwriter *dbw, conn *c, const uint8_t *data, size_t len);
+void ocd_nl_appsock_closed(conn *c);
+void ocd_nl_appsock_tick(int ep, conn **conns, ocd_dbwriter *dbw);
+void ocd_nl_result_app_sock_due(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
+void ocd_nl_appsock_end(int ep, conn **conns, uint64_t install, const char *reason);
+/* apps.connections.open's answer: a single-use address for `install`, from
+ * `base` ("https://host"), into `b`. 0, or -1. */
+int  ocd_nl_appsock_url(const char *base, uint64_t install, ocd_mcp_buf *b);
+/* A run sent to `install` over one of its connections as an envelope of
+ * `type`; 0, or -1 when it has none with room. */
+int  ocd_nl_appsock_run(int ep, conn **conns, uint64_t install, uint64_t tag, const char *type, const char *payload, int accepts);
+/* Apps' commands and shortcuts (netloop.appcmds.c). */
+int  ocd_nl_frame_app_commands(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, ocw_header hdr, ocw_rbuf p);
+void ocd_nl_result_app_commands(int ep, conn **conns, ocd_dbres *r);
+void ocd_nl_result_app_run(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
+/* An external select's options, or why none, to connection `conn_id`, which
+ * asked for them by its number `request`. */
+void ocd_nl_app_options_send(int ep, conn **conns, uint64_t conn_id, uint32_t request, const char *options, const char *why);
+void ocd_nl_result_app_respond(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
+/* A run's answer: `ok` with what the app said (`body`, taken), or why not. */
+void ocd_nl_app_run_answered(int ep, conn **conns, ocd_dbwriter *dbw, uint64_t tag, int ok, const char *reason, char *body);
+
+/* netloop.apprt.c: the in-workspace apps' runtime (apprt.h). */
+extern __thread int ocd_nl_apprt_fd;
+int  ocd_nl_apprt_is_call(uint64_t conn_id);
+int  ocd_nl_apprt_on(void);   /* a runtime, and this loop taking its calls */
+void ocd_nl_apprt_answer(uint64_t id, const char *body, size_t len);
+void ocd_nl_apprt_start(int ep, ocd_dbwriter *dbw);
+void ocd_nl_apprt_stop(int ep);
+void ocd_nl_apprt_drain(int ep, conn **conns, ocd_dbwriter *dbw);
+#ifdef OC_TEST_SEAMS
+/* The runs, loads and exchanges this loop started whose end it has not taken;
+ * and, with none, a wait for the workers to be done with their last job. */
+size_t ocd_nl_apprt_pending(void);
+void   ocd_nl_apprt_quiet(void);
+#endif
+void ocd_nl_apprt_tick(int ep, conn **conns, ocd_dbwriter *dbw);
+void ocd_nl_apprt_refresh(ocd_dbwriter *dbw);
+void ocd_nl_apprt_event(ocd_dbwriter *dbw, const ocd_outwh_due *d);
+int  ocd_nl_apprt_run(int ep, conn **conns, ocd_dbwriter *dbw, uint64_t tag, uint64_t install, const char *type, const char *body);
+void ocd_nl_result_app_svc(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
+int  ocd_nl_on_app_hook(conn *c, const ocd_http_req *req, ocd_dbwriter *dbw);
+int  ocd_nl_on_app_connect(conn *c, const ocd_http_req *req, ocd_dbwriter *dbw);
+int  ocd_nl_webapi_app_call(int ep, conn **conns, ocd_dbwriter *dbw, uint64_t call_id, uint64_t bot, uint64_t token_id,
+                            const char *scopes, const char *base, const char *method, const char *args_json);
+int  ocd_nl_on_app_response(conn *c, const ocd_http_req *req, ocd_dbwriter *dbw);
+/* A trigger_id made for app bot `bot`, taken: good once, for
+ * OCD_APP_TRIGGER_MS. 0 with the person it was made for; or why not, as the
+ * convention's error names it. */
+enum { OCD_NL_TRIGGER_INVALID = -1, OCD_NL_TRIGGER_EXPIRED = -2, OCD_NL_TRIGGER_EXCHANGED = -3 };
+int  ocd_nl_trigger_take(const char *id, uint64_t bot, uint64_t *user);
+void ocd_nl_result_app_view(int ep, conn **conns, const ocd_dbres *r);
+int  ocd_nl_widget_ws_frame(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *data, size_t len);
 void ocd_nl_result_recording_done(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
+void ocd_nl_result_transcript_lines(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
 void ocd_nl_result_recording_started(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
 void ocd_nl_result_recordings_pending(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
 void ocd_nl_result_reminder_due(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
 void ocd_nl_result_restore_ok(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
 void ocd_nl_result_saved_list(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
+int ocd_nl_frame_set_todo(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
+void ocd_nl_result_todo_item(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
 void ocd_nl_result_saved_ok(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
 void ocd_nl_result_schedule(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
 void ocd_nl_result_scheduled(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
@@ -1207,6 +1486,43 @@ void ocd_nl_web_result(int ep, conn **conns, const ocd_dbres *r);
 void ocd_nl_xfer_reset(conn_xfer *x);
 void ocd_nl_xfer_submit(ocd_dbwriter *dbw, const conn_xfer *x, ocd_job *j);
 
+/* Send-time data-loss prevention (netloop.dlp.c, DLP.md). */
+struct ocd_dlp;
+extern __thread struct ocd_dlp *ocd_nl_dlp;
+extern __thread int ocd_nl_dlp_fd;
+/* Start the workers when OPENCHIME_DLP_URL is set (`threaded` 0: stepped, the
+ * seam's). 0, or -1 when they could not start. */
+int  ocd_nl_dlp_start(ocd_dbwriter *dbw, int threaded);
+/* Whether DLP is on. */
+int  ocd_nl_dlp_on(void);
+/* Submit `j` (taken), content someone wrote, as `event`: straight to the writer
+ * when DLP is off, else held in `lane` for its verdict. */
+void ocd_nl_submit_content(int ep, conn **conns, ocd_dbwriter *dbw, ocd_job *j, const char *event, uint64_t lane);
+/* Submit `j` (taken) once every job before it in `lane` is through. */
+void ocd_nl_submit_after(int ep, conn **conns, ocd_dbwriter *dbw, ocd_job *j, uint64_t lane);
+/* An upload's finalize (`fin`, taken when 1 is returned) held for its file's
+ * verdict; 0 when DLP is off and the caller submits it. */
+int  ocd_nl_dlp_upload(int ep, conn **conns, ocd_dbwriter *dbw, conn *c, ocd_job *fin);
+/* The lanes of what has no connection. */
+uint64_t ocd_nl_dlp_lane_call(uint64_t call_id);
+uint64_t ocd_nl_dlp_lane_visitor(uint64_t visitor);
+/* Verdicts waiting, applied. */
+void ocd_nl_dlp_deliver(int ep, conn **conns, ocd_dbwriter *dbw);
+/* The seam's: the stepped workers run. How many scans. */
+size_t ocd_nl_dlp_step(void);
+/* Stop the workers and refuse what still waits. */
+void ocd_nl_dlp_stop(int ep, conn **conns, ocd_dbwriter *dbw);
+/* Jobs held. */
+int  ocd_nl_dlp_pending(void);
+/* Voice input: a free-talk segment's text, replaced by DLP, is what it is told back as. */
+void ocd_nl_stt_replaced(uint64_t conn_id, const uint8_t idem[OCD_IDEM_LEN], const char *text, size_t len);
+/* A call's transcript checked (DLP.md): its lines [from, n), the ones the
+ * check saw, stored (`stored`) -- as `texts` when replaced, NULL when as they
+ * were -- and so checked; or refused and dropped. A later run, which stores
+ * every line the call keeps, then never stores what was refused or the
+ * original of what was replaced, nor asks about a line twice. */
+void ocd_nl_call_tr_checked(uint64_t call_id, size_t from, size_t n, char *const *texts, int stored);
+
 /* The test seam (netloop.h, ocd_netloop_seam_*): while one runs, there are no
  * I/O threads, and what would be handed to them is kept for the caller. It is
  * compiled only into the test builds (OC_TEST_SEAMS); elsewhere there is never
@@ -1250,8 +1566,17 @@ extern const struct ocd_callrec_codecs *ocd_nl_callrec_codecs;
 extern int ocd_nl_callrec_held;
 void ocd_nl_landing_publish(void);
 int ocd_nl_on_mcp(conn *c, const ocd_http_req *req, ocd_dbwriter *dbw);
+int ocd_nl_on_webapi(conn *c, const ocd_http_req *req, ocd_dbwriter *dbw);
+/* SCIM provisioning (scim.h, AUTH.md §8.14): a request under /scim/, and its answer. */
+int  ocd_nl_on_scim(conn *c, const ocd_http_req *req, ocd_dbwriter *dbw);
+void ocd_nl_result_scim(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
 int ocd_nl_is_oauth_path(const ocd_http_req *req);
 int ocd_nl_on_oauth(conn *c, const ocd_http_req *req, ocd_dbwriter *dbw);
+/* An app's install by OAuth (APPS.md §9.2): GET OCD_APP_AUTHORIZE_PATH, and
+ * POST /api/oauth.v2.access with the API's arguments read into `args`. Each
+ * answers the connection when the writer has; 0, or -1 answered already. */
+int ocd_nl_on_app_authorize(conn *c, const ocd_http_req *req, ocd_dbwriter *dbw);
+int ocd_nl_on_app_access(conn *c, const ocd_http_req *req, const ocd_webapi_args *args, ocd_dbwriter *dbw);
 int ocd_nl_on_http_req(conn *c, const ocd_io_event *e, ocd_dbwriter *dbw);
 
 #endif /* OCD_NETLOOP_PRIV_H */

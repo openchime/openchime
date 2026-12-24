@@ -44,6 +44,23 @@ typedef struct {
     char        value[1024];       /* in: initial; out: the result (OCG_FF_CHECK/CHOICE: "0".."n") */
 } ocg_text_field;
 
+/* Text field `field` of the next form edits `buf`, of `cap` bytes (OCG_FIELD_BUF
+ * at most), in place of its `value`: a text that may be longer than that. */
+void ocg_modal_form_longer(int field, char *buf, size_t cap);
+
+/* Beginnings to suggest for text field `field`, "prefix:description,..." (a
+ * channel's name prefixes), as chips under it while its text starts with none
+ * of them; choosing one starts the text with it. Armed by the caller
+ * immediately before ocg_modal_form_dialog, as the photo column is, and
+ * disarmed by it on every way out. `list` is borrowed until then. */
+void ocg_modal_form_suggest_arm(int field, const char *list);
+
+/* A form hit whose `val` is at least this is a suggestion chip, the k-th. */
+#define OCG_FORM_SUGGEST_BASE 1000
+/* Field `field`'s text started with its k-th suggestion, any other it had
+ * taken off; the keyboard in it. */
+void ocg_modal_form_suggest(int field, int k);
+
 /* One hit-box per clickable non-text control: a checkbox, or one chip of a choice. */
 typedef struct { ocg_rectf r; int field, val; } ocg_form_hits;
 
@@ -157,6 +174,7 @@ int         ocg_modal_form_focus(void);
 int         ocg_modal_form_action_field(void);
 void        ocg_modal_form_action_field_set(int field);
 void        ocg_modal_form_action_label_set(const char *label);
+const char *ocg_modal_form_action_text(void);          /* what the action's button reads now */
 void        ocg_modal_form_action_busy_label_set(const char *label);
 int         ocg_modal_form_action_busy(void);
 void        ocg_modal_form_action_busy_set(int busy);

@@ -52,6 +52,11 @@ oca_loopback *oca_loopback_open_provider(char *redirect_uri, size_t cap);
 /* A test's knob: open the listener on IPv6 loopback, as a host without IPv4
  * loopback does (the redirect is then http://[::1]:<port>/...). */
 void oca_loopback_force_v6(int on);
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+/* The harness and test builds: the listener's port, in place of one the system
+ * picks; one that is taken opens no listener. 0: the system's again. */
+void oca_loopback_port_harness(unsigned port);
+#endif
 
 typedef enum {
     OCA_LOOPBACK_OK        = 0,
@@ -119,6 +124,11 @@ void oca_loopback_tunnel_times(int send_ms, int answer_ms);
 /* Carry pages only -- no callback is awaited -- until `timeout_ms` passes or
  * `cancel` is set: a page opened on its own (the password page). */
 oca_loopback_result oca_loopback_serve(oca_loopback *lb, int timeout_ms, const atomic_int *cancel);
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+/* The harness, after moving the clock: every listener served past its time
+ * stops taking connections now, as it would by itself at that time. */
+int  oca_loopback_harness_expire(void);   /* how many */
+#endif
 
 /* One browser connection, already accepted, served as oca_loopback_wait (with
  * `query`) or oca_loopback_serve (`query` NULL) serves each one it accepts; the

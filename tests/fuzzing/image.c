@@ -1,6 +1,6 @@
 /* Harness: the image-preview decoders (ARCH-137, libs/openchimed/src/ocd/preview.c) -- the
  * daemon's first parser of untrusted media. The input is taken as an uploaded
- * file and made into previews under boxes small enough that a JPEG, PNG or WebP
+ * file and made into previews under boxes small enough that a JPEG, PNG, WebP or PDF
  * of any size is decoded rather than passed as small, with the pixel cap low so
  * a header claiming a huge image is refused there. What must hold: the answer
  * is one of the statuses; a made preview has both rungs, each an image its own
@@ -35,6 +35,16 @@ int oc_fuzz_image(const uint8_t *data, size_t len) {
         OC_FUZZ_BROKEN(H, "a refused preview that holds a rung");
     }
     ocd_preview_set_free(&s);
+    /* One page of it, where it is a PDF: the last byte says which of the first few. */
+    if (s.format == OCD_IMG_PDF) {
+        ocd_preview_rung r;
+        uint32_t pages;
+        st = ocd_preview_page(data, len, &lim, len ? data[len - 1] % 4 : 0, &r, &pages);
+        if ((st == OCD_PREVIEW_MADE) != (r.data != NULL)) OC_FUZZ_BROKEN(H, "a page made without a picture, or not made and with one");
+        if (st == OCD_PREVIEW_MADE && (!pages || ocd_preview_probe(r.data, r.len, &w, &h) != 0 || w != r.width || h != r.height))
+            OC_FUZZ_BROKEN(H, "a page that is not the image it claims");
+        free(r.data);
+    }
     return 0;
 }
 

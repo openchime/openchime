@@ -299,6 +299,7 @@ int ocg_plat_open_privacy_settings(int microphone) {
     return SDL_OpenURL(microphone ? "ms-settings:privacy-microphone" : "ms-settings:privacy-webcam") ? 1 : 0;
 }
 int ocg_plat_open_signin(const char *url) { return SDL_OpenURL(url) ? 1 : 0; }
+int ocg_plat_open_link(const char *url) { return SDL_OpenURL(url) ? 1 : 0; }
 int ocg_plat_signin_result(char *out, size_t cap) { (void)out; (void)cap; return 0; }
 
 int ocg_plat_handoff(const char *kind, const char *payload) {
@@ -315,6 +316,8 @@ int ocg_plat_handoff(const char *kind, const char *payload) {
 /* The desktop's back and forward are the application's own. */
 int ocg_plat_nav_push(uint32_t seq, int replace) { (void)seq; (void)replace; return 0; }
 int ocg_plat_nav_go(int delta) { (void)delta; return 0; }
+int ocg_plat_kept(const char *name, char **text) { (void)name; (void)text; return 0; }
+void ocg_plat_keep(const char *name, const char *text) { (void)name; (void)text; }
 
 int ocg_plat_tray_init(SDL_Window *w, const char *tooltip) {
     (void)w;
@@ -521,6 +524,8 @@ static HICON badge_icon(int count, uint32_t disc) {
     DeleteObject(dib); DeleteDC(mem);
     return ic;
 }
+
+void ocg_plat_flash(SDL_Window *w) { SDL_FlashWindow(w, SDL_FLASH_UNTIL_FOCUSED); }
 
 int ocg_plat_badge(SDL_Window *w, int count, uint32_t rgb) {
     HWND h = hwnd_of(w);

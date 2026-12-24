@@ -1,15 +1,12 @@
 #!/usr/bin/env bash
-# The suite is the gate for a push and a pull request (docs/details/TESTING.md):
-# a pull request runs its policy checks (pr-policy), and no test, and the full
-# suite runs once per release-candidate. So `make test` is the one test every
-# change gets before it lands, and this refuses a push without it:
+# A push needs the whole tree built: the runner runs every test, on the pull
+# request (docs/details/TESTING.md), and none runs before a push. This refuses:
 #
-#   - a branch whose tip tree `make test` did not pass on, or `make build` did
-#     not build (each records the trees it passes, tools/build/tested_tree.sh):
-#     the suite is the fast loop and builds only what it runs, so the whole
-#     build -- the Windows and web clients, the fuzzing harnesses -- is proved
-#     before a push by `make build` -- unless what the branch changes since
-#     staging is documentation alone (tools/policy/docs_only.sh, the one rule);
+#   - a branch whose tip tree `make build` did not build (it records the trees
+#     it builds, tools/build/tested_tree.sh): the Windows and web clients and
+#     the fuzzing harnesses are proved to build before a push -- unless what
+#     the branch changes since staging is documentation alone
+#     (tools/policy/docs_only.sh, the one rule);
 #   - a branch whose tip's subject pr-policy would refuse as a title
 #     (tools/policy/subject.sh, the one rule).
 #
@@ -26,8 +23,7 @@ while read -r local_ref local_sha remote_ref remote_sha; do
 
   tree=$(git rev-parse "${local_sha}^{tree}")
   missing=""
-  "$root/tools/build/tested_tree.sh" has "$tree" tested || missing="make test"
-  "$root/tools/build/tested_tree.sh" has "$tree" built || missing="${missing:+$missing and }make build"
+  "$root/tools/build/tested_tree.sh" has "$tree" built || missing="make build"
   if [ -n "$missing" ]; then
     base=$(git merge-base "$local_sha" origin/staging 2>/dev/null) || base=""
     if [ -z "$base" ] || ! "$root/tools/policy/docs_only.sh" "$base" "$local_sha" >/dev/null; then

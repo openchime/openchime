@@ -17,7 +17,22 @@
  */
 
 #include <SDL3/SDL_main.h>    /* main() is the entry on every platform */
+#include "ocn/tls.h"         /* ocn_tls_set_os_roots: the harness's root */
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>      /* emscripten_sleep: the harness's turn for the page */
+#endif
+#include "ocm/codec.h"
+#include "ocs/random.h"
+#include "ocg/apps.h"
+#include "ocg/appviews.h"
+#include "ocg/split.h"
+#include "ocg/suggest.h"
+#include "ocg/checklist.h"
+#include "ocg/tour.h"
+#include "ocg/tidy.h"
+#include "ocg/versions.h"
 #include "ocg/about.h"
+#include "ocg/chprops.h"
 #include "ocg/access.h"
 #include "ocg/activity.h"
 #include "ocg/admin.h"
@@ -34,6 +49,7 @@
 #include "ocg/header.h"
 #include "ocg/history.h"
 #include "ocg/jumpcal.h"
+#include "ocg/linktab.h"
 #include "ocg/lightbox.h"
 #include "ocg/members.h"
 #include "ocg/menu.h"
@@ -75,7 +91,9 @@
  * orphans every notification setting a user has already made. */
 #define AUMID "OpenChime.OpenChime" 
 
-typedef struct { int slot; uint64_t cid, seen; } notify_hw;
+/* A conversation's notification mark: the newest message accounted for, and
+ * the newest time the channel list reported when it was first seen. */
+typedef struct { int slot; uint64_t cid, seen, listed_at; } notify_hw;
 
 /* ---- openchime:// and one instance (REQ-138, ARCH-96) --------------------
  *
@@ -102,7 +120,6 @@ enum { DRAFT_CMD_OPEN = 2600, DRAFT_CMD_DELETE = 2601 };
  * rounds repeat until one prompted no request: then the screen is what the
  * daemon holds. The rounds draw without showing or counting a frame
  * (paint_rehearse): the command's one frame is harness_step's, after. */
-#define HS_SYNC_ROUNDS 64
 
 static void handle_event(const SDL_Event *e);
 #ifdef OC_HARNESS
@@ -113,6 +130,9 @@ static void bar_hover(ocg_window *w, int mx, int my);
 static void bar_click(ocg_window *w, int mx, int my);
 static void main_app_quit(ocg_window *hwnd);
 static void draw_transcript(ocg_gfx *rt, const oca_model *m, ocg_rectf reg);
+/* A new channel's cards (draw_transcript): Add people, Add a description, Add a
+ * bookmark; empty where not drawn this frame. */
+static ocg_rectf g_empty_cards[3];
 static void on_rclick(ocg_window *hwnd, int x, int y);
 
 /* A key the handlers claimed, so the text SDL sends for the same press is
@@ -183,6 +203,14 @@ static uint64_t g_chan_down;
 
 static int      g_sbar_drag;        /* dragging the scrollbar thumb */
 
+static int      g_side_drag;        /* dragging the sidebar's edge */
+
+static ocg_rectf side_strip(void) {
+    ocg_rectf s = { 0, 0, 0, 0 };
+    ocg_ui_sidebar_strip(&s.left, &s.top, &s.right, &s.bottom);
+    return s;
+}
+
 static float    g_sbar_grab;        /* cursor offset within the thumb at grab */
 
 static int   g_sb_settings_pending;   /* waiting for the synced prefs after auth */
@@ -245,6 +273,52 @@ static int g_dbl_x;
 
 static int g_dbl_y;
 
+/* The Drafts pane's tab `i` chosen, by click or by invoke alike. Sent is a
+ * SEARCH (REQ-228): "from:<me>", filters only, which the daemon already
+ * answers newest-first and access-scoped; no new op, and the results land in
+ * the ordinary search model. Issued only by the mouse's path at first, so Sent
+ * chosen from the keyboard or a screen reader said "Nothing sent yet". */
+static char g_sent_q[96];         /* the Sent tab's query while it is open, else "" */
+static void dtab_choose(int i) {
+    ocg_thread_dtab_set(i);
+    ocg_draw_ovl_scroll_set(0);      /* a new tab starts at its top */
+    if (i == OCG_DTAB_SENT && ocg_ui_client()) {
+        const oca_model *sm = ocg_ui_model();
+        const char *me = sm ? oca_model_user_name((oca_model *)sm, sm->user_id) : NULL;
+        if (me && me[0]) {
+            char q[96];
+            snprintf(q, sizeof q, "from:%s", me);
+            oca_client_search(ocg_ui_client(), q, OCW_SEARCH_NEWEST);   /* what you sent, latest first */
+            snprintf(g_sent_q, sizeof g_sent_q, "%s", q);
+        }
+    }
+}
+
+/* A half-hour in the notifications sheet's open time list, chosen: 1 when the
+ * click was on one of its rows. The row index is not the half-hour index once
+ * the list is scrolled -- only the VISIBLE rows are recorded -- so the value
+ * comes from the row's position in the list. */
+static int tp_click(int x, int y) {
+    for (int i = 0; i < ocg_field_n_tp_rows(); i++)
+        if (ocg_draw_in_rect(ocg_field_tp_rows()[i], x, y)) {
+            float rel = ocg_field_tp_rows()[i].top - (ocg_field_tp_panel().top + 6) + ocg_field_tp_scroll();
+            int slot = (int)((rel + 1.0f) / 28.0f);
+            if (slot < 0) slot = 0;
+            if (slot > 47) slot = 47;
+            ocg_prefs_sched_set_field(ocg_field_tp_field(), (uint16_t)(slot * 30));
+            ocg_ui_tp_open_set(0);
+            return 1;
+        }
+    return 0;
+}
+
+/* A cut message's "Show more", or an edited one's "(edited)" (REQ-051). */
+static void morehit_open(int i) {
+    const ocg_morehits *h = &ocg_msgtext_morehits()[i];
+    if (h->kind == OCG_MORE_EDITED) ocg_versions_open(ocg_bars_main(), ocg_ui_sel(), h->mid);
+    else ocg_messagemenu_msg_open_cut(h->mid, h->kind);
+}
+
 static int on_click(ocg_window *hwnd, int x, int y) {
     ocg_crash_crumb("click %d %d view=%d", x, y, ocg_ui_view());
     if (y < 0) return ocg_header_topbar_click(hwnd, x, y);
@@ -253,9 +327,14 @@ static int on_click(ocg_window *hwnd, int x, int y) {
     if (ocg_ui_view() == OCG_VIEW_ADMIN && (ocg_emoji_adm_tab() == OCG_ADM_AGENTS || ocg_emoji_adm_tab() == OCG_ADM_CONNECTIONS) && !ocg_ui_modal_open())
         for (int i = 0; i < ocg_draw_n_agtbtns(); i++)
             if (ocg_draw_in_rect(ocg_draw_agtbtns()[i].r, x, y)) { ocg_admin_agents_press(hwnd, ocg_draw_agtbtns()[i].kind, ocg_draw_agtbtns()[i].id); return 1; }
+    if (ocg_ui_view() == OCG_VIEW_ADMIN && ocg_emoji_adm_tab() == OCG_ADM_APPS && !ocg_ui_modal_open())
+        for (int i = 0; i < ocg_apps_n_btns(); i++)
+            if (ocg_draw_in_rect(ocg_apps_btns()[i].r, x, y)) { ocg_apps_press(hwnd, ocg_apps_btns()[i].kind, ocg_apps_btns()[i].id); return 1; }
     if (ocg_ui_view() == OCG_VIEW_ADMIN && ocg_emoji_adm_tab() == OCG_ADM_WEBHOOKS && !ocg_ui_modal_open())
         for (int i = 0; i < ocg_admin_n_whbtns(); i++)
             if (ocg_draw_in_rect(ocg_admin_whbtns()[i].r, x, y)) { ocg_admin_webhooks_press(hwnd, ocg_admin_whbtns()[i].kind, ocg_admin_whbtns()[i].id); return 1; }
+    /* A video message's transcript opens, or folds, under it. */
+    if (!ocg_ui_modal_open() && ocg_msgtext_transcript_click((float)x, (float)y)) return 1;
     /* A spoiler is revealed, or covered again, by a click on it. */
     if (!ocg_ui_modal_open())
         for (int i = 0; i < ocg_msgtext_n_splhits(); i++)
@@ -266,7 +345,7 @@ static int on_click(ocg_window *hwnd, int x, int y) {
             }
     if (!ocg_ui_modal_open())
         for (int i = 0; i < ocg_msgtext_n_morehits(); i++)
-            if (ocg_draw_in_rect(ocg_msgtext_morehits()[i].r, (float)x, (float)y)) { ocg_messagemenu_msg_open_cut(ocg_msgtext_morehits()[i].mid, ocg_msgtext_morehits()[i].kind); return 1; }
+            if (ocg_draw_in_rect(ocg_msgtext_morehits()[i].r, (float)x, (float)y)) { morehit_open(i); return 1; }
     /* A date divider offers the jump to another date. */
     if (!ocg_ui_modal_open() && !ocg_ui_menu() && ocg_ui_sel())
         for (int i = 0; i < ocg_msgtext_n_sephits(); i++)
@@ -275,23 +354,19 @@ static int on_click(ocg_window *hwnd, int x, int y) {
                 ocg_ui_invalidate();
                 return 1;
             }
+    /* An audio clip's player: play and pause, or a place along it (REQ-273). */
+    if (!ocg_ui_modal_open() && !ocg_ui_menu()) {
+        uint64_t caid = 0; float cseek = -1;
+        if (ocg_msgtext_clip_hit((float)x, (float)y, &caid, &cseek)) { ocg_composer_clip_press(caid, cseek); return 1; }
+    }
     /* A snippet's card opens it whole (REQ-226). */
     if (!ocg_ui_modal_open() && !ocg_ui_menu())
         for (int i = 0; i < ocg_msgtext_n_snip_hits(); i++)
             if (ocg_draw_in_rect(ocg_msgtext_snip_hits()[i].r, (float)x, (float)y)) {
-                const oca_model *sm = ocg_ui_model();
-                const oca_attachment *sa = NULL;
-                for (size_t ci = 0; sm && !sa && ci < sm->n_channels; ci++)
-                    for (size_t k = 0; !sa && k < sm->channels[ci].n_msgs; k++) {
-                        const oca_msg *mm = &sm->channels[ci].msgs[k];
-                        if (mm->message_id != ocg_msgtext_snip_hits()[i].mid) continue;
-                        for (int q = 0; q < mm->n_attach; q++)
-                            if (mm->attach[q].id == ocg_msgtext_snip_hits()[i].aid) sa = &mm->attach[q];
-                    }
-                for (size_t k = 0; sm && !sa && k < sm->n_thread_msgs; k++)
-                    for (int q = 0; q < sm->thread_msgs[k].n_attach; q++)
-                        if (sm->thread_msgs[k].attach[q].id == ocg_msgtext_snip_hits()[i].aid) sa = &sm->thread_msgs[k].attach[q];
-                if (sa) { ocg_transcript_snippet_view_open(hwnd, sa); ocg_ui_invalidate(); return 1; }
+                uint64_t mid = ocg_msgtext_snip_hits()[i].mid, aid = ocg_msgtext_snip_hits()[i].aid;
+                if (ocg_draw_in_rect(ocg_msgtext_snip_hits()[i].edit, (float)x, (float)y)) { ocg_composer_snippet_edit(hwnd, mid, aid); return 1; }
+                const oca_attachment *sa = ocg_msgtext_snip_find(mid, aid, NULL);
+                if (sa) { ocg_transcript_snippet_view_open(hwnd, sa, mid); ocg_ui_invalidate(); return 1; }
             }
     /* A to-do list: a task's box marks it, "Add a task" and Rename ask first. */
     if (!ocg_ui_modal_open() && !ocg_ui_menu() && ocg_ui_client())
@@ -336,6 +411,14 @@ static int on_click(ocg_window *hwnd, int x, int y) {
         ocg_ui_picker_click(hwnd, x, y);
         return 1;
     }
+    /* And the notifications sheet's time list, which can hang past the card's
+     * edge: the frame took a click on it for one outside the card and closed
+     * the sheet, the time unset. */
+    if (ocg_ui_notify_open() && ocg_ui_tp_open() && ocg_draw_in_rect(ocg_field_tp_panel(), x, y) &&
+        !ocg_draw_in_rect(ocg_modal_card(), x, y)) {
+        if (!tp_click(x, y)) ocg_ui_tp_open_set(0);
+        return 1;
+    }
     if (ocg_composer_vm_click(hwnd, x, y)) return 1;
     if (ocg_dispatch_modal_frame_click(hwnd, x, y)) return 1;
     /* A shared screen full screen covers everything: only its own bar answers. */
@@ -349,6 +432,7 @@ static int on_click(ocg_window *hwnd, int x, int y) {
             int n = ocg_lightbox_lb_items(it, 512), i = ocg_lightbox_lb_index(it, n);
             if (i >= 0 && it[i].video) { ocg_lightbox_lb_play(hwnd); return 1; }
         }
+        if (ocg_lightbox_pdf_click(hwnd, (float)x, (float)y)) return 1;
         ocg_ui_lightbox_set(0); return 1;
     }
     /* A pane's ✕. One test for every pane, because there is one header:
@@ -357,15 +441,26 @@ static int on_click(ocg_window *hwnd, int x, int y) {
      * in the transcript. */
     {
         const oca_model *pm = ocg_ui_model();
-        if ((ocg_ui_dm_compose() || (pm && ocg_ui_any_overlay(pm))) && ocg_draw_in_rect(ocg_draw_pane_close(), x, y)) {
-            if (ocg_ui_dm_compose()) { ocg_ui_dm_compose_set(0); ocg_dms_pick_clear(); }
-            else              ocg_ui_close_overlays();
+        if (pm && ocg_ui_any_overlay(pm) && ocg_draw_in_rect(ocg_draw_pane_close(), x, y)) {
+            ocg_ui_close_overlays();
             ocg_composer_layout_composer(hwnd);
             ocg_ui_invalidate();
             return 1;
         }
+        /* The thread pane's call: the picker, for this thread (REQ-304). */
+        if (pm && pm->thread_open && !ocg_ui_modal_open() && ocg_draw_in_rect(ocg_thread_thr_call_btn(), x, y)) {
+            ocg_calls_call_cmd(hwnd, OCG_CC_THREAD);
+            return 1;
+        }
+
+        /* The thread pane's Summarize thread (REQ-310). */
+        if (pm && pm->thread_open && !ocg_ui_modal_open() && ocg_draw_in_rect(ocg_thread_thr_sum_btn(), x, y)) {
+            ocg_summary_thread_start(hwnd, pm->thread_channel, pm->thread_parent);
+            ocg_ui_invalidate();
+            return 1;
+        }
         /* The thread pane's Jump to date: the choices, for this thread. */
-        if (!ocg_ui_dm_compose() && pm && pm->thread_open && !ocg_ui_modal_open() && ocg_draw_in_rect(ocg_thread_thr_date_btn(), x, y)) {
+        if (pm && pm->thread_open && !ocg_ui_modal_open() && ocg_draw_in_rect(ocg_thread_thr_date_btn(), x, y)) {
             ocg_jumpcal_jump_menu_open(hwnd, pm->thread_channel, pm->thread_parent,
                            ocg_thread_thr_date_btn().right - 200, ocg_thread_thr_date_btn().bottom + 4);
             ocg_ui_invalidate();
@@ -377,6 +472,20 @@ static int on_click(ocg_window *hwnd, int x, int y) {
             if (ocg_draw_in_rect(ocg_palette_pal_rows()[i].r, x, y)) { ocg_palette_pal_sel_set(i); ocg_palette_accept(hwnd); return 1; }
         if (!ocg_draw_in_rect(ocg_palette_pal_panel(), x, y)) ocg_ui_palette_close(hwnd);
         return 1;
+    }
+    /* New message borrows the composer's editor, and with it the composer's two
+     * popovers, the emoji picker and the mention list: they float over the pane,
+     * so they take the clicks inside them first. */
+    if (ocg_ui_view() == OCG_VIEW_NEWMSG && !ocg_ui_window_is_covered()) {
+        if (ocg_ui_pick_open() && !ocg_emoji_picker_floats() && ocg_ui_picker_click(hwnd, x, y)) return 1;
+        if (ocg_composer_n_ac() > 0 && ocg_draw_in_rect(ocg_composer_ac_panel(), x, y)) {
+            for (int i = 0; i < ocg_composer_n_ac(); i++)
+                if (ocg_draw_in_rect(ocg_composer_ac_rows()[i], x, y)) {
+                    ocg_composer_ac_sel_set(i); ocg_composer_ac_accept(); ocg_composer_ed_focus(hwnd); ocg_composer_ed_changed(hwnd);
+                    break;
+                }
+            return 1;
+        }
     }
     /* The New Message pane owns the clicks IN IT (REQ-229), like every other pane
      * -- the main region only. Claiming the whole window swallowed the sidebar
@@ -410,12 +519,10 @@ static int on_click(ocg_window *hwnd, int x, int y) {
         if (ocg_draw_in_rect(ocg_composer_nm_emoji(), x, y)) { ocg_composer_nm_to_focus_set(0); ocg_composer_ed_focus(hwnd); ocg_ui_picker_open(hwnd, 0); return 1; }
         if (ocg_draw_in_rect(ocg_composer_nm_at(), x, y))    { ocg_composer_nm_to_focus_set(0); ocg_composer_ed_focus(hwnd); ocg_composer_ed_insert(u"@"); ocg_composer_ac_rebuild(); return 1; }
         if (ocg_draw_in_rect(ocg_composer_nm_attach(), x, y)) {
-            /* An attachment needs a conversation to hang on, and this pane does
-             * not have one until the send resolves it. Say so, rather than
-             * opening a file dialog whose result has nowhere to go. */
-            ocg_composer_hint("Choose who this is for first. Then you can attach a file.", 0);
+            ocg_composer_upload_file(hwnd);      /* asks who it is for first, when nobody is chosen */
             return 1;
         }
+        if (ocg_composer_ftray_click(hwnd, x, y)) return 1;
         if (ocg_draw_in_rect(ocg_composer_nm_ed(), x, y)) { ocg_composer_nm_to_focus_set(0); ocg_composer_ed_focus(hwnd); ocg_composer_ed_mouse_down(hwnd, (float)x, (float)y); return 1; }
         for (int i = 0; i < OCG_FMT_COUNT; i++)
             if (ocg_draw_in_rect(ocg_composer_fmt_btn()[i], x, y)) {
@@ -436,23 +543,7 @@ static int on_click(ocg_window *hwnd, int x, int y) {
     /* The Drafts pane's tabs, its Cancel buttons and its empty-state button. */
     if (ocg_ui_view() == OCG_VIEW_DRAFTS) {
         for (int i = 0; i < OCG_DTAB_COUNT; i++)
-            if (ocg_draw_in_rect(ocg_thread_dtab_hit()[i], x, y)) {
-                ocg_thread_dtab_set(i);
-                ocg_draw_ovl_scroll_set(0);      /* a new tab starts at its top */
-                /* Sent is a SEARCH (REQ-228): "from:<me>", filters only, which
-                 * the daemon already answers newest-first and access-scoped —
-                 * no new op, and the results land in the ordinary search model. */
-                if (i == OCG_DTAB_SENT && ocg_ui_client()) {
-                    const oca_model *sm = ocg_ui_model();
-                    const char *me = sm ? oca_model_user_name((oca_model *)sm, sm->user_id) : NULL;
-                    if (me && me[0]) {
-                        char q[96];
-                        snprintf(q, sizeof q, "from:%s", me);
-                        oca_client_search(ocg_ui_client(), q, OCW_SEARCH_NEWEST);   /* what you sent, latest first */
-                    }
-                }
-                return 1;
-            }
+            if (ocg_draw_in_rect(ocg_thread_dtab_hit()[i], x, y)) { dtab_choose(i); return 1; }
         if (ocg_draw_in_rect(ocg_thread_dnew_btn(), x, y)) { ocg_composer_open_new_message(hwnd); return 1; }
         for (int i = 0; i < ocg_activity_n_listrows(); i++) {
             if (ocg_thread_dtab() == OCG_DTAB_SCHEDULED && ocg_draw_in_rect(ocg_activity_listrows()[i].act, x, y)) {
@@ -460,7 +551,9 @@ static int on_click(ocg_window *hwnd, int x, int y) {
                 return 1;
             }
             if (ocg_thread_dtab() == OCG_DTAB_DRAFTS && ocg_draw_in_rect(ocg_activity_listrows()[i].act, x, y)) {
-                ocg_dispatch_draft_delete_ask(hwnd, ocg_activity_listrows()[i].cid, ocg_activity_listrows()[i].root);
+                if (ocg_activity_listrows()[i].did)
+                    ocg_dispatch_named_draft_delete(ocg_activity_listrows()[i].cid, ocg_activity_listrows()[i].did);
+                else ocg_dispatch_draft_delete_ask(hwnd, ocg_activity_listrows()[i].cid, ocg_activity_listrows()[i].root);
                 return 1;
             }
             if (ocg_draw_in_rect(ocg_activity_listrows()[i].row, x, y)) {
@@ -549,24 +642,13 @@ static int on_click(ocg_window *hwnd, int x, int y) {
         if ((ocg_ui_cpick_open() || ocg_ui_pj_open()) && ocg_calls_newcall_click(hwnd, x, y)) return 1;
         if (ocg_ui_pc_open() && ocg_composer_poll_compose_click(hwnd, x, y)) return 1;
         if (ocg_ui_te_open() && ocg_composer_te_click(hwnd, x, y)) return 1;
+        if (ocg_ui_chprops_open() && !ocg_ui_form_open() && !ocg_ui_confirm_open() && ocg_chprops_click(hwnd, x, y)) return 1;
         if (ocg_ui_notify_open()) {
             /* The time dropdown is above everything else in this overlay, so it
              * gets the click first — otherwise a row underneath it takes one that
              * was aimed at the list. */
             if (ocg_ui_tp_open()) {
-                for (int i = 0; i < ocg_field_n_tp_rows(); i++)
-                    if (ocg_draw_in_rect(ocg_field_tp_rows()[i], x, y)) {
-                        /* The row index is not the half-hour index once the list
-                         * is scrolled: only the VISIBLE rows are recorded, so the
-                         * value comes from the row's position in the list. */
-                        float rel = ocg_field_tp_rows()[i].top - (ocg_field_tp_panel().top + 6) + ocg_field_tp_scroll();
-                        int slot = (int)((rel + 1.0f) / 28.0f);
-                        if (slot < 0) slot = 0;
-                        if (slot > 47) slot = 47;
-                        ocg_prefs_sched_set_field(ocg_field_tp_field(), (uint16_t)(slot * 30));
-                        ocg_ui_tp_open_set(0);
-                        return 1;
-                    }
+                if (tp_click(x, y)) return 1;
                 ocg_ui_tp_open_set(0);            /* a click anywhere else closes it */
                 if (ocg_draw_in_rect(ocg_field_tp_panel(), x, y)) return 1;
             }
@@ -708,6 +790,32 @@ static int on_click(ocg_window *hwnd, int x, int y) {
             }
             /* Muted people, by display name: a name taken off is unmuted, a name
              * added is muted, each one at a time, as the daemon takes them. */
+            /* The daily recap's time and days (REQ-310); its channels are chosen
+             * from their menus. */
+            if (ocg_draw_in_rect(ocg_prefs_notify_recap_btn(), x, y)) {
+                const oca_model *km = ocg_ui_model();
+                if (!km) return 1;
+                ocg_text_field f[2] = {
+                    { OCG_FF_TEXT, "Time", "HH:MM, 24-hour, in your own time.", "" },
+                    { OCG_FF_CHOICE, "Days", "Weekdays|Every day|Weekends", "0" },
+                };
+                snprintf(f[0].value, sizeof f[0].value, "%02u:%02u", (unsigned)(km->recap_time / 60), (unsigned)(km->recap_time % 60));
+                f[1].value[0] = km->recap_days == 0x7F ? '1' : km->recap_days == 0x41 ? '2' : '0';
+                for (;;) {
+                    if (!ocg_modal_form_dialog(hwnd, "Daily recap", f, 2)) return 1;
+                    unsigned hh = 0, mm = 0;
+                    char extra = 0;
+                    if (sscanf(f[0].value, "%u:%u%c", &hh, &mm, &extra) == 2 && hh < 24 && mm < 60) {
+                        static const uint8_t DAYS[3] = { 0x3E, 0x7F, 0x41 };
+                        int di = atoi(f[1].value);
+                        if (di < 0 || di > 2) di = 0;
+                        oca_client_recap_set(ocg_ui_client(), (uint16_t)(hh * 60 + mm), DAYS[di], km->recap_ch, km->recap_n);
+                        ocg_feedback_confirm("Daily recap saved.");
+                        return 1;
+                    }
+                    ocg_modal_form_err_field_set(0);   /* said at the field; the form comes back for it */
+                }
+            }
             if (ocg_draw_in_rect(ocg_prefs_notify_mute_btn(), x, y)) {
                 const oca_model *km = ocg_ui_model();
                 ocg_text_field f[1] = { { OCG_FF_TEXT, "Muted people",
@@ -828,6 +936,17 @@ static int on_click(ocg_window *hwnd, int x, int y) {
                 }
         }
     }
+    /* Your card as others see it, and back. */
+    if (ocg_ui_profile_uid() && ocg_draw_in_rect(ocg_members_prof_preview_btn(), x, y)) {
+        ocg_members_prof_preview_set(1);
+        ocg_ui_invalidate();
+        return 1;
+    }
+    if (ocg_ui_profile_uid() && ocg_draw_in_rect(ocg_members_prof_preview_close(), x, y)) {
+        ocg_members_prof_preview_set(0);
+        ocg_ui_invalidate();
+        return 1;
+    }
     /* The self card's action buttons — dispatch the moved-off-menu commands. */
     if (ocg_ui_profile_uid() && ocg_ui_model() && ocg_ui_profile_uid() == ocg_ui_model()->user_id)
         for (int i = 0; i < ocg_members_n_selfcard_btn(); i++)
@@ -840,6 +959,13 @@ static int on_click(ocg_window *hwnd, int x, int y) {
         int on = !(pm && oca_model_is_muted_user(pm, ocg_ui_profile_uid()));
         if (ocg_ui_client()) oca_client_set_user_mute(ocg_ui_client(), ocg_ui_profile_uid(), on);
         ocg_feedback_confirm(on ? "Muted. Their messages stay folded away and no longer notify you." : "Unmuted.");
+        ocg_ui_invalidate();
+        return 1;
+    }
+    /* View files: the Files view, their files only. */
+    if (ocg_ui_profile_uid() && ocg_draw_in_rect(ocg_members_prof_files_btn(), x, y)) {
+        ocg_files_from_next_set(ocg_ui_profile_uid());
+        ocg_dispatch_view_go(hwnd, OCG_VIEW_FILES);
         ocg_ui_invalidate();
         return 1;
     }
@@ -856,9 +982,15 @@ static int on_click(ocg_window *hwnd, int x, int y) {
     if (ocg_ui_profile_uid() && ocg_ui_model())
         for (int i = 0; i < ocg_members_n_prof_link(); i++)
             if (ocg_draw_in_rect(ocg_members_prof_link()[i].r, x, y)) {
-                ocg_transcript_link_open(oca_model_profile_value(ocg_ui_model(), ocg_ui_profile_uid(), ocg_members_prof_link()[i].field_id));
+                /* A person field opens that person's profile; a link, the address. */
+                if (ocg_members_prof_link()[i].uid) { ocg_members_profile_open(ocg_members_prof_link()[i].uid); ocg_ui_invalidate(); }
+                else ocg_transcript_link_open(oca_model_profile_value(ocg_ui_model(), ocg_ui_profile_uid(), ocg_members_prof_link()[i].field_id));
                 return 1;
             }
+    if (ocg_ui_profile_uid() && ocg_draw_in_rect(ocg_members_prof_say_btn(), x, y)) {
+        ocg_voice_name_say(ocg_ui_profile_uid());   /* how the name is said, in their voice */
+        return 1;
+    }
     if (ocg_ui_profile_uid() && ocg_draw_in_rect(ocg_members_prof_dm_btn(), x, y)) {
         uint64_t uid = ocg_ui_profile_uid();
         ocg_ui_close_overlays();
@@ -889,7 +1021,8 @@ static int on_click(ocg_window *hwnd, int x, int y) {
     }
     /* Revoke, in the Admin > Invites tab. Confirmed: the invite stops
      * working immediately and cannot be un-revoked, only re-minted. */
-    if (ocg_ui_view() == OCG_VIEW_ADMIN && ocg_emoji_adm_tab() == OCG_ADM_GROUPS && ocg_ui_model() && ocg_ui_self_role(ocg_ui_model()) >= OCW_ROLE_ADMIN &&
+    if (ocg_ui_view() == OCG_VIEW_ADMIN && ocg_emoji_adm_tab() == OCG_ADM_GROUPS && ocg_ui_model() &&
+        ocg_ui_groups_may_create(ocg_ui_model()) &&            /* admins, and members where allowed (REQ-307) */
         ocg_admin_groups_click(hwnd, ocg_ui_model(), x, y))
         return 1;
     /* Acknowledge, in Admin > Alerts (REQ-263): no confirmation -- it hides
@@ -903,6 +1036,9 @@ static int on_click(ocg_window *hwnd, int x, int y) {
     if (ocg_ui_view() == OCG_VIEW_ADMIN && ocg_emoji_adm_tab() == OCG_ADM_EMOJI)
         for (int i = 0; i < ocg_admin_n_emojirows(); i++)
             if (ocg_draw_in_rect(ocg_admin_emojirows()[i].r, x, y)) { ocg_admin_emoji_delete_ask(hwnd, ocg_admin_emojirows()[i].name); return 1; }
+    if (ocg_ui_view() == OCG_VIEW_ADMIN && ocg_emoji_adm_tab() == OCG_ADM_LINKIFIERS && ocg_ui_model() &&
+        ocg_ui_self_role(ocg_ui_model()) >= OCW_ROLE_ADMIN && ocg_admin_linkifiers_click(hwnd, ocg_ui_model(), x, y))
+        return 1;
     if (ocg_ui_view() == OCG_VIEW_ADMIN && ocg_emoji_adm_tab() == OCG_ADM_PFIELDS && ocg_ui_model() && ocg_ui_self_role(ocg_ui_model()) >= OCW_ROLE_ADMIN &&
         ocg_admin_pfields_click(hwnd, ocg_ui_model(), x, y))
         return 1;
@@ -924,25 +1060,6 @@ static int on_click(ocg_window *hwnd, int x, int y) {
                 oca_client_revoke_session(ocg_ui_client(), ocg_admin_sess_rows()[i].sid);
                 return 1;
             }
-    if (ocg_ui_browse_open()) {
-        for (int i = 0; i < ocg_activity_n_browse_rows(); i++)
-            if (ocg_draw_in_rect(ocg_activity_browse_rows()[i].r, x, y)) {
-                uint64_t cid = ocg_activity_browse_rows()[i].cid;
-                const oca_model *bm = ocg_ui_model();
-                const oca_channel *bc = bm ? oca_model_channel((oca_model *)bm, cid) : NULL;
-                if (bc && !bc->joined) {
-                    /* Join and stay: the directory is a place you browse, so it does
-                     * not close under you on the first join. */
-                    oca_client_join_channel(ocg_ui_client(), cid);
-                } else {
-                    ocg_ui_modal_finish(1);          /* Open means leave the directory */
-                    ocg_ui_view_set(OCG_VIEW_HOME);
-                    ocg_ui_select_channel(cid);
-                    ocg_composer_layout_composer(hwnd);
-                }
-                return 1;
-            }
-    }
     if (ocg_ui_form_open()) {
         /* An open list claims EVERY click while it is up, exactly as the emoji
          * picker does over the status card: a row picks, and anything else
@@ -985,6 +1102,11 @@ static int on_click(ocg_window *hwnd, int x, int y) {
         }
         for (int i = 0; i < ocg_modal_n_form_hits(); i++)
             if (ocg_draw_in_rect(ocg_modal_form_hits()[i].r, x, y)) {
+                if (ocg_modal_form_hits()[i].val >= OCG_FORM_SUGGEST_BASE) {   /* a suggestion: into the text */
+                    ocg_modal_form_suggest(ocg_modal_form_hits()[i].field, ocg_modal_form_hits()[i].val - OCG_FORM_SUGGEST_BASE);
+                    ocg_ui_invalidate();
+                    return 1;
+                }
                 snprintf(ocg_modal_form_f()[ocg_modal_form_hits()[i].field].value,
                          sizeof ocg_modal_form_f()[ocg_modal_form_hits()[i].field].value, "%d", ocg_modal_form_hits()[i].val);
                 ocg_modal_form_picked(ocg_modal_form_hits()[i].field, ocg_modal_form_hits()[i].val);
@@ -1028,6 +1150,7 @@ static int on_click(ocg_window *hwnd, int x, int y) {
         if (ocg_prefs_pref_cat() == OCG_PC_AICLIENTS)
             for (int i = 0; i < ocg_draw_n_agtbtns(); i++)
                 if (ocg_draw_in_rect(ocg_draw_agtbtns()[i].r, x, y)) { ocg_admin_agents_press(hwnd, ocg_draw_agtbtns()[i].kind, ocg_draw_agtbtns()[i].id); return 1; }
+        if (ocg_prefs_snd_play_click(x, y)) return 1;   /* a sound row's Play */
         for (int i = 0; i < ocg_prefs_n_pref_hits(); i++) {
             if (!ocg_draw_in_rect(ocg_prefs_pref_hits()[i].r, x, y)) continue;
             ocg_prefs_pref_choose(hwnd, ocg_prefs_pref_hits()[i].row, ocg_prefs_pref_hits()[i].val);
@@ -1060,13 +1183,17 @@ static int on_click(ocg_window *hwnd, int x, int y) {
     /* The sign-in view owns the window; nothing else is on screen. */
     if (ocg_ui_view() == OCG_VIEW_SIGNIN) {
         if (ocg_workspaces_si_connecting()) {
-            if (ocg_workspaces_si_browser() && ocg_transcript_pt_in(ocg_workspaces_si_wait_cancel(), x, y) && ocg_workspaces_si_client())
-                oca_client_cancel_signin(ocg_workspaces_si_client());   /* the poll sees the core's answer */
+            if (ocg_transcript_pt_in(ocg_workspaces_si_wait_cancel(), x, y))
+                ocg_workspaces_si_cancel_wait(hwnd);
             else if (ocg_workspaces_si_browser() && ocg_transcript_pt_in(ocg_workspaces_si_wait_copy(), x, y))
                 ocg_workspaces_signin_copy_link();
             return 1;
         }
         if (ocg_transcript_pt_in(ocg_workspaces_si_btn(), x, y))           { ocg_workspaces_signin_submit(hwnd); return 1; }
+        if (ocg_workspaces_si_step() == 1 && ocg_transcript_pt_in(ocg_workspaces_si_ws_box(), x, y) && ocg_field_si_e_ws()) {
+            ocg_field_focus_set(ocg_field_si_e_ws());
+            return 1;
+        }
         for (int i = 0; i < ocg_workspaces_si_nsrc() && i < 8; i++)
             if (ocg_transcript_pt_in(ocg_workspaces_si_browser_btn()[i], x, y)) { ocg_workspaces_signin_start_browser(hwnd, ocg_workspaces_si_src()[i].id, NULL); return 1; }
         if (ocg_transcript_pt_in(ocg_workspaces_si_cancel(), x, y))        { ocg_workspaces_signin_cancel(hwnd); return 1; }
@@ -1138,7 +1265,7 @@ static int on_click(ocg_window *hwnd, int x, int y) {
             }
         }
         for (int i = 0; i < ocg_menu_n_mirows(); i++)
-            if ((float)y >= ocg_menu_mirows()[i].top && (float)y < ocg_menu_mirows()[i].bot &&
+            if (ocg_menu_in_view((float)y) && (float)y >= ocg_menu_mirows()[i].top && (float)y < ocg_menu_mirows()[i].bot &&
                 (float)x >= ocg_menu_x() && (float)x < ocg_menu_x() + ocg_menu_w()) {
                 /* A submenu parent toggles its flyout and keeps the menu up. */
                 if (ocg_menu_mirows()[i].kind == OCG_MK_SUB) {
@@ -1156,7 +1283,7 @@ static int on_click(ocg_window *hwnd, int x, int y) {
         /* The quick-reaction row is not a command row, so it is tested separately. */
         if (ocg_ui_menu() == OCG_MENU_MSG)
             for (int i = 0; i < ocg_menu_n_menu_emoji(); i++)
-                if (ocg_draw_in_rect(ocg_menu_emoji()[i], x, y)) {
+                if (ocg_menu_in_view((float)y) && ocg_draw_in_rect(ocg_menu_emoji()[i], x, y)) {
                     ocg_ui_menu_set(OCG_MENU_NONE); ocg_menu_hover_set(-1);
                     ocg_messagemenu_msg_menu_react(i);
                     return 1;
@@ -1198,6 +1325,7 @@ static int on_click(ocg_window *hwnd, int x, int y) {
         for (int i = 0; i < OCG_ADM_COUNT; i++)
             if (ocg_draw_in_rect(ocg_admin_adm_tabs()[i], x, y)) { ocg_admin_select(i); return 1; }
     if (ocg_ui_view() == OCG_VIEW_ADMIN && ocg_emoji_adm_tab() == OCG_ADM_USAGE && ocg_admin_usage_click(x, y)) return 1;
+    if (ocg_ui_view() == OCG_VIEW_ADMIN && ocg_emoji_adm_tab() == OCG_ADM_MEMBERS && ocg_admin_members_click(x, y)) return 1;
     /* The Files view has no sidebar, so its clicks must be served before the
      * transcript-only guard below. */
     if (ocg_ui_view() == OCG_VIEW_FILES && ocg_files_click(hwnd, x, y)) return 1;
@@ -1206,6 +1334,7 @@ static int on_click(ocg_window *hwnd, int x, int y) {
      * drawn, hoverable, and its shelf/conversation handlers live further down.
      * The unscoped swallow made the whole sidebar dead in this view. */
     if (ocg_ui_view() == OCG_VIEW_DIRECTORY && (float)x > OCG_RAIL_W + OCG_SIDEBAR_W) {
+        if (ocg_members_dir_click(hwnd, (float)x, (float)y)) return 1;
         for (int i = 0; i < ocg_activity_n_listrows(); i++)
             if (ocg_draw_in_rect(ocg_activity_listrows()[i].row, x, y)) {
                 ocg_members_profile_open(ocg_activity_listrows()[i].mid);
@@ -1255,6 +1384,9 @@ static int on_click(ocg_window *hwnd, int x, int y) {
         return 1;
     }
     if (ocg_ui_view() == OCG_VIEW_ACTIVITY) {
+        /* From: a filter over what is listed, so nothing is asked again. */
+        for (int i = 0; i < OCA_ACT_FROM_COUNT; i++)
+            if (ocg_draw_in_rect(ocg_activity_act_from_r()[i], x, y)) { ocg_activity_act_from_set(i); ocg_ui_invalidate(); return 1; }
         for (int i = 0; i < OCG_AF_COUNT; i++)
             if (ocg_draw_in_rect(ocg_activity_act_filters()[i], x, y)) {
                 uint8_t was = ocg_activity_act_wire_filter();
@@ -1271,6 +1403,10 @@ static int on_click(ocg_window *hwnd, int x, int y) {
                  * The conversation opens beside it, jumped to that message —
                  * fetch-around (ARCH-96) reaches it even years back. */
                 ocg_activity_act_selected_set(ocg_activity_listrows()[i].mid);
+                if (ocg_activity_listrows()[i].mid & OCG_ACT_TODO_BIT) {   /* a to-do's reminder: To-do */
+                    ocg_dispatch_view_go(hwnd, OCG_VIEW_LATER);
+                    return 1;
+                }
                 if (ocg_activity_listrows()[i].mid & OCG_ACT_NOTICE_BIT) {
                     /* A summary notice: opened beside its conversation. */
                     uint64_t id = ocg_activity_listrows()[i].mid & ~OCG_ACT_NOTICE_BIT;
@@ -1300,7 +1436,25 @@ static int on_click(ocg_window *hwnd, int x, int y) {
                 if (want != ocg_thread_later_chan()) { ocg_thread_later_chan_set(want); ocg_draw_ovl_scroll_set(0); }
                 return 1;
             }
+    /* To-do (REQ-231): New to-do, a checkbox, a to-do's Edit and Delete. */
+    if (ocg_ui_view() == OCG_VIEW_LATER) {
+        if (ocg_draw_in_rect(ocg_thread_todo_new_btn(), x, y)) { ocg_dispatch_todo_dialog(hwnd, 0); return 1; }
+        for (int i = 0; i < ocg_thread_n_todo_hits(); i++) {
+            const ocg_todo_hit *th = &ocg_thread_todo_hits()[i];
+            if (!ocg_draw_in_rect(th->r, x, y)) continue;
+            if (th->what == OCG_TODO_HIT_CHECK && !th->task) oca_client_saved_done(ocg_ui_client(), th->id, !th->done);
+            else if (th->what == OCG_TODO_HIT_CHECK)  oca_client_set_todo(ocg_ui_client(), th->done ? OCW_TODO_UNDONE : OCW_TODO_DONE, th->id, NULL, 0, 0);
+            else if (th->what == OCG_TODO_HIT_EDIT)   ocg_dispatch_todo_dialog(hwnd, th->id);
+            else if (th->what == OCG_TODO_HIT_DELETE) oca_client_set_todo(ocg_ui_client(), OCW_TODO_DELETE, th->id, NULL, 0, 0);
+            ocg_ui_invalidate();
+            return 1;
+        }
+    }
     /* A Later row's reminder: its menu (REQ-283). */
+    if (ocg_ui_view() == OCG_VIEW_LATER && ocg_reminders_click(hwnd, x, y)) {   /* Later's Reminders (REQ-283) */
+        if (ocg_ui_view() != OCG_VIEW_LATER) ocg_dispatch_view_go(hwnd, OCG_VIEW_LATER);   /* back to the list, after its form */
+        return 1;
+    }
     if (ocg_ui_view() == OCG_VIEW_LATER)
         for (int i = 0; i < ocg_thread_n_remhits(); i++)
             if (ocg_draw_in_rect(ocg_thread_remhits()[i].r, x, y)) {
@@ -1331,44 +1485,9 @@ static int on_click(ocg_window *hwnd, int x, int y) {
         if (ocg_draw_in_rect(ocg_sidebar_dm_compose_btn(), x, y)) { ocg_composer_open_new_message(hwnd); return 1; }
         for (int i = 0; i < ocg_sidebar_n_dmrows(); i++)
             if (ocg_draw_in_rect(ocg_sidebar_dmrows()[i].r, x, y)) {
-                ocg_ui_dm_compose_set(0); ocg_dms_pick_clear();
                 ocg_ui_select_channel(ocg_sidebar_dmrows()[i].cid);
                 return 1;
             }
-        /* Start the group, if enough people are on the bar. */
-        if (ocg_dms_n_chosen() >= 2 && ocg_draw_in_rect(ocg_dms_pick_go(), x, y)) {
-            oca_client_open_group_dm(ocg_ui_client(), ocg_dms_pick_chosen(), ocg_dms_n_chosen());
-            /* Remember WHO, not a user id: the pending-DM slot resolves through
-             * ocg_dms_dm_with(), which answers for one peer and cannot find a group.
-             * Landing in the conversation you just created is the same rule as
-             * "Message" taking you to the DM — creating a thing and being left
-             * where you were reads as nothing having happened. */
-            memcpy(ocg_composer_group_pending(), ocg_dms_pick_chosen(), OCW_MAX_GROUP_DM * sizeof(uint64_t));
-            ocg_composer_n_group_pending_set(ocg_dms_n_chosen());
-            ocg_dms_pick_clear();
-            ocg_ui_dm_compose_set(0);
-            return 1;
-        }
-        if (ocg_dms_n_chosen() == 1 && ocg_draw_in_rect(ocg_dms_pick_go(), x, y)) return 1;   /* not yet a group */
-        /* A person in the compose picker: the tick GATHERS them, the row opens a
-         * 1:1 straight away. Two gestures on one row, and the common one is
-         * unchanged — a group message is the rarer intent and pays the extra
-         * click, not the other way round. */
-        for (int i = 0; i < ocg_dms_n_pickrows(); i++) {
-            if (ocg_dms_pickrows()[i].chk.right > ocg_dms_pickrows()[i].chk.left &&
-                ocg_draw_in_rect(ocg_dms_pickrows()[i].chk, x, y)) {
-                ocg_dms_pick_toggle(ocg_dms_pickrows()[i].uid);
-                return 1;
-            }
-            if (ocg_draw_in_rect(ocg_dms_pickrows()[i].r, x, y)) {
-                const oca_model *dm_m = ocg_ui_model();
-                const oca_channel *ex = dm_m ? ocg_dms_dm_with(dm_m, ocg_dms_pickrows()[i].uid) : NULL;
-                ocg_ui_dm_compose_set(0); ocg_dms_pick_clear();
-                if (ex) ocg_ui_select_channel(ex->channel_id);
-                else ocg_dms_open_dm_go(ocg_dms_pickrows()[i].uid);
-                return 1;
-            }
-        }
     }
     /* Everything below is only meaningful in the transcript views — EXCEPT
      * the sidebar column, which the Threads, People, Drafts and New Message
@@ -1405,6 +1524,30 @@ static int on_click(ocg_window *hwnd, int x, int y) {
      * stale list is worse than a moment's load. */
     for (int t = 0; t < OCG_TAB_COUNT; t++)
         if (ocg_draw_in_rect(ocg_header_tab_r()[t], x, y)) { ocg_ui_select_tab(t); return 1; }
+    {   /* ...and the bookmarks shown as tabs. */
+        int nl = 0;
+        const ocg_bm_chip *lt = ocg_header_link_tabs(&nl);
+        const oca_model *lm = ocg_ui_model();
+        const oca_channel *lc = lm && ocg_ui_sel() ? oca_model_channel((oca_model *)lm, ocg_ui_sel()) : NULL;
+        for (int i = 0; lc && i < nl; i++)
+            if (ocg_draw_in_rect(lt[i].r, x, y) && lt[i].ix < lc->n_bookmarks) {
+                ocg_ui_select_link_tab(lc->bookmarks[lt[i].ix].id);
+                ocg_composer_layout_composer(hwnd);
+                return 1;
+            }
+        if (ocg_ui_tab() == OCG_TAB_LINK && lm && !lm->thread_open && ocg_linktab_click(hwnd, x, y)) return 1;
+    }
+    {   /* The channel's bookmarks: a chip opens; "+N" lists the rest; + adds. */
+        int nb = 0;
+        const ocg_bm_chip *bc = ocg_header_bm_chips(&nb);
+        for (int i = 0; i < nb; i++)
+            if (ocg_draw_in_rect(bc[i].r, x, y)) { ocg_dispatch_bookmark_open(hwnd, bc[i].ix); return 1; }
+        if (ocg_draw_in_rect(ocg_header_bm_more(), x, y)) {
+            ocg_dispatch_bookmark_menu(hwnd, -1, ocg_header_bm_more().left, ocg_header_bm_more().bottom + 4);
+            return 1;
+        }
+        if (ocg_draw_in_rect(ocg_header_bm_add(), x, y)) { ocg_dispatch_bookmark_edit(hwnd, -1); return 1; }
+    }
     /* The header's Summarize: its spans, in a menu under it (REQ-310). */
     if (ocg_draw_in_rect(ocg_header_sum_hdr_btn(), x, y) && ocg_ui_sel()) {
         ocg_summary_sum_menu_open(ocg_header_sum_hdr_btn(), ocg_ui_sel());
@@ -1426,6 +1569,16 @@ static int on_click(ocg_window *hwnd, int x, int y) {
         ocg_members_open(hwnd, ocg_ui_sel(), 1);
         return 1;
     }
+    /* A new channel's cards, each the action it names. */
+    if (ocg_ui_sel() && ocg_ui_main_is_conversation()) {
+        const oca_model *em = ocg_ui_model();
+        const oca_channel *ec = em ? oca_model_channel((oca_model *)em, ocg_ui_sel()) : NULL;
+        if (ec && ec->n_msgs == 0) {
+            if (ocg_draw_in_rect(g_empty_cards[0], x, y)) { ocg_members_open(hwnd, ocg_ui_sel(), 1); return 1; }
+            if (ocg_draw_in_rect(g_empty_cards[1], x, y)) { ocg_about_act(hwnd, ec, OCG_ABOUT_ACT_DESC); return 1; }
+            if (ocg_draw_in_rect(g_empty_cards[2], x, y)) { ocg_dispatch_bookmark_edit(hwnd, -1); return 1; }
+        }
+    }
     /* The member chip toggles the roster pane. */
     if (ocg_draw_in_rect(ocg_header_memchip(), x, y)) {
         ocg_ui_show_members_set(!ocg_ui_show_members());
@@ -1436,71 +1589,26 @@ static int on_click(ocg_window *hwnd, int x, int y) {
     if (ocg_ui_tab() == OCG_TAB_ABOUT && ocg_ui_sel()) {
         const oca_model *am = ocg_ui_model();
         const oca_channel *ac = am ? oca_model_channel((oca_model *)am, ocg_ui_sel()) : NULL;
-        if (ac && ocg_draw_in_rect(ocg_about_topic(), x, y)) {
-            ocg_text_field f[1] = { { OCG_FF_TEXT, "Topic", "Shown in the channel header. Leave empty to clear it.", "" } };
-            if (ac->topic) snprintf(f[0].value, sizeof f[0].value, "%s", ac->topic);
-            if (ocg_modal_form_dialog(hwnd, "Set channel topic", f, 1))
-                oca_client_update_channel(ocg_ui_client(), ocg_ui_sel(), OCW_CHUP_TOPIC, f[0].value);
+        if (ac && ocg_draw_in_rect(ocg_about_topic(), x, y))      { ocg_about_act(hwnd, ac, OCG_ABOUT_ACT_TOPIC); return 1; }
+        if (ac && ocg_draw_in_rect(ocg_about_desc(), x, y))       { ocg_about_act(hwnd, ac, OCG_ABOUT_ACT_DESC); return 1; }
+        if (ac && ac->kind == OCW_CHANNEL_KIND_SEARCH && ocg_draw_in_rect(ocg_about_rename(), x, y)) {
+            /* A search channel's creator changes what it searches (SEARCH-CHANNELS.md). */
+            ocg_text_field f[1] = { { OCG_FF_TEXT, "Search", "Everyone in the channel sees what the new search finds, and is told it changed.", "" } };
+            snprintf(f[0].value, sizeof f[0].value, "%s", ac->sc_query);
+            if (ocg_modal_form_dialog(hwnd, "Edit search", f, 1) && f[0].value[0])
+                oca_client_set_search_query(ocg_ui_client(), ocg_ui_sel(), f[0].value);
             return 1;
         }
-        if (ac && ocg_draw_in_rect(ocg_about_desc(), x, y)) {
-            /* Enter is a new line here; Ctrl+Enter saves (OCG_FF_MULTILINE). */
-            ocg_text_field f[1] = { { OCG_FF_MULTILINE, "Description",
-                                "Enter for a new line, Ctrl+Enter to save.", "" } };
-            if (ac->description) snprintf(f[0].value, sizeof f[0].value, "%s", ac->description);
-            if (ocg_modal_form_dialog(hwnd, "Channel description", f, 1))
-                oca_client_update_channel(ocg_ui_client(), ocg_ui_sel(), OCW_CHUP_DESCRIPTION, f[0].value);
-            return 1;
-        }
-        if (ac && ocg_draw_in_rect(ocg_about_rename(), x, y)) {
-            ocg_text_field f[1] = { { OCG_FF_TEXT, "Channel name", "Lowercase, no spaces. The id does not change, so history and membership follow.", "" } };
-            snprintf(f[0].value, sizeof f[0].value, "%s", ac->name ? ac->name : "");
-            if (ocg_modal_form_dialog(hwnd, "Rename channel", f, 1))
-                oca_client_update_channel(ocg_ui_client(), ocg_ui_sel(), OCW_CHUP_RENAME, f[0].value);
-            return 1;
-        }
-        if (ac && ocg_draw_in_rect(ocg_about_hooks(), x, y)) {
-            ocg_ui_close_overlays();
-            oca_client_webhooks(ocg_ui_client(), ocg_ui_sel());
-            return 1;
-        }
-        if (ac && ocg_draw_in_rect(ocg_about_visibility(), x, y)) {
-            char t[400];
-            if (ac->is_public) {
-                snprintf(t, sizeof t,
-                         "Make #%s private?\n\nOnly its members will be able to read it. Anyone "
-                         "who was browsing it without joining loses access, and it disappears "
-                         "from the channel directory. Nothing is deleted, and you can make it "
-                         "public again.", ac->name ? ac->name : "");
-                ocg_modal_confirm_open(hwnd, OCG_CONF_CHANNEL_PRIVATE, ocg_ui_sel(), "Make private?", t, "Make private");
-            } else {
-                /* The dangerous direction gets the danger wording. "You can change it
-                 * back" is true and irrelevant: the history has been read by then. */
-                snprintf(t, sizeof t,
-                         "Make #%s public?\n\nEveryone in this workspace will be able to read it, "
-                         "INCLUDING EVERYTHING ALREADY SAID IN IT, from before it was "
-                         "public. Making it private again does not undo that.",
-                         ac->name ? ac->name : "");
-                ocg_modal_confirm_open(hwnd, OCG_CONF_CHANNEL_PUBLIC, ocg_ui_sel(), "Make public?", t, "Make public");
-            }
-            return 1;
-        }
-        if (ac && ocg_draw_in_rect(ocg_about_archive(), x, y)) {
-            if (ac->archived) {
-                oca_client_update_channel(ocg_ui_client(), ocg_ui_sel(), OCW_CHUP_UNARCHIVE, "");
-            } else {
-                /* Reversible, but it changes the channel for everyone — worth a
-                 * confirm, unlike the topic. */
-                ocg_wch q[320]; char t[240];
-                snprintf(t, sizeof t,
-                         "Archive #%s?\n\nIt becomes read-only and disappears from the sidebar of "
-                         "anyone who is not a member. History stays searchable, and you can "
-                         "unarchive it later.", ac->name ? ac->name : "");
-                (void)q;
-                ocg_modal_confirm_open(hwnd, OCG_CONF_CHANNEL_ARCHIVE, ocg_ui_sel(), "Archive channel?", t, "Archive");
-            }
-            return 1;
-        }
+        if (ac && ocg_draw_in_rect(ocg_about_rename(), x, y))     { ocg_about_act(hwnd, ac, OCG_ABOUT_ACT_RENAME); return 1; }
+        if (ac && ocg_draw_in_rect(ocg_about_hooks(), x, y))      { ocg_about_act(hwnd, ac, OCG_ABOUT_ACT_HOOKS); return 1; }
+        if (ac && ocg_draw_in_rect(ocg_about_visibility(), x, y)) { ocg_about_act(hwnd, ac, OCG_ABOUT_ACT_VISIBILITY); return 1; }
+        if (ac && ocg_draw_in_rect(ocg_about_post_policy(), x, y)) { ocg_about_act(hwnd, ac, OCG_ABOUT_ACT_POST_POLICY); return 1; }
+        if (ac && ocg_draw_in_rect(ocg_about_call_policy(), x, y)) { ocg_about_act(hwnd, ac, OCG_ABOUT_ACT_CALL_POLICY); return 1; }
+        if (ac && ocg_draw_in_rect(ocg_about_feed_add(), x, y))   { ocg_about_act(hwnd, ac, OCG_ABOUT_ACT_FEED_ADD); return 1; }
+        if (ac && ocg_about_feed_remove_at(ac, x, y)) return 1;
+        if (ac && ocg_about_mail_at(hwnd, ac, x, y)) return 1;
+        if (ac && ocg_draw_in_rect(ocg_about_archive(), x, y))    { ocg_about_act(hwnd, ac, OCG_ABOUT_ACT_ARCHIVE); return 1; }
+        if (ac && ocg_draw_in_rect(ocg_about_props(), x, y))      { ocg_chprops_open(hwnd, ac->channel_id, OCG_CHP_ABOUT); return 1; }
     }
     /* A muted person's reaction in the who-reacted pane: Show, this one (SET_USER_MUTE). */
     {
@@ -1516,6 +1624,9 @@ static int on_click(ocg_window *hwnd, int x, int y) {
             if (ocg_ui_client()) { ocg_history_scroll_set(0); oca_client_open_thread(ocg_ui_client(), ocg_ui_sel(), ocg_msgtext_rephits()[i].mid); }
             return 1;
         }
+    /* An app's blocks: a button, a menu, a picker, an input; and the pane's
+     * Submit and Cancel (APPS.md §7.2). Before the message rows. */
+    if (!ocg_ui_modal_open() && ocg_appviews_click(hwnd, (float)x, (float)y)) return 1;
     /* A poll's option: vote for it, or take the vote back (REQ-225); and its
      * "See who voted". Before the message rows, which cover the same pixels. */
     for (int i = 0; i < ocg_msgtext_n_pollhits(); i++)
@@ -1573,6 +1684,7 @@ static int on_click(ocg_window *hwnd, int x, int y) {
         }
     }
     /* Members toggle. */
+    if (ocg_draw_in_rect(ocg_header_name_btn(), x, y) && ocg_ui_sel()) { ocg_chprops_open(hwnd, ocg_ui_sel(), OCG_CHP_ABOUT); return 1; }
     if (ocg_draw_in_rect(ocg_header_members_btn(), x, y)) {
         ocg_ui_show_members_set(!ocg_ui_show_members());
         ocg_composer_layout_composer(hwnd);
@@ -1603,6 +1715,8 @@ static int on_click(ocg_window *hwnd, int x, int y) {
         OCG_MI_ITEM(2, "Save image as");
         OCG_MI_SEP();
         OCG_MI_ITEM(3, "Copy filename");
+        OCG_MI_ITEM(5, oca_model_file_starred(tm, at->id) ? "Unstar" : "Star");
+        if (tm && tmsg->author_id == tm->user_id) OCG_MI_ITEM(4, "Edit description");   /* its uploader's */
         ocg_ui_menu_set(OCG_MENU_THUMB); ocg_menu_headerblock_set(0); ocg_menu_hover_set(-1); ocg_menu_w_set(220);
         ocg_menu_target_set(at->id); ocg_menu_target2_set(0);
         ocg_menu_x_set((float)x); ocg_menu_y_set((float)y);
@@ -1627,6 +1741,7 @@ static int on_click(ocg_window *hwnd, int x, int y) {
                 return 1;
             }
             ocg_ui_lightbox_set(ocg_msgtext_thumb_hits()[i].id);
+            oca_client_file_opened(ocg_ui_client(), ocg_msgtext_thumb_hits()[i].id);
             return 1;
         }
     /* A forward card goes to the message it quotes (REQ-057), through the same
@@ -1664,8 +1779,11 @@ static int on_click(ocg_window *hwnd, int x, int y) {
         return 1;
     }
     if (ocg_composer_ftray_click(hwnd, x, y)) return 1;
+    if (ocg_composer_dmconv_click(x, y)) return 1;
+    if (ocg_composer_ephemeral_click(x, y)) return 1;   /* a message only you see: Dismiss */   /* a DM's proposal: Agree, Decline, Withdraw */
     if (ocg_draw_in_rect(ocg_composer_attach_btn(), x, y)) { ocg_composer_upload_file(hwnd); return 1; }
     if (ocg_draw_in_rect(ocg_composer_video_btn(), x, y)) { ocg_composer_vm_command(hwnd, OCG_VMC_OPEN); return 1; }
+    if (ocg_draw_in_rect(ocg_composer_audio_btn(), x, y)) { ocg_composer_vm_command(hwnd, OCG_VMC_OPEN_AUDIO); return 1; }
     /* Hold the microphone to talk: the press opens it, the release closes it.
      * SDL captures the mouse while a button is down, so the release arrives here
      * wherever the pointer has gone; capturing it again ourselves fought that. */
@@ -1722,7 +1840,7 @@ static int on_click(ocg_window *hwnd, int x, int y) {
     }
     /* A disabled half still CONSUMES the click — it is a button, and a button
      * you can see is not a hole through to whatever is behind it. */
-    if (ocg_draw_in_rect(ocg_composer_sched_btn(), x, y)) { if (ocg_composer_ready()) ocg_composer_sched_menu_open(x, y); return 1; }
+    if (ocg_draw_in_rect(ocg_composer_sched_btn(), x, y)) { if (ocg_composer_ready() || ocg_composer_named_here()) ocg_composer_sched_menu_open(x, y); return 1; }
     if (ocg_draw_in_rect(ocg_composer_send_btn(), x, y))   { ocg_composer_send(); return 1; }
     /* Overlay row clicks (main area only). */
     {
@@ -1730,6 +1848,10 @@ static int on_click(ocg_window *hwnd, int x, int y) {
         if (mm && x > OCG_RAIL_W + OCG_SIDEBAR_W) {
             for (int k = 0; mm->search_open && k < OCG_SF_AFTER; k++)   /* the filters panel */
                 if (ocg_draw_in_rect(ocg_search_sf_r()[k], x, y)) { ocg_search_sf_activate(hwnd, k); return 1; }
+            if (mm->search_open && ocg_draw_in_rect(ocg_search_excluded_btn(), x, y)) {
+                ocg_search_excluded_open(hwnd);
+                return 1;
+            }
             if (mm->search_open && ocg_draw_in_rect(ocg_search_srch_more_btn(), x, y)) {
                 /* The next page continues from the last hit shown, in the order
                  * the hits are in (the core keeps the cursor). */
@@ -1750,6 +1872,14 @@ static int on_click(ocg_window *hwnd, int x, int y) {
                     }
                     return 1;
                 }
+            /* The query saved as a search channel (SEARCH-CHANNELS.md). */
+            for (int k = 0; mm->search_open && mm->search_query[0] && k < 2; k++)
+                if (ocg_draw_in_rect(ocg_search_srch_save(k), x, y)) {
+                    oca_client_create_search_channel(ocg_ui_client(), "", mm->search_query,
+                                                     k ? OCW_SEARCH_SCOPE_PERSONAL : OCW_SEARCH_SCOPE_PUBLIC);
+                    ocg_feedback_confirm(k ? "Saved for you: it is in your channels." : "Saved as a channel: it is in your channels.");
+                    return 1;
+                }
             /* "Search everywhere": the same query, no longer limited. */
             if (mm->search_open && ocg_draw_in_rect(ocg_search_srch_widen(), x, y)) {
                 char q[128];
@@ -1759,7 +1889,8 @@ static int on_click(ocg_window *hwnd, int x, int y) {
                 ocg_ui_invalidate();
                 return 1;
             }
-            if (mm->search_open)
+            if (mm->search_open && ocg_search_click(hwnd, x, y)) return 1;   /* its tabs, and the other kinds' rows */
+            if (mm->search_open && ocg_search_tab() == OCG_STAB_MESSAGES)
                 for (int i = 0; i < ocg_search_n_searchrows(); i++)
                     if ((float)y >= ocg_search_searchrows()[i].top && (float)y < ocg_search_searchrows()[i].bot) {
                         /* Arm the jump BEFORE selecting: ocg_ui_select_channel closes the
@@ -1803,6 +1934,8 @@ static int on_click(ocg_window *hwnd, int x, int y) {
         }
     }
     if (ocg_draw_in_rect(ocg_sidebar_sb_unread_chip(), x, y)) { ocg_ui_command(hwnd, 85); return 1; }
+    if (ocg_checklist_click((float)x, (float)y)) return 1;   /* the setup checklist put away */
+    if (ocg_suggest_click((float)x, (float)y)) return 1;     /* the sidebar's suggestions */
     /* Sidebar channel rows. */
     if (x >= OCG_RAIL_W && x <= OCG_RAIL_W + OCG_SIDEBAR_W) {
         for (int i = 0; i < ocg_shortcuts_n_rows(); i++)
@@ -1811,7 +1944,16 @@ static int on_click(ocg_window *hwnd, int x, int y) {
                     oca_sb_set_collapsed(ocg_menu_sb(), ocg_shortcuts_rows()[i].sec,
                                         (uint8_t)!oca_sb_collapsed_of(ocg_menu_sb(), ocg_shortcuts_rows()[i].sec));
                     ocg_sidebar_opts_save();
+                } else if (ocg_ui_mod_down(OCG_KEY_ALT)) {
+                    /* Alt+click: beside the one open now, in a split (split.h). */
+                    ocg_split_open(hwnd, ocg_shortcuts_rows()[i].cid);
+                    ocg_composer_layout_composer(hwnd);
+                } else if (ocg_ui_mod_down(OCG_KEY_CONTROL) || ocg_ui_mod_down(OCG_KEY_SHIFT)) {
+                    /* Several at once: Ctrl in or out, Shift a range. */
+                    ocg_sidebar_sel_click(ocg_shortcuts_rows()[i].cid, ocg_ui_mod_down(OCG_KEY_CONTROL), ocg_ui_mod_down(OCG_KEY_SHIFT));
+                    ocg_ui_invalidate();
                 } else {
+                    ocg_sidebar_sel_clear();
                     if (ocg_shortcuts_rows()[i].cid != ocg_ui_sel()) ocg_ui_select_channel(ocg_shortcuts_rows()[i].cid);
                     /* From a pane view (Threads, People, Drafts, New Message)
                      * choosing a conversation must also LEAVE the pane:
@@ -1874,7 +2016,33 @@ static int on_click(ocg_window *hwnd, int x, int y) {
 
 /* The tick (every TICK_MS): every client is ticked, the model is read, and
  * whatever changed is asked to paint. */
+/* Each workspace's settings not stored yet, kept by the platform where the
+ * process can be ended before they are sent, under the workspace and the account. */
+static void settings_keep(void) {
+    for (int i = 0; i < ocg_workspaces_n_wss(); i++) {
+        oca_client *c = ocg_workspaces_wss()[i].client;
+        const oca_model *m = c ? oca_client_model(c) : NULL;
+        if (!m || !m->authed || oca_client_keeps_unsaved(c)) continue;
+        char key[300], name[340], *kept = NULL;
+        ocg_workspaces_ws_key(ocg_workspaces_wss()[i].ws, key, sizeof key);
+        snprintf(name, sizeof name, "settings.%s.%llu", key, (unsigned long long)m->user_id);
+        if (!ocg_plat_kept(name, &kept)) return;
+        oca_client_keep_unsaved(c, name, kept, ocg_plat_keep);
+        free(kept);
+    }
+}
+
 static int on_tick(ocg_window *hwnd) {
+    /* The Sent tab's search is the tab's: once you leave the tab or the pane,
+     * it is closed, or the next conversation opened showed its "No matches"
+     * (or your sent messages) in place of the conversation. A search you have
+     * since started yourself is yours and stays. */
+    if (g_sent_q[0] && !(ocg_ui_view() == OCG_VIEW_DRAFTS && ocg_thread_dtab() == OCG_DTAB_SENT)) {
+        const oca_model *sm = ocg_ui_model();
+        if (sm && sm->search_open && !strcmp(sm->search_query, g_sent_q) && ocg_ui_client())
+            oca_client_close_search(ocg_ui_client());
+        g_sent_q[0] = '\0';
+    }
         {
             /* Every workspace is ticked, not just the one on screen — that is
              * the whole point of multi-workspace. A background workspace drains its
@@ -1884,6 +2052,7 @@ static int on_tick(ocg_window *hwnd) {
                     oca_client_tick(ocg_workspaces_wss()[wi].client);
             /* And the sign-in attempt, which is not in a slot yet. */
             if (ocg_workspaces_si_client()) oca_client_tick(ocg_workspaces_si_client());
+            ocg_workspaces_found_tick(hwnd);
             ocg_workspaces_wsp_tick(hwnd);
             /* The toolbar tooltip's dwell: nothing repaints while the pointer
              * rests, so the tick fires the one paint that reveals it. */
@@ -1904,7 +2073,7 @@ static int on_tick(ocg_window *hwnd) {
             /* Poll the attempt's outcome HERE, not only in the client-gated
              * block below: signing in from the signed-out state has no client,
              * and gating the poll on one left that sign-in on "Signing in…"
-             * forever — success, failure and the timeout all unread. */
+             * forever — success and failure both unread. */
             if (!ocg_ui_client() && ocg_ui_view() == OCG_VIEW_SIGNIN && ocg_workspaces_si_connecting()) ocg_workspaces_signin_poll(hwnd);
             /* The window is created hidden when connecting, so the settings can
              * place it where it was left. Shown here if they never arrive --
@@ -1923,6 +2092,8 @@ static int on_tick(ocg_window *hwnd) {
         }
         if (ocg_ui_client()) {
             oca_client_tick(ocg_ui_client());
+            settings_keep();
+            ocg_appviews_tick(hwnd);                 /* an external select's options, come */
             ocg_messagemenu_downloads_tick(ocg_ui_model());
             /* The conversation on screen, scrolled to its end, in the window
              * the user is looking at, is read: what the badge counted has been
@@ -1930,19 +2101,35 @@ static int on_tick(ocg_window *hwnd) {
              * arrived (nothing is loaded yet), so without this the history then
              * counted itself unread under the reader's eyes, and the row went
              * bold with a number while they were in it. */
+            if (ocg_msgtext_unread_hold() && ocg_msgtext_unread_hold() != ocg_ui_sel()) ocg_msgtext_unread_hold_set(0);   /* left it */
+            if (ocg_dispatch_win_front(hwnd)) ocg_dispatch_read_tick();   /* what has been on screen, read */
             if (ocg_ui_sel() && ocg_ui_transcript_shell() && ocg_history_scroll() == 0 && !ocg_composer_edit_msg() && !ocg_draw_preview() &&
-                ocg_dispatch_win_front(hwnd)) {
+                ocg_msgtext_unread_hold() != ocg_ui_sel() && !ocg_dispatch_read_holding(ocg_ui_sel()) && ocg_dispatch_win_front(hwnd)) {
                 const oca_model *vm = ocg_ui_model();
                 const oca_channel *vc = vm && vm->authed ? oca_model_channel((oca_model *)vm, ocg_ui_sel()) : NULL;
-                if (vc && vc->unread > 0 && vc->high_water > vc->read_marker)
+                if (vc && vc->unread > 0)   /* the server's count too, when it comes after what it counts was read */
                     oca_client_mark_read(ocg_ui_client(), ocg_ui_sel());
             }
             ocg_composer_ftray_tick(hwnd);        /* uploads in the composer's tray */
+            ocg_members_created_tick(hwnd);       /* a channel just made: opened, adding people */
+            ocg_members_dm_exists_tick(ocg_ui_model());
+            ocg_admin_members_tick();             /* a bulk change's next member */
             ocg_toasts_nt_tick();               /* the notification window expires on this tick too */
             ocg_calls_call_tick(hwnd);         /* a start waiting on a member list */
+            if (oca_focus_expired(ocg_ui_focus(), ocg_ui_wall_ms())) ocg_ui_command(hwnd, OCG_CMD_FOCUS_END);   /* focus's time up */
+            {   /* Away when idle, and back on the next input (oca_idle_presence). */
+                const oca_model *im = ocg_ui_model();
+                if (im && im->authed) {
+                    int act = oca_idle_presence(ocg_plat_idle_ms(), ocg_prefs_away_idle_min(),
+                                                ocg_ui_away_manual(), ocg_ui_away_auto());
+                    if (act == OCA_IDLE_AWAY) { oca_client_set_presence(ocg_ui_client(), OCW_PRESENCE_AWAY); ocg_ui_away_auto_set(1); }
+                    else if (act == OCA_IDLE_ONLINE) { oca_client_set_presence(ocg_ui_client(), OCW_PRESENCE_ONLINE); ocg_ui_away_auto_set(0); }
+                }
+            }
             ocg_composer_bc_tick();               /* and a broadcast send (REQ-221) */
             ocg_about_whatsnew_tick();         /* What's new: the release notes, once they are in */
             ocg_calls_pdm_tick(hwnd);          /* private DMs: invitations, arrivals, endings */
+            ocg_tidy_tick(hwnd);               /* channels not visited in a while: offered once */
             /* The call view's duration, levels and speaking rings move without
              * any event to repaint on. */
             if (ocg_ui_view() == OCG_VIEW_CALL || ocg_ui_call_here(ocg_ui_model())) ocg_ui_invalidate();
@@ -2032,7 +2219,11 @@ static int on_tick(ocg_window *hwnd) {
             const oca_model *m = oca_client_model(ocg_ui_client());
             /* A sign-in failure belongs in the card, not a toast — suppress the
              * toast channel while the sign-in view owns the window. */
-            if (ocg_ui_view() == OCG_VIEW_SIGNIN) { if (ocg_workspaces_si_connecting()) ocg_workspaces_signin_poll(hwnd); }
+            if (ocg_ui_view() == OCG_VIEW_SIGNIN) {
+                if (ocg_workspaces_si_connecting()) ocg_workspaces_signin_poll(hwnd);
+                /* A sign-in that finished put its client in front: what follows is its. */
+                m = oca_client_model(ocg_ui_client());
+            }
             else ocg_toasts_toast_tick(m);
             {   /* The workspace on screen met a certificate to judge (ARCH-10). */
                 static oca_client *cert_for;
@@ -2040,6 +2231,7 @@ static int on_tick(ocg_window *hwnd) {
                 if (cert_for != ocg_ui_client()) { cert_for = ocg_ui_client(); cert_seen = 0; }
                 ocg_workspaces_cert_tick(hwnd, ocg_ui_client(), ocg_workspaces_cur_ws(), &cert_seen);
             }
+            ocg_workspaces_moved_tick(m);
             ocg_workspaces_remember_tick(m);
             if (m) ocg_admin_groups_roster_tick(m);
             ocg_workspaces_osn_withdraw_read();
@@ -2084,11 +2276,11 @@ static int on_tick(ocg_window *hwnd) {
             /* ...unless a New Message is waiting to be SENT into it (REQ-229).
              * This block clears the pending set, so it consumed the arrival and
              * the message never went. */
+            ocg_composer_newmsg_email_tick(m);
             if (ocg_composer_n_group_pending() && !ocg_composer_nm_pending()) {
                 const oca_channel *ng = ocg_dms_group_dm_with(m, ocg_composer_group_pending(), ocg_composer_n_group_pending());
                 if (ng) {
                     ocg_composer_n_group_pending_set(0);
-                    ocg_ui_dm_compose_set(0);
                     ocg_ui_view_set(OCG_VIEW_HOME);
                     ocg_ui_select_channel(ng->channel_id);
                     ocg_composer_layout_composer(hwnd);
@@ -2096,7 +2288,7 @@ static int on_tick(ocg_window *hwnd) {
             }
             if (ocg_dms_dm_pending()) {
                 const oca_channel *nd = ocg_dms_dm_with(m, ocg_dms_dm_pending());
-                if (nd) { ocg_dms_dm_pending_set(0); ocg_ui_dm_compose_set(0); ocg_dms_pick_clear(); ocg_ui_select_channel(nd->channel_id);
+                if (nd) { ocg_dms_dm_pending_set(0); ocg_ui_select_channel(nd->channel_id);
                           ocg_ui_invalidate(); }
             }
             /* A New Message addressed to people had to wait for the DM to be
@@ -2112,6 +2304,7 @@ static int on_tick(ocg_window *hwnd) {
                 ocg_composer_nm_pending_set(NULL);
                 ocg_composer_nm_wait_uid_set(0); ocg_composer_n_group_pending_set(0);
                 ocg_composer_open_new_message(hwnd);
+                ocg_composer_ftray_nm_back(0, 0);
                 ocg_composer_ed_set_md(back);
                 free(back);
                 ocg_composer_ed_changed(hwnd);
@@ -2128,6 +2321,7 @@ static int on_tick(ocg_window *hwnd) {
                     ocg_composer_nm_pending_set(NULL);
                     ocg_composer_nm_pending_when_set(0);
                     ocg_composer_nm_wait_uid_set(0); ocg_composer_n_group_pending_set(0);
+                    ocg_composer_ftray_nm_opened(ncid);
                     /* Follow the message into its conversation only if the user
                      * is still where they pressed send. Doing it unconditionally
                      * yanked them out of whatever they had started reading in the
@@ -2214,11 +2408,15 @@ static int on_tick(ocg_window *hwnd) {
                         g_notify_hw[slot].slot = wi;
                         g_notify_hw[slot].cid = c->channel_id;
                         g_notify_hw[slot].seen = c->high_water;
+                        g_notify_hw[slot].listed_at = c->last_message_at;
                         continue;                      /* first sighting: record only */
                     }
                     uint64_t prev = g_notify_hw[slot].seen;
                     g_notify_hw[slot].seen = c->high_water;
                     if (!g_notify_primed || c->high_water <= prev) continue;
+                    /* What the list had counted, loaded late, was there before. */
+                    prev = oca_model_notify_mark(c, prev, g_notify_hw[slot].listed_at);
+                    if (c->high_water <= prev) continue;
 
                     /* ANNOUNCE FIRST, and deliberately BEFORE the "you are
                      * reading it" test below (ARCH-99). That test is right for a
@@ -2469,20 +2667,35 @@ static int on_tick(ocg_window *hwnd) {
             }
             /* A token minted: shown once, in Admin > Agents. */
             if (m->agent_token[0]) { ocg_admin_agents_take_token(); ocg_ui_invalidate(); }
+            /* Something asked for waits for the server's memory: said once each time. */
+            {
+                static uint32_t heavy_seen;
+                if (m->heavy_queued_seq != heavy_seen) {
+                    heavy_seen = m->heavy_queued_seq;
+                    ocp_fb_show(ocg_feedback_fb(), OCP_FB_NOTICE, m->heavy_queued_kind == OCW_HEAVY_KIND_EXPORT
+                                ? "The server is busy: the compatible copy will be made when there is room."
+                                : "The server is busy: reading aloud will start when there is room.",
+                                NULL, 0, ocg_feedback_now());
+                    ocg_ui_invalidate();
+                }
+            }
             /* A webhook's secret: shown once, in Admin > Webhooks. */
             if (m->outwh_secret[0]) { ocg_admin_webhooks_take_secret(); ocg_ui_invalidate(); }
-                        /* An inline image arrived: decode and cache it. */
+            if (m->app_secrets_install || m->app_refusal[0]) ocg_apps_tick();
+            ocg_lightbox_watch();
+            /* An inline image arrived: decode and cache it. */
             {
                 uint64_t fid = 0; size_t flen = 0;
                 uint8_t frung = 0;
-                uint8_t *fd = oca_model_take_image((oca_model *)m, &fid, &flen, &frung);
-                if (fd && !frung && ocg_composer_vm_take_bytes(fid, fd, flen)) {
+                uint8_t *fd;
+                while ((fd = oca_model_take_image((oca_model *)m, &fid, &flen, &frung)) != NULL) {
+                if (!frung && ocg_composer_vm_take_bytes(fid, fd, flen)) {
                     ocg_ui_invalidate();   /* a video, now owned by the cache */
-                } else if (fd && !frung && fid == ocg_msgtext_snip_pending()) {
+                } else if (!frung && fid == ocg_msgtext_snip_pending()) {
                     ocg_msgtext_snip_store(fid, fd, flen);   /* a snippet's text (REQ-226) */
                     ocg_msgtext_snip_pending_set(0);
                     ocg_ui_invalidate();
-                } else if (fd) {
+                } else {
                     /* An image at the rung it was asked for (ARCH-137), or an
                      * original: cached under the key it was asked by. */
                     uint64_t key = frung ? OCG_IMG_KEY(fid, frung) : fid;
@@ -2491,29 +2704,27 @@ static int on_tick(ocg_window *hwnd) {
                     if (ocg_draw_thumb_pending() == key) ocg_draw_thumb_pending_set(0);
                     ocg_ui_invalidate();
                 }
+                }
             }
-            /* A fetch that never came back — a reclaimed or oversized image.
-             * Mark it so the transcript stops asking on every frame. */
+            {   /* A fetch that ended with nothing to show -- a file reclaimed, refused
+                 * or damaged: marked, so nothing asks again on every frame. The core
+                 * answers every fetch, so this is never guessed at from how long one
+                 * has taken. */
+                uint64_t mid; uint8_t mrung;
+                while (oca_model_take_missing((oca_model *)m, &mid, &mrung)) {
+                    if (!mrung && mid == ocg_msgtext_snip_pending()) ocg_msgtext_snip_missed(mid);
+                    else if (mrung || !ocg_composer_vm_missed(mid)) ocg_draw_thumb_missed(mrung ? OCG_IMG_KEY(mid, mrung) : mid);
+                    ocg_ui_invalidate();
+                }
+            }
             ocg_composer_vm_tick(hwnd, m);
+            ocg_composer_clip_tick();
             ocg_voice_listen_tick(hwnd, m);            /* talking mode (ARCH-111) */
             ocg_composer_dict_tick(hwnd, m);              /* voice input (REQ-296) */
+            ocg_dispatch_keyring_tick(m);                 /* a sign-in the keyring did not keep */
+            ocg_dispatch_invitee_tick(m);                 /* someone I invited joined: say hello */
+            ocg_dispatch_refused_tick(m);                 /* a message refused: its text back */
             ocg_voice_preview_tick(m);                 /* a voice being chosen (REQ-292) */
-            /* Transfers queue in the core, so a thumbnail waiting behind a video
-             * download is late, not lost: the clock only runs while nothing
-             * else is moving. */
-            if (ocg_draw_thumb_pending() && m->xfer_phase == 0 && m->xfer_tag && m->xfer_tag != ocg_draw_thumb_pending() &&
-                m->xfer_done < m->xfer_total)
-                ocg_draw_thumb_deadline_set(ocg_ui_now_ms() + 8000);
-            if (ocg_msgtext_snip_pending() && ocg_ui_now_ms() > ocg_msgtext_snip_deadline()) {   /* a snippet that never came */
-                if (ocg_msgtext_n_snip_failed() < OCG_MSGTEXT_SNIP_FAILED_MAX)
-                    { ocg_msgtext_snip_failed()[ocg_msgtext_n_snip_failed()] = ocg_msgtext_snip_pending(); ocg_msgtext_n_snip_failed_set(ocg_msgtext_n_snip_failed() + 1); }
-                ocg_msgtext_snip_pending_set(0);
-                ocg_ui_invalidate();
-            }
-            if (ocg_draw_thumb_pending() && ocg_ui_now_ms() > ocg_draw_thumb_deadline()) {
-                if (ocg_draw_n_thumb_missing() < OCG_THUMB_CACHE) { ocg_draw_thumb_missing()[ocg_draw_n_thumb_missing()] = ocg_draw_thumb_pending(); ocg_draw_n_thumb_missing_set(ocg_draw_n_thumb_missing() + 1); }
-                ocg_draw_thumb_pending_set(0);
-            }
             /* Resolve an in-flight history page. Older messages land ABOVE the
              * view, and scroll is measured from the bottom, so the reading
              * position stays put on its own — nothing to compensate for.
@@ -2529,11 +2740,36 @@ static int on_tick(ocg_window *hwnd) {
                     ocg_msgtext_hist_pending_chan_set(0);
                 }
             }
+            ocg_palette_move_tick(m);
+            ocg_tour_tick(m);                  /* the first run's tour, once the settings say */
+            ocg_admin_emoji_add_tick(m);
             /* An armed jump the transcript could not resolve: the message is
              * outside the loaded window. Ask for the messages AROUND it once
              * (REQ-232/ARCH-96) and give it another window to land — every
              * surface that points at a message (pins, files, activity, saved,
              * search) used to dead-end here with an apology. */
+            /* Asked for, and answered from another channel: the message was moved
+             * (REQ-053), and the daemon gave it where it is now. It is opened
+             * there, if this person can read it: waiting for it in the channel
+             * the link named ended in "Could not find that message." */
+            if (ocg_history_jump_mid() && ocg_history_jump_fetched() == ocg_history_jump_mid()) {
+                uint64_t jm = ocg_history_jump_mid(), there = 0;
+                for (size_t ci = 0; ci < m->n_channels && !there; ci++) {
+                    const oca_channel *jc = &m->channels[ci];
+                    if (jc->channel_id == ocg_ui_sel()) continue;
+                    for (size_t k = 0; k < jc->n_msgs; k++) if (jc->msgs[k].message_id == jm) { there = jc->channel_id; break; }
+                }
+                if (there) {
+                    ocg_ui_view_set(OCG_VIEW_HOME);
+                    ocg_ui_select_channel(there);
+                    ocg_history_jump_mid_set(jm);
+                    ocg_history_jump_fetched_set(jm);
+                    ocg_history_jump_deadline_set(ocg_ui_now_ms() + 4000);
+                    ocg_ui_select_tab(OCG_TAB_MESSAGES);
+                    ocg_composer_layout_composer(hwnd);
+                    ocg_ui_invalidate();
+                }
+            }
             if (ocg_history_jump_mid() && ocg_ui_now_ms() > ocg_history_jump_deadline()) {
                 if (!ocg_history_jump_fetched() && ocg_ui_sel()) {
                     ocg_history_jump_fetched_set(ocg_history_jump_mid());
@@ -2558,8 +2794,10 @@ static int on_tick(ocg_window *hwnd) {
                 if (m->reminder_seq != rem_seen) {
                     rem_seen = m->reminder_seq;
                     const oca_channel *rc = oca_model_channel((oca_model *)m, m->reminder_channel);
-                    char note[160];
-                    if (rc && rc->kind != OCW_CHANNEL_KIND_DM && rc->name && rc->name[0])
+                    char note[OCW_TODO_TEXT_MAX + 40];
+                    if (m->reminder_todo)   /* one of my to-dos (REQ-231) */
+                        snprintf(note, sizeof note, "Reminder: %s", m->reminder_todo_text);
+                    else if (rc && rc->kind != OCW_CHANNEL_KIND_DM && rc->name && rc->name[0])
                         snprintf(note, sizeof note, "Reminder: a message you saved in #%s.", rc->name);
                     else
                         snprintf(note, sizeof note, "Reminder: a message you saved. It is in Activity.");
@@ -2568,6 +2806,7 @@ static int on_tick(ocg_window *hwnd) {
             }
             ocg_history_hist_track();
             ocg_ui_rail_opts_load(m);                 /* the rail's order, as it changes */
+            ocg_suggest_tick(m);
             /* Channel colours: whenever the stored value changes, from this
              * device's own save coming back or another device's. */
             {
@@ -2579,8 +2818,9 @@ static int on_tick(ocg_window *hwnd) {
                     ocg_ui_invalidate();
                 }
             }
-            /* The settings bucket arrives a beat after auth; fold it in once. */
-            if (g_sb_settings_pending && oca_model_setting(m, OCG_SB_SETTING_KEY)) {
+            /* The settings bucket arrives a beat after auth; fold it in once,
+             * when all of it is here: the sidebar's are several. */
+            if (g_sb_settings_pending && m->settings_synced && oca_model_setting(m, oca_sidebar_key(0))) {
                 ocg_sidebar_opts_load(m);
                 g_sb_settings_pending = 0;
                 ocg_ui_invalidate();
@@ -2596,6 +2836,12 @@ static int on_tick(ocg_window *hwnd) {
              * are any, and then a save asked for in the meantime, which now
              * carries them. */
             if (g_prefs_pending && m->settings_synced && !oca_model_setting(m, OCG_PREFS_SETTING_KEY)) {
+                ocg_prefs_load_audio_prefs(m);   /* their own settings, kept without the rest */
+                ocg_prefs_load_sidebar(m);       /* its own setting, kept without the rest */
+                ocg_prefs_load_read(m);          /* their own settings, kept without the rest */
+                ocg_prefs_load_status_call(m);   /* its own setting, kept without the rest */
+                ocg_prefs_load_away_idle(m);     /* its own setting, kept without the rest */
+                ocg_prefs_load_emoji_text(m);    /* its own setting, kept without the rest */
                 g_prefs_pending = 0;
                 ocg_prefs_read_set(1);
                 if (ocg_prefs_save_held()) { ocg_prefs_save_held_set(0); ocg_prefs_save(); }
@@ -2718,9 +2964,14 @@ static int on_tick(ocg_window *hwnd) {
                 ocg_ui_invalidate();
                 return 0;
             }
+            ocg_calls_device_due_show(hwnd);                          /* a device card the call's poll found due */
             if (ocg_members_await_invite() && m->invite_token[0]) {   /* show the invitation once */
                 ocg_members_await_invite_set(0);
                 ocg_workspaces_show_invitation(hwnd, m);
+            }
+            if (ocg_members_await_batch() && oca_model_invite_batch_done(m)) {   /* several: one result */
+                ocg_members_await_batch_set(0);
+                ocg_workspaces_show_invitations(hwnd, m);
             }
             if (ocg_members_await_reset() && m->reset_token[0]) {      /* show the reset once */
                 ocg_members_await_reset_set(0);
@@ -2763,6 +3014,7 @@ static int on_wheel(ocg_window *hwnd, int px_x, int px_y, float units, int notch
     wpt.x = (int32_t)OCG_DIPF(wpt.x); wpt.y = (int32_t)OCG_DIPF(wpt.y);
     float dy = units * 48.0f;
     (void)notches;
+        if (ocg_menu_scroll_by(-dy)) { ocg_ui_invalidate(); return 0; }   /* a menu longer than the window */
         const oca_model *wm = ocg_ui_model();
         /* The Calls list, and a call's page beside it or alone. */
         if (ocg_ui_view() == OCG_VIEW_CALLS && ocg_draw_in_rect(ocg_calls_home_list(), (float)wpt.x, (float)wpt.y)) {
@@ -2886,6 +3138,8 @@ static int on_wheel(ocg_window *hwnd, int px_x, int px_y, float units, int notch
             ocg_sidebar_sb_scroll_set(ocg_sidebar_sb_scroll() - dy);
             if (ocg_sidebar_sb_scroll() < 0) ocg_sidebar_sb_scroll_set(0);
             if (ocg_sidebar_sb_scroll() > maxs) ocg_sidebar_sb_scroll_set(maxs);
+        } else if (ocg_split_over((float)wpt.x, (float)wpt.y)) {
+            ocg_split_scroll(dy);
         } else if (wm && wm->thread_open) {
             ocg_msgtext_thr_scroll_set(ocg_msgtext_thr_scroll() + dy);
             if (ocg_msgtext_thr_scroll() < 0) ocg_msgtext_thr_scroll_set(0);
@@ -2902,10 +3156,14 @@ static int on_wheel(ocg_window *hwnd, int px_x, int px_y, float units, int notch
             ocg_about_scroll_set(ocg_about_scroll() - dy);
             if (ocg_about_scroll() < 0) ocg_about_scroll_set(0);
             if (ocg_about_scroll() > ocg_about_max()) ocg_about_scroll_set(ocg_about_max());
-        } else if (ocg_ui_view() == OCG_VIEW_LATER || ocg_ui_view() == OCG_VIEW_FILES) {
-            /* The Later and Files lists share the overlay offset (OCG_OVL_LATER /
-             * OCG_OVL_FILES), so the wheel has to reach it here or they scroll only by
-             * the keyboard — which is to say, not at all. */
+        } else if (ocg_ui_view() == OCG_VIEW_LATER || ocg_ui_view() == OCG_VIEW_FILES ||
+                   ocg_ui_view() == OCG_VIEW_THREADS || ocg_ui_view() == OCG_VIEW_DRAFTS ||
+                   ocg_ui_view() == OCG_VIEW_DIRECTORY ||
+                   (ocg_ui_view() == OCG_VIEW_ADMIN && ocg_emoji_adm_tab() != OCG_ADM_AUDIT)) {
+            /* The Later, Files, Threads, Drafts, People and Admin lists share the overlay offset
+             * (OCG_OVL_*), so the wheel has to reach it here or they scroll only by
+             * the keyboard — which is to say, not at all. Admin's audit log pages
+             * older entries in as well, below. */
             ocg_draw_ovl_scroll_set(ocg_draw_ovl_scroll() - dy);
             if (ocg_draw_ovl_scroll() < 0) ocg_draw_ovl_scroll_set(0);
             if (ocg_draw_ovl_scroll() > ocg_draw_ovl_max()) ocg_draw_ovl_scroll_set(ocg_draw_ovl_max());
@@ -2937,6 +3195,11 @@ static int on_wheel(ocg_window *hwnd, int px_x, int px_y, float units, int notch
 
 static int on_dblclk(ocg_window *hwnd, int mx, int my) {
     if (my < 0) return on_click(hwnd, mx, my);   /* the top bar: a second press */
+    if (!ocg_ui_any_overlay(ocg_ui_model()) && ocg_draw_in_rect(side_strip(), (float)mx, (float)my)) {
+        g_side_drag = 0;                         /* the edge, twice: back to 250 */
+        ocg_ui_command(hwnd, OCG_CMD_SIDEBAR_RESET);
+        return 0;
+    }
     if (ocg_composer_pastechoice_click(hwnd, (float)mx, (float)my)) { ocg_ui_invalidate(); return 0; }
     if (ocg_field_fields_mouse(3, (float)mx, (float)my)) { ocg_ui_invalidate(); return 0; }
         g_dbl_ms = ocg_ui_now_ms(); g_dbl_x = mx; g_dbl_y = my;
@@ -2982,8 +3245,20 @@ static int on_dblclk(ocg_window *hwnd, int mx, int my) {
 }
 
 static int on_lbutton_down(ocg_window *hwnd, int mx, int my) {
+    if (ocg_tour_open() && !ocg_ui_modal_open() && !ocg_ui_pal_open() && ocg_tour_click((float)mx, (float)my)) return 0;   /* the tour is in front */
     ocg_search_sf_focus_set(-1);                    /* a press anywhere: the panel lets the keys go */
+    if (!ocg_ui_pointer_blocked() && ocg_calls_draw_down((float)mx, (float)my)) { ocg_ui_invalidate(); return 0; }   /* drawing on a share */
+    if (!ocg_ui_any_overlay(ocg_ui_model()) && ocg_draw_in_rect(side_strip(), (float)mx, (float)my)) {
+        g_side_drag = 1;                            /* the sidebar's edge: resize it */
+        SDL_CaptureMouse(true);
+        return 0;
+    }
     if (ocg_composer_pastechoice_click(hwnd, (float)mx, (float)my)) { ocg_ui_invalidate(); return 0; }
+    if (!ocg_ui_pointer_blocked() && ocg_split_press((float)mx, (float)my)) {   /* the split pane's (split.h) */
+        ocg_composer_layout_composer(hwnd);
+        ocg_ui_invalidate();
+        return 0;
+    }
     if (ocg_field_fields_mouse(0, (float)mx, (float)my)) { ocg_ui_invalidate(); return 0; }
         /* The members pane's picker keeps the keys only while the pointer stays
          * with it: a click anywhere else lets them go -- here, ahead of the
@@ -3034,6 +3309,22 @@ static int on_lbutton_down(ocg_window *hwnd, int mx, int my) {
 }
 
 static int on_mouse_move(ocg_window *hwnd, int mx, int my) {
+    if (ocg_calls_draw_move((float)mx, (float)my)) return 0;
+    if (g_side_drag) {                              /* live, as the edge moves */
+        ocg_ui_sidebar_pts_set(((float)mx - OCG_RAIL_W) / (ocg_ui_shell_scale() > 0 ? ocg_ui_shell_scale() : 1.0f));
+        ocg_messagemenu_cursor_want(3);
+        ocg_composer_layout_composer(hwnd);
+        ocg_ui_invalidate();
+        return 0;
+    }
+    {   /* The split's divider, dragged. */
+        ocg_irect rc; ocg_ui_client_rect(hwnd, &rc);
+        float cw = OCG_DIPF(rc.right - rc.left);
+        if (ocg_split_drag((float)mx, OCG_RAIL_W + OCG_SIDEBAR_W, cw - ocg_ui_members_w(cw))) {
+            ocg_composer_layout_composer(hwnd);
+            return 0;
+        }
+    }
     if (ocg_field_fields_mouse(1, (float)mx, (float)my)) { ocg_ui_invalidate(); return 0; }
         /* Hand over a link, I-BEAM over the composer's text: the ocg_field is a
          * custom control, so nothing else will ever ask for the text cursor —
@@ -3045,7 +3336,8 @@ static int on_mouse_move(ocg_window *hwnd, int mx, int my) {
             ((ocg_ui_main_is_conversation() && ocg_draw_in_rect(ocg_composer_ed_box(), (float)mx, (float)my)) ||
              (ocg_ui_view() == OCG_VIEW_NEWMSG && (ocg_draw_in_rect(ocg_composer_nm_ed(), (float)mx, (float)my) ||
                                         ocg_draw_in_rect(ocg_composer_tgt_box(), (float)mx, (float)my))));
-        ocg_messagemenu_cursor_want(g_link_hover[0] || g_chan_hover ? 2 : over_text ? 1 : 0);
+        int over_edge = !ocg_ui_pointer_blocked() && ocg_draw_in_rect(side_strip(), (float)mx, (float)my);
+        ocg_messagemenu_cursor_want(over_edge ? 3 : g_link_hover[0] || g_chan_hover ? 2 : over_text ? 1 : 0);
         /* Recorded before anything consumes the message, so shared chrome can ask
          * where the pointer is without every widget tracking its own hover. */
         if (mx != ocg_draw_mouse_x() || ocg_draw_mouse_y() != my) {
@@ -3124,7 +3416,7 @@ static int on_mouse_move(ocg_window *hwnd, int mx, int my) {
         }
         {   /* Send split-button hover, same reasoning as above: two
              * rects, asked every move, kept out of the surface hover machine. */
-            int sh2 = (ocg_ui_pointer_blocked() || !ocg_composer_ready()) ? 0
+            int sh2 = (ocg_ui_pointer_blocked() || !(ocg_composer_ready() || ocg_composer_named_here())) ? 0
                     : ocg_draw_in_rect(ocg_composer_send_btn(),  (float)mx, (float)my) ? 1
                     : ocg_draw_in_rect(ocg_composer_sched_btn(), (float)mx, (float)my) ? 2 : 0;
             if (sh2 != ocg_composer_send_hover()) { ocg_composer_send_hover_set(sh2); ocg_ui_invalidate(); }
@@ -3213,7 +3505,7 @@ static int on_mouse_move(ocg_window *hwnd, int mx, int my) {
             /* Dropdown-menu hover. */
             int h = -1;
             for (int i = 0; i < ocg_menu_n_mirows(); i++)
-                if ((float)my >= ocg_menu_mirows()[i].top && (float)my < ocg_menu_mirows()[i].bot &&
+                if (ocg_menu_in_view((float)my) && (float)my >= ocg_menu_mirows()[i].top && (float)my < ocg_menu_mirows()[i].bot &&
                     (float)mx >= ocg_menu_x() && (float)mx < ocg_menu_x() + ocg_menu_w()) {
                     /* map row index back to item index for hover highlight */
                     h = i; break;
@@ -3304,8 +3596,6 @@ static int on_mouse_move(ocg_window *hwnd, int mx, int my) {
             if (!ocg_ui_pointer_blocked()) {
                 for (int i = 0; i < ocg_sidebar_n_dmrows(); i++)
                     if (ocg_draw_in_rect(ocg_sidebar_dmrows()[i].r, (float)mx, (float)my)) { dh = ocg_sidebar_dmrows()[i].cid; break; }
-                for (int i = 0; i < ocg_dms_n_pickrows() && !dh; i++)
-                    if (ocg_draw_in_rect(ocg_dms_pickrows()[i].r, (float)mx, (float)my)) { dh = ocg_dms_pickrows()[i].uid; break; }
             }
             if (dh != ocg_dms_dm_hover()) { ocg_dms_dm_hover_set(dh); ocg_ui_invalidate(); }
             /* Tab strip hover. */
@@ -3336,6 +3626,15 @@ static int on_mouse_move(ocg_window *hwnd, int mx, int my) {
 }
 
 static int on_lbutton_up(ocg_window *hwnd, int mx, int my) {
+    if (ocg_calls_draw_up()) return 0;
+    if (g_side_drag) {                              /* the width chosen: kept */
+        g_side_drag = 0;
+        SDL_CaptureMouse(false);
+        ocg_ui_sidebar_save();
+        ocg_ui_invalidate();
+        return 0;
+    }
+    if (ocg_split_release()) { ocg_composer_layout_composer(hwnd); ocg_ui_invalidate(); return 0; }
     if (ocg_field_fields_mouse(2, (float)mx, (float)my)) { ocg_ui_invalidate(); return 0; }
         if (ocg_composer_dict_hold() == OCG_DH_MOUSE) { ocg_composer_dict_ptt_up(hwnd, OCG_DH_MOUSE); return 0; }
         if (ocg_composer_ed_dragging()) { ocg_composer_ed_mouse_up(); ocg_ui_invalidate(); return 0; }
@@ -3368,6 +3667,19 @@ static int on_lbutton_up(ocg_window *hwnd, int mx, int my) {
 }
 
 static int on_key_down(ocg_window *hwnd, int wp) {
+    if (!ocg_ui_modal_open() && !ocg_ui_pal_open() && ocg_tour_key(wp)) return 0;   /* the tour: Enter on, Esc skips */
+    /* The sign-in card with no field to hold the keys -- the step after the
+     * address, or the wait for the browser -- still takes its own: Enter goes
+     * on, Esc goes back or cancels, and Ctrl+C copies the link it waits on. */
+    if (ocg_ui_view() == OCG_VIEW_SIGNIN && !ocg_ui_modal_open() && !ocg_field_focus()) {
+        if (wp == 'C' && ocg_ui_mod_down(OCG_KEY_CONTROL) && ocg_workspaces_si_connecting() && ocg_workspaces_si_browser()) {
+            ocg_workspaces_signin_copy_link(); ocg_ui_invalidate(); return 0;
+        }
+        if ((wp == OCG_KEY_RETURN || wp == OCG_KEY_ESCAPE) &&
+            ocg_workspaces_si_key(NULL, wp, ocg_ui_mod_down(OCG_KEY_CONTROL), ocg_ui_mod_down(OCG_KEY_SHIFT))) {
+            ocg_ui_invalidate(); return 0;
+        }
+    }
         /* The paste chooser takes its keys first: it is the question open at
          * the caret, and Esc there pastes nothing rather than closing a pane. */
         if (ocg_composer_pastechoice_key(hwnd, wp)) { ocg_ui_invalidate(); return 0; }
@@ -3385,6 +3697,7 @@ static int on_key_down(ocg_window *hwnd, int wp) {
         }
         if (OCG_VM_UP() && ocg_composer_vm_key(hwnd, wp)) { ocg_ui_invalidate(); return 0; }
         if (wp == OCG_KEY_ESCAPE && ocg_ui_lightbox()) { ocg_ui_lightbox_set(0); ocg_ui_invalidate(); return 0; }
+        if (ocg_ui_lightbox() && ocg_lightbox_pdf_key(wp)) return 0;
         if (ocg_ui_lightbox() && (wp == OCG_KEY_LEFT || wp == OCG_KEY_RIGHT)) { ocg_lightbox_lb_step(wp == OCG_KEY_LEFT ? -1 : +1); return 0; }
         if (ocg_ui_lightbox() && wp == OCG_KEY_RETURN) { ocg_lightbox_lb_play(hwnd); ocg_ui_invalidate(); return 0; }
         /* Esc pops the context pane back to the member list before it reaches
@@ -3394,13 +3707,16 @@ static int on_key_down(ocg_window *hwnd, int wp) {
          * keyboard, no ocg_field claims Esc first, and it popped the profile pane
          * behind Edit profile while the card stayed open. */
         if (wp == OCG_KEY_ESCAPE && ocg_ui_rp_mode() != OCG_RP_MEMBERS && !ocg_ui_modal_open()) {
+            if (ocg_appviews_escape()) { ocg_ui_invalidate(); return 0; }   /* a modal: closed, as Cancel */
             ocg_ui_rp_pop(); ocg_ui_invalidate(); return 0;
         }
         if (wp == OCG_KEY_ESCAPE && ocg_menu_sub_open()) { ocg_menu_submenu_close(); ocg_ui_invalidate(); return 0; }
         if (wp == OCG_KEY_ESCAPE && ocg_ui_menu()) { ocg_ui_menu_set(OCG_MENU_NONE); ocg_menu_hover_set(-1); ocg_ui_invalidate(); return 0; }
+        if (wp == OCG_KEY_ESCAPE && ocg_sidebar_sel_n() && !ocg_ui_modal_open()) { ocg_sidebar_sel_clear(); ocg_ui_invalidate(); return 0; }
         /* Esc and Enter both go to ocg_dispatch_modal_key, so cancel-vs-commit is decided in
          * one place rather than by whichever handler saw the key first. */
         if (ocg_wsmgr_key(hwnd, wp)) { ocg_ui_invalidate(); return 0; }
+        if (ocg_ui_chprops_open() && !ocg_ui_form_open() && !ocg_ui_confirm_open() && ocg_chprops_key(hwnd, wp)) { ocg_ui_invalidate(); return 0; }
         if (ocg_ui_modal_open() && (wp == OCG_KEY_ESCAPE || wp == OCG_KEY_RETURN) && ocg_dispatch_modal_key(hwnd, wp)) {
             ocg_ui_invalidate(); return 0;
         }
@@ -3424,26 +3740,70 @@ static int on_key_down(ocg_window *hwnd, int wp) {
  * was posted here, so every rect, menu and model pointer this touches belongs
  * to the thread now running it. Each case ends in the SAME call the mouse
  * path makes. */
+static void on_event(const SDL_Event *e);
+
+/* A press at the centre of `r` (scene DIPs), through the pointer's own path:
+ * what a drawn control does when a screen reader invokes it. */
+static void press_rect(ocg_rectf r) {
+    float d = ocg_draw_win() ? SDL_GetWindowPixelDensity(ocg_draw_win()) : 1.0f;
+    if (d <= 0) d = 1.0f;
+    float x = (float)OCG_PX((r.left + r.right) / 2) / d, y = (float)OCG_PXY((r.top + r.bottom) / 2) / d;
+    SDL_Event e;
+    memset(&e, 0, sizeof e);
+    e.type = SDL_EVENT_MOUSE_MOTION;
+    e.motion.windowID = SDL_GetWindowID(ocg_draw_win());
+    e.motion.x = x; e.motion.y = y;
+    on_event(&e);
+    memset(&e, 0, sizeof e);
+    e.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
+    e.button.windowID = SDL_GetWindowID(ocg_draw_win());
+    e.button.button = SDL_BUTTON_LEFT; e.button.down = 1; e.button.clicks = 1;
+    e.button.x = x; e.button.y = y;
+    on_event(&e);
+    e.type = SDL_EVENT_MOUSE_BUTTON_UP; e.button.down = 0;
+    on_event(&e);
+}
+
 static int on_a11y_invoke(ocg_window *hwnd, uint64_t tok) {
         int kind = (int)(tok >> 56);
         uint64_t arg = tok & 0x00FFFFFFFFFFFFFFull;
         switch (kind) {
+        case OCG_AT_MENUSUB:
+            if (ocg_ui_menu()) { ocg_menu_sub_open_cmd(-(int)arg); ocg_ui_invalidate(); }
+            break;
+        case OCG_AT_DRAWN: {
+            const ocg_draw_drawn *c = ocg_draw_control_at((int)arg, NULL);
+            if (c) press_rect(c->r);
+            break;
+        }
         case OCG_AT_VIEW: {
             int act = (int)arg - 1000;
+            /* The rail's menus open as a click on them opens them. */
             if (act == OCG_NAV_MORE) { ocg_ui_more_open_set(!ocg_ui_more_open()); }
+            else if (act == OCG_NAV_SWITCHER) ocg_workspaces_open_switcher(hwnd);
+            else if (act == OCG_NAV_NEW)      ocg_dispatch_open_new_menu(hwnd);
+            else if (act == OCG_NAV_PROFILE)  ocg_dispatch_open_profile_menu(hwnd);
             else if (act >= 0 && act < OCG_VIEW_COUNT) {
                 ocg_ui_close_overlays();
-                ocg_ui_view_set(act);
-                if (act == OCG_VIEW_ACTIVITY) oca_client_list_activity(ocg_ui_client(), ocg_activity_act_wire_filter());
+                /* Where a click on the rail goes, by the same road: it is what
+                 * asks Files, Activity and Later for their rows, and leaves
+                 * Admin's panes as a click does. */
+                ocg_dispatch_view_go(hwnd, act);
                 if (act == OCG_VIEW_THREADS)  oca_client_list_threads(ocg_ui_client(),
                                               ocg_thread_threads_unread() ? OCW_THREADF_UNREAD : OCW_THREADF_ALL);
                 if (act == OCG_VIEW_DIRECTORY) oca_client_list_users(ocg_ui_client());
-                if (act == OCG_VIEW_LATER)  { ocg_thread_later_chan_set(0); oca_client_list_saved(ocg_ui_client()); }
-                ocg_composer_layout_composer(hwnd);
             }
             break;
         }
-        case OCG_AT_CONV:      ocg_ui_select_channel(arg); break;
+        case OCG_AT_CONV:
+            /* As a click on the row: out of whatever pane is open (Threads,
+             * People, Drafts, New message, its draft kept) into the
+             * conversation, the current one included. Leaving only New message
+             * selected the channel behind Drafts or Threads and showed nothing:
+             * a dead invoke for anyone not using a mouse. */
+            if (arg != ocg_ui_sel()) ocg_ui_select_channel(arg);
+            if (!ocg_ui_transcript_shell()) { ocg_ui_view_set(OCG_VIEW_HOME); ocg_composer_layout_composer(hwnd); }
+            break;
         case OCG_AT_MENU:
             /* An a11y invoke of a menu row acts like the click: the menu (and
              * its flyout) close BEFORE the command runs, or the command's own
@@ -3481,9 +3841,15 @@ static int on_a11y_invoke(ocg_window *hwnd, uint64_t tok) {
             }
             break;
         case OCG_AT_GRPPICK:   if (ocg_composer_tgt_host() != OCG_TGT_HOST_NEWMSG) ocg_composer_tgt_accept((int)arg); break;
-        case OCG_AT_GRPADD:    if (ocg_composer_tgt_host() == OCG_TGT_HOST_CHANNEL) ocg_composer_chan_pick_commit(); else ocg_composer_grp_pick_commit(); break;
+        case OCG_AT_GRPADD:    /* as the click: nobody chosen is said, not passed over in silence */
+            if (!(ocg_composer_tgt_host() == OCG_TGT_HOST_CHANNEL ? ocg_composer_chan_pick_commit() : ocg_composer_grp_pick_commit()))
+                ocg_feedback_confirm("Choose who to add first.");
+            break;
         case OCG_AT_ADDPPL:    if (ocg_ui_sel()) ocg_members_open(hwnd, ocg_ui_sel(), 1); break;
-        case OCG_AT_HIST:      ocg_history_hist_go(arg ? 1 : -1); break;
+        case OCG_AT_HIST:
+            if (arg == 2) ocg_history_recent_menu_open(ocg_header_hist_list_btn().left, 4);   /* History */
+            else ocg_history_hist_go(arg ? 1 : -1);
+            break;
         case OCG_AT_GRPPLUS:   if (ocg_ui_sel() && ocg_ui_model()) ocg_admin_channel_group_pick(hwnd, ocg_ui_model(), ocg_ui_sel(), 1); break;
         case OCG_AT_MEMADDPPL: if (ocg_ui_sel()) ocg_members_open(hwnd, ocg_ui_sel(), 1); break;
         case OCG_AT_VIDEO:     ocg_composer_vm_command(hwnd, (int)arg); break;
@@ -3492,9 +3858,10 @@ static int on_a11y_invoke(ocg_window *hwnd, uint64_t tok) {
             else if (ocg_composer_dict_hold() == OCG_DH_INVOKE) ocg_composer_dict_ptt_up(hwnd, OCG_DH_INVOKE);
             else ocg_composer_dict_ptt_down(hwnd, OCG_DH_INVOKE);
             break;
-        case OCG_AT_DTAB:      ocg_thread_dtab_set((int)arg); ocg_draw_ovl_scroll_set(0); break;
+        case OCG_AT_DTAB:      if ((int)arg >= 0 && (int)arg < OCG_DTAB_COUNT) dtab_choose((int)arg); break;
         case OCG_AT_FMORE: if (ocg_ui_client()) oca_client_list_files_more(ocg_ui_client()); break;
         case OCG_AT_FTRAY: ocg_composer_ftray_remove(hwnd, (int)arg); break;
+        case OCG_AT_FTRAY_ALT: ocg_composer_ftray_describe(hwnd, (int)arg); break;
         case OCG_AT_HOVERREACT:
             if ((int)arg < ocg_msgtext_n_hrx() && ocg_msgtext_hrx_mid() && ocg_ui_client())
                 oca_client_react(ocg_ui_client(), ocg_ui_sel(), ocg_msgtext_hrx_mid(), ocg_msgtext_hrx()[arg].emoji,
@@ -3528,7 +3895,7 @@ static int on_a11y_invoke(ocg_window *hwnd, uint64_t tok) {
             if ((int)arg < ocg_msgtext_n_splhits()) { ocg_msgtext_spoiler_toggle(ocg_msgtext_splhits()[arg].mid, ocg_msgtext_splhits()[arg].k); ocg_ui_invalidate(); }
             break;
         case OCG_AT_MORE:
-            if ((int)arg < ocg_msgtext_n_morehits()) ocg_messagemenu_msg_open_cut(ocg_msgtext_morehits()[arg].mid, ocg_msgtext_morehits()[arg].kind);
+            if ((int)arg < ocg_msgtext_n_morehits()) morehit_open((int)arg);
             break;
         case OCG_AT_POLLCOMP:
             /* The same path a click takes, at the control's recorded centre. */
@@ -3551,10 +3918,12 @@ static int on_a11y_invoke(ocg_window *hwnd, uint64_t tok) {
             if ((int)arg < ocg_activity_n_listrows() && ocg_ui_view() == OCG_VIEW_DRAFTS && ocg_thread_dtab() == OCG_DTAB_DRAFTS) {
                 ocg_dispatch_dmenu_cid_set(ocg_activity_listrows()[arg].cid);
                 ocg_dispatch_dmenu_root_set(ocg_activity_listrows()[arg].root);
+                ocg_dispatch_dmenu_did_set(ocg_activity_listrows()[arg].did);
                 ocg_ui_command(hwnd, kind == OCG_AT_DRAFTDEL ? DRAFT_CMD_DELETE : DRAFT_CMD_OPEN);
             }
             break;
         case OCG_AT_ACTFILTER: {
+            if (arg >= OCG_ACTIVITY_FROM_TOKEN) { ocg_activity_act_from_set((int)(arg - OCG_ACTIVITY_FROM_TOKEN)); break; }
             uint8_t was = ocg_activity_act_wire_filter();
             ocg_activity_act_filter_set((int)arg);
             if (ocg_activity_act_wire_filter() != was) oca_client_list_activity(ocg_ui_client(), ocg_activity_act_wire_filter());
@@ -3581,6 +3950,10 @@ static int on_a11y_invoke(ocg_window *hwnd, uint64_t tok) {
                 else if (cmd == OCG_MODAL_CANCEL) ocg_ui_modal_finish(0);
                 else                          ocg_ui_command(hwnd, cmd);
             }
+            break;
+        case OCG_AT_BANNER:
+            if (ocg_header_banner_on() && ocg_header_banner_action() == OCG_FBA_RETRY && ocg_ui_client())
+                oca_client_reconnect(ocg_ui_client());
             break;
         case OCG_AT_TOAST: {
             uint32_t tid = (uint32_t)(arg / 2);
@@ -3632,6 +4005,10 @@ static int on_a11y_invoke(ocg_window *hwnd, uint64_t tok) {
                         ocg_ui_invalidate();
                         break;
                     }
+            break;
+        case OCG_AT_APPBTN:
+            if (ocg_ui_view() == OCG_VIEW_ADMIN && ocg_emoji_adm_tab() == OCG_ADM_APPS && (int)arg < ocg_apps_n_btns())
+                ocg_apps_press(hwnd, ocg_apps_btns()[arg].kind, ocg_apps_btns()[arg].id);
             break;
         case OCG_AT_WEBHOOKBTN:
             if (ocg_ui_view() == OCG_VIEW_ADMIN && ocg_emoji_adm_tab() == OCG_ADM_WEBHOOKS && (int)arg < ocg_admin_n_whbtns())
@@ -3741,6 +4118,12 @@ static int on_a11y_invoke(ocg_window *hwnd, uint64_t tok) {
             }
             break;
         case OCG_AT_FORMSIDE:
+            if (arg == 2) {                            /* the action beside a field, as its click */
+                if (ocg_ui_form_open() && ocg_modal_form_has_action() && ocg_modal_form_action_field() >= 0 && !ocg_modal_form_action_busy())
+                    ocg_modal_form_act(ocg_modal_form_action_field());
+                ocg_ui_invalidate();
+                break;
+            }
             if (ocg_ui_form_open() && ocg_modal_form_side()->on)
                 ocg_ui_command(hwnd, arg ? ocg_modal_form_side()->remove_cmd : ocg_modal_form_side()->upload_cmd);
             break;
@@ -3753,7 +4136,9 @@ static int on_a11y_invoke(ocg_window *hwnd, uint64_t tok) {
                 if (ocg_composer_n_tgt_chip() && ocg_composer_ed_len())
                     ocg_composer_sched_menu_open((ocg_composer_nm_sched().left + ocg_composer_nm_sched().right) / 2,
                                     (ocg_composer_nm_sched().top + ocg_composer_nm_sched().bottom) / 2);
-            } else if (ocg_composer_ready())
+                else   /* as a click says it: invoked, it said nothing */
+                    ocg_composer_hint("Choose who this is for, and write something to send.", 0);
+            } else if (ocg_composer_ready() || ocg_composer_named_here())
                 ocg_composer_sched_menu_open((ocg_composer_sched_btn().left + ocg_composer_sched_btn().right) / 2,
                                 (ocg_composer_sched_btn().top + ocg_composer_sched_btn().bottom) / 2);
             break;
@@ -3762,7 +4147,34 @@ static int on_a11y_invoke(ocg_window *hwnd, uint64_t tok) {
             oca_client_list_threads(ocg_ui_client(),
                 ocg_thread_threads_unread() ? OCW_THREADF_UNREAD : OCW_THREADF_ALL);
             break;
-        default: break;
+        default: {
+            /* A control published with a token nothing above handles (the
+             * Files view's filters, its channels, its rows): pressed where it
+             * is, as a click on it does, so invoking it is never nothing. */
+            for (int i = 0; i < ocg_access_acc_last_n(); i++) {
+                const ocg_acc_item *it = &ocg_access_acc_last()[i];
+                if (it->invoke != tok || it->r <= it->l) continue;
+                float d = ocg_draw_win() ? SDL_GetWindowPixelDensity(ocg_draw_win()) : 1.0f;
+                if (d <= 0) d = 1.0f;
+                float x = (float)(it->l + it->r) / 2.0f / d, y = (float)(it->t + it->b) / 2.0f / d;
+                SDL_Event e;
+                memset(&e, 0, sizeof e);
+                e.type = SDL_EVENT_MOUSE_MOTION;
+                e.motion.windowID = SDL_GetWindowID(ocg_draw_win());
+                e.motion.x = x; e.motion.y = y;
+                on_event(&e);
+                memset(&e, 0, sizeof e);
+                e.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
+                e.button.windowID = SDL_GetWindowID(ocg_draw_win());
+                e.button.button = SDL_BUTTON_LEFT; e.button.down = 1; e.button.clicks = 1;
+                e.button.x = x; e.button.y = y;
+                on_event(&e);
+                e.type = SDL_EVENT_MOUSE_BUTTON_UP; e.button.down = 0;
+                on_event(&e);
+                break;
+            }
+            break;
+        }
         }
         ocg_ui_invalidate();
         return 0;
@@ -3932,6 +4344,7 @@ static void on_destroy(ocg_window *hwnd) {
     (void)hwnd;
     ocg_a11y_shutdown();
     ocg_plat_tray_done();
+    ocg_workspaces_si_lookup_drop();
     for (int i = 0; i < ocg_workspaces_n_wss(); i++)
         if (ocg_workspaces_wss()[i].client && ocg_workspaces_wss()[i].client != ocg_ui_client()) { ocg_composer_dict_forget(ocg_workspaces_wss()[i].client); oca_client_stop(ocg_workspaces_wss()[i].client); }
     ocg_workspaces_n_wss_set(0);
@@ -4122,6 +4535,9 @@ static void handle_event(const SDL_Event *e) {
         if (g_claimed_text) { g_claimed_text = 0; return; }
         ocg_wsmgr_wsm_claim_text();
         if (ocg_field_focus()) { ocg_field_text_input(ocg_field_focus(), e->text.text); return; }
+        /* A dialog's text goes to its fields alone: with a choice of it focused,
+         * nothing behind it (the composer, or Add people) takes the keys. */
+        if (ocg_ui_modal_open()) return;
         ocg_wch w[64];
         int n = ocg_ui_to_w(e->text.text, w, 64);
         for (int i = 0; i < n; i++) ocg_composer_ed_char(hwnd, w[i]);
@@ -4129,12 +4545,15 @@ static void handle_event(const SDL_Event *e) {
     }
     case SDL_EVENT_TEXT_EDITING:
         if (ocg_field_focus()) { ocg_field_editing(ocg_field_focus(), e->edit.text); return; }
+        if (ocg_ui_modal_open()) return;
         ocg_composer_ed_ime(hwnd, e->edit.text);
         return;
     case SDL_EVENT_DROP_FILE:
-        if (!ocg_ui_client() || !ocg_ui_sel() || !e->drop.data) return;
-        /* Into the conversation's tray, which has to be on screen to be seen. */
-        if (ocg_ui_view() != OCG_VIEW_HOME) { ocg_ui_view_set(OCG_VIEW_HOME); ocg_composer_layout_composer(hwnd); }
+        if (!ocg_ui_client() || !e->drop.data) return;
+        /* Into New message's tray when that is open, else the conversation's,
+         * which has to be on screen to be seen. */
+        if (ocg_ui_view() != OCG_VIEW_NEWMSG && !ocg_ui_sel()) return;
+        if (ocg_ui_view() != OCG_VIEW_HOME && ocg_ui_view() != OCG_VIEW_NEWMSG) { ocg_ui_view_set(OCG_VIEW_HOME); ocg_composer_layout_composer(hwnd); }
         ocg_composer_ftray_add(hwnd, e->drop.data);
         return;
     default:
@@ -4266,9 +4685,71 @@ static int hs_key(const char *name, int ctrl, int shift, int alt) {
 
 /* The keyboard's place, by automation id where it has one. */
 static const char *hs_focus(void) {
+    static char msg[48];
+    if (ocg_msgtext_kb_mid()) {   /* a message the keyboard is on (Ctrl+Up / Ctrl+Down) */
+        snprintf(msg, sizeof msg, "message.%llu", (unsigned long long)ocg_msgtext_kb_mid());
+        return msg;
+    }
     if (ocg_field_focus() == ocg_field_srch() && ocg_field_srch()) return "topbar.search";
     if (ocg_field_ed_focus()) return "composer";
     return "";
+}
+
+/* `platform`: what the client asked of the desktop, its notification server
+ * and its keyring, in order (platform.h, osnotify.h, secret.h); with
+ * {"clear":1}, forgotten after this answer. */
+static void hs_platform_reply(int clear) {
+    size_t cap = 1u << 20;
+    char *d = malloc(cap), *n = malloc(cap), *s = malloc(cap), *out = malloc(3 * cap + 128);
+    if (!d || !n || !s || !out || ocg_plat_harness_events(d, cap) < 0 || ocp_osn_harness_events(n, cap) < 0 ||
+        ocp_secret_harness_events(s, cap) < 0) {
+        ocg_harness_reply("{\"ok\":false,\"error\":\"platform: too much recorded\"}", NULL, 0);
+    } else {
+        snprintf(out, 3 * cap + 128, "{\"ok\":true,\"frame\":%llu,\"desktop\":%s,\"notify\":%s,\"secret\":%s}",
+                 (unsigned long long)g_frames, d, n, s);
+        ocg_harness_reply(out, NULL, 0);
+    }
+    if (clear) { ocg_plat_harness_clear(); ocp_osn_harness_clear(); ocp_secret_harness_clear(); }
+    free(d); free(n); free(s); free(out);
+}
+
+/* `platform_set {key, value}`: what the desktop answers from now on
+ * (ocg_plat_harness_set's keys); and what the desktop does to the window:
+ * `notify_act` uses a notification's button (`value`, its argument) or reply
+ * box (`reply`), `notify_caps` is what the notification server can do,
+ * `keyring` 0 takes the keyring away, `keyring_writes` refuse makes it refuse
+ * every write (take puts it back), `upload_hold` stops an upload once that
+ * many bytes of it are sent (empty lets it go), and `focus` 0 or 1 moves the keyboard
+ * away from the window or back, as a person switching windows does. */
+static void hs_platform_set(const ocg_harness_cmd *c, char *err, size_t ecap) {
+    static char val[60000];
+    char key[64], reply[4096] = "";
+    if (!ocg_harness_cmd_str(c, "key", key, sizeof key)) { snprintf(err, ecap, "platform_set: key"); return; }
+    if (!ocg_harness_cmd_str(c, "value", val, sizeof val)) val[0] = '\0';
+    double v = 0;
+    if (!strcmp(key, "notify_act")) {
+        int has_reply = ocg_harness_cmd_str(c, "reply", reply, sizeof reply);
+        if (ocp_osn_harness_act(val, has_reply ? reply : NULL) != 0) snprintf(err, ecap, "platform_set: no notification callback");
+    } else if (!strcmp(key, "notify_caps")) {
+        ocp_osn_harness_caps((unsigned)strtoul(val, NULL, 0));
+    } else if (!strcmp(key, "keyring")) {
+        ocp_secret_harness_unavailable(!strcmp(val, "0"));
+    } else if (!strcmp(key, "keyring_writes")) {
+        ocp_secret_harness_refuse_writes(!strcmp(val, "refuse"));
+    } else if (!strcmp(key, "upload_hold")) {     /* bytes sent before an upload stops; empty lets it go */
+        oca_net_upload_hold_harness(val[0] ? strtoull(val, NULL, 10) : UINT64_MAX);
+    } else if (!strcmp(key, "focus")) {
+        int on = !strcmp(val, "1");
+        ocg_dispatch_harness_front_set(on);
+        SDL_Event e;
+        memset(&e, 0, sizeof e);
+        e.type = on ? SDL_EVENT_WINDOW_FOCUS_GAINED : SDL_EVENT_WINDOW_FOCUS_LOST;
+        e.window.windowID = SDL_GetWindowID(ocg_draw_win());
+        on_event(&e);
+    } else if (ocg_plat_harness_set(key, val)) {
+        if (!strcmp(key, "clipboard_text")) SDL_SetClipboardText(val);
+    } else snprintf(err, ecap, "platform_set: no such key");
+    (void)v;
 }
 
 static void hs_tree_reply(void) {
@@ -4285,7 +4766,16 @@ static void hs_tree_reply(void) {
         o += (size_t)snprintf(out + o, cap - o, "%s{\"kind\":%d,\"id\":\"%s\",\"name\":\"%s\",\"l\":%d,\"t\":%d,\"r\":%d,\"b\":%d}",
                               i ? "," : "", (int)it->kind, id, nm, it->l, it->t, it->r, it->b);
     }
-    snprintf(out + o, cap - o, "]}");
+    /* What the message box holds, as a screen reader reads it (the tree's
+     * composer text), so a step sees a draft. */
+    {
+        char *md = ocg_composer_ed_md_all();
+        char esc[2048] = "";
+        if (md) ocg_harness_json_escape(md, esc, sizeof esc);
+        free(md);
+        if (o + strlen(esc) + 32 < cap) snprintf(out + o, cap - o, "],\"composer\":\"%s\"}", esc);
+        else snprintf(out + o, cap - o, "]}");
+    }
     ocg_harness_reply(out, NULL, 0);
     free(out);
 }
@@ -4341,8 +4831,14 @@ static int hs_signin(const ocg_harness_cmd *c) {
     ocg_menu_port_set((int)port);
     ocg_workspaces_ws_key(ws, ocg_workspaces_cur_ws(), OCG_WORKSPACES_CUR_WS_CAP);
     ocg_workspaces_cred()[0] = '\0';
+    /* Kept as a person's sign-in with Remember me on is kept (`remember` 0:
+     * as one with it off), so a flow that reopens the app finds what a
+     * person's would. */
+    double remember = 1;
+    ocg_harness_cmd_num(c, "remember", &remember);
     oca_signin_result res = { src, ver, tok, NULL };
-    oca_client *cl = oca_client_start_signin_result(ocg_workspaces_cur_ws(), ocg_ui_host(), ocg_menu_port(), &res, NULL, NULL, 0, fp[0] ? fp : NULL);
+    oca_client *cl = oca_client_start_signin_result(ocg_workspaces_cur_ws(), ocg_ui_host(), ocg_menu_port(), &res,
+                                                    ocg_ui_store_path(), ocg_workspaces_secret(), remember != 0, fp[0] ? fp : NULL);
     if (!cl) return 0;
     if (ocg_ui_client()) ocg_workspaces_ws_save_active();
     ocg_ui_client_set(cl); ocg_ui_sel_set(0); ocg_history_scroll_set(0); ocg_workspaces_post_auth_set(0); ocg_prefs_read_set(0); ocg_ui_n_backfilled_set(0);
@@ -4352,25 +4848,196 @@ static int hs_signin(const ocg_harness_cmd *c) {
     return 1;
 }
 
-static int hs_sync(void) {
-    if (!ocg_ui_client()) return 0;
-    on_tick(ocg_bars_main());                           /* what the screen asks for now */
+/* `sync` while signing in, before there is a workspace to ask: until the
+ * sign-in under way has taken its next step -- a link to open in the browser,
+ * a device code to enter, signed in, or refused -- each the client's own
+ * network thread's doing. With none under way, the screen as it stands. */
+static int g_hs_expired;   /* a clock move ran a browser listener out (oca_loopback_harness_expire) */
+
+/* The tick, between what the media threads were asked before it and what it asks
+ * of them, both done: which of the two comes first is then never the scheduler's. */
+static void hs_tick(void) {
+    ocv_media_clock_settle_harness();
+    on_tick(ocg_bars_main());
+    ocv_media_clock_settle_harness();
+}
+
+/* The network thread's turn; no time is waited for. In a page the browser's own
+ * turn as well: its sockets and its other work run only between these. */
+static void hs_yield(void) {
+#ifdef __EMSCRIPTEN__
+    emscripten_sleep(0);
+#else
+    SDL_Delay(0);
+#endif
+}
+
+static void hs_sync_signin(void) {
+    hs_tick();
+    while (ocg_workspaces_si_looking()) {   /* the server found, and how it signs people in */
+        hs_yield();
+        hs_tick();
+    }
     paint_rehearse();
-    for (int round = 0; round < HS_SYNC_ROUNDS; round++) {
+    oca_client *c = ocg_workspaces_si_client();
+    const oca_model *m = c ? oca_client_model(c) : NULL;
+    if (!m || ocg_ui_modal_open()) return;   /* nothing under way, or a question waiting on the person */
+    uint16_t err0 = m->last_error_code;
+    uint8_t kind0 = m->last_error_kind;
+    int url0 = m->signin_url[0] != 0;
+    /* The link already in the browser: the person's turn. The tab is answered
+     * only once the app has the verdict, so whatever came back is queued, and
+     * the tick above has read it. */
+    /* ...unless the person cancelled it, or its time ran out: the app's own
+     * answer to that is still to come. */
+    int expired = g_hs_expired;
+    g_hs_expired = 0;
+    /* The browser's five minutes run out on the clock the driver moves. */
+    if (url0 && ocg_workspaces_si_browser() && ocg_ui_now_ms() - ocg_workspaces_si_link_opened_ms() >= 300u * 1000u) expired = 1;
+    if (url0 && !ocg_workspaces_si_cancel_pending() && !expired) return;
+    char dev0[sizeof m->device_url];
+    snprintf(dev0, sizeof dev0, "%s", m->device_url);
+    unsigned opens0 = ocg_plat_harness_browser_opens();
+    for (;;) {
+        oca_client_tick(c);
+        m = oca_client_model(c);
+        if (!m || m->authed || m->signed_out || m->last_error_code != err0 || m->last_error_kind != kind0 ||
+            (!url0 && m->signin_url[0]) || (url0 && !m->signin_url[0]) || strcmp(dev0, m->device_url)) break;
+        hs_tick();
+        if (ocg_workspaces_si_client() != c || !ocg_workspaces_si_connecting()) break;   /* the attempt is over */
+        if (ocg_ui_modal_open()) break;            /* the sign-in asks the person something */
+        if (ocg_plat_harness_browser_opens() != opens0) break;   /* the person is sent to the browser */
+        hs_yield();
+    }
+    hs_tick();
+    paint_rehearse();
+    return;
+}
+
+/* The workspaces open behind the one shown: what each was sent before now is in
+ * its model. One with no connection has nothing on the way. */
+static void hs_sync_behind(void) {
+    for (int i = 0; i < ocg_workspaces_n_wss(); i++) {
+        oca_client *c = ocg_workspaces_wss()[i].client;
+        if (!c || c == ocg_ui_client()) continue;
+        uint64_t tok = 0;       /* 0: to be asked on this connection */
+        for (;;) {
+            int idle = oca_client_idle_harness(c);
+            oca_client_tick(c);
+            const oca_model *m = oca_client_model(c);
+            if (!m || (tok && m->sync_done == tok) || (idle && (m->signed_out || !m->connected))) break;
+            if (!m->connected) tok = 0;
+            else if (!tok) oca_client_sync(c, tok = ++g_sync_next);
+            hs_yield();
+        }
+    }
+}
+
+/* Until everything under way is done and on the screen. It gives up on nothing:
+ * a screen that never settles is a fault, and the driver waits on it. Every
+ * upload and download is part of what is under way. */
+static void hs_sync(void) {
+    /* Remove unreachable: each workspace it asks has answered or cannot. */
+    while (ocg_workspaces_wsp_checking()) {
+        hs_yield();
+        hs_tick();
+    }
+    /* A workspace just opened: where its server is, or that there is none. */
+    while (ocg_ui_client() && oca_client_model(ocg_ui_client())->finding) {
+        hs_yield();
+        hs_tick();
+    }
+    if (!ocg_ui_client() || ocg_workspaces_si_looking()) { hs_sync_signin(); return; }
+    hs_sync_behind();
+    hs_tick();                           /* what the screen asks for now */
+    paint_rehearse();
+    for (;;) {
         uint64_t tok = ++g_sync_next;
         oca_client_sync(ocg_ui_client(), tok);
         uint64_t after_sync = oca_client_cmds_sent(ocg_ui_client());
+        int lost = 0;
         for (;;) {
+            /* Read first: what the thread told before it came to rest is then
+             * taken in by the tick after. */
+            int idle = oca_client_idle_harness(ocg_ui_client());
             oca_client_tick(ocg_ui_client());
             const oca_model *m = oca_client_model(ocg_ui_client());
             if (m && m->sync_done == tok) break;
-            SDL_Delay(0);   /* the network thread's turn; no time is waited for */
+            /* Signed out, or no connection and none being made: what follows is
+             * the person's, or a clock's, which the driver moves. */
+            if (!m || (idle && (m->signed_out || !m->connected))) {
+                hs_tick();
+                paint_rehearse();
+                return;
+            }
+            if (!m->connected) lost = 1;
+            else if (lost) break;        /* connected anew: this one's SYNC may have gone with the last */
+            hs_yield();
         }
-        on_tick(ocg_bars_main());                       /* the answers, reacted to */
+        int moving = oca_client_transfers_harness(ocg_ui_client());
+        if (moving) hs_yield();
+        hs_tick();                       /* the answers, reacted to */
         paint_rehearse();
-        if (oca_client_cmds_sent(ocg_ui_client()) == after_sync) return 1;
+        if (!ocg_ui_client()) return;    /* signed out by what came */
+        if (!lost && !moving && oca_client_cmds_sent(ocg_ui_client()) == after_sync) return;
     }
-    return 0;                                  /* never settled: a loop of requests */
+}
+
+/* What `sync` waits for, when there is a connection to wait on: beside another
+ * client's screen, for what this one is still sending. One signed out, signing
+ * in or not connected has nothing to say to anyone, and is answered at once. */
+static void hs_settle(void) {
+    const oca_model *m = ocg_ui_client() ? oca_client_model(ocg_ui_client()) : NULL;
+    if (m && m->connected && !m->signed_out && !ocg_workspaces_si_looking()) hs_sync();
+}
+
+/* What the frame shows, as one number: the same when nothing on it moved. */
+static uint64_t hs_seen(void) {
+    uint64_t h = 1469598103934665603ull;
+#define SEEN(p, n) do { const uint8_t *b_ = (const uint8_t *)(p); for (size_t i_ = 0; i_ < (n); i_++) h = (h ^ b_[i_]) * 1099511628211ull; } while (0)
+    for (int i = 0; i < ocg_access_acc_last_n(); i++) {
+        const ocg_acc_item *it = &ocg_access_acc_last()[i];
+        const int at[4] = { it->l, it->t, it->r, it->b };
+        SEEN(it->aid, strlen(it->aid)); SEEN(it->name, strlen(it->name)); SEEN(at, sizeof at);
+    }
+    if (g_shot) SEEN(g_shot, (size_t)g_shot_w * (size_t)g_shot_h * 4u);
+#undef SEEN
+    return h;
+}
+
+static int hs_on_frame(const char *id, const char *text) {
+    for (int i = 0; i < ocg_access_acc_last_n(); i++) {
+        const ocg_acc_item *it = &ocg_access_acc_last()[i];
+        if (id[0] ? !strcmp(it->aid, id) : strstr(it->name, text) != NULL) return 1;
+    }
+    return 0;
+}
+
+static void hs_wheel(double x, double y, double dy) {
+    SDL_Event e;
+    memset(&e, 0, sizeof e);
+    e.type = SDL_EVENT_MOUSE_WHEEL;
+    e.wheel.windowID = SDL_GetWindowID(ocg_draw_win());
+    e.wheel.mouse_x = hs_pt(x); e.wheel.mouse_y = hs_pt(y);
+    e.wheel.y = (float)dy; e.wheel.integer_y = (int)dy;
+    on_event(&e);
+}
+
+/* The view at x, y turned by the wheel, `dy` at a time, until the control `id`
+ * (or one whose name holds `text`) is on the frame: to that way's end, then to
+ * the other's. The end is where a turn moves nothing, what it fetches included.
+ * 1 when it is on the frame. */
+static int hs_reveal(const char *id, const char *text, double x, double y, double dy) {
+    for (int way = 0; way < 2; way++, dy = -dy)
+        for (;;) {
+            if (hs_on_frame(id, text)) return 1;
+            uint64_t before = hs_seen();
+            hs_wheel(x, y, dy);
+            hs_sync();
+            ocg_ui_paint_now();
+            if (hs_seen() == before) break;
+        }
+    return 0;
 }
 
 static int harness_step(void) {
@@ -4381,7 +5048,7 @@ static int harness_step(void) {
     if (g_hs_open && *g_hs_open) {
         *g_hs_open = 0;
         if (ocg_ui_client()) oca_client_tick(ocg_ui_client());
-        on_tick(ocg_bars_main());
+        hs_tick();
         hs_assert_settings();
         ocg_ui_paint_now();
         char out[96]; snprintf(out, sizeof out, "{\"ok\":true,\"frame\":%llu}", (unsigned long long)g_frames);
@@ -4392,12 +5059,17 @@ static int harness_step(void) {
     int rc = 0;
     {
         if (ocg_harness_read_line(line, sizeof line) < 0) { ocg_harness_close(); g_hs_open = outer; return -1; }
+#ifdef __EMSCRIPTEN__
+        /* What the driver did to the page before this, with the browser's own
+         * mouse and keyboard: done first, so a `sync` covers it. */
+        { SDL_Event ev; while (SDL_PollEvent(&ev)) on_event(&ev); }
+#endif
         ocg_harness_cmd *c = ocg_harness_cmd_parse(line);
         char cmd[32] = "", err[96] = "";
         if (!c || !ocg_harness_cmd_str(c, "cmd", cmd, sizeof cmd)) snprintf(err, sizeof err, "not a command");
         double x = 0, y = 0, v = 0;
         char sv[512];
-        int draw = 1;
+        int draw = 1, platform_clear = 0, shot_over = 0;
         if (err[0]) {
         } else if (!strcmp(cmd, "quit")) {
             ocg_harness_reply("{\"ok\":true}", NULL, 0);
@@ -4408,22 +5080,43 @@ static int harness_step(void) {
         } else if (!strcmp(cmd, "settings")) {
             hs_settings(c);
         } else if (!strcmp(cmd, "clock")) {
-            if (ocg_harness_cmd_num(c, "set_ms", &v)) ocg_ui_clock_hold((uint64_t)v);
-            else if (ocg_harness_cmd_num(c, "advance_ms", &v) && ocs_clock_held()) ocg_ui_clock_advance((uint64_t)v);
+            /* Held at the instant set, the monotonic clock where it was or
+             * clear of 0, the media clock with it; stepped together
+             * (platform.h, ocg_plat_harness_clock_*). */
+            if (ocg_harness_cmd_num(c, "set_ms", &v)) ocg_plat_harness_clock_hold((uint64_t)v);
+            else if (ocg_harness_cmd_num(c, "advance_ms", &v) && ocs_clock_held()) {
+                ocg_plat_harness_clock_advance((uint64_t)v);
+                if (oca_loopback_harness_expire()) g_hs_expired = 1;   /* a browser listener past its time takes nothing more */
+            }
             else snprintf(err, sizeof err, "clock: set_ms, or advance_ms once set");
         } else if (!strcmp(cmd, "signin")) {
             if (!hs_signin(c)) snprintf(err, sizeof err, "signin: could not start");
         } else if (!strcmp(cmd, "sync")) {
-            if (!hs_sync()) snprintf(err, sizeof err, "sync: no connection");
+            hs_sync();
+        } else if (!strcmp(cmd, "settle")) {
+            hs_settle();
         } else if (!strcmp(cmd, "click")) {
-            double bt = 1, n = 1;
+            double bt = 1, n = 1, cc = 0, cs = 0, ca = 0;
             ocg_harness_cmd_num(c, "clicks", &n);
+            ocg_harness_cmd_num(c, "alt", &ca);
+            /* Ctrl or Shift held through it (`ctrl`, `shift`), as a Ctrl-click
+             * selecting several conversations is. Only with a point of the
+             * control (fx, fy): a press by a screen reader has no keys. */
+            ocg_harness_cmd_num(c, "ctrl", &cc); ocg_harness_cmd_num(c, "shift", &cs);
+            int mods_was = ocg_ui_event_mods();
+            if (cc != 0 || cs != 0 || ca != 0)
+                ocg_ui_event_mods_set((cc != 0 ? SDL_KMOD_LCTRL : 0) | (cs != 0 ? SDL_KMOD_LSHIFT : 0) | (ca != 0 ? SDL_KMOD_LALT : 0));
             if (ocg_harness_cmd_str(c, "button", sv, sizeof sv)) bt = !strcmp(sv, "right") ? SDL_BUTTON_RIGHT : SDL_BUTTON_LEFT;
             if (ocg_harness_cmd_str(c, "id", sv, sizeof sv)) {
                 int found = -1;
                 for (int i = 0; i < ocg_access_acc_last_n() && found < 0; i++) if (!strcmp(ocg_access_acc_last()[i].aid, sv)) found = i;
+                double fx = 0, fy = 0;
+                int at = ocg_harness_cmd_num(c, "fx", &fx) && ocg_harness_cmd_num(c, "fy", &fy);
                 if (found < 0) snprintf(err, sizeof err, "click: no such id");
-                else if (ocg_access_acc_last()[found].invoke && bt == SDL_BUTTON_LEFT && n == 1)
+                else if (at) {   /* a point of the control, as a fraction of it: the mouse, not an invoke */
+                    const ocg_acc_item *it = &ocg_access_acc_last()[found];
+                    hs_click_at(it->l + fx * (it->r - it->l), it->t + fy * (it->b - it->t), (int)bt, (int)n);
+                } else if (ocg_access_acc_last()[found].invoke && bt == SDL_BUTTON_LEFT && n == 1)
                     on_a11y_invoke(ocg_bars_main(), ocg_access_acc_last()[found].invoke);   /* as a click would */
                 else
                     hs_click_at((ocg_access_acc_last()[found].l + ocg_access_acc_last()[found].r) / 2.0,
@@ -4431,9 +5124,50 @@ static int harness_step(void) {
             } else if (ocg_harness_cmd_num(c, "x", &x) && ocg_harness_cmd_num(c, "y", &y)) {
                 hs_click_at(x, y, (int)bt, (int)n);
             } else snprintf(err, sizeof err, "click: id, or x and y");
+            if (cc != 0 || cs != 0 || ca != 0) ocg_ui_event_mods_set(mods_was);
         } else if (!strcmp(cmd, "move")) {
             if (ocg_harness_cmd_num(c, "x", &x) && ocg_harness_cmd_num(c, "y", &y)) hs_mouse(SDL_EVENT_MOUSE_MOTION, x, y, 0);
             else snprintf(err, sizeof err, "move: x and y");
+        } else if (!strcmp(cmd, "drag")) {
+            /* The left button pressed at x, y, the pointer carried to x2, y2 in
+             * a few steps, and let go there, as a hand drags. */
+            double x2 = 0, y2 = 0;
+            if (ocg_harness_cmd_num(c, "x", &x) && ocg_harness_cmd_num(c, "y", &y) &&
+                ocg_harness_cmd_num(c, "x2", &x2) && ocg_harness_cmd_num(c, "y2", &y2)) {
+                hs_mouse(SDL_EVENT_MOUSE_MOTION, x, y, 0);
+                hs_mouse(SDL_EVENT_MOUSE_BUTTON_DOWN, x, y, SDL_BUTTON_LEFT);
+                for (int k = 1; k <= 4; k++)
+                    hs_mouse(SDL_EVENT_MOUSE_MOTION, x + (x2 - x) * k / 4.0, y + (y2 - y) * k / 4.0, 0);
+                hs_mouse(SDL_EVENT_MOUSE_BUTTON_UP, x2, y2, SDL_BUTTON_LEFT);
+            } else snprintf(err, sizeof err, "drag: x, y, x2 and y2");
+        } else if (!strcmp(cmd, "drop")) {
+            /* A file dropped on the window from outside it, as the system
+             * delivers one: its path. */
+            char path[1024];
+            if (ocg_harness_cmd_str(c, "path", path, sizeof path) && path[0]) {
+                SDL_Event e;
+                memset(&e, 0, sizeof e);
+                e.type = SDL_EVENT_DROP_FILE;
+                e.drop.windowID = SDL_GetWindowID(ocg_draw_win());
+                e.drop.data = path;
+                on_event(&e);
+            } else snprintf(err, sizeof err, "drop: path");
+        } else if (!strcmp(cmd, "compose")) {
+            /* An input method's text still being composed (`s`, its caret at
+             * `start`), as the desktop sends it before the text is chosen; an
+             * empty `s` ends the composition. */
+            double st = 0;
+            ocg_harness_cmd_num(c, "start", &st);
+            if (ocg_harness_cmd_str(c, "s", sv, sizeof sv) || (sv[0] = 0, 1)) {
+                SDL_Event e;
+                memset(&e, 0, sizeof e);
+                e.type = SDL_EVENT_TEXT_EDITING;
+                e.edit.windowID = SDL_GetWindowID(ocg_draw_win());
+                e.edit.text = sv;
+                e.edit.start = (Sint32)st;
+                e.edit.length = 0;
+                on_event(&e);
+            }
         } else if (!strcmp(cmd, "key")) {
             double ct = 0, sh = 0, al = 0;
             ocg_harness_cmd_num(c, "ctrl", &ct); ocg_harness_cmd_num(c, "shift", &sh); ocg_harness_cmd_num(c, "alt", &al);
@@ -4448,6 +5182,12 @@ static int harness_step(void) {
                 e.text.text = sv;
                 on_event(&e);
             } else snprintf(err, sizeof err, "text: s");
+        } else if (!strcmp(cmd, "open_url")) {
+            /* A link handed over as another launch of the app hands it (on_handoff). */
+            if (ocg_harness_cmd_str(c, "url", sv, sizeof sv)) {
+                char *h = malloc(strlen(sv) + 5);
+                if (h) { sprintf(h, "url\n%s", sv); on_handoff(ocg_bars_main(), h); }
+            } else snprintf(err, sizeof err, "open_url: url");
         } else if (!strcmp(cmd, "wheel")) {
             if (ocg_harness_cmd_num(c, "x", &x) && ocg_harness_cmd_num(c, "y", &y) && ocg_harness_cmd_num(c, "dy", &v)) {
                 SDL_Event e;
@@ -4456,12 +5196,35 @@ static int harness_step(void) {
                 e.wheel.windowID = SDL_GetWindowID(ocg_draw_win());
                 e.wheel.mouse_x = hs_pt(x); e.wheel.mouse_y = hs_pt(y);
                 e.wheel.y = (float)v; e.wheel.integer_y = (int)v;
+                /* Sideways too (`dx`), and with Shift held (`shift`), as a
+                 * trackpad or Shift+wheel turns a wide table. */
+                double hx = 0, sh = 0;
+                ocg_harness_cmd_num(c, "dx", &hx);
+                ocg_harness_cmd_num(c, "shift", &sh);
+                e.wheel.x = (float)hx; e.wheel.integer_x = (int)hx;
+                int was = ocg_ui_event_mods();
+                if (sh != 0) ocg_ui_event_mods_set(SDL_KMOD_LSHIFT);
                 on_event(&e);
+                if (sh != 0) ocg_ui_event_mods_set(was);
             } else snprintf(err, sizeof err, "wheel: x, y and dy");
+        } else if (!strcmp(cmd, "reveal")) {
+            char text[512] = "";
+            if (!ocg_harness_cmd_str(c, "id", sv, sizeof sv)) sv[0] = '\0';
+            if (!sv[0] && !ocg_harness_cmd_str(c, "text", text, sizeof text)) text[0] = '\0';
+            if ((!sv[0] && !text[0]) || !ocg_harness_cmd_num(c, "x", &x) || !ocg_harness_cmd_num(c, "y", &y) ||
+                !ocg_harness_cmd_num(c, "dy", &v) || v == 0) snprintf(err, sizeof err, "reveal: id or text, x, y and dy");
+            else if (!hs_reveal(sv, text, x, y, v)) snprintf(err, sizeof err, "reveal: not in the view, to either end");
+        } else if (!strcmp(cmd, "platform")) {
+            draw = 0;                         /* of what was asked so far */
+            platform_clear = ocg_harness_cmd_num(c, "clear", &v) && v != 0;
+        } else if (!strcmp(cmd, "platform_set")) {
+            hs_platform_set(c, err, sizeof err);
         } else if (!strcmp(cmd, "frame")) {
             /* nothing but the frame */
         } else if (!strcmp(cmd, "tree") || !strcmp(cmd, "shot")) {
             draw = 0;                         /* of the frame already drawn */
+            char of[16];                      /* "shareover": of that window, not the main one */
+            shot_over = ocg_harness_cmd_str(c, "of", of, sizeof of) && !strcmp(of, "shareover");
         } else {
             snprintf(err, sizeof err, "unknown command");
         }
@@ -4473,7 +5236,7 @@ static int harness_step(void) {
             SDL_Event ev;
             while (SDL_PollEvent(&ev)) on_event(&ev);   /* a visible window's own */
             if (ocg_ui_client()) oca_client_tick(ocg_ui_client());
-            on_tick(ocg_bars_main());
+            hs_tick();
             hs_assert_settings();
             ocg_ui_paint_now();
         }
@@ -4482,12 +5245,17 @@ static int harness_step(void) {
             if (ocg_harness_reply(out, NULL, 0) != 0) rc = -1;
         } else if (!strcmp(cmd, "tree")) {
             hs_tree_reply();
+        } else if (!strcmp(cmd, "platform")) {
+            hs_platform_reply(platform_clear);
         } else if (!strcmp(cmd, "shot")) {
             char out[128];
-            size_t n = g_shot ? (size_t)g_shot_w * (size_t)g_shot_h * 4u : 0;
+            const SDL_Surface *ov = shot_over ? ocg_bars_shareover_shot() : NULL;
+            const uint8_t *px = shot_over ? (ov ? ov->pixels : NULL) : g_shot;
+            int w = shot_over ? (ov ? ov->w : 0) : g_shot_w, h = shot_over ? (ov ? ov->h : 0) : g_shot_h;
+            size_t n = px ? (size_t)w * (size_t)h * 4u : 0;
             snprintf(out, sizeof out, "{\"ok\":true,\"frame\":%llu,\"w\":%d,\"h\":%d,\"bytes\":%zu}",
-                     (unsigned long long)g_frames, g_shot ? g_shot_w : 0, g_shot ? g_shot_h : 0, n);
-            if (ocg_harness_reply(out, g_shot, n) != 0) rc = -1;
+                     (unsigned long long)g_frames, px ? w : 0, px ? h : 0, n);
+            if (ocg_harness_reply(out, px, n) != 0) rc = -1;
         } else {
             char out[96]; snprintf(out, sizeof out, "{\"ok\":true,\"frame\":%llu}", (unsigned long long)g_frames);
             if (ocg_harness_reply(out, NULL, 0) != 0) rc = -1;
@@ -4499,6 +5267,7 @@ static int harness_step(void) {
 #endif /* OC_HARNESS */
 
 int main(int argc, char *argv[]) {
+    oca_net_app_name(strcmp(ocg_plat_name(), "web") ? "Desktop app" : "Web app");
     ocg_ui_main_hooks()->layout_find = ocg_dispatch_main_layout_find;
     ocg_ui_main_hooks()->toast_action_perform = ocg_dispatch_main_toast_action_perform;
     ocg_ui_main_hooks()->toast_action_run = ocg_dispatch_main_toast_action_run;
@@ -4546,9 +5315,57 @@ int main(int argc, char *argv[]) {
         else if (!strcmp(argv[i], "--harness-host") && i + 1 < argc) harness_host = argv[++i];
         else if (!strcmp(argv[i], "--harness-headless")) harness_headless = 1;
     }
+#ifdef __EMSCRIPTEN__
+    /* In a page, driven when a driver is on it (harness.web.c). The browser
+     * itself is what a web flow is about, so nothing of it is stood in for: its
+     * storage, its downloads and its sound are the page's own. */
+    if (ocg_harness_page_driven()) {
+        ocg_notify_harness_set(1);
+        g_geom_applied = 1;
+        /* The run's time from the start; the browser's sound and camera keep
+         * their own, which is the device's. */
+        ocs_clock_hold(1000000u, ocg_harness_page_wall_ms());
+        /* A press is one press, however soon it follows another: a pair would
+         * be made or not by the real time between them. */
+        SDL_SetHint(SDL_HINT_MOUSE_DOUBLE_CLICK_TIME, "0");
+    }
+#endif
     if (harness_port) {
         if (!harness_token || !harness_token[0]) return 2;
         ocg_notify_harness_set(1);
+        /* The desktop, its notification server and its keyring are the
+         * harness's stand-ins from here on (platform.h, osnotify.h, secret.h). */
+        ocg_plat_harness_on(1);
+        ocp_osn_harness_on(1);
+        /* A machine with no keyring at all, from its start. */
+        {
+            const char *kr = getenv("OPENCHIME_DEV_HARNESS_KEYRING");
+            if (kr && !strcmp(kr, "off")) ocp_secret_harness_unavailable(1);
+        }
+        /* The run's time from the start, before anything reads the clock. */
+        {
+            const char *wall = getenv("OPENCHIME_DEV_HARNESS_WALL_MS");
+            if (wall && *wall) ocg_plat_harness_clock_hold(strtoull(wall, NULL, 10));
+        }
+        /* What it draws at random, and where its sign-in listens, the same on
+         * every run (ocs/random.h, signin.h). */
+        {
+            const char *port = getenv("OPENCHIME_DEV_HARNESS_SIGNIN_PORT");
+            ocs_random_seed_harness(getenv("OPENCHIME_DEV_HARNESS_SEED"));
+            oca_loopback_port_harness(port ? (unsigned)strtoul(port, NULL, 10) : 0);
+            ocm_vp9enc_set_threads(1);   /* not by the cores, which show in the picture (ocm/codec.h) */
+        }
+        /* No name reaches DNS: those the run maps, and no other (resolve.h). */
+        {
+            const char *map = getenv("OPENCHIME_DEV_HARNESS_CLIENT_RESOLVE");
+            oca_resolve_harness(map ? map : "");
+        }
+        /* A root the run's own CA signs with, beside the built-in ones: the
+         * stand-ins' names verify as a real server's would (TESTING.md §2.2c). */
+        {
+            const char *ca = getenv("OPENCHIME_DEV_HARNESS_CLIENT_CA");
+            if (ca && *ca) ocn_tls_set_os_roots(ca);   /* the system's store, as an organisation installs its CA */
+        }
         g_geom_applied = 1;          /* the window's size is the driver's, not a stored one */
         /* SDL's software renderer whatever the window, so the same settings
          * draw the same pixels; headless, the offscreen video driver. */
@@ -4572,7 +5389,17 @@ int main(int argc, char *argv[]) {
     ocg_crash_crumbs_start();
     ocg_crash_crumb("start");
 
-    ocg_workspaces_secret_set(ocg_notify_harness() ? NULL : ocp_secret_open_os(ocs_env_secret_service()));
+#ifdef OC_HARNESS
+    /* Driven, the keyring is the harness's, a file in the client's own home,
+     * so a client started again in the same home reconnects as a person's does. */
+    if (harness_port) {
+        char kr[1024];
+        const char *home = getenv("HOME");
+        snprintf(kr, sizeof kr, "%s/harness-keyring", home ? home : ".");
+        ocg_workspaces_secret_set(ocp_secret_open_harness(kr));
+    } else
+#endif
+    ocg_workspaces_secret_set(ocp_secret_open_os(ocs_env_secret_service()));
     oca_sidebar_opts_defaults(ocg_menu_sb());
 
     /* Credential resolution, uniform with the TUI:
@@ -4624,7 +5451,7 @@ int main(int argc, char *argv[]) {
         char key[288]; ocg_workspaces_ws_key(aws, key, sizeof key);
         if (ocg_workspaces_have_stored_token(key)) direct = 1;
         else snprintf(pre_ws, sizeof pre_ws, "%s", aws);
-    } else if (!ocg_notify_harness()) {
+    } else {
         int have_last = ocg_workspaces_pick_last_workspace(pre_ws, sizeof pre_ws, pre_user, sizeof pre_user);
         if (have_last && ocg_workspaces_have_stored_token(pre_ws)) {
             snprintf(aws, sizeof aws, "%s", pre_ws);   /* silent reconnect: cred stays "" */
@@ -4639,17 +5466,11 @@ int main(int argc, char *argv[]) {
     if (direct && !ocg_workspaces_connect_start(aws, acred)) {
         direct = 0;
         snprintf(pre_ws, sizeof pre_ws, "%s", aws);
-        oca_endpoint sep;
-        if (oca_resolve(aws, oca_default_suffix(), &sep) == OCA_RESOLVE_BAD_WORKSPACE)
-            snprintf(startup_err, sizeof startup_err, "invalid workspace '%s'", aws);
-        else
-            snprintf(startup_err, sizeof startup_err, "'%s' not found \xE2\x80\x94 does not resolve in DNS", aws);
+        snprintf(startup_err, sizeof startup_err, "invalid workspace '%s'", aws);
         ocg_ui_view_set(OCG_VIEW_SIGNIN);
     }
     if (direct) {
         if (!acred[0]) ocg_workspaces_boot_other_workspaces(aws);
-    } else if (ocg_notify_harness()) {
-        ocg_ui_view_set(OCG_VIEW_SIGNIN);              /* until the driver signs in */
     } else {
         ocg_workspaces_boot_other_workspaces(NULL);
         int first = ocg_workspaces_ws_first_live(-1);
@@ -4697,7 +5518,7 @@ int main(int argc, char *argv[]) {
     ocg_a11y_init(ocg_draw_win());
     ocg_dispatch_fields_create();
     ocg_composer_create(ocg_bars_main());
-    if (!ocg_notify_harness()) {
+    {
     g_tray_live = ocg_plat_tray_init(ocg_draw_win(), "OpenChime");
     snprintf(g_aumid, sizeof g_aumid, "%s", AUMID);
     {
@@ -4771,6 +5592,9 @@ static void frame_draw(ocg_gfx *rt, float W, float H) {
 /* Draw the whole UI through `rt` (the window's gfx, for painting and for test
  * shots alike). Caller wraps this in ocg_gfx_begin/ocg_gfx_end. */
 static void render_scene(ocg_gfx *rt, const oca_model *m, float W, float H) {
+    ocg_lightbox_watch();
+    ocg_draw_drawn_reset();              /* what this frame draws for reading, and nothing older (draw.h) */
+    oca_model_use_linkifiers(ocg_ui_model());   /* the open workspace's linkifiers, for its messages (MARKDOWN.md §4) */
     ocg_ui_shell_scale_update(W, H);   /* the shell's furniture is capped by the window */
     ocg_calls_call_rects_reset();         /* the call's hit-boxes, for the same reason as below */
     /* A ROW BELONGS TO THE FRAME THAT DREW IT. Both arrays are emptied here,
@@ -4829,11 +5653,15 @@ static void render_scene(ocg_gfx *rt, const oca_model *m, float W, float H) {
     int si_over = (ocg_ui_view() == OCG_VIEW_SIGNIN) && ocg_dispatch_shell_visible();
     if (ocg_ui_view() == OCG_VIEW_SIGNIN && !si_over) {
         ocg_workspaces_draw_signin(rt, W, H);
+        ocg_draw_layer_up();                 /* a dialog is drawn over what came before */
         ocg_dispatch_draw_modal(rt, m, W, H);   /* a certificate to judge, over the card */
+        ocg_toasts_draw_toasts(rt, W, H);    /* the notices too: "Fingerprint copied" was never seen here */
         return;
     }
     if (!m) return;
     ocg_ui_ensure_selection(m);
+    ocg_appviews_watch(m);                        /* an app's modal opened shows the pane */
+    ocg_ui_sidebar_window_set(W, H);              /* the sidebar keeps the conversation's room */
     if (ocg_ui_scene_dy() > 0) ocg_header_draw_topbar(rt, m, W + ocg_ui_scene_inset());   /* above the scene's zero, the frame's width */
     ocg_sidebar_draw_rail(rt, m, H + ocg_ui_scene_inset());
 
@@ -4856,24 +5684,29 @@ static void render_scene(ocg_gfx *rt, const oca_model *m, float W, float H) {
         ocg_toasts_toast_area_l_set(main_x); ocg_toasts_toast_area_r_set(main_x + main_w);
         ocg_toasts_toast_area_t_set(OCG_EMOJI_HEADER_H + th + bh);
         {
-            /* In the DMs view, the middle column is the PERSON list until a
-             * conversation is picked — that is what makes it a destination
-             * rather than Home with a section folded. */
+            /* In the DMs view, with no conversation picked, the middle column
+             * says how to start one: that is what makes it a destination rather
+             * than Home with a section folded. */
             int dm_index = ocg_ui_dm_index_view();
             if (dm_index) {
                 /* Under the header and any banner, as a conversation's transcript is. */
                 ocg_rectf below = ocg_draw_rf(main_x, OCG_EMOJI_HEADER_H + th + bh, main_r, H - ocg_emoji_composer_h());
-                if (ocg_ui_dm_compose()) ocg_dms_draw_dm_compose(rt, m, below);
-                else ocg_draw_overlay_empty(rt, below, "Pick a conversation, or start a new one.");
+                ocg_draw_overlay_empty(rt, below, "Pick a conversation, or start a new one.");
             } else {
-                draw_transcript(rt, m, ocg_draw_rf(main_x, OCG_EMOJI_HEADER_H + th + bh, main_r, H - ocg_emoji_composer_h()));
+                /* A split takes the right of the column, under the header (split.h). */
+                int split = ocg_split_channel() && ocg_ui_main_is_conversation() && !m->thread_open;
+                float tr = split ? ocg_split_left(main_x, main_r) : main_r;
+                draw_transcript(rt, m, ocg_draw_rf(main_x, OCG_EMOJI_HEADER_H + th + bh, tr, H - ocg_emoji_composer_h()));
+                if (split) ocg_split_draw(rt, m, ocg_draw_rf(tr, OCG_EMOJI_HEADER_H + th, main_r, H));
+                else if (m->thread_open && ocg_split_channel()) ocg_split_close();   /* a thread takes the column */
             }
         }
         /* ocg_ui_main_is_conversation(), not just the DM index: the editor (a RichEdit
          * then) hid itself under the Files/Pins/About tabs and search, but the
          * box, its buttons and the send arrow were still PAINTED there — an
          * input you cannot type into. One predicate now decides both. */
-        if (ocg_ui_main_is_conversation()) ocg_composer_draw_composer(rt, main_x, main_w, H);
+        if (ocg_ui_main_is_conversation())
+            ocg_composer_draw_composer(rt, main_x, ocg_split_left(main_x, main_r) - main_x, H);
         ocg_composer_draw_autocomplete(rt, main_x, main_w, H);
         if (!ocg_emoji_picker_floats())
             ocg_emoji_draw_emoji_picker(rt, main_x, main_w, H);
@@ -4900,10 +5733,13 @@ static void render_scene(ocg_gfx *rt, const oca_model *m, float W, float H) {
         /* The summary pane's hover names and citation card, over everything. */
         ocg_summary_draw_summary_float(rt, m, W, H);
     } else {
-        ocg_composer_n_ac_set(0);
         /* A modal's picker belongs to the modal, not the composer, and the
-         * modal opens from any view — it must survive this branch. */
-        if (!ocg_emoji_picker_floats()) ocg_ui_pick_open_set(0);
+         * modal opens from any view — it must survive this branch. New message
+         * keeps the composer's: it borrows the composer's editor. */
+        if (ocg_ui_view() != OCG_VIEW_NEWMSG) {
+            ocg_composer_n_ac_set(0);
+            if (!ocg_emoji_picker_floats()) ocg_ui_pick_open_set(0);
+        }
         ocg_header_banner_on_set(0);
         ocg_rectf reg = ocg_draw_rf(OCG_RAIL_W, 0, W, H);
         switch (ocg_ui_view()) {
@@ -4919,14 +5755,29 @@ static void render_scene(ocg_gfx *rt, const oca_model *m, float W, float H) {
                 ocg_sidebar_draw_later_sidebar(rt, m, H);
                 ocg_thread_draw_later(rt, m, ocg_draw_rf(OCG_RAIL_W + OCG_SIDEBAR_W, 0, W, H));
                 break;
-            case OCG_VIEW_NEWMSG:
+            case OCG_VIEW_NEWMSG: {
                 ocg_sidebar_draw_sidebar(rt, m, H);
                 ocg_composer_draw_newmsg(rt, m, ocg_draw_rf(OCG_RAIL_W + OCG_SIDEBAR_W, 0, W, H));
-                break;
-            case OCG_VIEW_DIRECTORY:
+                /* The composer's popovers, for the editor this pane borrows:
+                 * the mention list above the message box, the emoji picker
+                 * below it (each placed by the bottom edge it is given). Not
+                 * drawn, the Emoji and @ buttons opened nothing anyone saw. */
+                float nx = OCG_RAIL_W + OCG_SIDEBAR_W;
+                ocg_rectf ed = ocg_composer_nm_ed();
+                ocg_composer_draw_autocomplete(rt, nx, (float)W - nx, ed.top + ocg_emoji_composer_h());
+                if (!ocg_emoji_picker_floats()) {
+                    float pb = ed.bottom + OCG_UIS(12) + 300 + ocg_emoji_composer_h();
+                    ocg_emoji_draw_emoji_picker(rt, nx, (float)W - nx, pb <= (float)H ? pb : (float)H);
+                }
+                break; }
+            case OCG_VIEW_DIRECTORY: {
                 ocg_sidebar_draw_sidebar(rt, m, H);
-                ocg_members_draw_directory(rt, m, ocg_draw_rf(OCG_RAIL_W + OCG_SIDEBAR_W, 0, W, H));
+                float pw = ocg_ui_members_w(W);           /* a person's card, beside the list */
+                ocg_members_draw_directory(rt, m, ocg_draw_rf(OCG_RAIL_W + OCG_SIDEBAR_W, 0, W - pw, H));
+                if (pw > 0) ocg_members_draw_members(rt, m, W, H);
+                else ocg_members_mem_hits_clear();
                 break;
+            }
             case OCG_VIEW_CALLS:
                 ocg_sidebar_draw_sidebar(rt, m, H);
                 ocg_calls_draw_calls_home(rt, m, ocg_draw_rf(OCG_RAIL_W + OCG_SIDEBAR_W, 0, W, H));
@@ -4976,14 +5827,18 @@ static void render_scene(ocg_gfx *rt, const oca_model *m, float W, float H) {
     }
     ocg_composer_draw_pastechoice(rt, W, H);   /* the paste chooser floats over the ocg_field it pastes into */
     if (!ocg_ui_modal_open()) ocg_msgtext_time_tip_draw(rt, W);   /* a time token's full date, over what it is in */
+    if (!ocg_ui_modal_open() && !ocg_ui_menu()) ocg_msgtext_alt_tip_draw(rt, W);   /* a hovered image's description */
     if (!ocg_ui_modal_open()) ocg_calls_call_tips_draw(rt, m, W);   /* what a call's Mute and the header's phone do */
     if (!ocg_ui_modal_open()) ocg_msgtext_replier_tip_draw(rt, W);   /* a thread replier's name */
+    ocg_draw_layer_up();                 /* a dialog is drawn over what came before */
     if (!si_over) ocg_dispatch_draw_modal(rt, m, W, H);  /* your-account surfaces, over a dimmed shell */
     ocg_composer_draw_video_overlay(rt, m, W, H);   /* the recording card and the player; menus float above */
     ocg_calls_draw_share_full(rt, m, W, H);      /* a shared screen, full screen, when asked for */
     ocg_sidebar_draw_more_flyout(rt);   /* floats over the pane when open */
     ocg_palette_draw_palette(rt, m, W, H);   /* the palette dims and covers the app */
-    ocg_menu_draw_menu(rt);          /* dropdown menus float on top of everything */
+    if (!ocg_ui_modal_open() && !ocg_ui_pal_open()) ocg_tour_draw(rt, W, H);   /* the first-run tour, over the app */
+    ocg_draw_layer_up();             /* ...and a menu over that */
+    ocg_menu_draw_menu(rt, H);       /* dropdown menus float on top of everything */
     ocg_menu_draw_submenu(rt, W, H); /* ...and the pause flyout above its menu */
     ocg_field_draw_time_picker(rt, W, H);   /* ...and the time dropdown above the overlay it belongs to */
     if (ocg_emoji_picker_floats())    /* a modal's emoji picker floats over its card,
@@ -4994,6 +5849,7 @@ static void render_scene(ocg_gfx *rt, const oca_model *m, float W, float H) {
         ocg_rectf all = ocg_draw_rf(0, 0, W, H);
         ocg_gfx_fill(rt, ocg_draw_gr(all), 0x000000, 0.55f);
         ocg_workspaces_draw_signin(rt, W, H);
+        ocg_draw_layer_up();                 /* a dialog is drawn over what came before */
         ocg_dispatch_draw_modal(rt, m, W, H);   /* ...and a certificate to judge over that */
     }
     ocg_lightbox_draw_lightbox(rt, W, H);   /* the expanded image covers everything */
@@ -5036,6 +5892,7 @@ static void main_paint(ocg_window *hwnd) {
     ocg_msgtext_n_morehits_set(0);
     ocg_msgtext_n_sephits_set(0);
     ocg_msgtext_n_snip_hits_set(0);
+    ocg_msgtext_clip_hits_reset();
     ocg_msgtext_n_todohits_set(0);
     render_scene(rt, m, W, H);
     frame_draw(rt, W, H);
@@ -5052,6 +5909,7 @@ static void main_paint(ocg_window *hwnd) {
     }
 #ifdef OC_HARNESS
     g_frames++;
+#ifndef __EMSCRIPTEN__                        /* a page's pixels are the browser's to give (harness.web.c) */
     if (ocg_notify_harness()) {               /* the frame as drawn, before it is shown */
         SDL_Surface *sf = SDL_RenderReadPixels(ocg_draw_ren(), NULL);
         SDL_Surface *cv = sf ? SDL_ConvertSurface(sf, SDL_PIXELFORMAT_RGBA32) : NULL;
@@ -5068,6 +5926,7 @@ static void main_paint(ocg_window *hwnd) {
         if (cv) SDL_DestroySurface(cv);
         if (sf) SDL_DestroySurface(sf);
     }
+#endif
 #endif
     ocg_gfx_end(rt);
     ocg_gfx_set_origin(rt, 0, 0);   /* the scene's origin is this paint's alone */
@@ -5106,6 +5965,7 @@ static void main_app_quit(ocg_window *hwnd) {
 }
 
 static void draw_transcript(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
+    for (int k = 0; k < 3; k++) g_empty_cards[k] = ocg_draw_rf(0, 0, 0, 0);
     /* Offline, what was loaded stays readable under the banner, which says why
      * and when it will try again; only a conversation with nothing loaded has an
      * empty state. Sending waits in the composer (ocg_composer_send). */
@@ -5124,11 +5984,13 @@ static void draw_transcript(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
     if (m->pinlist_open)   { ocg_thread_draw_pinlist(rt, m, reg);   return; }
     if (m->filelist_open)  { ocg_files_draw_filelist(rt, m, reg);  return; }
     if (ocg_ui_tab() == OCG_TAB_ABOUT) { ocg_about_draw_about(rt, m, reg);    return; }
+    if (ocg_ui_tab() == OCG_TAB_LINK)  { ocg_linktab_draw(rt, m, reg);        return; }
     if (m->weblist_open)   { ocg_admin_draw_weblist(rt, m, reg);   return; }
     if (m->storage_open)   { ocg_admin_draw_storage(rt, m, reg, 0);   return; }
     if (m->audit_open)     { ocg_admin_draw_audit(rt, m, reg, 0);     return; }
 
     const oca_channel *c = ocg_ui_sel() ? oca_model_channel((oca_model *)m, ocg_ui_sel()) : NULL;
+    if (c && c->forgotten && !c->e2e) c = NULL;     /* a private channel they are out of */
     if (!c) {
         ocg_draw_ui()->align = ST_ALIGN_CENTER;
         ocg_draw_text(rt, "Select a channel to start reading.", ocg_draw_ui(), reg, OCG_COL_MUTED);
@@ -5137,8 +5999,34 @@ static void draw_transcript(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
     }
     if (c->n_msgs == 0) {
         ocg_draw_ui()->align = ST_ALIGN_CENTER;
-        ocg_draw_text(rt, "No messages yet: say hello.", ocg_draw_ui(), reg, OCG_COL_MUTED);
+        if (c->kind != OCW_CHANNEL_KIND || c->call_id) {
+            ocg_draw_text(rt, "No messages yet: say hello.", ocg_draw_ui(), reg, OCG_COL_MUTED);
+            ocg_draw_ui()->align = ST_ALIGN_LEFT;
+            return;
+        }
+        /* A new channel: what to set up first, each card the action it names
+         * (CLIENT.md, "Getting started"); gone with its first message. */
+        float cy = (reg.top + reg.bottom) / 2 - 70;
+        ocg_draw_text(rt, "No messages yet: say hello, or set it up first.", ocg_draw_ui(),
+                      ocg_draw_rf(reg.left, cy, reg.right, cy + 24), OCG_COL_MUTED);
         ocg_draw_ui()->align = ST_ALIGN_LEFT;
+        static const char *const CARD[3] = { "Add people", "Add a description", "Add a bookmark" };
+        static const char *const CID[3] = { "empty.add_people", "empty.description", "empty.bookmark" };
+        float gap = 12, cw = ((reg.right - reg.left) - 48 - 2 * gap) / 3;
+        if (cw > 170) cw = 170;
+        float total = 3 * cw + 2 * gap;
+        float x0 = (reg.left + reg.right) / 2 - total / 2;
+        for (int k = 0; k < 3; k++) {
+            ocg_rectf b = ocg_draw_rf(x0 + k * (cw + gap), cy + 40, x0 + k * (cw + gap) + cw, cy + 100);
+            int hot = ocg_draw_in_rect(b, ocg_draw_mouse_x(), ocg_draw_mouse_y());
+            ocg_draw_fill_round(rt, b, OCG_R_CONTROL, hot ? OCG_COL_HOVER : OCG_COL_INPUT);
+            ocg_draw_stroke_round(rt, b, OCG_R_CONTROL, OCG_COL_BORDER, 1.0f);
+            ocg_draw_ui()->align = ST_ALIGN_CENTER;
+            ocg_draw_text(rt, CARD[k], ocg_draw_ui(), ocg_draw_rf(b.left + 6, b.top + 20, b.right - 6, b.bottom), OCG_COL_TEXT);
+            ocg_draw_ui()->align = ST_ALIGN_LEFT;
+            ocg_draw_control(CID[k], CARD[k], b);
+            g_empty_cards[k] = b;
+        }
         return;
     }
 
@@ -5158,17 +6046,33 @@ static void draw_transcript(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
         if (ns > show) off += snprintf(line + off, sizeof line - off, " +%zu", ns - show);
         ocg_rectf lr = reg; lr.bottom -= 20;
         ocg_msgtext_draw_msglist(rt, m, c->msgs, c->n_msgs, lr, OCG_MSGLIST_MAIN);
+        ocg_transcript_publish_links(lr);
         ocg_draw_text(rt, line, ocg_draw_meta(), ocg_draw_rf(reg.left + 72, reg.bottom - 20, reg.right - 20, reg.bottom),
                   OCG_COL_FAINT);
         return;
     }
     ocg_msgtext_draw_msglist(rt, m, c->msgs, c->n_msgs, reg, OCG_MSGLIST_MAIN);
+    ocg_transcript_publish_links(reg);
 }
 
 static void on_rclick(ocg_window *hwnd, int x, int y) {
     const oca_model *m = ocg_ui_model();
     if (!m) return;
     if (y < 0) return;                   /* the top bar has no menu of its own */
+    {   /* A bookmark's menu: open, copy, and for those who may, edit, move, remove. */
+        int nb = 0;
+        const ocg_bm_chip *bc = ocg_header_bm_chips(&nb);
+        for (int i = 0; i < nb; i++)
+            if (ocg_draw_in_rect(bc[i].r, (float)x, (float)y)) { ocg_dispatch_bookmark_menu(hwnd, bc[i].ix, (float)x, (float)y); return; }
+        bc = ocg_header_link_tabs(&nb);
+        for (int i = 0; i < nb; i++)
+            if (ocg_draw_in_rect(bc[i].r, (float)x, (float)y)) { ocg_dispatch_bookmark_menu(hwnd, bc[i].ix, (float)x, (float)y); return; }
+        for (int t = 0; t < OCG_TAB_COUNT; t++)
+            if (ocg_draw_in_rect(ocg_header_tab_r()[t], (float)x, (float)y)) { ocg_dispatch_tabs_menu(hwnd, (float)x, (float)y); return; }
+    }
+
+    /* An underlined word in the message box: its suggestions. */
+    if (ocg_composer_spell_menu(hwnd, (float)x, (float)y)) return;
     /* A rail view: hide it (never Home), or arrange the rail in Preferences. */
     if ((float)x < OCG_RAIL_W) {
         for (int i = 0; i < ocg_sidebar_n_navrows(); i++)
@@ -5197,6 +6101,8 @@ static void on_rclick(ocg_window *hwnd, int x, int y) {
             if ((float)y >= ocg_shortcuts_rows()[i].top && (float)y < ocg_shortcuts_rows()[i].bot) {
                 /* Right-clicking a header opens the same menu as its kebab. */
                 if (ocg_shortcuts_rows()[i].header) ocg_sidebar_open_section_menu(hwnd, ocg_shortcuts_rows()[i].sec);
+                else if (ocg_sidebar_sel_n() >= 2 && ocg_sidebar_sel_has(ocg_shortcuts_rows()[i].cid))
+                    ocg_sidebar_bulk_menu_open(hwnd, (float)x, (float)y);     /* all of them */
                 else ocg_menu_show_channel_menu(hwnd, m, ocg_shortcuts_rows()[i].cid, (float)x, (float)y);
                 return;
             }
@@ -5208,6 +6114,7 @@ static void on_rclick(ocg_window *hwnd, int x, int y) {
             if (ocg_draw_in_rect(ocg_activity_listrows()[i].row, (float)x, (float)y)) {
                 ocg_dispatch_dmenu_cid_set(ocg_activity_listrows()[i].cid);
                 ocg_dispatch_dmenu_root_set(ocg_activity_listrows()[i].root);
+                ocg_dispatch_dmenu_did_set(ocg_activity_listrows()[i].did);
                 ocg_menu_n_mi_set(0);
                 OCG_MI_SECTION("DRAFT");
                 OCG_MI_ITEM(DRAFT_CMD_OPEN, "Open");

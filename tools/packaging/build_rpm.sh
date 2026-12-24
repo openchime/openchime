@@ -44,6 +44,12 @@ if [ -f "$(dirname "$BINARY")/stt/manifest" ]; then
   cp -r "$(dirname "$BINARY")/stt" "$stage/stt"
   with_stt=1
 fi
+# And the font PDFs are drawn with (docs/details/IMAGE-PREVIEWS.md §3).
+with_pdf=0
+if [ -f "$(dirname "$BINARY")/pdf/noto_sans_cjk_jp.otf" ]; then
+  cp -r "$(dirname "$BINARY")/pdf" "$stage/pdf"
+  with_pdf=1
+fi
 # And the web client the daemon serves (docs/details/WEB.md).
 with_web=0
 if [ -f "$(dirname "$BINARY")/web/openchime.wasm" ]; then
@@ -72,6 +78,7 @@ rpmbuild -bb --target "${target}" \
   --define "_bindir_src ${stage}" \
   --define "_with_tts ${with_tts}" \
   --define "_with_stt ${with_stt}" \
+  --define "_with_pdf ${with_pdf}" \
   --define "_with_web ${with_web}" \
   --define "dist %{nil}" \
   "$root/tools/packaging/rpm/openchimed.spec" >/dev/null

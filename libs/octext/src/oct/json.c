@@ -5,7 +5,38 @@
 #include <stdlib.h>
 #include <string.h>
 
-int oct_json_parse(oct_json *d, const char *js, size_t len) {
+/* The index just past the value at token `i`, or -1 when the tokens do not
+ * form one: jsmn, not built strict, tokenizes text that is not JSON (a key
+ * with no value, a value given a key inside an array), and the counts it
+ * gives then promise tokens that are not there. Every key is a string with
+ * one value; nesting stops at 256. */
+static int well_formed(const jsmntok_t *t, int n, int i, int depth) {
+    if (i < 0 || i >= n || depth > 256) return -1;
+    int j = i + 1;
+    switch (t[i].type) {
+    case JSMN_OBJECT:
+        for (int k = 0; k < t[i].size; k++) {
+            if (j >= n || t[j].type != JSMN_STRING || t[j].size != 1) return -1;
+            if ((j = well_formed(t, n, j + 1, depth + 1)) < 0) return -1;
+        }
+        return j;
+    case JSMN_ARRAY:
+        for (int k = 0; k < t[i].size; k++)
+            if ((j = well_formed(t, n, j, depth + 1)) < 0) return -1;
+        return j;
+    case JSMN_STRING:
+    case JSMN_PRIMITIVE:
+        return t[i].size == 0 ? j : -1;
+    default:
+        return -1;
+    }
+}
+
+int oct_json_well_formed(const jsmntok_t *t, int n) { return n > 0 && well_formed(t, n, 0, 0) == n ? 0 : -1; }
+
+int oct_json_parse(oct_json *d, const char *js, size_t len) { return oct_json_parse_max(d, js, len, 16384); }
+
+int oct_json_parse_max(oct_json *d, const char *js, size_t len, int max_tokens) {
     jsmn_parser p;
     int cap = 256;
     d->js = js; d->t = NULL; d->n = 0;
@@ -15,8 +46,8 @@ int oct_json_parse(oct_json *d, const char *js, size_t len) {
         d->t = t;
         jsmn_init(&p);
         int n = jsmn_parse(&p, js, len, d->t, (unsigned)cap);
-        if (n == JSMN_ERROR_NOMEM && cap < 16384) { cap *= 4; continue; }
-        if (n <= 0) { oct_json_free(d); return -1; }
+        if (n == JSMN_ERROR_NOMEM && cap < max_tokens) { cap = cap > max_tokens / 4 ? max_tokens : cap * 4; continue; }
+        if (n <= 0 || oct_json_well_formed(d->t, n) != 0) { oct_json_free(d); return -1; }
         d->n = n;
         return 0;
     }

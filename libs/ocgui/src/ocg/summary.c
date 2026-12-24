@@ -90,14 +90,18 @@ static int sr_look(int y, int m, int d, int *on, void *ctx) {
     return day == g_sr_cal.start || day == g_sr_cal.end ? 2 : 0;
 }
 
+static int g_sr_showing;   /* sr_fields_show is writing the fields */
+
 /* The fields, from the days picked. */
 static void sr_fields_show(void) {
+    g_sr_showing = 1;
     for (int k = 0; k < 2; k++) {
         if (!ocg_field_sr_edit()[k]) continue;
         char t[16];
         oca_summary_day_text(k ? g_sr_cal.end : g_sr_cal.start, t, sizeof t);
         ocg_field_set(ocg_field_sr_edit()[k], t);
     }
+    g_sr_showing = 0;
 }
 
 /* What was typed into the fields, taken as the days picked where it is one. */
@@ -129,7 +133,10 @@ static int sr_key(ocg_field *f, int key, int ctrl, int shift) {
     return 0;
 }
 
-static void sr_changed(ocg_field *f) { (void)f; sr_fields_read(); }
+/* Not while sr_fields_show writes the picked days in: the start written
+ * first would be read with the end not yet written, and the end just picked
+ * cleared (the second pick lost). */
+static void sr_changed(ocg_field *f) { (void)f; if (!g_sr_showing) sr_fields_read(); }
 
 static void sumrange_open(ocg_window *hwnd, uint64_t cid) {
     oca_sumcal_init(&g_sr_cal, (uint64_t)ocg_ui_app_time() * 1000u);
@@ -294,7 +301,10 @@ void ocg_summary_conv_where(const oca_model *m, uint64_t cid, char *out, size_t 
     } else snprintf(out, cap, "#%s", ch && ch->name ? ch->name : "\xE2\x80\xA6");
 }
 
-static void sum_where(const oca_model *m, char *out, size_t cap) { ocg_summary_conv_where(m, m->summary_channel, out, cap); }
+static void sum_where(const oca_model *m, char *out, size_t cap) {
+    if (m->summary_scope == OCW_SUM_FILE && m->summary_file_name[0]) { snprintf(out, cap, "%s", m->summary_file_name); return; }
+    ocg_summary_conv_where(m, m->summary_channel, out, cap);
+}
 
 /* `s` wrapped to `w` at (x, y): the posters' names in the mention style, the
  * spans `links` in the accent, each link's rect into `hits`. `weight` 0 keeps
@@ -322,6 +332,7 @@ static float sum_rich(ocg_gfx *rt, const char *s, ocg_fmtw *fmt, float x, float 
                          : ocg_draw_rf(0, 0, 0, 0);
     }
     st_draw(ocg_draw_st(), l, 0, 0, rgb, 1.0f);
+    ocg_draw_drawn_add(s, ocg_draw_rf(x, y, x + w, y + mt.h));   /* readable, as text ocg_draw_text draws is */
     if (ocg_draw_cap_tex()) {
         float sc = ocg_gfx_scale(rt);
         ocg_gfx_rect dst = { x + ocg_draw_cap_dx(), y + ocg_draw_cap_dy(), (float)ocg_draw_cap_w() / sc, (float)ocg_draw_cap_h() / sc };
@@ -389,7 +400,7 @@ void ocg_summary_draw_summary_pane(ocg_gfx *rt, const oca_model *m, ocg_rectf re
          * that was not made says why, and, unless it was refused, offers to
          * ask again. */
         char line[200];
-        snprintf(line, sizeof line, "Summary of %s", where);
+        snprintf(line, sizeof line, m->summary_scope == OCW_SUM_THREAD ? "Summary of a thread in %s" : "Summary of %s", where);
         float h = ocg_draw_text_height(line, ocg_draw_title(), w);
         ocg_draw_text(rt, line, ocg_draw_title(), ocg_draw_rf(x, y, x + w, y + h), OCG_COL_TEXT);
         y += h + 2;
@@ -425,33 +436,39 @@ void ocg_summary_draw_summary_pane(ocg_gfx *rt, const oca_model *m, ocg_rectf re
         }
     } else {
         char line[200];
-        snprintf(line, sizeof line, "Summary of %s", where);
+        snprintf(line, sizeof line, m->summary_scope == OCW_SUM_THREAD ? "Summary of a thread in %s" : "Summary of %s", where);
         float h = ocg_draw_text_height(line, ocg_draw_title(), w);
         ocg_draw_text(rt, line, ocg_draw_title(), ocg_draw_rf(x, y, x + w, y + h), OCG_COL_TEXT);
         y += h + 2;
-        /* The dates on the left; on the right, who posted and how much. */
-        char dates[48], cnt[24], ppl[16];
-        oca_summary_dates(m->summary_start, m->summary_end, dates, sizeof dates);
-        snprintf(cnt, sizeof cnt, "%llu", (unsigned long long)v->count);
-        snprintf(ppl, sizeof ppl, "%u", (unsigned)v->n_posters);
-        float rowh = 24, right = x + w;
-        float pw = ocg_draw_text_width(ppl, ocg_draw_meta());
-        int na = v->n_posters < 3 ? (int)v->n_posters : 3;
-        float aw = na ? 18 + (na - 1) * 12 : 0;
-        g_sum_people_r = ocg_draw_rf(right - pw - 6 - aw - 4, y, right, y + rowh);
-        ocg_draw_text(rt, ppl, ocg_draw_meta(), ocg_draw_rf(right - pw, y, right, y + rowh), OCG_COL_MUTED);
-        for (int k = na - 1; k >= 0; k--) {
-            float ax = right - pw - 6 - aw + k * 12;
-            ocg_rectf ab = ocg_draw_rf(ax, y + 3, ax + 18, y + 21);
-            ocg_draw_fill_round(rt, ocg_draw_rf(ab.left - 1.5f, ab.top - 1.5f, ab.right + 1.5f, ab.bottom + 1.5f), 5.0f, OCG_COL_BASE);
-            ocg_draw_user_avatar(rt, m, v->posters[k].id, v->posters[k].name, ab, ocg_draw_meta());
+        /* The dates on the left; on the right, who posted and how much. A
+         * file's summary has neither: its text is the whole of it. */
+        float rowh = 24;
+        if (m->summary_scope == OCW_SUM_FILE) {
+            y -= rowh;   /* the divider a little below the title */
+        } else {
+            char dates[48], cnt[24], ppl[16];
+            oca_summary_dates(m->summary_start, m->summary_end, dates, sizeof dates);
+            snprintf(cnt, sizeof cnt, "%llu", (unsigned long long)v->count);
+            snprintf(ppl, sizeof ppl, "%u", (unsigned)v->n_posters);
+            float right = x + w;
+            float pw = ocg_draw_text_width(ppl, ocg_draw_meta());
+            int na = v->n_posters < 3 ? (int)v->n_posters : 3;
+            float aw = na ? 18 + (na - 1) * 12 : 0;
+            g_sum_people_r = ocg_draw_rf(right - pw - 6 - aw - 4, y, right, y + rowh);
+            ocg_draw_text(rt, ppl, ocg_draw_meta(), ocg_draw_rf(right - pw, y, right, y + rowh), OCG_COL_MUTED);
+            for (int k = na - 1; k >= 0; k--) {
+                float ax = right - pw - 6 - aw + k * 12;
+                ocg_rectf ab = ocg_draw_rf(ax, y + 3, ax + 18, y + 21);
+                ocg_draw_fill_round(rt, ocg_draw_rf(ab.left - 1.5f, ab.top - 1.5f, ab.right + 1.5f, ab.bottom + 1.5f), 5.0f, OCG_COL_BASE);
+                ocg_draw_user_avatar(rt, m, v->posters[k].id, v->posters[k].name, ab, ocg_draw_meta());
+            }
+            float cw2 = ocg_draw_text_width(cnt, ocg_draw_meta());
+            float cr = g_sum_people_r.left - 14;
+            g_sum_count_r = ocg_draw_rf(cr - cw2 - 22, y, cr, y + rowh);
+            ocg_draw_lucide(rt, OCP_ICON_MESSAGE, ocg_draw_rf(g_sum_count_r.left, y + 4, g_sum_count_r.left + 16, y + 20), OCG_COL_MUTED);
+            ocg_draw_text(rt, cnt, ocg_draw_meta(), ocg_draw_rf(cr - cw2, y, cr, y + rowh), OCG_COL_MUTED);
+            ocg_draw_text(rt, dates, ocg_draw_meta(), ocg_draw_rf(x, y, g_sum_count_r.left - 8, y + rowh), OCG_COL_MUTED);
         }
-        float cw2 = ocg_draw_text_width(cnt, ocg_draw_meta());
-        float cr = g_sum_people_r.left - 14;
-        g_sum_count_r = ocg_draw_rf(cr - cw2 - 22, y, cr, y + rowh);
-        ocg_draw_lucide(rt, OCP_ICON_MESSAGE, ocg_draw_rf(g_sum_count_r.left, y + 4, g_sum_count_r.left + 16, y + 20), OCG_COL_MUTED);
-        ocg_draw_text(rt, cnt, ocg_draw_meta(), ocg_draw_rf(cr - cw2, y, cr, y + rowh), OCG_COL_MUTED);
-        ocg_draw_text(rt, dates, ocg_draw_meta(), ocg_draw_rf(x, y, g_sum_count_r.left - 8, y + rowh), OCG_COL_MUTED);
         y += rowh + 8;
         ocg_draw_fill(rt, ocg_draw_rf(x, y, x + w, y + 1), OCG_COL_BORDER);
         y += 10;
@@ -689,11 +706,32 @@ void ocg_summary_hit_run(ocg_window *hwnd, int i) {
     ocg_ui_invalidate();
 }
 
+/* A thread's summary (REQ-310), shown in the summary pane as the others are. */
+void ocg_summary_thread_start(ocg_window *hwnd, uint64_t cid, uint64_t root) {
+    const oca_model *m = ocg_ui_model();
+    if (!ocg_ui_client() || !m || !cid || !root || !oca_model_summarize_available(m)) return;
+    if (oca_client_summarize_thread(ocg_ui_client(), cid, root)) {
+        g_sum_scroll = 0;
+        ocg_ui_rp_push(OCG_RP_SUMMARY);
+        ocg_composer_layout_composer(hwnd);
+    }
+}
+
 void ocg_summary_summarize_start(ocg_window *hwnd, uint64_t cid, uint8_t scope, uint64_t rs, uint64_t re) {
     const oca_model *m = ocg_ui_model();
     if (!ocg_ui_client() || !m || !cid || !oca_model_summarize_available(m)) return;
     if (cid != ocg_ui_sel()) ocg_ui_select_channel(cid);
     if (oca_client_summarize(ocg_ui_client(), cid, scope, rs, re)) {
+        g_sum_scroll = 0;
+        ocg_ui_rp_push(OCG_RP_SUMMARY);
+        ocg_composer_layout_composer(hwnd);
+    }
+}
+
+void ocg_summary_summarize_file(ocg_window *hwnd, uint64_t cid, uint64_t aid, const char *name) {
+    const oca_model *m = ocg_ui_model();
+    if (!ocg_ui_client() || !m || !cid || !aid || !oca_model_summarize_available(m)) return;
+    if (oca_client_summarize_file(ocg_ui_client(), cid, aid, name)) {
         g_sum_scroll = 0;
         ocg_ui_rp_push(OCG_RP_SUMMARY);
         ocg_composer_layout_composer(hwnd);

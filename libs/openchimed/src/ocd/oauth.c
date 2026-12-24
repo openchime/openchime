@@ -6,6 +6,7 @@
 #include "ocd/jwt.h"    /* ocd_base64url_encode */
 #include "ocd/auth.h"   /* ocd_rand_bytes, ocd_sha256 */
 
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -226,6 +227,31 @@ int ocd_oauth_parse_document(const char *body, size_t len, const char *url, int 
     return rc;
 }
 
+/* `s`, at most `max` bytes of it, with each control character as '?'. */
+static void put_clean(char *out, size_t cap, size_t *at, const char *s, size_t max) {
+    for (size_t i = 0; s && s[i] && i < max && *at + 1 < cap; i++) {
+        unsigned char c = (unsigned char)s[i];
+        out[(*at)++] = (c < 0x20 || c == 0x7f) ? '?' : (char)c;
+    }
+    out[*at] = '\0';
+}
+
+void ocd_oauth_fetch_failure(const char *url, const char *herr, int status, const char *parse_err, char *out, size_t cap) {
+    if (!out || !cap) return;
+    char why[32];
+    const char *reason;
+    if (herr && herr[0]) reason = herr;
+    else if (status && status != 200) { snprintf(why, sizeof why, "HTTP %d", status); reason = why; }
+    else if (parse_err && parse_err[0]) reason = parse_err;
+    else reason = "not on a public address";
+    size_t at = 0;
+    out[0] = '\0';
+    put_clean(out, cap, &at, "oauth: client metadata document ", SIZE_MAX);
+    put_clean(out, cap, &at, url ? url : "", OCD_OAUTH_URI_MAX);
+    put_clean(out, cap, &at, " not fetched: ", SIZE_MAX);
+    put_clean(out, cap, &at, reason, SIZE_MAX);
+}
+
 void ocd_oauth_registered(ocd_mcp_buf *b, const char *client_id, const ocd_oauth_client_meta *m, uint64_t issued_s) {
     ocd_mcp_put(b, "{\"client_id\":");
     ocd_mcp_put_str(b, client_id, strlen(client_id));
@@ -287,6 +313,52 @@ static int b64url_only(const char *s, size_t n) {
         if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_')) return 0;
     }
     return 1;
+}
+
+int ocd_oauth_parse_app_authorize(const char *query, size_t len, ocd_oauth_authorize *out, char *err, size_t errcap) {
+    memset(out, 0, sizeof *out);
+    if (ocd_oauth_form_get(query, len, "request", out->request, sizeof out->request) == 0) {
+        char typed[16];
+        if (strncmp(out->request, OCD_OAUTH_REQUEST_PREFIX, sizeof OCD_OAUTH_REQUEST_PREFIX - 1) != 0 ||
+            ocd_oauth_form_get(query, len, "code", typed, sizeof typed) != 0 || ocd_oauth_code_normalize(typed, out->code) != 0) {
+            say(err, errcap, "This request is not one this workspace made.");
+            return -1;
+        }
+        return 0;
+    }
+    char method[16] = "";
+    if (ocd_oauth_form_get(query, len, "client_id", out->client_id, sizeof out->client_id) != 0 || !out->client_id[0] ||
+        strlen(out->client_id) > 64) {
+        say(err, errcap, "The app did not say which it is.");
+        return -1;
+    }
+    /* Where to return: optional, as the chat-platform convention has it; left
+     * out, the first its manifest names (the writer's). */
+    int rr = ocd_oauth_form_get(query, len, "redirect_uri", out->redirect_uri, sizeof out->redirect_uri);
+    if (rr == -1) out->redirect_uri[0] = '\0';
+    else if (rr != 0 || strncmp(out->redirect_uri, "https://", 8) != 0 || !ocd_oauth_redirect_ok(out->redirect_uri)) {
+        say(err, errcap, "The app did not give an https address to return to.");
+        return -1;
+    }
+    /* PKCE: optional here, as Bolt's installer sends none; one sent must be
+     * S256. An app with no client secret must send one (the writer's). */
+    int mr = ocd_oauth_form_get(query, len, "code_challenge_method", method, sizeof method);
+    int cr = ocd_oauth_form_get(query, len, "code_challenge", out->challenge, sizeof out->challenge);
+    if (mr == -1 && cr == -1) out->challenge[0] = '\0';
+    else if (mr != 0 || strcmp(method, "S256") != 0 || cr != 0 || !b64url_only(out->challenge, 43)) {
+        say(err, errcap, "The app did not send a PKCE S256 challenge.");
+        return -1;
+    }
+    if (ocd_oauth_form_get(query, len, "state", out->state, sizeof out->state) != 0 || !out->state[0] || !name_ok(out->state)) {
+        say(err, errcap, "The app did not send a state.");
+        return -1;
+    }
+    if (ocd_oauth_form_get(query, len, "scope", out->resource, sizeof out->resource) != 0) out->resource[0] = '\0';
+    for (char *p = out->resource; *p; p++) if (*p == ',') *p = ' ';
+    /* What it asks of the person who approves it: a user token's scopes. */
+    if (ocd_oauth_form_get(query, len, "user_scope", out->user_scope, sizeof out->user_scope) != 0) out->user_scope[0] = '\0';
+    for (char *p = out->user_scope; *p; p++) if (*p == ',') *p = ' ';
+    return 0;
 }
 
 int ocd_oauth_parse_authorize(const char *query, size_t len, const char *resource, ocd_oauth_authorize *out,
@@ -388,6 +460,7 @@ ocd_oauth_token_kind ocd_oauth_token_of(const char *tok, size_t len) {
     if (!tok || len < 6) return OCD_OAUTH_TOKEN_OTHER;
     if (memcmp(tok, "ocpt_", 5) == 0) return OCD_OAUTH_TOKEN_AGENT;
     if (memcmp(tok, OCD_OAUTH_ACCESS_PREFIX, 5) == 0) return OCD_OAUTH_TOKEN_PERSON;
+    if (memcmp(tok, OCD_APP_USER_PREFIX, 5) == 0) return OCD_OAUTH_TOKEN_USER;
     return OCD_OAUTH_TOKEN_OTHER;
 }
 
@@ -436,12 +509,15 @@ void ocd_oauth_page(ocd_mcp_buf *b, ocd_oauth_page_kind kind, const char *client
                    const char *reload, const char *message) {
     ocd_mcp_put(b, "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n"
                   "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n");
-    if (kind == OCD_OAUTH_PAGE_PENDING && reload) {
+    if ((kind == OCD_OAUTH_PAGE_PENDING || kind == OCD_OAUTH_PAGE_APP_PENDING || kind == OCD_OAUTH_PAGE_APP_AS_YOU) && reload) {
         ocd_mcp_putf(b, "<meta http-equiv=\"refresh\" content=\"%u;url=", OCD_OAUTH_PAGE_REFRESH_S);
         put_html(b, reload);
         ocd_mcp_put(b, "\">\n");
     }
-    ocd_mcp_put(b, "<title>Connect an AI client - OpenChime</title>\n<style>\n"
+    ocd_mcp_put(b, kind == OCD_OAUTH_PAGE_APP_AS_YOU ? "<title>Let an app act as you - OpenChime</title>\n"
+                 : kind == OCD_OAUTH_PAGE_APP_PENDING || kind == OCD_OAUTH_PAGE_APP_EXPIRED ? "<title>Install an app - OpenChime</title>\n"
+                                                                                       : "<title>Connect an AI client - OpenChime</title>\n");
+    ocd_mcp_put(b, "<style>\n"
                   "body{background:#14161a;color:#d8dee9;font:16px/1.6 ui-sans-serif,system-ui,sans-serif;"
                   "display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0}\n"
                   "main{max-width:34rem;padding:2rem;text-align:center}\nh1{font-size:1.4rem;font-weight:600}\n"
@@ -459,6 +535,33 @@ void ocd_oauth_page(ocd_mcp_buf *b, ocd_oauth_page_kind kind, const char *client
             ocd_mcp_putn(b, code + 4, 4);
         }
         ocd_mcp_put(b, "</p>\n<p>This page goes on by itself once you approve or decline. The code lasts ten minutes.</p>\n");
+        break;
+    case OCD_OAUTH_PAGE_APP_PENDING:
+        ocd_mcp_put(b, "<h1>Install ");
+        put_html(b, client_name);
+        ocd_mcp_put(b, " in your workspace</h1>\n<p>Open OpenChime as an owner or admin, go to <strong>Admin &gt; Apps</strong>, "
+                      "choose <strong>Approve by code</strong> and enter this code:</p>\n<p class=\"code\">");
+        if (code && strlen(code) == OCD_OAUTH_CODE_LEN) {
+            ocd_mcp_putn(b, code, 4);
+            ocd_mcp_put(b, "-");
+            ocd_mcp_putn(b, code + 4, 4);
+        }
+        ocd_mcp_put(b, "</p>\n<p>This page goes on by itself once you approve or decline. The code lasts ten minutes.</p>\n");
+        break;
+    case OCD_OAUTH_PAGE_APP_AS_YOU:
+        ocd_mcp_put(b, "<h1>Let ");
+        put_html(b, client_name);
+        ocd_mcp_put(b, " act as you</h1>\n<p>Open OpenChime, signed in as yourself, go to <strong>Preferences &gt; AI clients</strong>, "
+                      "choose <strong>Approve by code</strong> under Apps acting as you and enter this code:</p>\n<p class=\"code\">");
+        if (code && strlen(code) == OCD_OAUTH_CODE_LEN) {
+            ocd_mcp_putn(b, code, 4);
+            ocd_mcp_put(b, "-");
+            ocd_mcp_putn(b, code + 4, 4);
+        }
+        ocd_mcp_put(b, "</p>\n<p>This page goes on by itself once you approve or decline. The code lasts ten minutes.</p>\n");
+        break;
+    case OCD_OAUTH_PAGE_APP_EXPIRED:
+        ocd_mcp_put(b, "<h1>This request has expired</h1>\n<p>Nobody approved it within ten minutes. Start again from the app.</p>\n");
         break;
     case OCD_OAUTH_PAGE_EXPIRED:
         ocd_mcp_put(b, "<h1>This request has expired</h1>\n<p>Nobody approved it within ten minutes. Start again from the AI client.</p>\n");

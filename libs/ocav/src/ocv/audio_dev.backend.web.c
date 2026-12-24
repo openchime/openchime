@@ -308,7 +308,7 @@ EM_JS(void, aud_js_open_sp, (int handle, ocv_audio_dev *dev, int capture, int lo
                             HEAP16[base + i * channels + c] = v >= 1 ? 32767 : v <= -1 ? -32768 : (v * 32767) | 0;
                         }
                     }
-                    Module._oc_web_audio_in(dev, buf, n);
+                    Module._ocv_web_audio_in(dev, buf, n);
                 };
                 src.connect(node); node.connect(sink); sink.connect(ctx.destination);
                 d.nodes.push(src, node, sink);
@@ -316,7 +316,7 @@ EM_JS(void, aud_js_open_sp, (int handle, ocv_audio_dev *dev, int capture, int lo
                 const node = ctx.createScriptProcessor(buf_frames, 1, channels);
                 node.onaudioprocess = (ev) => {
                     const outb = ev.outputBuffer, n = outb.length;
-                    Module._oc_web_audio_out(dev, buf, n);
+                    Module._ocv_web_audio_out(dev, buf, n);
                     const base = buf >> 1;
                     for (let c = 0; c < channels; c++) {
                         const data = outb.getChannelData(c);

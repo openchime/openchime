@@ -8,6 +8,7 @@
 #ifndef OCC_ENGINE_H
 #define OCC_ENGINE_H
 
+#include "occ/share.h"   /* occ_stroke, OCC_REACTIONS */
 #include <stddef.h>
 #include <stdint.h>
 
@@ -50,7 +51,26 @@ const occ_call_media *occ_call_engine_media(void);
 /* Muted sends no audio -- only, once a second, a packet saying it is muted,
  * encrypted like the audio -- and keep-alives. Push to talk held sends while
  * muted. */
+/* Signals in a call (CALLS.md §5.8), inside the encryption: this device's
+ * hand up or down, be right back on or off, said at once and while they hold;
+ * a reaction (an index into OCC_REACTIONS), at most one a second -- -1 when
+ * held back or not in a call. The reaction this device just sent, index + 1,
+ * while it shows; when its own hand went up. */
+void    occ_call_engine_set_hand(occ_call_engine *e, int up);
+int     occ_call_engine_hand(const occ_call_engine *e);
+void    occ_call_engine_set_brb(occ_call_engine *e, int on);
+int     occ_call_engine_brb(const occ_call_engine *e);
+int     occ_call_engine_react(occ_call_engine *e, int index);
+int     occ_call_engine_react_self(occ_call_engine *e);
+int64_t occ_call_engine_hand_at(const occ_call_engine *e);
 void  occ_call_engine_set_mute(occ_call_engine *e, int muted);
+/* What this device's microphone gives the call, for its transcript (CALLS.md
+ * §9): each 20 ms frame (OCM_VOICE_FRAME samples at 16 kHz) after the echo
+ * canceller and noise suppression, or NULL for one the call does not send
+ * (muted). Called on the capture thread; `fn` NULL stops it, and once this
+ * returns no call to the one before is in progress. */
+typedef void (*occ_heard_fn)(void *ctx, const int16_t *frame);
+void  occ_call_engine_set_heard(occ_call_engine *e, occ_heard_fn fn, void *ctx);
 int   occ_call_engine_muted(const occ_call_engine *e);
 void  occ_call_engine_set_ptt(occ_call_engine *e, int held);
 /* The recording gate (CALLS.md §8). A device that comes into a call already
@@ -82,6 +102,26 @@ void  occ_call_engine_share_stop(occ_call_engine *e);
  * and `*frame_no` (the sharer's frame number) updated; 0 if nothing new; -1 once
  * the share has gone, so the frontend stops showing it. */
 int   occ_call_engine_share_frame(occ_call_engine *e, ocm_frame *dst, uint32_t *seq, uint32_t *frame_no);
+/* Drawing on a share (CALLS.md §6.10). A viewer's stroke `stroke`, `n` points of
+ * it (at most OCC_STROKE_MAX_PTS) in the share's normalised coordinates, in
+ * `colour`: kept here and sent; -1 when nobody else is sharing or the sharer
+ * has drawing off. */
+int      occ_call_engine_stroke_send(occ_call_engine *e, uint32_t stroke, uint8_t colour,
+                                     const uint16_t *x, const uint16_t *y, int n);
+/* As the sharer: allow drawing, or not (which clears every stroke); said to
+ * everyone now and every OCC_STROKE_STATE_MS while sharing. On by default. */
+void     occ_call_engine_set_drawing(occ_call_engine *e, int allowed);
+/* Whether drawing is allowed on the share this device watches, the sharer's say
+ * as heard; and on its own share, as set. */
+int      occ_call_engine_drawing(occ_call_engine *e);
+int      occ_call_engine_my_drawing(occ_call_engine *e);
+/* The strokes to draw now on the share this device watches, at most `cap`,
+ * faded ones gone; `*now` the clock occ_stroke_segs is to be asked with. And
+ * those the others draw on its own share, which may go on beside that one. */
+int      occ_call_engine_strokes(occ_call_engine *e, occ_stroke *out, int cap, uint64_t *now);
+int      occ_call_engine_my_strokes(occ_call_engine *e, occ_stroke *out, int cap, uint64_t *now);
+/* For the sharer: who drew last, while that stroke still shows; else 0. */
+uint64_t occ_call_engine_drawer(occ_call_engine *e);
 
 /* Send this device's camera (REQ-160, CALLS.md §7): `device_id` from
  * ocv_capture_list (NULL or "" for the default), at most max_w×max_h and max_fps
@@ -94,6 +134,22 @@ int   occ_call_engine_camera_start(occ_call_engine *e, const char *device_id, in
 /* Stop sending it and release the camera at once; the frontend also sends
  * oca_client_call_camera(c, channel, 0). */
 void  occ_call_engine_camera_stop(occ_call_engine *e);
+/* How strongly the camera's background is blurred, weakest first. */
+enum { OCC_BLUR_OFF = 0, OCC_BLUR_LIGHT, OCC_BLUR_MEDIUM, OCC_BLUR_HEAVY, OCC_BLUR_COUNT };
+/* Blur the background of this device's camera (REQ-428, CALLS.md §7.9) at `strength`,
+ * an OCC_BLUR_* (anything else is off), from its next frame: each frame, at the
+ * size it is sent, has everything but the person blurred before it is encoded
+ * (segkit), and the preview is that same frame.
+ * Off, frames go out as captured and the preview is the camera as captured.
+ * Off at the start; kept across camera_start and camera_stop. */
+void  occ_call_engine_camera_blur(occ_call_engine *e, int strength);
+#ifdef OC_TEST_SEAMS
+/* The camera loop's step for one captured frame `f` sent at w x h, with no
+ * camera running: what the encoder would be given, copied into `out`
+ * (allocated or resized here; ocv_frame_free it), and the preview set as the
+ * loop sets it. 0, or -1 while the camera runs or memory ran out. */
+int   occ_call_engine_camera_seam_frame(occ_call_engine *e, const ocm_frame *f, int w, int h, ocm_frame *out);
+#endif
 /* Whose cameras this device takes: every one, or the `n` named -- what the view
  * shows. The frontend also sends oca_client_call_video_sub with the same, which
  * is what stops the relay sending the rest; this stops the engine asking for
@@ -113,6 +169,10 @@ typedef struct {
     uint8_t  slot;
     int      speaking;          /* heard in the last 300 ms */
     int      muted;             /* has said, inside the encryption, that it is muted */
+    int      hand;              /* their hand is up (CALLS.md §5.8) */
+    int64_t  hand_at;           /* when it went up, by this device's clock; 0 when down */
+    int      brb;               /* they said they will be right back */
+    int      react;             /* the reaction showing: index into OCC_REACTIONS + 1, 0 none */
     int      level;             /* peak of the last frame played, 0-32767 */
     int      keyed;             /* a key for this person's current epoch is held */
     uint32_t packets, lost, late, fec, plc, undecryptable;

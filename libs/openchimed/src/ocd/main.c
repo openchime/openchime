@@ -12,13 +12,20 @@
  */
 
 #include "ocs/clock.h"
+#include "ocs/random.h"
+#include "ocd/mailkey.h"
 #include "ocw/central.h"
+#include "ocd/apppkg.h"
 #include "ocd/tts_pack.h"
+#include "ocd/harness.h"
+#include "ocd/heavy_budget.h"
 #include "ocd/stt_check.h"
 #include "ocd/sum_check.h"
 #include "ocd/release_notes.h"
 #include "ocd/audio.h"
 #include "ocw/build_id.h"   /* OCW_BUILD_ID */
+#include "ocd/wsexport.h"
+#include "ocd/wsimport.h"
 #include "ocd/certs.h"
 #include "ocd/config.h"
 #include "ocd/sum_fetch.h"
@@ -26,12 +33,21 @@
 #include "ocd/sum_worker.h"
 #include "ocd/dbwriter.h"
 #include "ocd/enroll.h"
-#include "ocd/invite_mail.h"
+#include "ocd/email.h"
+#include "ocd/email.smtp.h"
+#include "ocd/mailaddr.h"
+#include "ocd/mailauth.h"
+#include "ocd/mail_src.h"
+#include "ocd/hookfwd.h"
 #include "ocd/central_invites.h"
 #include "ocd/webhooks_out.h"
+#include "ocd/activity.h"
+#include "ocd/activity_report.h"
 #include "ocd/address_report.h"
+#include "ocd/stopwatch.h"
 #include "ocd/listen.h"
 #include "ocd/migrate.h"
+#include "ocd/apprt.h"
 #include "ocd/netloop.h"
 #include "ocd/export_render.h"   /* ocd_export_codecs_builtin (ARCH-135) */
 #include "ocd/callrec_render.h"  /* ocd_callrec_codecs_builtin (CALLS.md §8) */
@@ -39,6 +55,7 @@
 #include "ocd/push.h"
 #include "ocd/relaykeys.h"
 #include "ocd/unfurl.h"
+#include "ocd/feed_worker.h"
 #include "ocn/tls.h"
 #include "ocd/totp.h"
 #include "ocd/tts_data.h"   /* the beside-the-binary data lookup: speech data and the web client's wasm */
@@ -51,8 +68,10 @@
  * neither engine writes them for the arm64 build, which cannot run here. */
 #include "ocd/tts.h"
 #include "ocd/stt.h"
+#include "ocs/filemap.h"
 #include "ocd/tts_render.h"
 #include "ocd/stt_render.h"
+#include "ocd/stt_worker.h"
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -79,7 +98,30 @@
 #define EXIT_DATA_TOO_NEW 4
 
 static volatile sig_atomic_t g_stop = 0;
-static void on_signal(int sig) { (void)sig; g_stop = 1; }
+/* The bound on stopping (stopwatch.h): armed before the signals are taken, and
+ * started by the first of them. */
+static ocd_stopwatch *g_stopwatch;
+static void on_signal(int sig) { (void)sig; g_stop = 1; ocd_stopwatch_trigger(g_stopwatch); }
+
+/* The writer the stop watch asks to finish, and whether the teardown has begun
+ * stopping it itself (then it is not asked: it may be gone). */
+static pthread_mutex_t g_writer_mu = PTHREAD_MUTEX_INITIALIZER;
+static ocd_dbwriter   *g_writer;
+static int             g_writer_stopping;
+
+/* Out of time: say what is still stopping, let the writer commit what it is
+ * doing, and end. Whatever stops the machine would kill it soon after anyway. */
+static void stop_overdue(void *ctx, const char *stage) {
+    (void)ctx;
+    fprintf(stderr, "openchimed: still stopping after %d s (%s); ending now\n", OCD_STOP_WATCH_SECS, stage);
+    pthread_mutex_lock(&g_writer_mu);
+    if (g_writer && !g_writer_stopping) ocd_dbwriter_ask_stop(g_writer);
+    pthread_mutex_unlock(&g_writer_mu);
+    ocs_clock_sleep_ms(OCD_STOP_WRITER_GRACE_SECS * 1000ull);
+    _exit(1);
+}
+
+static void stop_stage(const char *stage) { ocd_stopwatch_stage(g_stopwatch, stage); }
 
 /* Read a whole file into a malloc'd NUL-terminated buffer, or NULL. */
 static char *read_file(const char *path) {
@@ -151,8 +193,16 @@ typedef struct {
     pthread_t       claim;
     int             claiming;
     ocd_address_report *addr;              /* the address report (AUTH.md §3.6) */
+    ocd_activity_report *activity;         /* a managed box's activity report (AUTH.md §3.6) */
     ocd_push        *push;
-    ocd_invite_mail *invite_mail;
+    ocd_email       *email;                /* the outbox's worker (EMAIL.md), and what it sends through */
+    ocd_email_central *email_central;
+    ocd_smtp        *smtp;
+    ocd_mailauth    *mailauth;
+    ocd_mail_in     *mail_in;              /* mail into the workspace (EMAIL.md §10), and its sources */
+    ocd_mail_central *mail_central;
+    ocd_mail_box    *mail_box;
+    ocd_hookfwd     *hookfwd;
     ocd_central_invites *central_invites;  /* the invitations central queues (ARCH-85) */
     ocd_release_notes_worker *release_notes;   /* the clients' release notes (PROTOCOL.md §5.16r) */
     /* The CA-issued certificate (TLS.md, "Certificates"): its worker, the TLS
@@ -314,6 +364,117 @@ static void make_central_invite(void *ctx, const char *id, const char *address) 
     ocd_dbwriter_submit(f->db, j);
 }
 
+/* The key mail's links are signed with, and the mail account's sign-in is kept
+ * under: `mail.key` in the data directory, made at first need. 0, or -1. */
+static int mail_key(const ocd_config *cfg, uint8_t key[32]) {
+    char path[1100], err[200] = "";
+    snprintf(path, sizeof path, "%s/mail.key", cfg->data_dir);
+    if (ocd_factor_key_load(path, key, err, sizeof err) >= 0) return 0;      /* 1: made just now */
+    fprintf(stderr, "openchimed: %s\n", err);
+    return -1;
+}
+static void mail_account(const ocd_config *cfg, char *out, size_t cap) { snprintf(out, cap, "%s/mail-account", cfg->data_dir); }
+static const char *oauth_name(const ocd_config *cfg) { return cfg->email.oauth == 1 ? "google" : cfg->email.oauth == 2 ? "microsoft" : NULL; }
+
+/* The `smtp` provider from the settings: NULL, with why said, when it cannot be. */
+static ocd_smtp *smtp_from(services *f, uint8_t key[32]) {
+    const ocd_config *cfg = f->cfg;
+    char path[1100], err[200] = "";
+    if (mail_key(cfg, key) != 0) return NULL;
+    if (oauth_name(cfg)) {
+        mail_account(cfg, path, sizeof path);
+        f->mailauth = ocd_mailauth_open(path, key, oauth_name(cfg), cfg->email.oauth_client, cfg->email.oauth_secret, NULL, NULL, err, sizeof err);
+        if (!f->mailauth) { fprintf(stderr, "openchimed: email is off: %s\n", err); return NULL; }
+    }
+    ocd_smtp_opts o = { .host = cfg->email.smtp_host, .port = cfg->email.smtp_port, .tls = cfg->email.smtp_tls, .user = cfg->email.smtp_user,
+                        .password = cfg->email.smtp_password, .from = cfg->email.from, .token = f->mailauth ? ocd_mailauth_token : NULL,
+                        .token_ctx = f->mailauth, .origin = cfg->email.links, .workspace = cfg->workspace_name, .key = key, .net = NULL };
+    ocd_smtp *s = ocd_smtp_open(&o);
+    if (!s) fprintf(stderr, "openchimed: email is off: OPENCHIME_EMAIL_FROM is not an address mail can come from\n");
+    return s;
+}
+
+/* The outbox's worker (EMAIL.md §4), over the provider the settings name:
+ * `enrolled` when central knows this box, which `openchime` needs, and
+ * invitations do unless `smtp` mails them. */
+static void email_start(services *f, int enrolled) {
+    const ocd_config *cfg = f->cfg;
+    const int p = cfg->email.provider;
+    ocd_email_provider mail = { 0 }, invites = { 0 };
+    uint8_t key[32];
+    int have = 0, have_inv = 0;
+    if (f->email) return;
+    if (enrolled && (p == OCD_EMAIL_OPENCHIME || cfg->invite_mail)) f->email_central = ocd_email_central_open(cfg->enroll.url, f->audience, f->privkey);
+    if (p == OCD_EMAIL_SMTP) f->smtp = smtp_from(f, key);
+    if (p == OCD_EMAIL_NULL) { mail = (ocd_email_provider){ "null", ocd_email_null_send, NULL }; have = 1; }
+    else if (f->smtp) { mail = (ocd_email_provider){ "smtp", ocd_smtp_send, f->smtp }; have = 1; }
+    else if (p == OCD_EMAIL_OPENCHIME && f->email_central) { mail = (ocd_email_provider){ "openchime", ocd_email_central_send, f->email_central }; have = 1; }
+    if (cfg->invite_mail && f->smtp) { invites = mail; have_inv = 1; }
+    else if (cfg->invite_mail && f->email_central) { invites = (ocd_email_provider){ "openchime", ocd_email_central_send, f->email_central }; have_inv = 1; }
+    if (have || have_inv) f->email = ocd_email_start(cfg->db_path, f->db, have ? &mail : NULL, have_inv ? &invites : NULL);
+    if (f->email) {
+        ocd_netloop_set_email(f->email, f->smtp ? key : NULL);
+        fprintf(stderr, "openchimed: email on (%s%s%s)\n", have ? mail.name : "", have && have_inv ? "; " : "", have_inv ? "invitations" : "");
+    } else if (have || have_inv) fprintf(stderr, "openchimed: email failed to start\n");
+    for (volatile uint8_t *z = key; z < key + sizeof key; z++) *z = 0;
+}
+
+/* Mail in: the pipeline over the store, and a mailbox watched from here. */
+static ocd_mail_in *mail_start(void *ctx, ocd_blobstore *blobs) {
+    services *f = ctx;
+    const ocd_config *cfg = f->cfg;
+    /* Content checks read a message, not a file come by mail: those stay out. */
+    f->mail_in = ocd_mail_in_open(cfg->db_path, cfg->dlp.url && cfg->dlp.url[0] ? NULL : blobs, ocd_netloop_mail_submit, NULL);
+    if (f->mail_in && cfg->mail.imap_host[0]) {
+        ocd_imap_opts o = { .host = cfg->mail.imap_host, .port = cfg->mail.imap_port, .starttls = cfg->mail.imap_tls, .user = cfg->mail.imap_user,
+                            .password = cfg->mail.imap_password, .token = f->mailauth ? ocd_mailauth_token : NULL, .token_ctx = f->mailauth,
+                            .folder = cfg->mail.imap_folder, .done = cfg->mail.imap_done, .net = NULL };
+        f->mail_box = ocd_mail_box_start(f->mail_in, &o);
+        fprintf(stderr, f->mail_box ? "openchimed: inbound email from a mailbox on\n" : "openchimed: inbound email from a mailbox failed to start\n");
+    }
+    return f->mail_in;
+}
+/* Central's `ready`: with no format of the operator's, addresses are written
+ * as central assigns them (EMAIL.md §10.1). */
+static void central_ready(void *ctx, const char *json, size_t len) {
+    (void)ctx;
+    char format[300];
+    if (ocd_mailaddr_central_format(json, len, format, sizeof format) == 0) ocd_mailaddr_set(NULL, format);
+}
+/* Central's, once it knows this box: the pipeline may come after. */
+static void mail_central_start(services *f) {
+    char path[1100];
+    if (!f->cfg->mail.central) return;
+    if (!f->mail_in || !f->hookfwd) { fprintf(stderr, "openchimed: inbound email through central failed to start\n"); return; }
+    snprintf(path, sizeof path, "%s/mail-receive.key", f->cfg->data_dir);
+    f->mail_central = ocd_mail_central_start(f->mail_in, f->cfg->enroll.url, f->audience, f->privkey, path);
+    if (f->mail_central) ocd_hookfwd_on("mail", ocd_mail_central_notice, f->mail_central);
+    if (f->mail_central && !f->cfg->mail.format[0]) ocd_hookfwd_on("ready", central_ready, NULL);
+    fprintf(stderr, f->mail_central ? "openchimed: inbound email through central on\n" : "openchimed: inbound email through central failed to start\n");
+}
+/* The font PDFs' pages are drawn with where theirs is missing: /usr/share/openchime/pdf,
+ * else pdf/ beside the executable. Mapped for good. */
+static void pdf_font(void) {
+    static ocs_filemap font;
+    char exe[512] = "", dir[512], path[600], err[256];
+    ocd_tts_exe_dir(exe, sizeof exe);
+    if (ocd_data_dir_find("/usr/share/openchime/pdf", exe, "pdf", dir, sizeof dir, err, sizeof err)) {
+        snprintf(path, sizeof path, "%s/noto_sans_cjk_jp.otf", dir);
+        if (ocs_filemap_open(path, &font) == 0) { ocd_netloop_pdf_font(font.p, font.n); return; }
+        snprintf(err, sizeof err, "cannot map %.200s", path);
+    }
+    fprintf(stderr, "openchimed: PDFs are drawn without Chinese, Japanese and Korean text that brings no font of its own: %s\n", err);
+}
+
+/* How this box's addresses are written: the operator's way, or central's. */
+static void mail_addresses(services *f) {
+    uint8_t key[32];
+    const ocd_config *cfg = f->cfg;
+    if (!cfg->mail.central && !cfg->mail.imap_host[0] && !cfg->mail.webhook_secret[0]) return;
+    if (mail_key(cfg, key) == 0) ocd_mailaddr_set(key, cfg->mail.format);
+    for (volatile uint8_t *z = key; z < key + sizeof key; z++) *z = 0;
+}
+
 static void start_services(services *f) {
     const ocd_config *cfg = f->cfg;
     /* The address proof (AUTH.md §3.6): central's check of the address this
@@ -336,17 +497,19 @@ static void start_services(services *f) {
     f->release_notes = ocd_release_notes_start(cfg->enroll.url, f->audience, f->privkey, NULL, NULL);
     if (f->release_notes) ocd_netloop_set_release_notes(f->release_notes);
     else fprintf(stderr, "openchimed: the release notes worker failed to start\n");
-    /* Invitation mail (REQ-280): each invite bound to an address is reported to
-     * central at the origin the box enrolled with. */
-    if (cfg->invite_mail) {
-        f->invite_mail = ocd_invite_mail_start(cfg->enroll.url, f->audience, f->privkey);
-        if (f->invite_mail) {
-            ocd_netloop_set_invite_mail(f->invite_mail);
-            fprintf(stderr, "openchimed: invitation mail on (audience=%s)\n", f->audience);
+    email_start(f, 1);
+    /* Webhook forwarding (hookfwd.h): central hands this box its webhooks down
+     * a connection it holds open, for a box nothing outside can reach. */
+    if (cfg->webhook_forwarding || cfg->mail.central) {
+        f->hookfwd = ocd_hookfwd_start(cfg->enroll.url, f->audience, f->privkey);
+        if (f->hookfwd) {
+            ocd_netloop_set_hookfwd(f->hookfwd);
+            fprintf(stderr, "openchimed: webhook forwarding on (audience=%s)\n", f->audience);
         } else {
-            fprintf(stderr, "openchimed: invitation mail failed to start\n");
+            fprintf(stderr, "openchimed: webhook forwarding failed to start\n");
         }
     }
+    mail_central_start(f);
     /* The invitations central queues for this workspace (ARCH-85): taken, made,
      * and reported, at the pace central sets. */
     f->central_invites = ocd_central_invites_start(cfg->enroll.url, f->audience, f->privkey,
@@ -356,9 +519,31 @@ static void start_services(services *f) {
 }
 
 /* Sleep up to `secs`, returning early (non-zero) once shutdown is asked for. */
+static pthread_mutex_t g_nap_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t  g_nap_cv = PTHREAD_COND_INITIALIZER;
+
 static int nap(unsigned secs) {
-    for (unsigned i = 0; i < secs * 10 && !g_stop; i++) usleep(100000);
+    uint64_t due = ocs_clock_mono_ms() + (uint64_t)secs * 1000u;
+    pthread_mutex_lock(&g_nap_mu);
+    while (!g_stop && ocs_clock_wait_until(&g_nap_cv, &g_nap_mu, CLOCK_REALTIME, due) == 0) {}
+    pthread_mutex_unlock(&g_nap_mu);
     return g_stop != 0;
+}
+
+/* Shutdown, to every nap: the signal sets g_stop, and this wakes them. */
+static void naps_wake(void) {
+    pthread_mutex_lock(&g_nap_mu);
+    pthread_cond_broadcast(&g_nap_cv);
+    pthread_mutex_unlock(&g_nap_mu);
+}
+
+/* A managed box's activity, reported to central once it is enrolled and serving
+ * (activity_report.h, AUTH.md §3.6), so central can stop its machine while
+ * nobody uses it. A self-hosted box's machine is its operator's: none. */
+static void start_activity_report(services *f) {
+    if (f->activity || f->cfg->deployment_mode != OCD_DEPLOY_MANAGED) return;
+    f->activity = ocd_activity_report_start(f->cfg->enroll.url, f->audience, f->privkey, NULL);
+    if (!f->activity) fprintf(stderr, "openchimed: could not start the activity report\n");
 }
 
 /* A managed box's claim (AUTH.md §8.7), made once the daemon is serving: central
@@ -370,6 +555,7 @@ static void *claim_thread(void *arg) {
     const ocd_config *cfg = f->cfg;
     time_t deadline = ocs_clock_wall_s() + OCD_CLAIM_WAIT_SECS;
     unsigned pause = 2;
+    int first = 1;      /* the first attempt is counted as work (harness.h) */
     while (!g_stop) {
         ocd_enroll_result er = ocd_enroll_claim(cfg->enroll.url, f->audience, f->privkey,
                                               f->ticket);
@@ -379,6 +565,7 @@ static void *claim_thread(void *arg) {
             start_services(f);
             f->active = 1;
             start_certs(f);
+            start_activity_report(f);
             break;
         }
         if (er == OCD_ENROLL_FAILED) {
@@ -391,9 +578,11 @@ static void *claim_thread(void *arg) {
                             "retrying on next boot\n");
             break;
         }
+        if (first) { first = 0; OCD_HARNESS_WORK_END(); }
         if (nap(pause)) break;
         if (pause < 16) pause *= 2;
     }
+    if (first) OCD_HARNESS_WORK_END();
     return NULL;
 }
 
@@ -446,9 +635,11 @@ static void on_serving(void *ctx) {
     notify_ready();
     start_certs(f);
     if (f->active && !f->addr && !(f->cfg->enroll.ticket && *f->cfg->enroll.ticket)) start_address_report(f);
+    if (f->active) start_activity_report(f);
     if (!f->ticket || f->claiming) return;
+    OCD_HARNESS_WORK_BEGIN();                /* until its first attempt is made (harness.h) */
     if (pthread_create(&f->claim, NULL, claim_thread, f) == 0) f->claiming = 1;
-    else fprintf(stderr, "openchimed: could not start the enrollment claim\n");
+    else { OCD_HARNESS_WORK_END(); fprintf(stderr, "openchimed: could not start the enrollment claim\n"); }
 }
 
 /* --- summaries (REQ-310, ARCH-116) ---------------------------------------------
@@ -463,6 +654,7 @@ typedef struct {
     const char    *db_path;
     const ocd_config *cfg;          /* the hosted model's API, name and key */
     ocd_sum_worker *worker;
+    uint64_t       model_bytes;     /* the local model's size, for its memory estimate */
 } sum_up;
 
 static int sum_sink_store(void *ctx, const ocd_sum_answer *a, ocd_sum_new *nodes, int n) {
@@ -471,6 +663,11 @@ static int sum_sink_store(void *ctx, const ocd_sum_answer *a, ocd_sum_new *nodes
 
 static int sum_sink_take(void *ctx, int64_t row) {
     return ocd_dbwriter_sum_take(((sum_up *)ctx)->db, row);
+}
+
+/* A call's notes made (or not): its transcript told with them. */
+static void sum_sink_call_notes(void *ctx, const ocd_sum_call *who, const char *notes) {
+    ocd_dbwriter_transcript_post(((sum_up *)ctx)->db, who->call_id, who->by, who->from_ms, 0, notes);
 }
 
 static int sum_net_bytes(uint64_t *bytes) {
@@ -488,6 +685,21 @@ static void *sum_off(const char *fmt, const char *why) {
     return NULL;
 }
 
+/* The machine's load as the summaries' gate reads it: the system's; in the
+ * harness and test builds what OPENCHIME_DEV_HARNESS_LOAD names, a quiet
+ * machine when it names nothing. */
+static const ocd_sum_probe *sum_probe(void) {
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+    const char *spec = ocd_config_get()->harness.load;
+    const ocd_sum_probe *p = ocd_sum_probe_harness(spec);
+    if (p) return p;
+    fprintf(stderr, "openchimed: OPENCHIME_DEV_HARNESS_LOAD=%s does not parse; a quiet machine is taken\n", spec);
+    return ocd_sum_probe_harness("");
+#else
+    return ocd_sum_probe_system();
+#endif
+}
+
 /* The worker over `e`, and the loop told summaries exist. */
 static void *sum_start(sum_up *u, const ocd_sum_engine *e, const char *what) {
     char err[300] = "";
@@ -498,8 +710,12 @@ static void *sum_start(sum_up *u, const ocd_sum_engine *e, const char *what) {
     cfg.engine = e;
     cfg.sink.store = sum_sink_store;
     cfg.sink.take = sum_sink_take;
+    cfg.sink.call_notes = sum_sink_call_notes;
     cfg.sink.ctx = u;
     cfg.background = 1;
+    cfg.probe = sum_probe();
+    cfg.model_bytes = u->model_bytes;
+    cfg.ctx_tokens = u->model_bytes ? OCD_SUM_CTX_TOKENS : 0;
     u->worker = ocd_sum_worker_start(&cfg, err, sizeof err);
     if (!u->worker) return sum_off("openchimed: summaries are off: %s\n", err);
     ocd_netloop_set_summary(u->worker);
@@ -511,12 +727,26 @@ static void *sum_start(sum_up *u, const ocd_sum_engine *e, const char *what) {
  * non-zero once the daemon is stopping. */
 static int sum_convert_pause(void *ctx) {
     ocd_sum_load *gate = ctx;
-    while (!g_stop && ocd_sum_load_busy(gate)) usleep(1000000);
+    uint64_t due = ocs_clock_mono_ms();
+    pthread_mutex_lock(&g_nap_mu);
+    while (!g_stop && ocd_sum_load_busy(gate)) {
+        due += 1000;
+        while (!g_stop && ocs_clock_wait_until(&g_nap_cv, &g_nap_mu, CLOCK_REALTIME, due) == 0) {}
+    }
+    pthread_mutex_unlock(&g_nap_mu);
     return g_stop != 0;
 }
 
+static void *sum_bring_up_steps(sum_up *u);
+
+/* The bring-up, counted as work from its start to its end (harness.h). */
 static void *sum_bring_up(void *arg) {
-    sum_up *u = arg;
+    void *r = sum_bring_up_steps(arg);
+    OCD_HARNESS_WORK_END();
+    return r;
+}
+
+static void *sum_bring_up_steps(sum_up *u) {
     char err[300] = "";
     const ocd_sum_engine *e;
     char what[400];
@@ -538,9 +768,20 @@ static void *sum_bring_up(void *arg) {
     sched_setscheduler(0, SCHED_IDLE, &sp);
     setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), 19);
     ocd_sum_load gate;
-    ocd_sum_load_init(&gate, ocd_sum_probe_system());
+    ocd_sum_load_init(&gate, sum_probe());
     ocd_sum_model_dir(u->db_path, dir, sizeof dir);
-    if (ocd_sum_model_ensure(dir, &ocd_sum_source_pinned, (const volatile int *)&g_stop, sum_convert_pause, &gate, path,
+    const ocd_sum_source *src = &ocd_sum_source_pinned;
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+    /* The harness's own small model, from its origin and against its pins. */
+    ocd_sum_source hsrc;
+    const ocd_config *hc = ocd_config_get();
+    if (hc->harness.summary_origin && *hc->harness.summary_origin) {
+        if (ocd_sum_source_harness(hc->harness.summary_origin, hc->harness.summary_pins, &hsrc, err, sizeof err) != 0)
+            return sum_off("openchimed: summaries are off: %s\n", err);
+        src = &hsrc;
+    }
+#endif
+    if (ocd_sum_model_ensure(dir, src, (const volatile int *)&g_stop, sum_convert_pause, &gate, path,
                             sizeof path, err, sizeof err) != 0)
         return g_stop ? NULL : sum_off("openchimed: summaries are off: %s\n", err);
     e = ocd_sum_local_engine(path, OCD_SUM_MODEL_NAME, OCD_SUM_CTX_TOKENS);
@@ -551,8 +792,67 @@ static void *sum_bring_up(void *arg) {
         return sum_off("openchimed: summaries are off: the model did not load: %s\n", err);
     }
     e->close(h);
+    struct stat ms;
+    u->model_bytes = stat(path, &ms) == 0 && ms.st_size > 0 ? (uint64_t)ms.st_size : 0;
     snprintf(what, sizeof what, "local model %s", OCD_SUM_MODEL_NAME);
     return sum_start(u, e, what);
+}
+
+/* `openchimed --rotate-mail-key`: the key central encrypts mail to, rotated
+ * now rather than at ninety days. A running daemon sees the file change and
+ * registers the new key with central at once; the one before is kept until
+ * central holds nothing for it (EMAIL.md §10.5). */
+static int rotate_mail_key_cli(void) {
+    char err[256] = "", path[1100], id[17];
+    if (ocd_config_load(err, sizeof err) != 0) { fprintf(stderr, "openchimed: %s\n", err); return 1; }
+    snprintf(path, sizeof path, "%s/mail-receive.key", ocd_config_get()->data_dir);
+    if (ocd_mailkey_rotate_file(path, ocs_clock_wall_ms(), id, err, sizeof err) != 0) { fprintf(stderr, "openchimed: %s\n", err); return 1; }
+    fprintf(stderr, "openchimed: the mail key is now %s; the daemon registers it with central\n", id);
+    return 0;
+}
+
+/* `openchimed --mail-signin`: the mail account signed in once, with the
+ * settings the daemon runs with (mailauth.h). */
+static int mail_signin_cli(void) {
+    char err[256] = "", path[1100];
+    uint8_t key[32];
+    if (ocd_config_load(err, sizeof err) != 0) { fprintf(stderr, "openchimed: %s\n", err); return 1; }
+    const ocd_config *cfg = ocd_config_get();
+    const ocd_mailauth_provider *p = ocd_mailauth_find(oauth_name(cfg));
+    if (!p || !cfg->email.oauth_client[0]) {
+        fprintf(stderr, "openchimed: set OPENCHIME_MAIL_OAUTH_PROVIDER and OPENCHIME_MAIL_OAUTH_CLIENT_ID first\n");
+        return 1;
+    }
+    if (mail_key(cfg, key) != 0) return 1;
+    char *refresh = NULL;
+    int rc = 0;
+    if (p->auth_url) {                  /* Google: the browser, and its address pasted back */
+        ocd_mailauth_ask a;
+        char pasted[2600];
+        if (ocd_mailauth_ask_begin(p, cfg->email.oauth_client, &a, err, sizeof err) != 0) { fprintf(stderr, "openchimed: %s\n", err); return 1; }
+        printf("Open this in a browser, signed in as the mail account, and agree:\n\n%s\n\n"
+               "It ends at a page that does not load. Paste that page's whole address here:\n", a.url);
+        fflush(stdout);
+        if (!fgets(pasted, sizeof pasted, stdin)) { fprintf(stderr, "openchimed: nothing was pasted\n"); return 1; }
+        rc = ocd_mailauth_ask_answer(p, cfg->email.oauth_client, cfg->email.oauth_secret, NULL, NULL, &a, pasted, &refresh, err, sizeof err);
+    } else {
+        ocd_mailauth_grant g;
+        if (ocd_mailauth_begin(p, cfg->email.oauth_client, NULL, NULL, &g, err, sizeof err) != 0) { fprintf(stderr, "openchimed: %s\n", err); return 1; }
+        printf("Open %s and enter the code %s, signed in as the mail account.\n", g.url, g.user_code);
+        fflush(stdout);
+        for (int waited = 0; rc == 0 && waited < g.expires_s; waited += g.interval_s) {
+            sleep((unsigned)g.interval_s);
+            rc = ocd_mailauth_poll(p, cfg->email.oauth_client, cfg->email.oauth_secret, NULL, NULL, &g, &refresh, err, sizeof err);
+        }
+    }
+    if (rc == 0) snprintf(err, sizeof err, "the code ran out: run this again");
+    mail_account(cfg, path, sizeof path);
+    if (rc == 1) rc = ocd_mailauth_save(path, key, p->name, cfg->email.oauth_client, refresh, err, sizeof err) == 0 ? 1 : -1;
+    for (volatile char *z = refresh; z && *z; z++) *z = 0;
+    free(refresh);
+    if (rc != 1) { fprintf(stderr, "openchimed: not signed in: %s\n", err); return 1; }
+    printf("Signed in. Start the daemon, or restart it, to use it.\n");
+    return 0;
 }
 
 int main(int argc, char **argv) {
@@ -618,6 +918,34 @@ int main(int argc, char **argv) {
                ocd_mode_name(ocd_config_get()->mode));
         return 0;
     }
+    /* An app's manifest or package checked as an install would check it
+     * (apppkg.h, docs/details/APPS.md §3), for its developer; and a package
+     * signed with this workspace's app key, on its host (§8). */
+    if (argc >= 2 && strcmp(argv[1], "--check-app") == 0) {
+        if (argc != 3) { fprintf(stderr, "usage: openchimed --check-app PACKAGE\n"); return 2; }
+        return ocd_apppkg_check_cli(argv[2], stdout, stderr);
+    }
+    if (argc >= 2 && strcmp(argv[1], "--sign-app") == 0) {
+        if (argc != 3) { fprintf(stderr, "usage: openchimed --sign-app PACKAGE\n"); return 2; }
+        return ocd_apppkg_sign_cli(argv[2]);
+    }
+    /* The workspace's history as files (wsexport.h, docs/details/EXPORT.md):
+     * read from this configuration's database and file store, beside a running
+     * daemon or not, into one signed file. */
+    if (argc == 2 && strcmp(argv[1], "--mail-signin") == 0) return mail_signin_cli();
+    if (argc == 2 && strcmp(argv[1], "--rotate-mail-key") == 0) return rotate_mail_key_cli();
+    if (argc >= 2 && strcmp(argv[1], "--export") == 0) {
+        if (argc != 3) { fprintf(stderr, "usage: openchimed --export FILE.tar.gz\n"); return 2; }
+        return ocd_wsexport_cli(argv[2]);
+    }
+    if (argc >= 2 && strcmp(argv[1], "--check-export") == 0) {
+        if (argc != 3 && argc != 4) { fprintf(stderr, "usage: openchimed --check-export FILE.tar.gz [FINGERPRINT]\n"); return 2; }
+        return ocd_wsexport_check_cli(argv[2], argc == 4 ? argv[3] : NULL);
+    }
+    if (argc >= 2 && strcmp(argv[1], "--import") == 0) {
+        if (argc != 3 && argc != 4) { fprintf(stderr, "usage: openchimed --import FILE.tar.gz [FINGERPRINT]\n"); return 2; }
+        return ocd_wsimport_cli(argv[2], argc == 4 ? argv[3] : NULL);
+    }
     /* Whether this daemon would run on the database at PATH, read-only and
      * writing nothing: the image's entrypoint asks before Litestream starts,
      * since Litestream exits 1 for any failure of the daemon it runs and the
@@ -647,14 +975,21 @@ int main(int argc, char **argv) {
             return 0;
         }
         fprintf(stderr, "openchimed: unknown argument '%s'\n", argv[i]);
-        fprintf(stderr, "usage: openchimed [--version | --check-config [--env-file PATH] | --check-data PATH | --config-reference | --config-env]\n");
+        fprintf(stderr, "usage: openchimed [--version | --check-config [--env-file PATH] | --check-data PATH | --check-app PACKAGE | --sign-app PACKAGE | --export FILE | --check-export FILE [FINGERPRINT] | --import FILE [FINGERPRINT] | --config-reference | --config-env | --mail-signin | --rotate-mail-key]\n");
         fprintf(stderr, "configuration is read from the environment; see CONFIG.md\n");
         return 2;
     }
 
+    g_stopwatch = ocd_stopwatch_new(OCD_STOP_WATCH_SECS * 1000ull, stop_overdue, NULL);
+    if (!g_stopwatch || ocd_stopwatch_arm(g_stopwatch) != 0)
+        fprintf(stderr, "openchimed: no bound on stopping: the stop watch did not start\n");
     signal(SIGINT, on_signal);
     signal(SIGTERM, on_signal);
     signal(SIGPIPE, SIG_IGN); /* a peer vanishing mid-write must not kill us */
+    /* Everything the daemon writes -- the database, the identity, the
+     * certificate and its key, the files -- is its owner's alone, whatever
+     * umask it was started with. */
+    umask(077);
 
     fprintf(stderr, "openchimed: build %s (protocol %u)\n", OCW_BUILD_ID, (unsigned)OCW_PROTOCOL_VERSION);
 
@@ -667,10 +1002,17 @@ int main(int argc, char **argv) {
         return 1;
     }
     const ocd_config *cfg = ocd_config_get();
+    ocd_activity_start(cfg->deployment_mode);   /* a managed box's only (activity.h) */
 #ifdef OC_HARNESS
-    /* The harness build: every time it stores and sends from one instant, so
-     * a driven run draws the same frames every time (TESTING.md, "The nightly suite"). */
-    if (cfg->dev.harness_wall_ms) ocs_clock_hold_wall(cfg->dev.harness_wall_ms);
+    /* The harness build: both clocks held from the start, the wall clock at
+     * the run's instant and the monotonic one a day from zero, so every time
+     * it stores and sends is the same on every run and every timer moves only
+     * when the driver moves the clock (CLOCK_ADVANCE, TESTING.md §2.2c). */
+    ocs_random_seed_harness(cfg->dev.harness_seed);
+    if (cfg->dev.harness_wall_ms) {
+        ocs_clock_hold(86400000u, cfg->dev.harness_wall_ms);
+        ocs_clock_settle_harness(1);
+    }
 #endif
     if (cfg->mode == OCD_MODE_DEVELOPMENT)
         fprintf(stderr, "openchimed: DEVELOPMENT MODE: the OPENCHIME_DEV_* inputs are read; for a box of your own, never a deployment\n");
@@ -691,6 +1033,19 @@ int main(int argc, char **argv) {
          * reason to refuse to start: read-aloud is simply off, clients are told so
          * and show nothing of it, and the log says why. */
         char why[256] = "";
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+        /* The harness's fixed engine, its data checked where the harness put
+         * it as the model's is beside the daemon (TESTING.md §2.2c). */
+        if (cfg->harness.speech && cfg->tts.enabled) {
+            static const char *const files[] = { "voice.bin", NULL };
+            tts_engine = ocd_tts_engine_harness();
+            if (ocd_tts_data_verify(cfg->harness.speech_data ? cfg->harness.speech_data : "", OCD_TTS_HARNESS_VERSION,
+                                   files, why, sizeof why) != 0) {
+                fprintf(stderr, "openchimed: read-aloud is off: %s\n", why);
+                tts_engine = NULL;
+            }
+        } else
+#endif
         if (tts_engine && cfg->tts.enabled && !ocd_tts_data_ready(why, sizeof why)) {
             fprintf(stderr, "openchimed: read-aloud is off: %s\n", why);
             tts_engine = NULL;
@@ -707,10 +1062,26 @@ int main(int argc, char **argv) {
     {
         const ocd_stt_engine *stt_engine = cfg->stt.enabled ? ocd_stt_engine_for(OCD_STT_LANG) : NULL;
         char why[256] = "";
+        /* Off by the operator is a reason too: the log says so, as it does for
+         * read-aloud, so an operator looking for the microphone finds why. */
+        if (!cfg->stt.enabled) fprintf(stderr, "openchimed: voice input is off: OPENCHIME_STT is off\n");
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+        if (cfg->harness.speech && cfg->stt.enabled) {
+            static const char *const files[] = { "model.bin", NULL };
+            stt_engine = ocd_stt_engine_harness(cfg->harness.stt_say);
+            if (ocd_tts_data_verify(cfg->harness.speech_data ? cfg->harness.speech_data : "", "harness-1",
+                                   files, why, sizeof why) != 0) {
+                fprintf(stderr, "openchimed: voice input is off: %s\n", why);
+                stt_engine = NULL;
+            }
+        } else
+#endif
         if (stt_engine && !ocd_stt_data_ready(why, sizeof why)) {
             fprintf(stderr, "openchimed: voice input is off: %s\n", why);
             stt_engine = NULL;
         }
+        if (cfg->stt.enabled && !stt_engine && !why[0])
+            fprintf(stderr, "openchimed: voice input is off: no recognizer for %s in this binary\n", OCD_STT_LANG);
         ocd_netloop_set_stt(stt_engine);
     }
     const char *db_path = cfg->db_path, *cert_path = cfg->tls_cert, *key_path = cfg->tls_key;
@@ -741,6 +1112,9 @@ int main(int argc, char **argv) {
     ocd_dbwriter_boot boot = { .identity_path = identity_path,
                               .factor_key_file = cfg->auth_local ? cfg->factor_key_file : NULL };
     ocd_dbwriter *db = ocd_dbwriter_start_boot(db_path, &boot);
+    pthread_mutex_lock(&g_writer_mu);
+    g_writer = db;
+    pthread_mutex_unlock(&g_writer_mu);
     if (!db && boot.too_new) {
         fprintf(stderr, "openchimed: the database was written by a newer daemon; run that one, or restore a "
                         "copy this one wrote\n");
@@ -917,6 +1291,10 @@ int main(int argc, char **argv) {
                 fprintf(stderr, "openchimed: OPENCHIME_JOIN: %s\n", why);
                 ocd_dbwriter_stop(db); return 1;
             }
+            /* As the relay's start says it: the operator learns who may come in. */
+            if (!cfg->oidc.allow || !cfg->oidc.allow[0])
+                fprintf(stderr, "openchimed: OPENCHIME_JOIN is unset: nobody new may join "
+                                "by signing in except through an invite\n");
         }
         const char *iss[OCD_OIDC_MAX_CONNECT];
         for (int i = 0; i < cfg->n_connect; i++) iss[i] = cfg->connect[i].issuer;
@@ -951,9 +1329,27 @@ int main(int argc, char **argv) {
         if (enroll_active) start_services(&svc);
         else if (managed_claim) svc.ticket = ticket;
     }
-    if (cfg->invite_mail && !enroll_active && !svc.ticket)
+    if (cfg->webhook_forwarding && !enroll_active && !svc.ticket)
+        fprintf(stderr, "openchimed: OPENCHIME_WEBHOOK_FORWARDING is on, but this workspace has no "
+                        "active enrollment; webhooks reach it only directly\n");
+    mail_addresses(&svc);
+    if (cfg->previews.enabled) pdf_font();
+    if (cfg->mail.central || cfg->mail.imap_host[0] || cfg->mail.webhook_secret[0]) {
+        if ((cfg->mail.imap_host[0] || cfg->mail.webhook_secret[0]) && !cfg->mail.format[0]) {
+            fprintf(stderr, "openchimed: receiving email needs OPENCHIME_MAIL_ADDRESS_FORMAT; refusing to start without it\n");
+            ocd_dbwriter_stop(db); return 1;
+        }
+        ocd_netloop_mail(mail_start, &svc, 1);
+    }
+    const char *email_no = ocd_email_boot_refusal(cfg, svc.privkey && svc.audience);
+    if (email_no) {
+        fprintf(stderr, "openchimed: %s\n", email_no);
+        ocd_dbwriter_stop(db); return 1;
+    }
+    if (!enroll_active && !svc.ticket) email_start(&svc, 0);      /* a box on its own; an enrolled one's starts with the rest */
+    if (cfg->invite_mail && !enroll_active && !svc.ticket && cfg->email.provider != OCD_EMAIL_SMTP)
         fprintf(stderr, "openchimed: OPENCHIME_INVITE_MAIL is on, but this workspace has no "
-                        "active enrollment; invitations are shared by copying them\n");
+                        "active enrollment and no mail server of its own; invitations are shared by copying them\n");
     ocd_netloop_set_ready(on_serving, &svc);
 
     /* Link unfurls (REQ-222, ARCH-105): always on, no switch. The worker
@@ -962,6 +1358,10 @@ int main(int argc, char **argv) {
     ocd_unfurler *unfurler = ocd_unfurler_start(db);
     if (unfurler) ocd_netloop_set_unfurler(unfurler);
     else fprintf(stderr, "openchimed: unfurl worker failed to start\n");
+    /* Channels' feeds (REQ-403): fetched through the same gate. */
+    ocd_feed_worker *feeds = ocd_feed_worker_start(db, NULL, NULL);
+    if (feeds) ocd_netloop_set_feed_worker(feeds);
+    else fprintf(stderr, "openchimed: feed worker failed to start\n");
 
     /* First-run bootstrap (REQ-024, local mode only): if there is no owner yet
      * and none was provisioned via OPENCHIME_DEMO_USERS, mint a one-time owner
@@ -1061,6 +1461,20 @@ int main(int argc, char **argv) {
         }
     }
 
+    /* One memory budget for the heavy work, before any of it can start
+     * (heavy_budget.h). */
+    {
+        const char *from = "the machine's memory";
+        uint64_t mem = ocd_heavy_machine_bytes(&from);
+        uint64_t hb = ocd_heavy_budget_bytes(mem, (uint64_t)(cfg->heavy_memory_mb > 0 ? cfg->heavy_memory_mb : 0));
+        ocd_heavy *heavy = ocd_heavy_new(hb);
+        ocd_heavy_set_global(heavy);
+        if (cfg->heavy_memory_mb > 0)
+            fprintf(stderr, "openchimed: heavy work may hold %llu MiB at once (OPENCHIME_HEAVY_MEMORY_MB)\n", (unsigned long long)(hb >> 20));
+        else
+            fprintf(stderr, "openchimed: heavy work may hold %llu MiB at once, 60%% of %s (%llu MiB)\n",
+                    (unsigned long long)(hb >> 20), from, (unsigned long long)(mem >> 20));
+    }
     /* Summaries, when the operator turned them on (REQ-310): brought up beside
      * the loop, which serves meanwhile. */
     sum_up sumu;
@@ -1073,7 +1487,9 @@ int main(int argc, char **argv) {
          * in the queue for it. A build without the local model has nothing to
          * bring up for it, and offers nothing. */
             ocd_netloop_summary_starting();
+        OCD_HARNESS_WORK_BEGIN();
         sumu.started = pthread_create(&sumu.thread, NULL, sum_bring_up, &sumu) == 0;
+        if (!sumu.started) OCD_HARNESS_WORK_END();
         if (!sumu.started) ocd_netloop_summary_failed();
         if (!sumu.started) fprintf(stderr, "openchimed: summaries are off: cannot start their thread\n");
     }
@@ -1083,6 +1499,9 @@ int main(int argc, char **argv) {
          * the voice data is. Its absence is a note, not a fault. */
         char exe[1024] = "", werr[256] = "";
         ocd_tts_exe_dir(exe, sizeof exe);
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+        if (cfg->harness.web && cfg->harness.web[0]) snprintf(exe, sizeof exe, "%s", cfg->harness.web);   /* the run's files */
+#endif
         if (ocd_webapp_load(exe, werr, sizeof werr)) fprintf(stderr, "web client: serving /app/\n");
         else fprintf(stderr, "web client: not served (%s)\n", werr);
     }
@@ -1096,7 +1515,26 @@ int main(int argc, char **argv) {
         if (!owh) fprintf(stderr, "openchimed: outgoing webhooks are off: no factor key, or no worker\n");
         ocd_netloop_set_webhooks_out(owh);
     }
+    /* In-workspace apps' runtime (apprt.h), its calls to the loop through
+     * the bindings (apprt.bindings.c). */
+    ocd_apphost *apphost = ocd_apphost_new(ocd_netloop_apprt_loop, NULL);
+    ocd_apprt *apprt = NULL;
+    if (apphost) {
+        ocd_apprt_limits al;
+        ocd_apprt_limits_default(&al, 1);
+        al.total_heap = (size_t)ocd_config_get()->apps.heap_mb << 20;
+        ocd_apprt_host ah = { apphost, ocd_apphost_call, ocd_netloop_apprt_quarantined, ocd_netloop_apprt_done, ocd_apprt_prelude(),
+                              ocd_apprt_prelude_python() };
+        apprt = ah.prelude && ah.prelude_python ? ocd_apprt_new(&al, &ah) : NULL;
+        if (!apprt) fprintf(stderr, "openchimed: in-workspace apps are off: their runtime did not start\n");
+        else ocd_apprt_enable(apprt, ocd_config_get()->apps.runtime);
+    }
+    ocd_netloop_set_apprt(apprt, apprt ? apphost : NULL);
+    stop_stage("the net loop and its connections");
     int served = ocd_netloop_run(proto_port, &tls, db, &g_stop);
+    ocd_netloop_set_apprt(NULL, NULL);
+    ocd_apprt_free(apprt);
+    ocd_apphost_free(apphost);
     if (audio_udp >= 0) close(audio_udp);
 
     /* Tear down either way — a daemon that could not start still holds a
@@ -1104,14 +1542,19 @@ int main(int argc, char **argv) {
      * trying sees the stop flag and ends; the emitters it may have started go
      * with the rest. */
     g_stop = 1;
+    stop_stage("the enrollment claim and the reports to central");
+    naps_wake();
     if (svc.claiming) pthread_join(svc.claim, NULL);
     ocd_address_report_stop(svc.addr);
+    ocd_activity_report_stop(svc.activity);
     ocd_netloop_set_enrollment(NULL, NULL);
     ocd_certs_stop(svc.certs);
     ocd_tls_state_free(&svc.kept);
     pthread_mutex_destroy(&svc.adopt_mu);
+    stop_stage("push, email, webhooks and invitations");
     ocd_netloop_set_push(NULL);
-    ocd_netloop_set_invite_mail(NULL);
+    ocd_netloop_set_email(NULL, NULL);
+    ocd_netloop_set_hookfwd(NULL);
     ocd_netloop_set_central_invites(NULL);
     ocd_central_invites_stop(svc.central_invites);
     ocd_netloop_set_release_notes(NULL);
@@ -1119,18 +1562,39 @@ int main(int argc, char **argv) {
     ocd_netloop_set_webhooks_out(NULL);
     ocd_webhooks_out_stop(owh);
     ocd_push_stop(svc.push);
-    ocd_invite_mail_stop(svc.invite_mail);
+    ocd_email_stop(svc.email);
+    if (svc.mail_central) { ocd_hookfwd_on("mail", NULL, NULL); ocd_hookfwd_on("ready", NULL, NULL); }
+    ocd_netloop_mail_stop();
+    stop_stage("mail into the workspace");
+    ocd_mail_in_stop(svc.mail_in);       /* the loop answers no more: before the threads that wait on it are joined */
+    ocd_mail_box_stop(svc.mail_box);
+    ocd_mail_central_stop(svc.mail_central);
+    ocd_mail_in_close(svc.mail_in);
+    ocd_email_central_close(svc.email_central);
+    ocd_smtp_close(svc.smtp);
+    ocd_mailauth_close(svc.mailauth);
+    ocd_hookfwd_stop(svc.hookfwd);
     free(svc.privkey);
     free(svc.audience);
+    stop_stage("link previews, feeds and sign-in providers");
     ocd_unfurler_stop(unfurler);
+    ocd_feed_worker_stop(feeds);
     ocd_oidcrp_stop(rp);
     ocd_relaykeys_stop(relay_keys);
     ocn_tls_server_free(&tls);
     /* Summaries before the writer: the worker may be waiting on it. */
+    stop_stage("the summaries");
     ocd_netloop_set_summary(NULL);
     if (sumu.started) pthread_join(sumu.thread, NULL);
     ocd_sum_worker_stop(sumu.worker);
+    stop_stage("the database writer");
+    pthread_mutex_lock(&g_writer_mu);
+    g_writer_stopping = 1;
+    pthread_mutex_unlock(&g_writer_mu);
     ocd_dbwriter_stop(db);
+    ocd_stopwatch *sw = g_stopwatch;          /* stopped in time; a later signal finds none */
+    g_stopwatch = NULL;
+    ocd_stopwatch_free(sw);
 
     /* THE EXIT CODE IS THE POINT. `ocd_netloop_run` returning -1 means the
      * daemon never served, and saying so is what changes the behaviour of

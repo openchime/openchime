@@ -18,10 +18,11 @@ typedef enum {
     OCG_ACC_COMPOSER,           /* the message box (exactly one) */
     OCG_ACC_BUTTON,
     OCG_ACC_TAB,                /* a tab or filter chip: one of a set, selectable */
-    OCG_ACC_LISTITEM            /* a row in a pane's list (threads, people, drafts) */
+    OCG_ACC_LISTITEM,           /* a row in a pane's list (threads, people, drafts) */
+    OCG_ACC_TEXT                /* text drawn for reading: a heading, a label, a note, an error */
 } ocg_acc_kind;
 
-enum { OCG_ACC_NAME_MAX = 320, OCG_ACC_MAX = 800, OCG_ACC_AID_MAX = 64 };
+enum { OCG_ACC_NAME_MAX = 320, OCG_ACC_MAX = 1600, OCG_ACC_AID_MAX = 64 };
 
 typedef struct {
     ocg_acc_kind kind;

@@ -30,6 +30,11 @@ int  ocg_harness_read_line(char *buf, size_t cap);
  * there are any. 0, or -1 when the driver has gone. */
 int  ocg_harness_reply(const char *line, const void *bin, size_t bin_len);
 void ocg_harness_close(void);
+#ifdef __EMSCRIPTEN__
+/* Whether a driver is on this page (harness.web.c). */
+int  ocg_harness_page_driven(void);
+uint64_t ocg_harness_page_wall_ms(void);   /* the run's time, which the driver holds */
+#endif
 
 /* A parsed command: its members by name. Values are copied out. */
 typedef struct ocg_harness_cmd ocg_harness_cmd;

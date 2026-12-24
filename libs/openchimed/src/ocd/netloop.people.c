@@ -3,8 +3,8 @@
 
 #include "ocd/netloop.priv.h"
 
-/* The invitation mail report (invite_mail.h), NULL = off; published like push. */
-ocd_invite_mail *ocd_nl_invite_mail;
+ocd_hookfwd *ocd_nl_hfw;
+__thread int ocd_nl_hfw_fd = -1;
 
 /* The invitations central queues (central_invites.h), NULL = off; published like push. */
 ocd_central_invites *ocd_nl_central_invites;
@@ -23,7 +23,7 @@ size_t ocd_nl_encode_channel_groups(uint8_t *buf, size_t cap, uint64_t channel_i
  * one gets it as an invitee does, with its groups; each who lost one is told it
  * is no longer theirs, which their sidebar folds as a leave. */
 void ocd_nl_deliver_membership(int ep, conn **conns, const ocd_dbres *r) {
-    uint8_t gbuf[16 + 8 * OCW_MAX_CHANNEL_GROUPS];
+    uint8_t gbuf[OCW_HEADER_SIZE + 8 + 2 + 8 * OCW_MAX_CHANNEL_GROUPS];   /* header, channel, count, ids */
     for (size_t i = 0; i < r->n_mchan; i++) {
         const ocd_chan_brief *b = &r->mchan[i];
         if (!b->groups_changed || b->kind != OCW_CHANNEL_KIND) continue;
@@ -39,7 +39,9 @@ void ocd_nl_deliver_membership(int ep, conn **conns, const ocd_dbres *r) {
         ci.channel_id = b->channel_id; ci.kind = b->kind;
         ci.name = ocw_slice_str(b->name ? b->name : "");
         ci.is_public = b->is_public; ci.joined = mc->joined; ci.created_at = b->created_at;
-        ci.topic = ocw_slice_str(b->topic ? b->topic : ""); ci.archived = b->archived;
+        ci.topic = ocw_slice_str(b->topic ? b->topic : ""); ci.archived = b->archived; ci.post_policy = b->post_policy;
+        ci.call_policy = b->call_policy;
+        ci.hidden_tabs = b->hidden_tabs;
         ocw_wbuf w; ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
         if (ocw_encode_channel_info(&w, OCW_PROTOCOL_VERSION, &ci) != OCW_OK) continue;
         ocd_nl_send_to_user(ep, conns, mc->user_id, 0, ocd_nl_enc, w.len);
@@ -78,10 +80,12 @@ size_t ocd_nl_encode_user_list(const ocd_dbres *r) {
         ents[i].full_name = ocw_slice_str(r->ulist[i].full_name ? r->ulist[i].full_name : "");
         ents[i].pronouns = ocw_slice_str(r->ulist[i].pronouns ? r->ulist[i].pronouns : "");
         ents[i].voice_id = ocw_slice_str(r->ulist[i].voice_id ? r->ulist[i].voice_id : "");
+        ents[i].pronunciation = ocw_slice_str(r->ulist[i].pronunciation ? r->ulist[i].pronunciation : "");
         ents[i].flags = r->ulist[i].flags;
         ents[i].ooo_start = r->ulist[i].ooo_start;
         ents[i].ooo_end = r->ulist[i].ooo_end;
         ents[i].ooo_message = ocw_slice_str(r->ulist[i].ooo_message ? r->ulist[i].ooo_message : "");
+        ents[i].last_seen = r->ulist[i].last_seen;   /* 0 but in an admin's own LIST_USERS */
     }
     ocw_wbuf w;
     ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
@@ -141,6 +145,7 @@ int ocd_nl_frame_invite_user(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, c
     j->role = iu.role;
     j->uses = iu.uses;
     if (iu.email.len && ocd_job_set_email(j, iu.email.ptr, iu.email.len) != 0) return -1;
+    j->mail_withheld = j->email && !ocd_nl_demo_ok(OCD_DL_MAIL, 0);   /* the demo mails so many a day */
     ocd_dbwriter_submit(dbw, j);
     return FRAME_NEXT;
 }
@@ -204,11 +209,9 @@ void ocd_nl_result_user_list(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres 
 void ocd_nl_result_invite_ok(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r) {
     (void)dbw;
     ocw_wbuf w;
-    /* The invite is committed; its mail is reported whether or not the
-     * inviter is still connected, and never holds up the reply. */
-    if (r->invite_email && r->invite_id[0] && ocd_nl_demo_ok(OCD_DL_MAIL, 0))
-        ocd_invite_mail_report(__atomic_load_n(&ocd_nl_invite_mail, __ATOMIC_ACQUIRE),
-                              r->invite_id, r->invite_email, r->session_expiry / 1000u);
+    /* The invite is committed, its mail with it in the outbox: sent whether or
+     * not the inviter is still connected. */
+    if (r->email_owed) ocd_nl_email_wake();
     /* One central asked for: made, so central stops offering it. */
     if (r->central_id[0]) {
         ocd_central_invites_outcome(__atomic_load_n(&ocd_nl_central_invites, __ATOMIC_ACQUIRE),

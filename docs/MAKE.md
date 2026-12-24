@@ -11,12 +11,17 @@ finish (`build/.lock`).
 | Command | Does |
 |---|---|
 | `make build` | Builds everything: the daemon, the clients, their harness builds (`build/harness/`), the test binaries and the fuzzing harnesses; records the tree it built for the pre-push hook. `make` alone is `make build`. |
-| `make test` | The test suite: builds `build/tests` alone, runs it, and records the tree it passed on for the pre-push hook, which also asks for a `make build` of the same tree. |
-| `make nightly` | The nightly suite: builds, then runs `build/tests-nightly`, the conversation proof against the goldens in `build/nightly-store/goldens/`. |
-| `make fuzzing` | The fuzzing suite: builds the fuzzing harnesses, then runs every one for `MINUTES` minutes, or the one `HARNESS` names; and the test suite under ThreadSanitizer (`HARNESS=threads`) and under AddressSanitizer and UndefinedBehaviorSanitizer (`HARNESS=memory`). |
+| `make test` | The test suite: builds `build/tests` alone and runs it. |
+| `make test-rc` | Everything a pull request and a release-candidate run, on GitHub's runner: the test suite; the end-to-end proof against the baseline captured for the commit or its newest captured ancestor, fetched from the bucket; every fuzzing harness over its checked-in crashes and the latest corpus, with no new fuzzing; and the threaded suites under ThreadSanitizer. `PART` runs one part over what is already built. Nothing in it has a time limit. A failure prints its report. |
+| `make test-nightly` | The nightly's suite: every fuzzing harness for five hours from its grown corpus, and the whole test suite under ThreadSanitizer and under AddressSanitizer and UndefinedBehaviorSanitizer. Findings are sealed, never printed, and it exits 0 either way. `SHARD` runs one part. |
+| `make test-baseline` | Captures a new baseline for the end-to-end proof and uploads the frames and their manifest to the bucket as the commit's capture; it writes nothing to the tree. Run only by `test-baseline.yml`, on `staging`'s tip, on the runner `make test-rc` compares on ([TESTING.md](details/TESTING.md) §2.2c); a pull request runs its `PART=flows-<n>` alone, twice, and uploads nothing. |
 | `make clean` | Removes everything the build wrote, except `build/deps/` (the toolchains and vendored builds), the compiled speech models and the lock (`build/.lock`), which nothing removes. |
 | `make dist` | Builds and checks one of the release's artifacts, the one `PART` names. |
 | `make <file>` | Builds that one file and what it needs, e.g. `make build/tests` or `make build/openchimed`. |
+
+`make test-rc`, a job a part, is what a pull request and a release-candidate
+run, and `make test-nightly` the nightly ([TESTING.md](./details/TESTING.md)).
+They run on GitHub's runner; a person runs `make build`.
 
 One part of the build, alone:
 
@@ -29,23 +34,23 @@ One part of the build, alone:
 
 ## Switches
 
-These are the only switches.
+These are the only switches. No command reads an environment variable of its
+own.
 
 | Switch | Command | | Meaning |
 |---|---|---|---|
-| `PART=<part>` | `make dist` | required | the artifact: `packages`, `image`, `windows` or `linux-client` |
+| `PART=<part>` | `make dist` | required | the artifact: `packages`, `image`, `windows`, `linux-client` or `api-spec` (the Pulse API's description, `build/dist/api/`; [API.md](details/API.md) §12) |
+| `PART=<part>` | `make test-rc` | optional | `unit`, `pdf`, `flows-1` … `flows-8`, `replay` or `threads`; every part by default |
+| `PART=<part>` | `make test-baseline` | optional | `flows-1` … `flows-8`, one group's frames, or `merge`, the groups put together and uploaded |
 | `ARCH=<arch>` | `make dist` | optional | `x86_64` or `aarch64`; the machine's own by default |
 | `PKG_VERSION=<n>` | `make dist` | optional | the release number the packages carry; `0` by default |
 | `OC_BUILD_ID=<id>` | `make build`, `make dist` | optional | the build id the binaries report |
 | `OC_BUILD_NUM=<n>` | `make dist` | optional | the Windows clients' build number |
-| `MINUTES=<n>` | `make fuzzing` | required | the minutes each harness fuzzes: `1`, `10` or `60` |
-| `HARNESS=<name>` | `make fuzzing` | optional | the one harness, or `threads` or `memory`, to run; every one by default |
+| `SHARD=<shard>` | `make test-nightly` | optional | `list` prints the shards; a harness's name, `threads` or `memory` runs that one; every shard by default, the harnesses at once sharing the machine's cores |
 
-And in the environment:
+## What `make test-rc` needs
 
-| Variable | Read by | | Meaning |
-|---|---|---|---|
-| `OC_TEST_ONLY` | `build/tests`, `build/tests-nightly` | optional | the suites to run, by name; every suite by default |
-| `OC_UI_VISIBLE` | `build/tests-nightly` | optional | `1`: each client the nightly suite drives is shown in a window, for a person to watch; headless by default |
-| `OC_MODE` | `build/tests-nightly` | optional | the nightly suite's mode: `normal` (the default) compares the key frames with the goldens; `baseline` writes the goldens and prints their manifest instead |
-| `OC_UI_TRACE` | `build/tests-nightly` | optional | `1`: the nightly suite prints each command and its answer |
+Beyond `make build`'s tools: a clang with libFuzzer (`libclang-rt-18-dev`),
+`setarch`, rclone with an `oc-baseline` remote whose root is the bucket that
+holds `baseline/`, and `gh` signed in, which reads the public nightly's corpora.
+Without either it stops, saying what to set.

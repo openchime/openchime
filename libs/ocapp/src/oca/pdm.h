@@ -27,7 +27,8 @@
 #define OCA_PDM_MAX_TEXT     16384u            /* the plaintext of one message */
 #define OCA_PDM_LIMIT_MSGS   10000u            /* a session ends after this many messages... */
 #define OCA_PDM_LIMIT_MS     (24ull * 60 * 60 * 1000)   /* ...or this long */
-#define OCA_PDM_SAFETY_LEN   72                /* 12 groups of 5 digits, spaced, and the NUL */
+#define OCA_PDM_SAFETY_WORDS 7                 /* about 90 bits: above the 80-bit floor (PRIVATE-DM.md §5) */
+#define OCA_PDM_SAFETY_LEN   72                /* 7 words of at most 9 letters, spaced, and the NUL */
 #define OCA_PDM_E2E_MAX      256               /* encrypted DM channels remembered as such */
 
 /* What an encrypted DM's message reads as on a device that cannot open it: one
@@ -111,8 +112,13 @@ void oca_pdm_quit(oca_pdm *d, oca_pdm_write write, void *wctx);
 /* Forget everything, wiping every key and every text kept. */
 void oca_pdm_free(oca_pdm *d);
 
-/* The safety number of two devices (PRIVATE-DM.md §5): the same on both sides. */
-void oca_pdm_safety_number(uint64_t user_a, const uint8_t pk_a[32], uint64_t user_b, const uint8_t pk_b[32],
-                          char out[OCA_PDM_SAFETY_LEN]);
+/* The safety words of two devices (PRIVATE-DM.md §5): OCA_PDM_SAFETY_WORDS words of
+ * the EFF large wordlist, spaced, the same on both sides. */
+void oca_pdm_safety_words(uint64_t user_a, const uint8_t pk_a[32], uint64_t user_b, const uint8_t pk_b[32],
+                         char out[OCA_PDM_SAFETY_LEN]);
+/* The EFF large wordlist, in its published (dice) order: generated from
+ * external/eff-wordlist/ by tools/build/eff_words.sh. */
+#define OCA_EFF_WORDS 7776
+extern const char *const oca_eff_words[OCA_EFF_WORDS];
 
 #endif /* OCA_PDM_H */

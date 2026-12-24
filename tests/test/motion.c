@@ -49,7 +49,7 @@ static void test_motion_all(void) {
         CHECK(s > 0.0f && s < 0.8f);
         CHECK(0.8f - s < d0);
         int steps = 0;
-        while (s != 0.8f && steps < 200) { float d = 0.8f - s; s = ocg_motion_ease(s, 0.8f, 0); CHECK(0.8f - s < d); steps++; }
+        while (s != 0.8f) { float d = 0.8f - s; s = ocg_motion_ease(s, 0.8f, 0); CHECK(0.8f - s < d); steps++; }
         CHECK(s == 0.8f);
         CHECK(steps > 1);
     }

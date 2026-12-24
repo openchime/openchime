@@ -275,8 +275,229 @@
  *
  * 54: SYNC and SYNC_DONE (0x015C, 0x015D), a test harness's barrier: the daemon
  * answers SYNC once everything the connection sent before it has been done and
- * sent, and only with its test hooks enabled. New frames. */
-#define OCW_PROTOCOL_VERSION 54u
+ * sent, and only with its test hooks enabled. New frames.
+ *
+ * 55: CLOCK_ADVANCE and CLOCK_ADVANCE_DONE (0x015E, 0x015F), a test harness's
+ * clock: the daemon moves both its clocks by the frame's `ms`, runs every sweep
+ * whose time has come and wakes every timed wait, and answers once everything
+ * that started is done. SYNC, in the harness build, also waits for the work
+ * done off the writer. Only with the test hooks enabled, and only in the
+ * harness and test builds. New frames, and SYNC's answer comes later.
+ *
+ * 56: SET_SEARCH_EXCLUDE and SEARCH_EXCLUDED (0x0161, 0x0162): conversations a
+ * person leaves out of their search, kept on the daemon and told to all their
+ * connections. New frames.
+ *
+ * 57: SEARCH's has_mask carries four more filters (REQ-081): 0x10 a reaction,
+ * 0x20 pinned, 0x40 in a thread, 0x80 saved by the searcher. The layout is
+ * unchanged; a daemon that did not know them would have ignored them.
+ *
+ * 58: a call started from a thread (REQ-304). CALL_START carries `from_thread`
+ * after `from_channel`; THREAD_REPLY carries `kind` and `call_id` after
+ * `also_channel`, so a call's card in a thread is one.
+ *
+ * 59: ADD_TO_DM (0x0160) adds people to a DM in place, and ERROR DM_EXISTS
+ * refuses it when they already have a conversation. A new frame.
+ *
+ * 60: an image's description. Each attachment entry for an image (mime image/...)
+ * ends with `alt`; UPLOAD_BEGIN ends with `alt`; SET_ALT_TEXT (0x0163) changes
+ * it, its uploader alone, and ALT_TEXT (0x0164) tells the message's readers.
+ *
+ * 61: SET_PROFILE_FIELD and each PROFILE_FIELDS entry carry `section` (str)
+ * after `label`; profile fields may be a date or a person (REQ-240). Fields
+ * appended to fixed layouts.
+ *
+ * 62: each CHANNEL_LIST entry gains `last_visit` (u64) and `may_leave` (u8),
+ * appended: when the person last opened it (CHANNEL_VISITED, 0x0165), or
+ * joined it, and whether they could leave it, so a client can offer to tidy
+ * up channels not visited in a while.
+ *
+ * 63: CREATE_CHANNEL appends `topic` and `description`, each "" for none, so
+ * a channel is made with them.
+ *
+ * 64: a channel's bookmarks: LIST_BOOKMARKS, BOOKMARKS, SET_BOOKMARK,
+ * REMOVE_BOOKMARK, MOVE_BOOKMARK (0x0168..0x016C), and INVALID_BOOKMARK.
+ *
+ * 65: GET_MESSAGE_VERSIONS and MESSAGE_VERSIONS (0x016D, 0x016E): what an
+ * edited message said before (REQ-051). New frames.
+ *
+ * 66: LIST_FILES appends `name`, a search over file names and types.
+ *
+ * 67: SET_REMINDER and REMINDERS (0x016F, 0x0170): reminders for oneself,
+ * another person or a channel, once or repeating (REQ-283). New frames.
+ *
+ * 68: SUMMARIZE appends `thread_root` (u64) after `end_ms`, for the scope
+ * OCW_SUM_THREAD: a thread, its root and every reply (REQ-310).
+ *
+ * 69: each USER_LIST entry ends with `last_seen`, for owners and admins alone.
+ *
+ * 70: LIST_DELETED_FILES, DELETED_FILES and RESTORE_FILE (0x0171-0x0173): files
+ * a delete detached, kept OPENCHIME_FILE_RECOVERY_DAYS and posted again
+ * (REQ-052). New frames.
+ *
+ * 71: CHANNEL_INFO and each CHANNEL_LIST entry end with `post_policy`; a
+ * channel's posting is restricted by UPDATE_CHANNEL ops 7 and 8.
+ *
+ * 72: SET_LINKIFIER and LINKIFIERS (0x0174, 0x0175): the workspace's own
+ * patterns that turn text into links (MARKDOWN.md §4). New frames.
+ *
+ * 73: a DM closed (SET_CLOSED, CONVERSATION_CLOSED, 0x0176..0x0177), and each
+ * CHANNEL_LIST entry ends with `closed`.
+ *
+ * 74: a DM turned into a private channel by its people's agreement
+ * (PROPOSE/ANSWER/WITHDRAW_DM_CONVERSION, DM_CONVERSION, 0x0178..0x017B).
+ *
+ * 75: an audio clip (REQ-273), media_kind 3 (OCW_MEDIA_AUDIO_CLIP), its
+ * duration_ms alone after the kind on an attachment entry and in
+ * ATTACH_MEDIA_SET.
+ *
+ * 76: HEAVY_QUEUED (0x017C), a read-aloud render or an export waiting for the
+ * daemon's memory; USAGE gains the heavy work's budget, what it holds and what
+ * waits per stream, appended.
+ *
+ * 77: To-do (REQ-231, REQ-283): SAVE_ITEM's ops done and not done;
+ * SAVED_UPDATED and SAVED_MSG gain `done_at_ms`, appended; SET_TODO, TODO_ITEM
+ * and TODOS (0x017D-0x017F), a person's free-standing to-do items; OCW_ACT_TODO,
+ * a to-do's reminder come due.
+ *
+ * 78: SUMMARIZE's scope OCW_SUM_FILE, a text file's summary, with
+ * `attachment_id` appended (REQ-310).
+ *
+ * 79: RECAP_SET and RECAP (0x0180, 0x0181), a person's daily recap of chosen
+ * channels: the channels, the time, the days and their time-zone offset. New
+ * frames.
+ *
+ * 80: CHANNEL_INFO and each CHANNEL_LIST entry end with `call_policy`; who may
+ * start a call from a channel is set by UPDATE_CHANNEL ops 9 to 11, and a
+ * CALL_START it does not allow is refused CALLS_RESTRICTED.
+ *
+ * 81: a person's own file folders: LIST_FILE_FOLDERS, SET_FILE_FOLDER,
+ * FILE_FOLDER_ITEM and FILE_FOLDERS; LIST_FILES ends with `folder_id`.
+ *
+ * 82: a video message's transcript (VIDEO-MESSAGES.md §10b): a video entry and
+ * ATTACH_MEDIA_SET for a video carry `transcript_id` after `poster_id`, and
+ * ATTACH_MEDIA_SET its text, for search; STT_BEGIN takes OCW_STT_MODE_TRANSCRIPT.
+ * Layout changes.
+ *
+ * 83: several people share screens at once (REQ-161, CALLS.md §6): CALL_STATE
+ * lists every sharer after rec_by, `sharer` the one who began last;
+ * CALL_SHARE_SUB (0x0186) chooses whose share the relay sends a viewer; and
+ * SHARE_LIMIT (3100) refuses a fifth. Layout change and a new frame.
+ *
+ * 84: CALL_TRANSCRIBE and CALL_TRANSCRIPTION (0x0187, 0x0188), a call's
+ * transcription and who consents to it, and STT_BEGIN's mode
+ * OCW_STT_MODE_CALL, a consenting participant's speech for the call's
+ * transcript (REQ-306). New frames and a new mode.
+ *
+ * 85: LIST_FILES carries `uploader_id` (u64) after `folder_id`: one person's
+ * files only, 0 anyone's (a profile's View files). A field appended to a fixed
+ * layout.
+ *
+ * 86: how a name is said (REQ-240). SET_PROFILE, PROFILE_INFO and each USER_LIST
+ * entry end with `pronunciation`, at most OCW_MAX_PRONUNCIATION bytes; and
+ * VOICE_PREVIEW_GET ends with `user_id`: not 0, the daemon speaks that person's
+ * pronunciation in the voice named rather than the preview sentence.
+ *
+ * 87: GET_CHANNEL_INFO (0x0189), one channel's CHANNEL_INFO -- its creator and
+ * managers among the rest -- read by the asker alone. A new frame.
+ *
+ * 88: SET_DRAFT carries `draft_id` (u64) and `name` (str) after `body`, and
+ * DRAFT `name` (str) after `body`: named drafts beside the composer's
+ * (REQ-223). Fields appended to fixed layouts.
+ *
+ * 89: CREATE_SEARCH_CHANNEL, SET_SEARCH_QUERY and SEARCH_CHANNEL_INFO (0x018A to
+ * 0x018C), and a channel's kind OCW_CHANNEL_KIND_SEARCH: a conversation whose
+ * contents are what its query matches (SEARCH-CHANNELS.md). New frames and a new
+ * kind.
+ *
+ * 90: a channel's RSS and Atom feeds: LIST_CHANNEL_FEEDS, SET_CHANNEL_FEED and
+ * CHANNEL_FEEDS (0x01C0..0x01C2), and FEED_LIMIT and FEED_INVALID. New frames.
+ *
+ * 91: FILE_ACCESS and FILE_ACCESS_INFO (0x01C3, 0x01C4): who can see a file,
+ * as the members of the conversation it was posted in. New frames.
+ *
+ * 92: each CHANNEL_LIST entry ends with `member_count` (u32), the channel's
+ * members, for the directory's sort by size. Appended.
+ *
+ * 93: INVITEE_JOINED (0x01C5), to an inviter's connections: someone their
+ * invitation brought in has joined. A new frame.
+ *
+ * 94: EDIT_SNIPPET and SNIPPET_EDITED (0x01C6, 0x01C7), a snippet's text
+ * replaced by its uploader (REQ-226); a snippet's attachment entry gains
+ * `edited_at_ms` after its language. Appended to a fixed layout.
+ *
+ * 95: starred and recent files: a FILE_FOLDERS entry gains `kind`, the frame
+ * ends with the files in Starred, and FILE_FOLDER_ITEM can star, unstar and
+ * say a file was opened.
+ *
+ * 96: links as tabs: SET_BOOKMARK and each BOOKMARKS entry end with `as_tab`,
+ * CHANNEL_INFO and each CHANNEL_LIST entry with `hidden_tabs`, set by
+ * UPDATE_CHANNEL ops 12 to 15. Appended.
+ *
+ * 97: GET_SIDEBAR_SUGGESTIONS and SIDEBAR_SUGGESTIONS (0x01C8, 0x01C9): the
+ * sections a person's sidebar could have, from what is posted where. New frames.
+ *
+ * 98: CALL_CAPTION (0x01CA), a line of a call's transcript told to everyone in
+ * the call as it is heard. A new frame.
+ *
+ * 99: SET_EMAIL_PREFS and EMAIL_PREFS (0x01CB, 0x01CC), a person's email
+ * settings, sent with the rest of their notification settings. New frames.
+ *
+ * 100: MAIL_ADDRESS and MAIL_ADDRESS_INFO (0x01CD, 0x01CE), a channel's or one's
+ * own email address; OPEN_EMAIL_CONVERSATION (0x01CF), a conversation with
+ * somebody outside by email, answered CHANNEL_INFO. New frames.
+ *
+ * 101: PREVIEW_PAGE and PREVIEW_PAGE_INFO (0x01D0, 0x01D1), one page of a PDF
+ * drawn when it is asked for, its bytes on the preview's frames at rung 3. New frames.
+ * 102: apps (docs/details/APPS.md §9), an owner's or admin's: APP_UPLOAD
+ * (0x01D2) a package in pieces; LIST_APPS (0x01D3), answered APP_INFO
+ * (0x01D4) for each install and upload waiting, then APPS_END (0x01D5);
+ * DECIDE_APP (0x01D6), UNINSTALL_APP (0x01D7), SET_APP_RUNTIME (0x01D9);
+ * APP_SECRETS (0x01D8), an install's secrets shown once; APP_DELEGATE and
+ * APP_DELEGATES (0x01DA, 0x01DB), the delegate keys; APP_REFUSED (0x01DC),
+ * why; APP_CODE (0x01DD), an install by OAuth the code its page shows names,
+ * looked up, approved or declined, answered APP_CODE_INFO (0x01DE);
+ * EPHEMERAL (0x01DF), a message one person sees, never stored. USER_LIST's
+ * `flags` gains OCW_USER_BOT, an app's bot. APP_COMMANDS_GET (0x01E0),
+ * answered APP_COMMANDS (0x01E1): the slash commands and shortcuts a person
+ * may use in a conversation; APP_RUN (0x01E2), one run. MESSAGE_BLOCKS
+ * (0x01E3), a message's blocks behind it; EPHEMERAL gains `blocks`.
+ * APP_ACTION (0x01E4), an interaction with an app's blocks; APP_VIEW
+ * (0x01E5), a modal or the Home tab; APP_VIEW_SUBMIT (0x01E6), a modal
+ * submitted or closed; APP_HOME_GET (0x01E7), the Home tab opened.
+ * SET_APP_SECRET (0x01E8), a secret an in-workspace app declares, set or
+ * removed; ROTATE_APP_HOOK (0x01E9), its inbound webhook address made anew,
+ * answered APP_HOOK (0x01EA), shown once; APP_LINKS_GET (0x01EB), answered
+ * APP_LINKS (0x01EC): the accounts people connected to apps; APP_LINK_REVOKE
+ * (0x01ED), one ended. APP_INFO gains `secrets_set` and `hook_set`. New frames.
+ *
+ * 103: the gaps an app written with Bolt meets (docs/details/APPS.md):
+ * APP_SECRETS gains `client_secret`, an external app's OAuth client secret;
+ * ROTATE_APP_CLIENT_SECRET (0x01F0) makes it anew; APP_OPTIONS_GET (0x01EE)
+ * asks an app for an external select's options, answered APP_OPTIONS
+ * (0x01EF).
+ *
+ * 104: an app's post under another name and icon (chat:write.customize,
+ * docs/details/APPS.md §7.3). BROADCAST gains `author_icon`; THREAD_REPLY
+ * gains `author_name` and `author_icon`; EPHEMERAL gains both. Each after
+ * the fields before it in the fixed part, ahead of the body.
+ *
+ * 105: the apps that act as a person, by a user token (docs/details/APPS.md
+ * §4, §9.2): APP_GRANTS_GET (0x01F1), answered APP_GRANTS (0x01F2), one's own
+ * with each app's scopes; APP_GRANT_REVOKE (0x01F3), one ended, answered
+ * APP_GRANTS. New frames. */
+#define OCW_PROTOCOL_VERSION 105u
+/* An icon a message was posted under: an emoji's `:name:` or an https
+ * address, at most this many bytes. */
+#define OCW_AUTHOR_ICON_MAX 500u
+#define OCW_ALT_TEXT_MAX 1000u   /* bytes of UTF-8 */
+/* A channel's bookmarks: how many, and how long a title and an address. */
+#define OCW_MAX_BOOKMARKS        32u
+#define OCW_MAX_TAB_BOOKMARKS    5u     /* of them, shown as tabs */
+#define OCW_MAX_BOOKMARK_TITLE   80u    /* bytes */
+#define OCW_MAX_BOOKMARK_ADDRESS 2048u  /* bytes */
+#define OCW_MAX_FILE_SEARCH 128u   /* bytes of LIST_FILES' `name` */
+#define OCW_MAX_PRONUNCIATION 100u
 
 /* The version stamped on HELLO, WELCOME and REJECT, forever. Negotiation cannot
  * be allowed to depend on its own outcome: if the handshake frames carried the
@@ -495,6 +716,7 @@ typedef enum {
     OCW_MSG_CALL_MEDIA       = 0x00AB, /* both ways: a media packet over the connection, when UDP cannot reach the relay */
     OCW_MSG_CALL_CAMERA      = 0x00AC, /* C->S, turn this participant's camera on or off in the call (REQ-160) */
     OCW_MSG_CALL_VIDEO_SUB   = 0x00AD, /* C->S, whose cameras the relay sends this participant (REQ-160) */
+    OCW_MSG_CALL_SHARE_SUB   = 0x0186, /* C->S, whose shared screen the relay sends this participant (REQ-161) */
     OCW_MSG_CALL_START       = 0x00AE, /* C->S, start a call with a subject and invitees, and join it (CALLS.md §1) */
     OCW_MSG_CALL_SUBJECT     = 0x00AF, /* C->S, rename the call (CALLS.md §1) */
     OCW_MSG_REGISTER_DEVICE_TOKEN   = 0x00B0, /* C->S, register a mobile push token (REQ-132) */
@@ -765,6 +987,135 @@ typedef enum {
      * test hooks on, once every earlier frame of the connection is done. */
     OCW_MSG_SYNC                    = 0x015C, /* C->S, a token */
     OCW_MSG_SYNC_DONE               = 0x015D, /* S->C, the same token */
+    /* A test harness's clock (protocol 55): answered only with the daemon's
+     * test hooks on, once what the advance brought due is done. */
+    OCW_MSG_CLOCK_ADVANCE           = 0x015E, /* C->S, a token and the ms to move */
+    OCW_MSG_CLOCK_ADVANCE_DONE      = 0x015F, /* S->C, the same token */
+    OCW_MSG_ADD_TO_DM               = 0x0160, /* C->S, people added to a DM, in place (ocw_add_to_dm) */
+    /* Conversations left out of my search (REQ-081), mine alone, on every device. */
+    OCW_MSG_SET_SEARCH_EXCLUDE      = 0x0161, /* C->S, leave one out, or put it back */
+    OCW_MSG_SEARCH_EXCLUDED         = 0x0162, /* S->C, to my connections: all I left out, at sign-in and on change */
+    /* An image's description, changed by its uploader, and the change told. */
+    OCW_MSG_SET_ALT_TEXT            = 0x0163, /* C->S {attachment_id, alt} */
+    OCW_MSG_ALT_TEXT                = 0x0164, /* S->C {channel_id, message_id, attachment_id, alt} */
+
+    /* I opened this channel: stamps `last_visit_ms`, at most once an hour a
+     * channel; nothing is answered (protocol 62). */
+    OCW_MSG_CHANNEL_VISITED         = 0x0165, /* C->S, a channel_ref */
+
+    /* A channel's bookmarks: its standing links, under its header. */
+    OCW_MSG_LIST_BOOKMARKS          = 0x0168, /* C->S {channel_id} */
+    OCW_MSG_BOOKMARKS               = 0x0169, /* S->C {channel_id, count, (id, title, address)...} */
+    OCW_MSG_SET_BOOKMARK            = 0x016A, /* C->S {channel_id, bookmark_id (0 adds), title, address} */
+    OCW_MSG_REMOVE_BOOKMARK         = 0x016B, /* C->S {channel_id, bookmark_id} */
+    OCW_MSG_MOVE_BOOKMARK           = 0x016C, /* C->S {channel_id, bookmark_id, position} */
+
+    /* An edited message's earlier versions (REQ-051, protocol 65). */
+    OCW_MSG_GET_MESSAGE_VERSIONS    = 0x016D, /* C->S, a channel and a message */
+    OCW_MSG_MESSAGE_VERSIONS        = 0x016E, /* S->C, its earlier versions, newest first */
+
+    /* Reminders for oneself, another person or a channel (REQ-283, protocol 67). */
+    OCW_MSG_SET_REMINDER            = 0x016F, /* C->S, add, change, delete or list */
+    OCW_MSG_REMINDERS               = 0x0170, /* S->C, the creator's own, whole */
+
+    /* Files a delete detached, while they are kept (REQ-052, protocol 70). */
+    OCW_MSG_LIST_DELETED_FILES      = 0x0171, /* C->S, empty */
+    OCW_MSG_DELETED_FILES           = 0x0172, /* S->C, those the asker may restore */
+    OCW_MSG_RESTORE_FILE            = 0x0173, /* C->S, one of them, posted again */
+
+    /* Workspace linkifiers (MARKDOWN.md §4, protocol 72). */
+    OCW_MSG_SET_LINKIFIER           = 0x0174, /* C->S, owner or admin: add, change or delete one */
+    OCW_MSG_LINKIFIERS              = 0x0175, /* S->C, the list: after sign-in, and to everyone on a change */
+
+    /* A DM or group DM put out of one person's sidebar until a message comes. */
+    OCW_MSG_SET_CLOSED              = 0x0176, /* C->S {channel_id, closed} */
+    OCW_MSG_CONVERSATION_CLOSED     = 0x0177, /* S->C {channel_id, closed}, to the person's connections */
+
+    /* A DM or group DM turned into a private channel, everyone in it agreeing. */
+    OCW_MSG_PROPOSE_DM_CONVERSION   = 0x0178, /* C->S {channel_id, name} */
+    OCW_MSG_ANSWER_DM_CONVERSION    = 0x0179, /* C->S {channel_id, agree} */
+    OCW_MSG_WITHDRAW_DM_CONVERSION  = 0x017A, /* C->S {channel_id} */
+    OCW_MSG_DM_CONVERSION           = 0x017B, /* S->C {channel_id, proposed_by (0 none), name, count, agreed...} */
+    OCW_MSG_HEAVY_QUEUED            = 0x017C, /* S->C, a render or export waiting for memory */
+    OCW_MSG_SET_TODO                = 0x017D, /* C->S, add, edit, delete, done or not done one of my to-dos */
+    OCW_MSG_TODO_ITEM               = 0x017E, /* S->C, one of my to-dos (streamed, or one changed) */
+    OCW_MSG_TODOS                   = 0x017F, /* S->C, the end of my to-dos, and their number */
+    OCW_MSG_RECAP_SET               = 0x0180, /* C->S, a person's daily recap, whole */
+    OCW_MSG_RECAP                   = 0x0181, /* S->C, the same, as stored */
+
+    /* A person's own file folders (REQ-143). */
+    OCW_MSG_LIST_FILE_FOLDERS       = 0x0182, /* C->S, my folders */
+    OCW_MSG_SET_FILE_FOLDER         = 0x0183, /* C->S, make, rename, delete or move one */
+    OCW_MSG_FILE_FOLDER_ITEM        = 0x0184, /* C->S, a file put in a folder or taken out */
+    OCW_MSG_FILE_FOLDERS            = 0x0185, /* S->C, all my folders, to every connection of mine */
+
+    /* A call's transcript (protocol 84, REQ-306): started, consented to and
+     * stopped by its participants, and its state told to each of them. */
+    OCW_MSG_CALL_TRANSCRIBE         = 0x0187, /* C->S, start, stop, allow or refuse */
+    OCW_MSG_CALL_TRANSCRIPTION      = 0x0188, /* S->C, whether it runs, who started it, who consents */
+    /* One channel's CHANNEL_INFO, to the asker alone: who made it and who
+     * manages it, which CHANNEL_LIST does not carry (REQ-036b). */
+    OCW_MSG_GET_CHANNEL_INFO        = 0x0189, /* C->S {channel_id} */
+    /* Search channels (protocol 89, SEARCH-CHANNELS.md). */
+    OCW_MSG_CREATE_SEARCH_CHANNEL   = 0x018A, /* C->S, a name, a query and a scope */
+    OCW_MSG_SET_SEARCH_QUERY        = 0x018B, /* C->S, the creator's new query */
+    OCW_MSG_SEARCH_CHANNEL_INFO     = 0x018C, /* S->C, a search channel's query, scope and creator */
+    /* A channel's feeds (REQ-403). */
+    OCW_MSG_LIST_CHANNEL_FEEDS      = 0x01C0, /* C->S, a channel's feeds */
+    OCW_MSG_SET_CHANNEL_FEED        = 0x01C1, /* C->S, a feed added or removed */
+    OCW_MSG_CHANNEL_FEEDS           = 0x01C2, /* S->C, a channel's feeds: to the asker, and on a change to its members */
+    /* Who can see a file (REQ-143). */
+    OCW_MSG_FILE_ACCESS             = 0x01C3, /* C->S {attachment_id} */
+    OCW_MSG_FILE_ACCESS_INFO        = 0x01C4, /* S->C, where it was posted and how many can read it there */
+    /* Someone your invitation brought in has joined (protocol 93). */
+    OCW_MSG_INVITEE_JOINED          = 0x01C5, /* S->C {user_id}, to the inviter's connections */
+    OCW_MSG_EDIT_SNIPPET            = 0x01C6, /* C->S, a snippet's new text put on its message */
+    OCW_MSG_SNIPPET_EDITED          = 0x01C7, /* S->C, to the conversation: the snippet as it is now */
+    OCW_MSG_GET_SIDEBAR_SUGGESTIONS = 0x01C8, /* C->S, empty */
+    OCW_MSG_SIDEBAR_SUGGESTIONS     = 0x01C9, /* S->C, sections my sidebar could have, at most three */
+    OCW_MSG_CALL_CAPTION            = 0x01CA, /* S->C, to the call: a line of its transcript as it is heard */
+    OCW_MSG_SET_EMAIL_PREFS         = 0x01CB, /* C->S, my email settings, all of them */
+    OCW_MSG_EMAIL_PREFS             = 0x01CC, /* S->C, them, and what the server and the workspace allow */
+    OCW_MSG_MAIL_ADDRESS            = 0x01CD, /* C->S, show, turn on, renew or turn off an email address */
+    OCW_MSG_MAIL_ADDRESS_INFO       = 0x01CE, /* S->C, the address as it is */
+    OCW_MSG_OPEN_EMAIL_CONVERSATION = 0x01CF, /* C->S, write to an address outside; answered CHANNEL_INFO */
+    OCW_MSG_PREVIEW_PAGE         = 0x01D0, /* C->S, one page of a PDF */
+    OCW_MSG_PREVIEW_PAGE_INFO    = 0x01D1, /* S->C, that page's size, and how many there are */
+    /* Apps (docs/details/APPS.md §9), an owner's or admin's. */
+    OCW_MSG_APP_UPLOAD           = 0x01D2, /* C->S, a piece of a package: when the last arrives it waits for approval */
+    OCW_MSG_LIST_APPS            = 0x01D3, /* C->S, empty */
+    OCW_MSG_APP_INFO             = 0x01D4, /* S->C, one install or upload waiting */
+    OCW_MSG_APPS_END             = 0x01D5, /* S->C, the list is whole */
+    OCW_MSG_DECIDE_APP           = 0x01D6, /* C->S, an upload approved or declined */
+    OCW_MSG_UNINSTALL_APP        = 0x01D7, /* C->S, an install ended */
+    OCW_MSG_APP_SECRETS          = 0x01D8, /* S->C, an install's secrets: shown once, to the approver */
+    OCW_MSG_SET_APP_RUNTIME      = 0x01D9, /* C->S, an in-workspace app's runtime on or off */
+    OCW_MSG_APP_DELEGATE         = 0x01DA, /* C->S, the delegate keys listed, one added or removed */
+    OCW_MSG_APP_DELEGATES        = 0x01DB, /* S->C, the delegate keys */
+    OCW_MSG_APP_REFUSED          = 0x01DC, /* S->C, why an app or a key was refused */
+    OCW_MSG_APP_CODE             = 0x01DD, /* C->S, an install by OAuth by its page's code: looked up, approved or declined */
+    OCW_MSG_APP_CODE_INFO        = 0x01DE, /* S->C, the app that code names, and where it returns */
+    OCW_MSG_EPHEMERAL            = 0x01DF, /* S->C, a message only this person sees, never stored */
+    OCW_MSG_APP_COMMANDS_GET     = 0x01E0, /* C->S, the commands and shortcuts usable in a conversation */
+    OCW_MSG_APP_COMMANDS         = 0x01E1, /* S->C, those */
+    OCW_MSG_APP_RUN              = 0x01E2, /* C->S, a slash command or a shortcut run */
+    OCW_MSG_MESSAGE_BLOCKS       = 0x01E3, /* S->C, a message's Block Kit, right behind the message */
+    OCW_MSG_APP_ACTION           = 0x01E4, /* C->S, a button pressed, an option picked, a value set in an app's blocks */
+    OCW_MSG_APP_VIEW             = 0x01E5, /* S->C, a modal opened, pushed, updated, closed or answered; the App Home tab */
+    OCW_MSG_APP_VIEW_SUBMIT      = 0x01E6, /* C->S, a modal submitted, or closed */
+    OCW_MSG_APP_HOME_GET         = 0x01E7, /* C->S, an app's Home tab opened */
+    OCW_MSG_SET_APP_SECRET       = 0x01E8, /* C->S, an in-workspace app's secret set, or removed with no value */
+    OCW_MSG_ROTATE_APP_HOOK      = 0x01E9, /* C->S, its inbound webhook address made anew */
+    OCW_MSG_APP_HOOK             = 0x01EA, /* S->C, that address: shown once, to who asked */
+    OCW_MSG_APP_LINKS_GET        = 0x01EB, /* C->S, the accounts connected to apps: one's own, or everyone's */
+    OCW_MSG_APP_LINKS            = 0x01EC, /* S->C, those */
+    OCW_MSG_APP_LINK_REVOKE      = 0x01ED, /* C->S, one ended */
+    OCW_MSG_APP_OPTIONS_GET      = 0x01EE, /* C->S, an external select's options, for what was typed */
+    OCW_MSG_APP_OPTIONS          = 0x01EF, /* S->C, those, or why there are none */
+    OCW_MSG_ROTATE_APP_CLIENT_SECRET = 0x01F0, /* C->S, an external app's OAuth client secret made anew; APP_SECRETS */
+    OCW_MSG_APP_GRANTS_GET       = 0x01F1, /* C->S, the apps that act as me (user tokens) */
+    OCW_MSG_APP_GRANTS           = 0x01F2, /* S->C, those, each with its scopes */
+    OCW_MSG_APP_GRANT_REVOKE     = 0x01F3, /* C->S, one ended: its token stops at once; APP_GRANTS */
     /* To-do lists in messages: made by a "/todo" body, worked by
      * these, and told as TODO, a list's whole state in one or more frames. */
     OCW_MSG_TODO_ADD             = 0x0122, /* C->S, a task added to a list */
@@ -890,7 +1241,7 @@ typedef enum {
     OCW_ERR_RECORDING_UNAVAILABLE = 3076, /* no recording here: not built in, turned off, a demo, or the recordings' space is used up (CALLS.md §8) */
     OCW_ERR_PREVIEW_MISSING     = 3077, /* the attachment has no preview at that rung: never made, or reclaimed; download the original (ARCH-137) */
     OCW_ERR_PREVIEW_RUNG        = 3078, /* PREVIEW_BEGIN named a rung that does not exist (ARCH-137) */
-    OCW_ERR_UNKNOWN_SCOPE       = 3079, /* a token minted with a scope outside the catalog (docs/plans/APPS.md §4) */
+    OCW_ERR_UNKNOWN_SCOPE       = 3079, /* a token minted with a scope outside the catalog (docs/details/API.md §2) */
     OCW_ERR_TOO_MANY_TOKENS     = 3080, /* the agent already holds the most tokens it may (docs/details/MCP.md §3.1) */
     OCW_ERR_UNKNOWN_CODE        = 3081, /* no AI client is waiting on that approval code: unknown, expired or already used (AUTH.md §8.13) */
     OCW_ERR_UNKNOWN_CONNECTION  = 3082, /* no such AI-client connection, or not the caller's to revoke (AUTH.md §8.13) */
@@ -900,6 +1251,32 @@ typedef enum {
     OCW_ERR_WEBHOOK_EVENT       = 3086, /* an outgoing webhook named an event it may not select */
     OCW_ERR_WEBHOOK_UNVERIFIED  = 3087, /* the endpoint did not answer the url_verification challenge */
     OCW_ERR_RELEASE_NOTES_UNAVAILABLE = 3088, /* the box is not connected to the OpenChime services, or central did not answer */
+    OCW_ERR_EMOJI_LIMIT         = 3089, /* the workspace already holds OCW_MAX_CUSTOM_EMOJI custom emoji (REQ-072) */
+    OCW_ERR_DM_EXISTS           = 3091, /* ADD_TO_DM: those people already have a conversation; its id is the context */
+    OCW_ERR_INVALID_BOOKMARK    = 3095, /* a bookmark's title or address out of bounds or not a link, or a channel at its cap */
+    OCW_ERR_INVALID_REMINDER    = 3092, /* a reminder with no text or time, a target that cannot be reminded, a bad repeat, or past the cap */
+    OCW_ERR_POSTING_RESTRICTED  = 3096, /* a post where only the channel's managers and admins may post */
+    OCW_ERR_INVALID_LINKIFIER   = 3093, /* a linkifier whose pattern or address cannot work, past the cap, or unknown */
+    OCW_ERR_CALLS_RESTRICTED    = 3097, /* a call started from a channel whose call policy the starter does not meet */
+    OCW_ERR_FOLDER_LIMIT        = 3098, /* OCW_MAX_FILE_FOLDERS folders, or OCW_MAX_FOLDER_FILES files in one */
+    OCW_ERR_UNKNOWN_FOLDER      = 3099, /* no such folder of yours, or a name blank or over OCW_FOLDER_NAME_MAX */
+    OCW_ERR_SHARE_LIMIT         = 3100, /* OCW_MAX_CALL_SHARERS people are sharing screens in the call already (REQ-161) */
+    OCW_ERR_TOO_MANY_DRAFTS     = 3090, /* the conversation already holds OCW_MAX_NAMED_DRAFTS named drafts (REQ-223) */
+    /* Search channels (protocol 89, SEARCH-CHANNELS.md): one is read-only, and
+     * managed only as itself; a personal one has its creator alone; a person
+     * holds at most OCW_MAX_SEARCH_CHANNELS. */
+    OCW_ERR_SEARCH_CHANNEL      = 3101, /* not done to a search channel: a post, an archive, a rename... */
+    OCW_ERR_SEARCH_PERSONAL     = 3102, /* a personal search channel takes no second member */
+    OCW_ERR_SEARCH_LIMIT        = 3103, /* the creator holds OCW_MAX_SEARCH_CHANNELS already */
+    OCW_ERR_SEARCH_QUERY        = 3104, /* the query is empty, too long, or not one search reads */
+    OCW_ERR_FEED_LIMIT          = 3150, /* the channel already follows OCW_MAX_CHANNEL_FEEDS feeds */
+    OCW_ERR_FEED_INVALID        = 3151, /* not an http(s) address of at most OCW_FEED_URL_MAX bytes, already followed, or no such feed */
+    /* Send-time data-loss prevention (REQ-277, DLP.md): non-fatal, the
+     * refused send's idempotency token or upload's id as the context. */
+    OCW_ERR_DLP_BLOCKED         = 3152, /* the workspace's content check refused it; the message is its reason */
+    OCW_ERR_DLP_UNAVAILABLE     = 3153, /* content checking could not be done, so it was not sent */
+    OCW_ERR_WEBHOOK_LIMIT       = 3154, /* the workspace has OCW_OUTWH_LIST_MAX outgoing webhooks already */
+    OCW_ERR_APP_REFUSED         = 3155, /* an app's package or its install refused; the frame says why (docs/details/APPS.md §9) */
     OCW_ERR_INTERNAL            = 9001
 } ocw_reason_code;
 /* What a reason code means, in words a person reads: the client shows this, not
@@ -1064,6 +1441,7 @@ ocw_result ocw_negotiate_version(uint16_t client_min, uint16_t client_max,
 /* Channel kind (SCHEMA.md channels.kind) and the name cap for CREATE_CHANNEL. */
 #define OCW_CHANNEL_KIND    0u   /* a named channel */
 #define OCW_CHANNEL_KIND_DM 1u   /* a direct-message conversation (reserved) */
+#define OCW_CHANNEL_KIND_SEARCH 2u /* a search channel: what its query matches (protocol 89) */
 #define OCW_MAX_CHANNEL_NAME 64u /* channel-name length cap (bytes) */
 #define OCW_MAX_DISPLAY_NAME 48u /* display-name length cap (bytes), self-service rename */
 
@@ -1080,6 +1458,8 @@ ocw_result ocw_negotiate_version(uint16_t client_min, uint16_t client_max,
 /* Saved-item op (REQ-231) and activity kinds (REQ-139), ARCH-95. */
 #define OCW_SAVE_REMOVE 0u
 #define OCW_SAVE_ADD    1u
+#define OCW_SAVE_DONE   2u   /* a saved message checked off (its reminder kept, not fired) */
+#define OCW_SAVE_UNDONE 3u
 #define OCW_ACT_MENTION  0u   /* someone named me */
 #define OCW_ACT_REACTION 1u   /* someone reacted to something I wrote */
 #define OCW_ACT_REPLY    2u   /* someone replied in a thread I started */
@@ -1090,6 +1470,9 @@ ocw_result ocw_negotiate_version(uint16_t client_min, uint16_t client_max,
 /* A reminder I set on a saved message, come due (REQ-283): message_id is the
  * message, created_at the moment it fired. Mine alone. */
 #define OCW_ACT_REMINDER 5u
+/* A reminder on one of my to-do items, come due: message_id is the item's id,
+ * channel_id 0, text its text. Mine alone. */
+#define OCW_ACT_TODO     6u
 #define OCW_MAX_SAVED    200u
 #define OCW_MAX_ACTIVITY 200u
 
@@ -1118,6 +1501,30 @@ ocw_result ocw_negotiate_version(uint16_t client_min, uint16_t client_max,
  * ANNOUNCED on CHANNEL_DESCRIPTION rather than CHANNEL_INFO, and never rides the
  * channel list (ARCH-93): see OCW_MSG_GET_CHANNEL_DESCRIPTION. */
 #define OCW_CHUP_DESCRIPTION 6u /* any member, as for the topic */
+/* Who may post (protocol 71): its managers, admins and owners alone, or
+ * everyone again. By a manager of the channel, an admin or an owner. */
+#define OCW_CHUP_POST_MANAGERS 7u
+#define OCW_CHUP_POST_EVERYONE 8u
+#define OCW_POST_EVERYONE 0u
+#define OCW_POST_MANAGERS 1u
+
+/* Who may start a call from the channel (protocol 80): everyone, its managers
+ * and admins, or nobody. By a manager of the channel, an admin or an owner.
+ * (7 and 8 are who may post.) */
+#define OCW_CHUP_CALLS_EVERYONE 9u
+#define OCW_CHUP_CALLS_MANAGERS 10u
+#define OCW_CHUP_CALLS_NOBODY   11u
+/* Two of a channel's tabs, hidden for everyone in it or shown again, by those
+ * who may change its bookmarks. `hidden_tabs` is the mask of the hidden ones. */
+#define OCW_CHUP_HIDE_FILES     12u
+#define OCW_CHUP_SHOW_FILES     13u
+#define OCW_CHUP_HIDE_PINS      14u
+#define OCW_CHUP_SHOW_PINS      15u
+#define OCW_TAB_FILES           1u
+#define OCW_TAB_PINS            2u
+#define OCW_CALLS_EVERYONE 0u
+#define OCW_CALLS_MANAGERS 1u
+#define OCW_CALLS_NOBODY   2u
 #define OCW_MAX_TOPIC      250u /* bytes; Slack's cap, and a topic is one header line */
 /* Room for a purpose, a few norms and the links a channel keeps coming back to,
  * and small enough that one of them is never a question for the frame budget. */
@@ -1168,7 +1575,9 @@ ocw_result ocw_negotiate_version(uint16_t client_min, uint16_t client_max,
 /* `media_kind` is OCW_MEDIA_NONE for an ordinary file. For OCW_MEDIA_VIDEO_MESSAGE
  * the four fields after it are on the wire too (REQ-165, ARCH-110); otherwise
  * they are absent and read as zero. */
-/* For OCW_MEDIA_SNIPPET, `title` and `language` follow instead (REQ-226). */
+/* For OCW_MEDIA_SNIPPET, `title` and `language` follow instead (REQ-226), then
+ * `edited_at_ms`, 0 for a snippet never edited (protocol 94). For
+ * OCW_MEDIA_AUDIO_CLIP, `duration_ms` alone (REQ-273). */
 typedef struct {
     uint64_t id;
     ocw_slice filename;
@@ -1179,8 +1588,23 @@ typedef struct {
     uint32_t duration_ms;
     uint16_t width, height;
     uint64_t poster_id;
+    uint64_t transcript_id;     /* a video message's transcript, a text upload; 0 for none */
     ocw_slice title, language;
+    /* As of protocol 60: an image's description (mime image/...), "" for none. */
+    ocw_slice alt;
+    uint64_t edited_at_ms;
 } ocw_attach_entry;
+
+/* EDIT_SNIPPET (REQ-226): the snippet `attachment_id` on `message_id`
+ * replaced by `new_attachment_id`, the uploader's own finished, unsent snippet
+ * in the same conversation. SNIPPET_EDITED tells the conversation: `entry` now
+ * stands where `attachment_id` stood. */
+typedef struct { uint64_t message_id, attachment_id, new_attachment_id; } ocw_edit_snippet;
+typedef struct { uint64_t message_id, channel_id, attachment_id; ocw_attach_entry entry; } ocw_snippet_edited;
+ocw_result ocw_encode_edit_snippet(ocw_wbuf *w, uint16_t version, const ocw_edit_snippet *m);
+ocw_result ocw_decode_edit_snippet(ocw_rbuf *p, ocw_edit_snippet *m);
+ocw_result ocw_encode_snippet_edited(ocw_wbuf *w, uint16_t version, const ocw_snippet_edited *m);
+ocw_result ocw_decode_snippet_edited(ocw_rbuf *p, ocw_snippet_edited *m);
 
 /* Media kinds and the bounds ATTACH_MEDIA_SET enforces (REQ-162/164). */
 #define OCW_MEDIA_NONE             0u
@@ -1190,9 +1614,15 @@ typedef struct {
  * OCW_SNIPPET_INDEX_MAX of them come with ATTACH_MEDIA_SET to be searchable. */
 #define OCW_MEDIA_SNIPPET          2u
 #define OCW_SNIPPET_MAX_SIZE       (1024u * 1024u)
+/* An audio clip (REQ-273): a recorded voice message, Opus in an audio-only MP4
+ * (ARCH-110), with its duration and no size or poster. */
+#define OCW_MEDIA_AUDIO_CLIP       3u
 #define OCW_SNIPPET_TITLE_MAX      120u
 #define OCW_SNIPPET_LANG_MAX       16u
-#define OCW_SNIPPET_INDEX_MAX      65536u
+/* The most a `str` carries (its length is two bytes). 65,536 could not be
+ * written at all, so the app's ATTACH_MEDIA_SET for any snippet of 64 KiB or
+ * more failed to encode, and the snippet was never posted. */
+#define OCW_SNIPPET_INDEX_MAX      65535u
 /* Past either, a paste is offered as a snippet. */
 #define OCW_SNIPPET_PASTE_LINES    40u
 #define OCW_SNIPPET_PASTE_BYTES    4096u
@@ -1203,9 +1633,12 @@ typedef struct {
 
 /* For OCW_MEDIA_SNIPPET the video fields are absent and `title`, `language` and
  * `text` (the body's first OCW_SNIPPET_INDEX_MAX bytes, for search) follow. */
+/* For OCW_MEDIA_VIDEO_MESSAGE, `transcript_id` (0 for none) and the
+ * transcript's text, for search, follow `poster_id`. */
 typedef struct { uint64_t attachment_id; uint8_t media_kind; uint32_t duration_ms;
                  uint16_t width, height; uint64_t poster_id;
-                 ocw_slice title, language, text; } ocw_attach_media_set;
+                 ocw_slice title, language, text;
+                 uint64_t transcript_id; ocw_slice transcript; } ocw_attach_media_set;
 typedef struct { uint64_t attachment_id; } ocw_attach_media_ok;
 
 typedef struct { uint16_t min_version; uint16_t max_version; ocw_slice client_info; } ocw_hello;
@@ -1295,7 +1728,10 @@ typedef struct { uint64_t message_id; uint64_t channel_id; uint64_t author_id; u
                  uint8_t broadcast_stored;
                  uint64_t parent_id;
                  uint64_t call_id;
-                 ocw_slice via; } ocw_broadcast;
+                 ocw_slice via;
+                 /* The icon an app posted it under, empty for none (version
+                  * 104): after `via`, ahead of the body. */
+                 ocw_slice author_icon; } ocw_broadcast;
 typedef struct { uint64_t channel_id; uint64_t message_id; } ocw_client_ack;
 /* A member's read cursor in a channel advanced (REQ-090 seen-by). */
 typedef struct { uint64_t channel_id; uint64_t user_id; uint64_t message_id; } ocw_read_cursor;
@@ -1322,6 +1758,30 @@ typedef struct { uint64_t message_id, dest_channel_id, dest_parent_id; uint8_t l
 typedef struct { uint64_t message_id, from_channel, to_channel, to_parent; uint32_t count; } ocw_message_moved;
 typedef struct { uint64_t message_id; uint64_t channel_id; uint64_t user_id; uint8_t op; uint64_t pinned_at; } ocw_pin_updated;
 typedef struct { uint64_t channel_id; } ocw_list_pins;
+/* A channel's bookmarks (protocol 64). */
+typedef struct { uint64_t channel_id; } ocw_list_bookmarks;
+typedef struct { uint64_t id; ocw_slice title, address; uint8_t as_tab; } ocw_bookmark;   /* as_tab: shown as a tab; 96 */
+typedef struct { uint64_t channel_id; uint16_t n; ocw_bookmark items[OCW_MAX_BOOKMARKS]; } ocw_bookmarks;
+typedef struct { uint64_t channel_id, bookmark_id; ocw_slice title, address; uint8_t as_tab; } ocw_set_bookmark;
+typedef struct { uint64_t channel_id, bookmark_id; } ocw_remove_bookmark;
+typedef struct { uint64_t channel_id, bookmark_id; uint16_t position; } ocw_move_bookmark;
+ocw_result ocw_encode_list_bookmarks(ocw_wbuf *w, uint16_t version, const ocw_list_bookmarks *m);
+ocw_result ocw_decode_list_bookmarks(ocw_rbuf *r, ocw_list_bookmarks *m);
+ocw_result ocw_encode_bookmarks(ocw_wbuf *w, uint16_t version, const ocw_bookmarks *m);
+ocw_result ocw_decode_bookmarks(ocw_rbuf *r, ocw_bookmarks *m);
+ocw_result ocw_encode_set_bookmark(ocw_wbuf *w, uint16_t version, const ocw_set_bookmark *m);
+ocw_result ocw_decode_set_bookmark(ocw_rbuf *r, ocw_set_bookmark *m);
+ocw_result ocw_encode_remove_bookmark(ocw_wbuf *w, uint16_t version, const ocw_remove_bookmark *m);
+ocw_result ocw_decode_remove_bookmark(ocw_rbuf *r, ocw_remove_bookmark *m);
+ocw_result ocw_encode_move_bookmark(ocw_wbuf *w, uint16_t version, const ocw_move_bookmark *m);
+ocw_result ocw_decode_move_bookmark(ocw_rbuf *r, ocw_move_bookmark *m);
+
+/* SET_CLOSED and CONVERSATION_CLOSED (protocol 73). */
+typedef struct { uint64_t channel_id; uint8_t closed; } ocw_set_closed;
+ocw_result ocw_encode_set_closed(ocw_wbuf *w, uint16_t version, const ocw_set_closed *m);
+ocw_result ocw_encode_conversation_closed(ocw_wbuf *w, uint16_t version, const ocw_set_closed *m);
+ocw_result ocw_decode_set_closed(ocw_rbuf *r, ocw_set_closed *m);   /* either frame */
+
 typedef struct { uint64_t message_id; uint64_t channel_id; uint64_t author_id; uint64_t server_time;
                  uint64_t pinned_by; uint64_t pinned_at; ocw_slice body;
                  /* The first attachment's filename, or empty. An attachment-only
@@ -1405,11 +1865,29 @@ typedef struct { uint64_t message_id; uint64_t channel_id; uint64_t author_id; o
  * OCW_SUM_UNREAD (from the reader's place to now), OCW_SUM_TODAY (today so far),
  * OCW_SUM_DAILY (since yesterday: yesterday and today so far), OCW_SUM_WEEK (the
  * last seven days, today included), OCW_SUM_RANGE ([start_ms, end_ms)). Days are
- * the reader's, by their time zone. req_id is echoed on the answer. */
-enum { OCW_SUM_UNREAD = 0, OCW_SUM_WEEK = 1, OCW_SUM_RANGE = 2, OCW_SUM_DAILY = 3, OCW_SUM_TODAY = 4 };
-typedef struct { uint32_t req_id; uint64_t channel_id; uint8_t scope; uint64_t start_ms; uint64_t end_ms; } ocw_summarize;
+ * the reader's, by their time zone. OCW_SUM_THREAD: the thread `thread_root`
+ * starts, its root and every reply (protocol 68). OCW_SUM_FILE: a text file's or
+ * snippet's text, `attachment_id` the file and `channel_id` its conversation;
+ * start_ms and end_ms 0 (protocol 78). req_id is echoed on the answer. */
+enum { OCW_SUM_UNREAD = 0, OCW_SUM_WEEK = 1, OCW_SUM_RANGE = 2, OCW_SUM_DAILY = 3, OCW_SUM_TODAY = 4,
+       OCW_SUM_THREAD = 5, OCW_SUM_FILE = 6 };
+#define OCW_SUM_FILE_MAX (1024u * 1024u)   /* the largest text file summarized */
+typedef struct { uint32_t req_id; uint64_t channel_id; uint8_t scope; uint64_t start_ms; uint64_t end_ms;
+                 uint64_t thread_root; uint64_t attachment_id; } ocw_summarize;
 /* SUMMARY: status OCW_SUM_OK with the span summarized and the summary as JSON
  * (SUMMARIES.md §3) in body; otherwise body is a sentence saying why. */
+/* RECAP_SET / RECAP (REQ-310): the channels a person's daily recap covers, at
+ * most OCW_RECAP_MAX; the minute of the day it comes (0..1439) on the days whose
+ * bits are set (bit 0 Sunday .. bit 6 Saturday), in the person's local time by
+ * `tz_offset_min` (minutes east of UTC). RECAP_SET replaces what was stored. */
+#define OCW_RECAP_MAX       20
+#define OCW_RECAP_DEFAULT_TIME 480     /* 08:00 */
+#define OCW_RECAP_DEFAULT_DAYS 0x3Eu   /* Monday to Friday */
+typedef struct { uint16_t time_min; uint8_t days; int16_t tz_offset_min; uint8_t count;
+                 uint64_t channels[OCW_RECAP_MAX]; } ocw_recap;
+/* `type` is OCW_MSG_RECAP_SET or OCW_MSG_RECAP. */
+ocw_result ocw_encode_recap(ocw_wbuf *w, uint16_t version, uint16_t type, const ocw_recap *m);
+ocw_result ocw_decode_recap(ocw_rbuf *p, ocw_recap *m);
 enum { OCW_SUM_OK = 0, OCW_SUM_UNAVAILABLE = 1, OCW_SUM_FORBIDDEN = 2, OCW_SUM_FAILED = 3, OCW_SUM_CANCELLED = 4 };
 typedef struct { uint32_t req_id; uint8_t status; uint64_t summary_id; uint64_t channel_id;
                  uint64_t start_ms; uint64_t end_ms; ocw_slice version; ocw_slice body; } ocw_summary;
@@ -1467,7 +1945,84 @@ typedef struct { uint64_t channel_id; uint32_t count; } ocw_members;
  * last entry the caller already has, so the next page is what sorts strictly
  * after it. 0/0 asks for the first page. Not an offset, so a file uploaded
  * mid-paging cannot make a row repeat or vanish. */
-typedef struct { uint64_t channel_id; uint64_t before_ms; uint64_t before_id; } ocw_list_files;
+/* `name` (protocol 66): only files whose name or type contains it, ignoring
+ * case; "" for every file. */
+/* `folder_id` (protocol 81), when not 0: the files in that folder of the
+ * asker's, `channel_id` then ignored. `uploader_id`: one person's files only (a
+ * profile's View files), 0 anyone's. */
+typedef struct { uint64_t channel_id; uint64_t before_ms; uint64_t before_id; ocw_slice name; uint64_t folder_id;
+                 uint64_t uploader_id; } ocw_list_files;
+
+/* A person's own file folders (REQ-143): at most OCW_MAX_FILE_FOLDERS of at
+ * most OCW_MAX_FOLDER_FILES files each, named in at most OCW_FOLDER_NAME_MAX
+ * bytes. Personal: nobody else sees them. */
+#define OCW_MAX_FILE_FOLDERS  50u
+#define OCW_MAX_FOLDER_FILES  500u
+#define OCW_FOLDER_NAME_MAX   64u
+#define OCW_FOLDER_CREATE 1u   /* name; folder_id ignored; it goes last */
+#define OCW_FOLDER_RENAME 2u   /* folder_id, name */
+#define OCW_FOLDER_DELETE 3u   /* folder_id; its files stay where they were shared */
+#define OCW_FOLDER_MOVE   4u   /* folder_id to place `position` (0 first) */
+typedef struct { uint8_t op; uint64_t folder_id; ocw_slice name; uint16_t position; } ocw_set_file_folder;
+#define OCW_FOLDER_ITEM_REMOVE 0u
+#define OCW_FOLDER_ITEM_ADD    1u
+/* These name no folder (folder_id 0): the reserved one each is about, made when
+ * it is first wanted. */
+#define OCW_FOLDER_ITEM_STAR   2u   /* into Starred */
+#define OCW_FOLDER_ITEM_UNSTAR 3u   /* out of Starred */
+#define OCW_FOLDER_ITEM_OPENED 4u   /* to the top of Recent, which keeps OCW_RECENT_FILES */
+#define OCW_RECENT_FILES       20u
+/* What a folder is. The reserved two are listed first, are not renamed, moved
+ * or deleted, and are not counted in OCW_MAX_FILE_FOLDERS. */
+#define OCW_FOLDER_KIND_OWN     0u
+#define OCW_FOLDER_KIND_STARRED 1u
+#define OCW_FOLDER_KIND_RECENT  2u
+#define OCW_MAX_FOLDER_ROWS    (OCW_MAX_FILE_FOLDERS + 2u)
+typedef struct { uint8_t op; uint64_t folder_id; uint64_t attachment_id; } ocw_file_folder_item;
+/* One folder: its id, name, place and how many of its files the person can read now. */
+typedef struct { uint64_t folder_id; ocw_slice name; uint16_t position; uint16_t count; uint8_t kind; } ocw_file_folder_entry;
+/* `starred`: the files in Starred, at most OCW_MAX_FOLDER_FILES. */
+typedef struct { uint16_t n; const ocw_file_folder_entry *entries; uint16_t n_starred; const uint64_t *starred; } ocw_file_folders;
+
+/* A channel's RSS and Atom feeds (REQ-403): at most OCW_MAX_CHANNEL_FEEDS,
+ * each an http(s) address of at most OCW_FEED_URL_MAX bytes. Its managers,
+ * admins and owners add and remove them; every member sees them. */
+#define OCW_MAX_CHANNEL_FEEDS 10u
+#define OCW_FEED_URL_MAX      2048u
+#define OCW_FEED_TITLE_MAX    200u
+#define OCW_FEED_REMOVE 0u
+#define OCW_FEED_ADD    1u
+typedef struct { uint64_t channel_id; } ocw_list_channel_feeds;
+/* ADD: channel_id and url; REMOVE: channel_id and feed_id. */
+typedef struct { uint8_t op; uint64_t channel_id; uint64_t feed_id; ocw_slice url; } ocw_set_channel_feed;
+/* One feed: its title once a fetch has said it (empty before), who added it,
+ * whether it is paused after failing, and when it last answered (0 never). */
+typedef struct { uint64_t feed_id; ocw_slice url; ocw_slice title; uint64_t added_by; uint8_t paused;
+                 uint64_t last_ok_ms; } ocw_channel_feed_entry;
+typedef struct { uint64_t channel_id; uint16_t n; const ocw_channel_feed_entry *entries; } ocw_channel_feeds;
+/* Who can see a file (REQ-143): the conversation it was posted in -- its id,
+ * kind (OCW_CHANNEL_KIND or OCW_CHANNEL_KIND_DM) and name ("" for a DM) -- and
+ * how many people are members of it. A forward does not share the file, so
+ * only that one conversation is named. */
+/* Sections a person's sidebar could have (REQ-234), each with its channels:
+ * Unread often, posted in on at least 8 of the last 14 days; Announcements, at
+ * least 5 messages in the last 30 days, all by three people or fewer; Quiet, 30
+ * days old or more and nothing said in the last 30. A channel is in the first it
+ * fits, and a suggestion has two channels at least. */
+#define OCW_SUGGEST_OFTEN         0u
+#define OCW_SUGGEST_ANNOUNCEMENTS 1u
+#define OCW_SUGGEST_QUIET         2u
+#define OCW_MAX_SUGGESTIONS       3u
+#define OCW_MAX_SUGGEST_CHANNELS  32u   /* as many as a section holds */
+typedef struct { uint8_t kind; uint16_t n; uint64_t ids[OCW_MAX_SUGGEST_CHANNELS]; } ocw_suggestion;
+typedef struct { uint8_t n; ocw_suggestion items[OCW_MAX_SUGGESTIONS]; } ocw_sidebar_suggestions;
+ocw_result ocw_encode_get_sidebar_suggestions(ocw_wbuf *w, uint16_t version);
+ocw_result ocw_encode_sidebar_suggestions(ocw_wbuf *w, uint16_t version, const ocw_sidebar_suggestions *m);
+ocw_result ocw_decode_sidebar_suggestions(ocw_rbuf *p, ocw_sidebar_suggestions *m);
+typedef struct { uint64_t attachment_id; } ocw_file_access;
+/* INVITEE_JOINED: the person who joined; their roster row comes as a USER_LIST. */
+typedef struct { uint64_t user_id; } ocw_invitee_joined;
+typedef struct { uint64_t attachment_id, channel_id; uint8_t kind; ocw_slice name; uint32_t members; } ocw_file_access_info;
 typedef struct {
     uint64_t attachment_id, channel_id, message_id, uploader_id;
     uint64_t size, created_at;
@@ -1499,7 +2054,13 @@ typedef struct { uint64_t message_id; uint64_t channel_id; uint64_t parent_id; u
                  /* The AI client the reply was posted through (AUTH.md §8.13),
                   * empty for none: after `also_channel`, ahead of the body
                   * (version 51). */
-                 ocw_slice via; } ocw_thread_reply;
+                 ocw_slice via;
+                 /* As of protocol 58: the reply's kind (OCW_MSG_KIND_*) and, for a
+                  * call's message, its call -- after also_channel on the wire. */
+                 uint8_t kind; uint64_t call_id;
+                 /* As of protocol 104: the name and icon an app posted it
+                  * under, empty for its own -- after `via`, ahead of the body. */
+                 ocw_slice author_name, author_icon; } ocw_thread_reply;
 typedef struct { uint64_t channel_id; uint64_t parent_id; } ocw_list_thread;
 /* THREAD is the terminator of a LIST_THREAD response: the daemon streams the
  * replies as THREAD_REPLY frames (each self-framed, so a 64KB body is fine),
@@ -1513,7 +2074,17 @@ typedef struct {
     uint64_t message_id; uint32_t reply_count; uint64_t last_reply_at;
     uint8_t  n_repliers; uint64_t repliers[OCW_THREAD_REPLIERS_MAX];
 } ocw_thread_meta;
-typedef struct { ocw_slice name; uint8_t is_public; } ocw_create_channel;
+/* `topic` and `description` as of protocol 63: "" for none (OCW_MAX_TOPIC,
+ * OCW_MAX_DESCRIPTION). */
+typedef struct { ocw_slice name; uint8_t is_public; ocw_slice topic, description; } ocw_create_channel;
+/* A search channel (protocol 89): `scope` one of these, fixed at creation. */
+#define OCW_SEARCH_SCOPE_PUBLIC   0u   /* public channels only: it may take members */
+#define OCW_SEARCH_SCOPE_PERSONAL 1u   /* also its creator's private channels and DMs: its creator alone */
+#define OCW_MAX_SEARCH_CHANNELS   20u  /* that one person holds */
+#define OCW_SEARCH_QUERY_MAX      512u /* bytes of a query */
+typedef struct { ocw_slice name; ocw_slice query; uint8_t scope; } ocw_create_search_channel;
+typedef struct { uint64_t channel_id; ocw_slice query; } ocw_set_search_query;
+typedef struct { uint64_t channel_id; ocw_slice query; uint8_t scope; uint64_t creator_id; } ocw_search_channel_info;
 typedef struct { uint64_t channel_id; uint8_t op; ocw_slice value; } ocw_update_channel;
 
 /* Saved items (REQ-231) — private, so SAVED_UPDATED goes to the actor only.
@@ -1521,12 +2092,36 @@ typedef struct { uint64_t channel_id; uint8_t op; ocw_slice value; } ocw_update_
  * op ADD it is set (a reminder on an unsaved message saves it), and 0 clears
  * it; REMOVE takes the reminder with the item. */
 typedef struct { uint64_t message_id; uint8_t op; uint64_t remind_at_ms; } ocw_save_item;
-typedef struct { uint64_t message_id; uint8_t op; uint64_t saved_at; uint64_t remind_at_ms; } ocw_saved_updated;
+typedef struct { uint64_t message_id; uint8_t op; uint64_t saved_at; uint64_t remind_at_ms;
+                 uint64_t done_at_ms; } ocw_saved_updated;   /* done_at_ms 0: not done */
 typedef struct { uint64_t message_id; uint64_t channel_id; uint64_t author_id;
                  uint64_t server_time; uint64_t saved_at; ocw_slice body;
                  ocw_slice attach_name;
                  uint8_t action;   /* as ocw_pinned_msg's (REQ-058) */
-                 uint64_t remind_at_ms; } ocw_saved_msg;
+                 uint64_t remind_at_ms;
+                 uint64_t done_at_ms; } ocw_saved_msg;
+
+/* To-do items (REQ-231): a person's own, not a message. SET_TODO's `id` is 0 to
+ * add; `text` (1 to OCW_TODO_TEXT_MAX bytes) for add and edit; `due_ms` and
+ * `remind_at_ms` (0: none) for add and edit. Each change is told to all of the
+ * person's connections as TODO_ITEM (`deleted` 1 for one gone); at sign-in all
+ * open ones and those done in the last 30 days, then TODOS with their number. */
+#define OCW_TODO_ADD    1u
+#define OCW_TODO_EDIT   2u
+#define OCW_TODO_DELETE 3u
+#define OCW_TODO_DONE   4u
+#define OCW_TODO_UNDONE 5u
+#define OCW_TODO_TEXT_MAX  500u
+#define OCW_TODO_OPEN_MAX  500u
+typedef struct { uint8_t op; uint64_t id; ocw_slice text; uint64_t due_ms; uint64_t remind_at_ms; } ocw_set_todo;
+typedef struct { uint64_t id; ocw_slice text; uint64_t due_ms; uint64_t remind_at_ms; uint64_t done_at_ms;
+                 uint64_t created_at_ms; uint8_t deleted; } ocw_todo_item;
+ocw_result ocw_encode_set_todo(ocw_wbuf *w, uint16_t version, const ocw_set_todo *m);
+ocw_result ocw_decode_set_todo(ocw_rbuf *p, ocw_set_todo *m);
+ocw_result ocw_encode_todo_item(ocw_wbuf *w, uint16_t version, const ocw_todo_item *m);
+ocw_result ocw_decode_todo_item(ocw_rbuf *p, ocw_todo_item *m);
+ocw_result ocw_encode_todos(ocw_wbuf *w, uint16_t version, uint32_t count);
+ocw_result ocw_decode_todos(ocw_rbuf *p, uint32_t *count);
 typedef struct { uint32_t count; } ocw_saved;
 /* Collapsed messages: one person's, on every device of theirs. SET_COLLAPSED
  * folds a message away (on 1) or opens it (on 0); COLLAPSED_UPDATED says so to
@@ -1564,7 +2159,13 @@ typedef struct { uint64_t channel_id; uint8_t kind; ocw_slice name; uint8_t is_p
                  /* As of protocol 42: who made the channel (0 when unknown, and
                   * for a DM), and its managers (REQ-036b). */
                  uint64_t creator_id;
-                 uint16_t n_managers; uint64_t managers[OCW_MAX_CHANNEL_MANAGERS]; } ocw_channel_info;
+                 uint16_t n_managers; uint64_t managers[OCW_MAX_CHANNEL_MANAGERS];
+                 /* As of protocol 71: who may post, OCW_POST_*. */
+                 uint8_t post_policy;
+                 /* As of protocol 80: who may start a call from it, OCW_CALLS_*. */
+                 uint8_t call_policy;
+                 /* As of protocol 96: the tabs hidden in it, OCW_TAB_*. */
+                 uint8_t hidden_tabs; } ocw_channel_info;
 typedef struct { uint64_t channel_id; } ocw_channel_ref;                       /* JOIN / LEAVE */
 typedef struct { uint64_t channel_id; uint64_t user_id; } ocw_channel_member_op; /* INVITE / REMOVE */
 /* CHANNEL_LIST entry. `last_message_at`/`unread` were added 2026-07-27 so a
@@ -1583,7 +2184,30 @@ typedef struct { uint64_t channel_id; ocw_slice name; uint8_t is_public; uint8_t
                   * its action text, read "<preview_author> <preview>". */
                  uint8_t preview_action;
                  uint16_t n_peers; uint64_t peers[OCW_MAX_GROUP_DM + 1];
-                 uint8_t e2e; } ocw_channel_list_entry;   /* as CHANNEL_INFO's */
+                 uint8_t e2e;   /* as CHANNEL_INFO's */
+                 /* When I last opened it (CHANNEL_VISITED), or joined it when
+                 * never; 0 when not a member. And 0 when I am in only through
+                 * a group, so cannot leave it alone (protocol 62). */
+                 uint64_t last_visit; uint8_t may_leave;
+                 uint8_t post_policy;   /* as CHANNEL_INFO's; 71 */
+                 /* As of protocol 73: put out of this person's sidebar (a DM). */
+                 uint8_t closed;
+                 uint8_t call_policy;   /* as CHANNEL_INFO's; 80 */
+                 uint32_t member_count;   /* its members; 92 */
+                 uint8_t hidden_tabs; } ocw_channel_list_entry;   /* as CHANNEL_INFO's; 96 */
+/* A DM's conversion to a private channel (protocol 74). */
+typedef struct { uint64_t channel_id; ocw_slice name; } ocw_propose_dm_conversion;
+typedef struct { uint64_t channel_id; uint8_t agree; } ocw_answer_dm_conversion;
+typedef struct { uint64_t channel_id; uint64_t proposed_by; ocw_slice name;
+                 uint16_t count; uint64_t agreed[OCW_MAX_GROUP_DM + 1]; } ocw_dm_conversion;
+ocw_result ocw_encode_propose_dm_conversion(ocw_wbuf *w, uint16_t version, const ocw_propose_dm_conversion *m);
+ocw_result ocw_decode_propose_dm_conversion(ocw_rbuf *r, ocw_propose_dm_conversion *m);
+ocw_result ocw_encode_answer_dm_conversion(ocw_wbuf *w, uint16_t version, const ocw_answer_dm_conversion *m);
+ocw_result ocw_decode_answer_dm_conversion(ocw_rbuf *r, ocw_answer_dm_conversion *m);
+ocw_result ocw_encode_withdraw_dm_conversion(ocw_wbuf *w, uint16_t version, uint64_t channel_id);
+ocw_result ocw_decode_withdraw_dm_conversion(ocw_rbuf *r, uint64_t *channel_id);
+ocw_result ocw_encode_dm_conversion(ocw_wbuf *w, uint16_t version, const ocw_dm_conversion *m);
+ocw_result ocw_decode_dm_conversion(ocw_rbuf *r, ocw_dm_conversion *m);
 typedef struct { uint64_t user_id; } ocw_open_dm;
 /* Incoming-webhook management (REQ-170). CREATE_WEBHOOK asks for a token scoped
  * to a channel; WEBHOOK_INFO returns the id + the raw 32-byte token (shown once,
@@ -1607,7 +2231,10 @@ typedef struct { ocw_slice full_name; ocw_slice title; ocw_slice pronouns;
                  ocw_slice phone; ocw_slice timezone;
                  /* The voice this person is read aloud in (REQ-292): one of the
                   * ids TTS_INFO listed, or empty to keep the default. */
-                 ocw_slice voice_id; } ocw_set_profile;
+                 ocw_slice voice_id;
+                 /* As of protocol 86: how their name is said, as written for a
+                 * reader ("DAH-na LEE"); empty clears it. */
+                 ocw_slice pronunciation; } ocw_set_profile;
 /* An id, not bytes: the image goes up through the ordinary attachment
  * upload (REQ-140) and this points at the result, so dedup, size caps and the blob
  * store all keep working. 0 clears the avatar. */
@@ -1643,11 +2270,61 @@ typedef struct { uint64_t channel_id; uint64_t message_id; uint16_t total; } ocw
 #define OCW_MAX_ALERT_MESSAGE  400
 typedef struct { uint32_t unacked; uint32_t current; } ocw_alerts_summary;
 typedef struct { uint64_t channel_id; uint64_t message_id; } ocw_restore;
+/* An edited message's earlier versions (REQ-051): what each edit replaced,
+ * newest first, each with when it was replaced; at most OCW_MAX_MESSAGE_VERSIONS.
+ * A message never edited has none. */
+#define OCW_MAX_MESSAGE_VERSIONS 20u
+typedef struct { uint64_t channel_id; uint64_t message_id; } ocw_get_message_versions;
+typedef struct { uint64_t replaced_at; ocw_slice body; } ocw_message_version;
+typedef struct { uint64_t channel_id; uint64_t message_id; uint16_t count;
+                 const ocw_message_version *versions; } ocw_message_versions;
+
+/* Reminders (REQ-283): for oneself, another person (`target_user_id`) or a
+ * channel (`target_channel_id`), at `at_ms`, once or repeating; optionally
+ * about a message. SET_REMINDER's `op`: set (id 0 adds), delete, or list
+ * (nothing changes). Each is answered by REMINDERS, the creator's own. */
+#define OCW_REMINDER_SET      0u
+#define OCW_REMINDER_DELETE   1u
+#define OCW_REMINDER_LIST     2u
+#define OCW_REPEAT_NONE       0u
+#define OCW_REPEAT_DAILY      1u
+#define OCW_REPEAT_WEEKDAYS   2u
+#define OCW_REPEAT_WEEKLY     3u
+#define OCW_REPEAT_MONTHLY    4u
+#define OCW_MAX_REMINDERS     100u
+#define OCW_REMINDER_TEXT_MAX 500u
+typedef struct { uint64_t reminder_id; uint8_t op; uint64_t target_user_id; uint64_t target_channel_id;
+                 uint64_t message_id; uint64_t at_ms; uint8_t repeat; ocw_slice text; } ocw_set_reminder;
+typedef struct { uint64_t reminder_id; uint64_t target_user_id; uint64_t target_channel_id;
+                 uint64_t message_id; uint64_t next_at_ms; uint8_t repeat; ocw_slice text; } ocw_reminder_entry;
+typedef struct { uint16_t count; const ocw_reminder_entry *entries; } ocw_reminders;
+
+/* Recently deleted files (REQ-052): at most OCW_MAX_DELETED_FILES, newest
+ * deletion first. RESTORE_FILE posts one as a new message in its channel. */
+#define OCW_MAX_DELETED_FILES 200u
+typedef struct { uint64_t attachment_id; uint64_t channel_id; ocw_slice filename; uint64_t size;
+                 uint64_t deleted_at; uint64_t deleted_by; uint64_t uploader_id; } ocw_deleted_file;
+typedef struct { uint16_t count; const ocw_deleted_file *files; } ocw_deleted_files;
+typedef struct { uint64_t attachment_id; } ocw_restore_file;
+
+/* Workspace linkifiers (MARKDOWN.md §4): a pattern (oct/re.h, at most 200
+ * bytes) and an https address with {1}..{9} for its groups (at most 300).
+ * SET_LINKIFIER's `op`: 0 set (id 0 adds; `position` 0 keeps it, or puts a
+ * new one last), 1 delete. At most OCW_MAX_LINKIFIERS. */
+#define OCW_MAX_LINKIFIERS 50u
+typedef struct { uint64_t linkifier_id; uint8_t op; uint16_t position; ocw_slice pattern; ocw_slice address; } ocw_set_linkifier;
+typedef struct { uint64_t linkifier_id; uint16_t position; ocw_slice pattern; ocw_slice address; } ocw_linkifier_entry;
+typedef struct { uint16_t count; const ocw_linkifier_entry *entries; } ocw_linkifiers;
 typedef struct { uint64_t id; uint64_t first_ms; uint64_t last_ms; uint32_t count;
                  uint8_t current; uint8_t acked; ocw_slice key; ocw_slice message; } ocw_alert;
 typedef struct { uint16_t count; const ocw_alert *alerts; } ocw_alerts;
 typedef struct { uint64_t alert_id; } ocw_alert_ack;
 typedef struct { uint16_t count; uint64_t user_ids[OCW_MAX_GROUP_DM]; } ocw_open_group_dm;
+/* People added to a DM, in place (PROTOCOL.md §5.16g): the conversation keeps its
+ * id and history. `history` says what the new people may read: everything, or
+ * only what comes after they were added. */
+enum { OCW_DM_HISTORY_FULL = 0, OCW_DM_HISTORY_FROM_NOW = 1 };
+typedef struct { uint64_t channel_id; uint8_t history; uint16_t count; uint64_t user_ids[OCW_MAX_GROUP_DM]; } ocw_add_to_dm;
 /* Custom emoji (REQ-072). The image is an attachment id for the same reason an
  * avatar is: the store already handles upload, caps, dedup and reclamation. The
  * NAME is the identity — `:shipit:` must mean one image workspace-wide, or every
@@ -1679,11 +2356,16 @@ typedef struct { uint16_t count; const ocw_emoji_entry *entries; } ocw_emoji_lis
 #define OCW_PROFILE_FIELD_VALUE_MAX 200u
 #define OCW_PROFILE_FIELD_TEXT      0u
 #define OCW_PROFILE_FIELD_LINK      1u
+#define OCW_PROFILE_FIELD_DATE      2u   /* YYYY-MM-DD, a real calendar day */
+#define OCW_PROFILE_FIELD_PERSON    3u   /* a person's user id, in decimal */
+#define OCW_PROFILE_FIELD_SECTION_MAX 32u   /* a field's section name; "" for none */
 #define OCW_PROFILE_FIELD_SET       0u   /* field_id 0 adds one; otherwise renames it */
 #define OCW_PROFILE_FIELD_DELETE    1u   /* and every value anyone gave it */
 /* `position` 0 on an add puts the field last, on a rename keeps where it is. */
-typedef struct { uint64_t field_id; uint8_t op; uint8_t kind; uint16_t position; ocw_slice label; } ocw_set_profile_field;
-typedef struct { uint64_t field_id; uint8_t kind; uint16_t position; ocw_slice label; } ocw_profile_field;
+typedef struct { uint64_t field_id; uint8_t op; uint8_t kind; uint16_t position; ocw_slice label;
+                 ocw_slice section; } ocw_set_profile_field;   /* section: as of protocol 61 */
+typedef struct { uint64_t field_id; uint8_t kind; uint16_t position; ocw_slice label;
+                 ocw_slice section; } ocw_profile_field;       /* section: as of protocol 61 */
 typedef struct { uint8_t count; const ocw_profile_field *fields; } ocw_profile_fields;
 /* SET_PROFILE_FIELD_VALUE, and each value PROFILE_INFO carries. */
 typedef struct { uint64_t field_id; ocw_slice value; } ocw_profile_field_value;
@@ -1696,7 +2378,9 @@ typedef struct { uint64_t user_id; ocw_slice display_name; ocw_slice email;
                   * profile fields, those they filled. */
                  uint8_t n_fields; ocw_profile_field_value fields[OCW_MAX_PROFILE_FIELDS];
                  /* As of protocol 41: out of office, as on USER_LIST. */
-                 uint64_t ooo_start, ooo_end; ocw_slice ooo_message; } ocw_profile_info;
+                 uint64_t ooo_start, ooo_end; ocw_slice ooo_message;
+                 /* As of protocol 86: how their name is said. */
+                 ocw_slice pronunciation; } ocw_profile_info;
 /* Out of office (REQ-122): apart from the custom status, which shows beside
  * it. `end_ms` 0, or a time already past, clears it; a message is at most
  * OCW_OOO_MESSAGE_MAX bytes. */
@@ -1841,6 +2525,40 @@ typedef struct { uint64_t channel_id; uint8_t level; uint8_t muted; uint8_t foll
 /* SET_CHANNEL_THREAD_FOLLOW: follow every thread in a conversation, or stop. */
 typedef struct { uint64_t channel_id; uint8_t on; } ocw_set_channel_thread_follow;
 typedef struct { uint8_t level; } ocw_set_notify_default;
+/* An email address of a channel's, or, with `channel_id` 0, of one's own (REQ-177,
+ * REQ-409). `policy` is who may write to it, `allow` the addresses and "@domain"s
+ * when it is a list. `sources` is nonzero when this server receives email. */
+#define OCW_MAIL_SHOW  0u
+#define OCW_MAIL_ON    1u   /* on, or its senders changed */
+#define OCW_MAIL_RENEW 2u   /* another address; the one before is good for a day */
+#define OCW_MAIL_OFF   3u
+#define OCW_MAIL_ANYONE  0u
+#define OCW_MAIL_MEMBERS 1u
+#define OCW_MAIL_LIST    2u
+#define OCW_MAIL_ME      3u
+#define OCW_MAIL_ALLOW_MAX 2000u
+typedef struct { uint8_t op; uint64_t channel_id; uint8_t policy; ocw_slice allow; } ocw_mail_address;
+typedef struct { uint64_t channel_id; uint8_t sources, on, policy; ocw_slice address, allow; } ocw_mail_address_info;
+ocw_result ocw_encode_mail_address(ocw_wbuf *w, uint16_t version, const ocw_mail_address *m);
+ocw_result ocw_decode_mail_address(ocw_rbuf *p, ocw_mail_address *m);
+ocw_result ocw_encode_mail_address_info(ocw_wbuf *w, uint16_t version, const ocw_mail_address_info *m);
+ocw_result ocw_decode_mail_address_info(ocw_rbuf *p, ocw_mail_address_info *m);
+/* Write to somebody outside by email (REQ-414): the conversation with them, a
+ * private channel, made if there is none. */
+ocw_result ocw_encode_open_email_conversation(ocw_wbuf *w, uint16_t version, ocw_slice address);
+ocw_result ocw_decode_open_email_conversation(ocw_rbuf *p, ocw_slice *address);
+/* A person's email (REQ-365 to REQ-367, EMAIL.md): a mail about an unread mention
+ * or DM `delay_min` after it (10, 30, 60 or 240); a digest on `digest_days`
+ * (bit 0 Sunday) at `digest_min` of their day; and one when their account signs
+ * in on a new device. `levels` is the server's to say: what it and the
+ * workspace allow. */
+#define OCW_EMAIL_PROVIDER    1u   /* this server sends email */
+#define OCW_EMAIL_WS_MENTIONS 2u   /* the workspace sends mention email */
+#define OCW_EMAIL_WS_DIGEST   4u   /* ...and digests */
+typedef struct { uint8_t levels, mentions; uint16_t delay_min; uint8_t digest, digest_days; uint16_t digest_min; uint8_t new_signin; } ocw_email_prefs;
+ocw_result ocw_encode_set_email_prefs(ocw_wbuf *w, uint16_t version, const ocw_email_prefs *m);
+ocw_result ocw_encode_email_prefs(ocw_wbuf *w, uint16_t version, const ocw_email_prefs *m);
+ocw_result ocw_decode_email_prefs(ocw_rbuf *p, ocw_email_prefs *m);   /* both: the same fields */
 /* `notify_default` (REQ-134) rides here so a client learns the fallback with the rest
  * of its notification state, rather than needing a second round trip. Appended at the
  * END of the fixed fields, before the repeated list, which is a layout change — and
@@ -1853,12 +2571,20 @@ typedef struct { uint8_t notify_default;
 /* Synced client settings bucket (the daemon-side layer of the client config). */
 /* `recipients` is a comma-separated user-id list, used only when channel_id is 0
  * — a draft written before it was addressed (REQ-229, ARCH-101 as amended). */
+/* `name` makes it a NAMED draft (REQ-223), one of up to OCW_MAX_NAMED_DRAFTS a
+ * conversation keeps beside its composer's; `draft_id` names one to replace,
+ * or with an empty body to delete, 0 for a new one. The composer's own draft
+ * has no name. */
+#define OCW_MAX_NAMED_DRAFTS 10
+#define OCW_DRAFT_NAME_MAX   80
 typedef struct { uint64_t channel_id; uint64_t thread_root;
-                 ocw_slice recipients; ocw_slice body; } ocw_set_draft;
+                 ocw_slice recipients; ocw_slice body;
+                 uint64_t draft_id; ocw_slice name; } ocw_set_draft;
 /* `id` distinguishes UNADDRESSED drafts from each other: they all have
  * channel_id 0, so the conversation key cannot tell them apart. */
 typedef struct { uint64_t id; uint64_t channel_id; uint64_t thread_root;
-                 uint64_t updated_ms; ocw_slice recipients; ocw_slice body; } ocw_draft;
+                 uint64_t updated_ms; ocw_slice recipients; ocw_slice body;
+                 ocw_slice name; } ocw_draft;   /* name: a named draft's, "" the composer's */
 
 enum { OCW_SCHED_PENDING = 0, OCW_SCHED_SENT = 1, OCW_SCHED_FAILED = 2, OCW_SCHED_GONE = 3 };
 typedef struct { uint64_t channel_id; uint64_t thread_root;
@@ -1905,12 +2631,27 @@ typedef struct { uint16_t days; } ocw_usage_req;
 typedef struct { uint32_t day; uint32_t active; uint32_t messages; } ocw_usage_day;
 typedef struct { uint32_t week; uint32_t active; } ocw_usage_week;
 typedef struct { uint64_t channel_id; uint32_t messages; uint8_t is_private; ocw_slice name; } ocw_usage_channel;
+/* The heavy work's streams, in the order USAGE counts what waits: voice input,
+ * read-aloud, exports, call recordings, summaries. */
+#define OCW_HEAVY_STREAMS 5
 typedef struct {
     uint16_t days;
     uint16_t n_days;      const ocw_usage_day     *day;      /* oldest first */
     uint16_t n_weeks;     const ocw_usage_week    *week;     /* oldest first */
     uint16_t n_channels;  const ocw_usage_channel *channel;  /* busiest first */
+    /* The daemon's memory budget for heavy work, what it holds now (MiB), and
+     * how many jobs wait for it, per stream. */
+    uint32_t heavy_budget_mb, heavy_held_mb;
+    uint16_t heavy_waiting[OCW_HEAVY_STREAMS];
 } ocw_usage;
+
+/* HEAVY_QUEUED: a job someone asked for waits for the daemon's memory. `kind`
+ * 1 a read-aloud render (`id` the message), 2 an export (`id` the attachment). */
+#define OCW_HEAVY_KIND_TTS    1u
+#define OCW_HEAVY_KIND_EXPORT 2u
+typedef struct { uint8_t kind; uint64_t id; } ocw_heavy_queued;
+ocw_result ocw_encode_heavy_queued(ocw_wbuf *w, uint16_t version, const ocw_heavy_queued *m);
+ocw_result ocw_decode_heavy_queued(ocw_rbuf *p, ocw_heavy_queued *m);
 
 /* Audit log paging (REQ-251). `before_ms` pages backwards from a timestamp
  * rather than by offset, so a boundary stays stable as new entries arrive;
@@ -1963,6 +2704,7 @@ typedef struct { uint64_t user_id; uint8_t slot; uint8_t device_key[OCW_CALL_DEV
  * and authenticated as the SFrame metadata (CALLS.md §5.4): the relay reads it
  * to decide who gets a camera's packets, and cannot change it unnoticed.
  * Audio carries the state and control packets too. */
+#define OCW_MAX_CALL_SHARERS   4u   /* screens shared at once in a call (REQ-161) */
 #define OCW_CALL_STREAM_AUDIO  0u
 #define OCW_CALL_STREAM_SHARE  1u
 #define OCW_CALL_STREAM_CAMERA 2u
@@ -1975,7 +2717,11 @@ typedef struct { uint64_t user_id; uint8_t slot; uint8_t device_key[OCW_CALL_DEV
  * about it and nothing else; 0 from Calls home. The starter joins it at once,
  * with its device key and the codecs it can decode, as CALL_JOIN would. */
 typedef struct { uint64_t from_channel; ocw_slice subject; uint8_t device_key[OCW_CALL_DEVICE_KEY_LEN];
-                 uint8_t codecs; uint16_t n_invite; const uint64_t *invite; } ocw_call_start;
+                 uint8_t codecs; uint16_t n_invite; const uint64_t *invite;
+                 /* As of protocol 58: a thread's root in from_channel (0 for none),
+                  * where the call's message goes, as a reply. On the wire it
+                  * follows from_channel. */
+                 uint64_t from_thread; } ocw_call_start;
 /* Join a call this user is invited to, or rejoin it. */
 typedef struct { uint64_t call_id; uint8_t device_key[OCW_CALL_DEVICE_KEY_LEN]; uint8_t codecs; } ocw_call_join;
 typedef struct { uint64_t call_id; } ocw_call_leave;
@@ -1998,20 +2744,40 @@ typedef struct { uint64_t call_id; ocw_slice subject; uint64_t starter; uint64_t
                  uint64_t from_channel; uint64_t chat_channel; uint8_t flags;
                  uint8_t ended; uint16_t n_parts; const uint64_t *parts;
                  uint16_t n_invited; const uint64_t *invited; uint64_t sharer;
-                 uint64_t rec_by; } ocw_call_state;   /* rec_by: who started the recording going on, 0 none */
+                 uint64_t rec_by;     /* who started the recording going on, 0 none */
+                 /* As of protocol 83: everyone sharing a screen, in the order they
+                  * began, `sharer` the last of them (REQ-161). */
+                 uint8_t n_sharers; uint64_t sharers[OCW_MAX_CALL_SHARERS]; } ocw_call_state;
 /* ocw_call_state.flags: the call is being recorded (CALLS.md §8). */
 #define OCW_CALL_STATE_RECORDING 0x01u
 /* Start (on = 1) or stop recording the call; anyone in it may (CALLS.md §8). */
 typedef struct { uint64_t call_id; uint8_t on; } ocw_call_record;
-/* Start (on = 1) or stop sharing a screen. One sharer at a time: a start takes
- * over from whoever was sharing (REQ-161). */
+/* Start (on = 1) or stop sharing a screen. Up to OCW_MAX_CALL_SHARERS share at
+ * once; another start is refused with SHARE_LIMIT (REQ-161). */
 typedef struct { uint64_t call_id; uint8_t on; } ocw_call_share;
+/* Whose shared screen the relay sends this participant: `sharer`, or every
+ * one with 0, which is where a participant starts (REQ-161). */
+typedef struct { uint64_t call_id; uint64_t sharer; } ocw_call_share_sub;
 /* Turn this participant's camera on (1) or off (0); the roster carries it as
  * OCW_CALL_PART_CAMERA (REQ-160). */
 typedef struct { uint64_t call_id; uint8_t on; } ocw_call_camera;
 /* Whose cameras the relay sends this participant: every one (`all` = 1, and
  * `users` empty), or the `count` named. A join starts at every one. */
 typedef struct { uint64_t call_id; uint8_t all; uint16_t count; const uint64_t *users; } ocw_call_video_sub;
+/* A call's transcript (REQ-306, CALLS.md §8.5): `action` one of these. A start
+ * consents for its sender; anyone in the call may stop it; allowing and
+ * refusing are each participant's own. */
+#define OCW_TRANSCRIBE_STOP   0u
+#define OCW_TRANSCRIBE_START  1u
+#define OCW_TRANSCRIBE_ALLOW  2u
+#define OCW_TRANSCRIBE_REFUSE 3u
+typedef struct { uint64_t call_id; uint8_t action; } ocw_call_transcribe;
+/* Whether it runs, who started it (0 when it does not), and the participants
+ * whose speech is transcribed. */
+typedef struct { uint64_t call_id; uint8_t on; uint64_t by; uint16_t count; const uint64_t *consent; } ocw_call_transcription;
+/* A line of the transcript, live (REQ-306): who said it, when it began in ms from
+ * the call's start, and the words. */
+typedef struct { uint64_t call_id; uint64_t speaker; uint32_t at_ms; ocw_slice text; } ocw_call_caption;
 /* CALL_MEDIA (PROTOCOL.md §5.17): the relay's UDP datagram, carried over the
  * connection instead. Client to server it is {seq, stream, ct} -- no token: the
  * connection is authenticated and in one call -- and server to client
@@ -2115,7 +2881,17 @@ typedef struct { uint64_t pdm_id; uint8_t reason; } ocw_pdm_end;
 /* `media_kind` (as of 44): OCW_MEDIA_SNIPPET declares a snippet's text, which the
  * daemon refuses here past OCW_SNIPPET_MAX_SIZE; 0 for any other upload. */
 typedef struct { uint64_t channel_id; uint8_t idem[OCW_IDEM_SIZE]; ocw_slice filename; ocw_slice mime; uint64_t total_size;
-                 uint8_t media_kind; } ocw_upload_begin;
+                 uint8_t media_kind;
+                 /* As of protocol 60: an image's description, at most OCW_ALT_TEXT_MAX. */
+                 ocw_slice alt; } ocw_upload_begin;
+typedef struct { uint64_t attachment_id; ocw_slice alt; } ocw_set_alt_text;
+typedef struct { uint64_t channel_id, message_id, attachment_id; ocw_slice alt; } ocw_alt_text;
+ocw_result ocw_encode_set_alt_text(ocw_wbuf *w, uint16_t version, const ocw_set_alt_text *m);
+ocw_result ocw_decode_set_alt_text(ocw_rbuf *r, ocw_set_alt_text *m);
+ocw_result ocw_encode_alt_text(ocw_wbuf *w, uint16_t version, const ocw_alt_text *m);
+ocw_result ocw_decode_alt_text(ocw_rbuf *r, ocw_alt_text *m);
+/* Whether a mime type is an image's, the attachments that carry a description. */
+int ocw_mime_is_image(ocw_slice mime);
 typedef struct { uint64_t attachment_id; uint32_t chunk_size; uint32_t window_bytes; } ocw_upload_ready;
 typedef struct { uint64_t attachment_id; uint32_t seq; ocw_slice data; } ocw_upload_chunk;
 typedef struct { uint64_t attachment_id; uint32_t acked_through; } ocw_upload_ack;
@@ -2165,9 +2941,10 @@ typedef struct { uint8_t count; ocw_slice keys[OCW_WS_SETTINGS_MAX]; ocw_slice v
 #define OCW_RECEIPTS_ASK 2u
 typedef struct { uint8_t share; } ocw_read_receipts;
 typedef struct { uint64_t message_id; } ocw_audio_get;
-/* Hear voice `voice_id` (an id TTS_INFO listed) say TTS_INFO's preview sentence.
- * Answered by AUDIO_INFO/AUDIO_CHUNK/AUDIO_END for message_id 0. */
-typedef struct { ocw_slice voice_id; } ocw_voice_preview_get;
+/* Hear voice `voice_id` (an id TTS_INFO listed) say TTS_INFO's preview sentence,
+ * or, with `user_id` (as of protocol 86), that person's name as they say it is
+ * pronounced. Answered by AUDIO_INFO/AUDIO_CHUNK/AUDIO_END for message_id 0. */
+typedef struct { ocw_slice voice_id; uint64_t user_id; } ocw_voice_preview_get;
 typedef struct { uint64_t message_id; uint32_t duration_ms; uint64_t total_size; } ocw_audio_info;
 typedef struct { uint64_t message_id; uint32_t seq; ocw_slice data; } ocw_audio_chunk;
 typedef struct { uint64_t message_id; } ocw_audio_end;
@@ -2189,6 +2966,14 @@ typedef struct { uint64_t attachment_id; } ocw_export_end;
  * original's format. */
 #define OCW_PREVIEW_RUNG_INLINE_WIRE   1u
 #define OCW_PREVIEW_RUNG_EXPANDED_WIRE 2u
+/* One page of a PDF (REQ-416): PREVIEW_PAGE asks for page `page` (0 the first),
+ * under the same gate; it is answered by PREVIEW_PAGE_INFO, then PREVIEW_CHUNKs
+ * and PREVIEW_END at this rung, or by an ERROR -- PREVIEW_MISSING when there is
+ * no such page, or it is not a PDF that can be drawn. Never asked for by
+ * PREVIEW_BEGIN. */
+#define OCW_PREVIEW_RUNG_PAGE_WIRE     3u
+typedef struct { uint64_t attachment_id; uint32_t page; } ocw_preview_page;
+typedef struct { uint64_t attachment_id; uint32_t page, pages, width, height; ocw_slice mime; uint64_t total_size; } ocw_preview_page_info;
 typedef struct { uint64_t attachment_id; uint8_t rung; } ocw_preview_begin;
 typedef struct { uint64_t attachment_id; uint8_t rung; uint32_t width; uint32_t height; ocw_slice mime;
                  uint64_t total_size; } ocw_preview_info;
@@ -2222,6 +3007,11 @@ typedef struct { uint64_t webhook_id; ocw_slice secret; } ocw_outgoing_webhook_s
 typedef struct { ocw_slice build_id; } ocw_release_notes_get;
 /* SYNC and SYNC_DONE: the token the barrier is named by, echoed back. */
 typedef struct { uint64_t token; } ocw_sync;
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+/* CLOCK_ADVANCE: the token, echoed on CLOCK_ADVANCE_DONE, and how far to move
+ * the daemon's clocks. The harness and test builds only. */
+typedef struct { uint64_t token; uint64_t ms; } ocw_clock_advance_harness;
+#endif
 typedef struct { ocw_slice build_id; uint16_t status; ocw_slice body; } ocw_release_notes;
 typedef struct { uint64_t webhook_id; ocw_slice url; ocw_slice events; uint8_t enabled; ocw_slice disabled_reason;
                  uint64_t created_by; uint64_t created_at_ms; uint16_t n_channels;
@@ -2238,6 +3028,115 @@ typedef struct { uint64_t token_id; ocw_slice name; ocw_slice scopes; uint64_t c
                  uint64_t last_used_at_ms; ocw_slice last_used_from; } ocw_agent_token_entry;
 typedef struct { uint64_t agent_id; uint16_t count; const ocw_agent_token_entry *entries; } ocw_agent_token_list;
 typedef struct { uint64_t agent_id; uint64_t token_id; } ocw_revoke_agent_token;
+
+/* Apps (docs/details/APPS.md §9). A package crosses in pieces of at most
+ * OCW_APP_PIECE bytes, `offset` from 0 to `total`; a manifest travels as its
+ * JSON, at most OCW_MANIFEST_MAX_BYTES (ocw/manifest.h), for the client to
+ * tell in words. */
+#define OCW_APP_PACKAGE_MAX   (16u << 20)   /* a package as uploaded, compressed */
+#define OCW_APP_PIECE         60000u
+#define OCW_APP_DELEGATES_MAX 64
+typedef struct { uint32_t total; uint32_t offset; ocw_slice data; } ocw_app_upload;
+/* `secrets_set`: the secrets an in-workspace app declares that have a value,
+ * space-separated, never the values; `hook_set`: it has an inbound webhook address. */
+typedef struct { uint64_t id; uint8_t pending, update, runtime_on; ocw_slice app_key, name, version, installed_version,
+                 manifest, signer; uint64_t bot_user_id, by, at_ms, quarantined_at_ms; ocw_slice secrets_set;
+                 uint8_t hook_set; } ocw_app_info;
+typedef struct { uint16_t count; } ocw_apps_end;
+typedef struct { uint64_t pending_id; uint8_t approve; } ocw_decide_app;
+typedef struct { uint64_t install_id; } ocw_uninstall_app;
+/* `client_secret`: an external app's OAuth client secret (APPS.md §9.2), sent
+ * at its first upload (`install_id` then the upload's id) and when it is made
+ * anew; "" otherwise. */
+typedef struct { uint64_t install_id; ocw_slice bot_token, app_level_token, signing_secret, client_secret; } ocw_app_secrets;
+typedef struct { uint64_t install_id; } ocw_rotate_app_client_secret;
+/* An external select's options (docs/details/APPS.md §7.4): the element, as
+ * an action names it, and what was typed (`query`); `request` the client's
+ * own number, given back with the answer. The answer: the app's options as
+ * it gave them, JSON (`{"options":[...]}` or `{"option_groups":[...]}`, at
+ * most OCT_BK_OPTIONS_MAX), or "" with why in `error`. */
+typedef struct { uint32_t request; uint8_t surface; uint64_t channel_id, message_id, view_id; uint16_t block; int16_t el; ocw_slice query; } ocw_app_options_get;
+typedef struct { uint32_t request; ocw_slice options, error; } ocw_app_options;
+typedef struct { uint64_t install_id; uint8_t on; } ocw_set_app_runtime;
+enum { OCW_APP_DELEGATE_LIST = 0, OCW_APP_DELEGATE_ADD = 1, OCW_APP_DELEGATE_REMOVE = 2 };
+typedef struct { uint8_t op; ocw_slice text; } ocw_app_delegate;
+typedef struct { ocw_slice fingerprint; uint64_t added_ms; uint8_t trusted; } ocw_app_delegate_entry;
+typedef struct { uint16_t count; const ocw_app_delegate_entry *entries; } ocw_app_delegates;
+typedef struct { ocw_slice reason; } ocw_app_refused;
+enum { OCW_APP_CODE_FIND = 0, OCW_APP_CODE_APPROVE = 1, OCW_APP_CODE_DECLINE = 2 };
+typedef struct { uint8_t op; ocw_slice code; } ocw_app_code;
+/* A message only its recipient sees (chat.postEphemeral, an app's reply to a
+ * command): in `channel_id`, by `author_id`, at `server_time`; `ephemeral_id`
+ * names it on this connection alone; `thread_root` 0 or the thread it is in;
+ * `blocks` its Block Kit JSON, "" for none; the two together at most
+ * OCW_MAX_BODY_SIZE. Never stored, gone on reload. `author_name` and
+ * `author_icon` the name and icon an app posted it under, empty for its own
+ * (version 104), after `thread_root`. */
+typedef struct { uint64_t ephemeral_id, channel_id, author_id, server_time, thread_root; ocw_slice body, blocks;
+                 ocw_slice author_name, author_icon; } ocw_ephemeral;
+/* A message's blocks (docs/details/APPS.md §7): its Block Kit JSON, sent right
+ * behind the message (BROADCAST, THREAD_REPLY, a replay or an edit) to whoever
+ * got it; "" when an edit took them away. At most OCT_BK_JSON_MAX bytes. */
+#define OCW_BLOCKS_MAX 65536u
+typedef struct { uint64_t channel_id, message_id; ocw_slice blocks; } ocw_message_blocks;
+/* An interaction with an app's blocks (docs/details/APPS.md §7.2): on a
+ * message (`surface` OCW_APP_SURFACE_MESSAGE, `channel_id` and `message_id`)
+ * or a view (`view_id`, a modal's or the Home tab's), block `block`'s element
+ * `el` (-1 its accessory); `value` what was chosen or set -- an option's
+ * value, several one a line, a date, a time, Unix seconds, text; "" for a
+ * button. */
+enum { OCW_APP_SURFACE_MESSAGE = 0, OCW_APP_SURFACE_VIEW = 1 };
+typedef struct { uint8_t surface; uint64_t channel_id, message_id, view_id; uint16_t block; int16_t el; ocw_slice value; } ocw_app_action;
+/* A view to show or change (`op` OCW_APP_VIEW_*): `view_id`, of app
+ * `install_id` (its bot `bot_user_id`, its name `app_name`); `view` the view's
+ * JSON (OPEN, PUSH, UPDATE, HOME: "" for a Home tab never published);
+ * `errors` (ERRORS) a JSON object of block_id to what is wrong, "" the key for
+ * the view as a whole. CLOSE takes `view_id` away, CLEAR every modal. */
+enum { OCW_APP_VIEW_OPEN = 1, OCW_APP_VIEW_PUSH, OCW_APP_VIEW_UPDATE, OCW_APP_VIEW_CLOSE, OCW_APP_VIEW_CLEAR,
+       OCW_APP_VIEW_ERRORS, OCW_APP_VIEW_HOME };
+typedef struct { uint8_t op; uint64_t view_id, install_id, bot_user_id; ocw_slice app_name, view, errors; } ocw_app_view;
+/* A modal submitted (`closed` 0) with its inputs' `values`, each
+ * "<block>\x1f<el>\x1f<value>" and the items joined by "\x1e"; or closed
+ * (`closed` 1) without submitting. */
+typedef struct { uint64_t view_id; uint8_t closed; ocw_slice values; } ocw_app_view_submit;
+/* The Home tab of app `bot_user_id`'s, opened. */
+typedef struct { uint64_t bot_user_id; } ocw_app_home_get;
+#define OCW_APP_SECRET_NAME_MAX  64u
+#define OCW_APP_SECRET_VALUE_MAX 4096u
+#define OCW_APP_LINKS_MAX        200
+typedef struct { uint64_t install_id; ocw_slice name, value; } ocw_set_app_secret;
+typedef struct { uint64_t install_id; } ocw_rotate_app_hook;
+typedef struct { uint64_t install_id; ocw_slice url; } ocw_app_hook;
+typedef struct { uint8_t all; } ocw_app_links_get;
+typedef struct { uint64_t install_id, user_id, at_ms; ocw_slice provider, app_name, user_name; } ocw_app_link_entry;
+typedef struct { uint8_t all; uint16_t count; const ocw_app_link_entry *entries; } ocw_app_links;
+typedef struct { uint64_t install_id, user_id; ocw_slice provider; } ocw_app_link_revoke;
+/* An app acting as the person who asked (a user token, APPS.md §4): its
+ * install, its name, the scopes the person approved (space-separated), when
+ * they approved them and when it last used them (0: never). APP_GRANTS_GET is
+ * empty; APP_GRANT_REVOKE names the install. */
+#define OCW_APP_GRANTS_MAX 100
+typedef struct { uint64_t install_id, granted_ms, used_ms; ocw_slice app_name, scopes; } ocw_app_grant_entry;
+typedef struct { uint16_t count; const ocw_app_grant_entry *entries; } ocw_app_grants;
+typedef struct { uint64_t install_id; } ocw_app_grant_revoke;
+/* Apps' slash commands and shortcuts (docs/details/APPS.md §6): what a person
+ * may use in conversation `channel_id`. `kind` OCW_APP_RUN_*; `alias` 1 when
+ * a command's unqualified form, "/name", is this one there; `name` the
+ * command without its slash, or the shortcut's label; `callback_id` the
+ * shortcut's. */
+#define OCW_APP_COMMANDS_MAX 64
+enum { OCW_APP_RUN_COMMAND = 0, OCW_APP_RUN_GLOBAL = 1, OCW_APP_RUN_MESSAGE = 2 };
+typedef struct { uint64_t channel_id; } ocw_app_commands_get;
+typedef struct { uint64_t install_id, bot_user_id; uint8_t kind, alias, channel_scoped;
+                 ocw_slice app_key, app_name, name, callback_id, description, usage_hint; } ocw_app_command_entry;
+typedef struct { uint64_t channel_id; uint16_t count; const ocw_app_command_entry *entries; } ocw_app_commands;
+/* A run: a command's whole line, "/standup/today notes" or "/today notes",
+ * in `text`; or a shortcut, by its app (`install_id`) and `callback_id` in
+ * `text`, with the message it was run on for a message's. */
+typedef struct { uint64_t channel_id, thread_root, message_id, install_id; uint8_t kind; ocw_slice text; } ocw_app_run;
+/* `user_scope`: what an installed app asks of the person approving, when it
+ * asks only that (APPS.md §4); "" for an install. */
+typedef struct { ocw_slice code, redirect; ocw_app_info app; ocw_slice user_scope; } ocw_app_code_info;
 
 /* A person's AI clients (AUTH.md §8.13). `code` is the eight letters as typed
  * (either case, a dash anywhere); `lifetime_days` 0 (never), 30, 90 or 365;
@@ -2258,6 +3157,10 @@ typedef struct { uint64_t connection_id; uint8_t all; } ocw_revoke_connection;
 #define OCW_STT_RATE        16000u
 #define OCW_STT_MODE_PTT    0u   /* push to talk: the words come back */
 #define OCW_STT_MODE_FREE   1u   /* free talk: the daemon posts them */
+#define OCW_STT_MODE_TRANSCRIPT 2u /* a video message's transcript: the words come back, nothing is posted */
+/* A video message's transcript: lines of "<start ms>\t<text>", at most this. */
+#define OCW_TRANSCRIPT_MAX  65535u
+#define OCW_STT_MODE_CALL   3u   /* a call's transcript: `channel_id` names the call (protocol 84) */
 typedef struct { ocw_slice model_version; ocw_slice lang; uint32_t max_segment_ms; } ocw_stt_info;
 typedef struct { uint32_t segment_id; uint8_t mode; uint64_t channel_id; uint64_t thread_root;
                  uint8_t idem[OCW_IDEM_SIZE]; uint32_t sample_count; } ocw_stt_begin;
@@ -2288,12 +3191,20 @@ typedef struct { uint64_t user_id; uint8_t role; uint8_t disabled; ocw_slice ema
                  uint8_t flags;
                  /* As of protocol 41: out of office, as stored. In force while
                   * start <= now < end; the reader decides. */
-                 uint64_t ooo_start, ooo_end; ocw_slice ooo_message; } ocw_user_list_entry;
+                 uint64_t ooo_start, ooo_end; ocw_slice ooo_message;
+                 /* As of protocol 69: the newest of their sessions' last use,
+                  * to an owner or an admin; 0 to anyone else. */
+                 uint64_t last_seen;
+                 /* As of protocol 86: how their name is said, read beside it. */
+                 ocw_slice pronunciation; } ocw_user_list_entry;
 #define OCW_USER_SYSTEM 0x01u
 /* An agent (docs/details/MCP.md §3.1, §7): not a person, but an account a
  * token acts as; every surface that names it says so. A bit beside
  * OCW_USER_SYSTEM in the same byte, so the entry's layout is unchanged. */
 #define OCW_USER_AGENT  0x02u
+/* An app's bot (docs/details/APPS.md §4): posts as the app, marked as one, and
+ * takes no seat; as of protocol 102. */
+#define OCW_USER_BOT    0x04u
 /* An agent's token as it is shown once and presented: this prefix, then its
  * 32 random bytes in base64url, so a secret scanner can recognise a leaked
  * one (docs/details/MCP.md §10.1). */
@@ -2311,6 +3222,12 @@ typedef struct { uint8_t role; ocw_slice email; uint16_t uses; } ocw_invite_user
  * The daemon refuses INVITE_USER with any other email; a client asks first, so
  * the person hears it before anything is sent. */
 int ocw_email_plausible(const char *s);
+/* Several addresses typed or pasted at once (Invite people): split on commas,
+ * semicolons, white space and new lines, `Name <addr>` read as `addr`, empty
+ * pieces and repeats (case-insensitively) dropped, into `out`. Returns how many,
+ * at most `max`; `max + 1` when there are more; or -1 with the first piece that
+ * is no plausible address copied into `bad` (`bad_cap` bytes). */
+int ocw_invite_addresses(const char *text, char (*out)[256], int max, char *bad, size_t bad_cap);
 typedef struct { uint64_t user_id; } ocw_remove_user;
 /* An administrator's reset of a local account (AUTH.md §2): `clear_factors` 1
  * also turns its second step off when the link is used. The answer carries the
@@ -2322,7 +3239,7 @@ typedef struct { uint64_t user_id; ocw_slice token; } ocw_credential_reset;
  * its password, so the link is how it gets one. */
 typedef struct { uint64_t user_id; } ocw_enable_user;
 /* Ask for a member's whole profile, `user_id` 0 meaning mine; answered with
- * PROFILE_INFO, whose phone is filled for one's own profile only. A client
+ * PROFILE_INFO, the phone number, which no roster carries, among it. A client
  * that changes one field fetches first, since SET_PROFILE replaces them all. */
 typedef struct { uint64_t user_id; } ocw_get_profile;
 /* Sign one of your own sessions out (REQ-182): its row goes and its connection
@@ -2386,6 +3303,9 @@ typedef struct { uint64_t message_id; uint64_t channel_id; uint64_t author_id; u
 typedef struct { uint16_t count; const ocw_search_result_entry *entries; uint8_t truncated; } ocw_search_results;
 typedef struct { uint64_t channel_id; uint64_t after_message_id; } ocw_cursor;
 typedef struct { uint16_t count; const ocw_cursor *cursors; } ocw_backfill_request;
+/* The most cursors one BACKFILL_REQUEST carries: the daemon reads no more, so
+ * a client with more channels sends several. */
+#define OCW_BACKFILL_CURSORS_MAX 256
 /* Page backwards: the newest `limit` messages STRICTLY OLDER than
  * `before_message_id`. BACKFILL_REQUEST's cursor only points forward, so
  * scrolling into older history needed its own request rather than a new field
@@ -2473,6 +3393,16 @@ ocw_result ocw_encode_list_members(ocw_wbuf *w, uint16_t version, const ocw_list
 ocw_result ocw_encode_member_entry(ocw_wbuf *w, uint16_t version, const ocw_member_entry *m);
 ocw_result ocw_encode_members(ocw_wbuf *w, uint16_t version, const ocw_members *m);
 ocw_result ocw_encode_list_files(ocw_wbuf *w, uint16_t version, const ocw_list_files *m);
+ocw_result ocw_encode_list_file_folders(ocw_wbuf *w, uint16_t version);
+ocw_result ocw_encode_set_file_folder(ocw_wbuf *w, uint16_t version, const ocw_set_file_folder *m);
+ocw_result ocw_encode_file_folder_item(ocw_wbuf *w, uint16_t version, const ocw_file_folder_item *m);
+ocw_result ocw_encode_file_folders(ocw_wbuf *w, uint16_t version, const ocw_file_folders *m);
+ocw_result ocw_encode_list_channel_feeds(ocw_wbuf *w, uint16_t version, const ocw_list_channel_feeds *m);
+ocw_result ocw_encode_set_channel_feed(ocw_wbuf *w, uint16_t version, const ocw_set_channel_feed *m);
+ocw_result ocw_encode_channel_feeds(ocw_wbuf *w, uint16_t version, const ocw_channel_feeds *m);
+ocw_result ocw_encode_file_access(ocw_wbuf *w, uint16_t version, const ocw_file_access *m);
+ocw_result ocw_encode_invitee_joined(ocw_wbuf *w, uint16_t version, const ocw_invitee_joined *m);
+ocw_result ocw_encode_file_access_info(ocw_wbuf *w, uint16_t version, const ocw_file_access_info *m);
 ocw_result ocw_encode_file_entry(ocw_wbuf *w, uint16_t version, const ocw_file_entry *m);
 ocw_result ocw_encode_files(ocw_wbuf *w, uint16_t version, const ocw_files *m);
 ocw_result ocw_encode_reactions(ocw_wbuf *w, uint16_t version, const ocw_reactions *m);
@@ -2482,6 +3412,9 @@ ocw_result ocw_encode_list_thread(ocw_wbuf *w, uint16_t version, const ocw_list_
 ocw_result ocw_encode_thread(ocw_wbuf *w, uint16_t version, const ocw_thread *m);
 ocw_result ocw_encode_thread_meta(ocw_wbuf *w, uint16_t version, const ocw_thread_meta *m);
 ocw_result ocw_encode_create_channel(ocw_wbuf *w, uint16_t version, const ocw_create_channel *m);
+ocw_result ocw_encode_create_search_channel(ocw_wbuf *w, uint16_t version, const ocw_create_search_channel *m);
+ocw_result ocw_encode_set_search_query(ocw_wbuf *w, uint16_t version, const ocw_set_search_query *m);
+ocw_result ocw_encode_search_channel_info(ocw_wbuf *w, uint16_t version, const ocw_search_channel_info *m);
 ocw_result ocw_encode_update_channel(ocw_wbuf *w, uint16_t version, const ocw_update_channel *m);
 ocw_result ocw_encode_save_item(ocw_wbuf *w, uint16_t version, const ocw_save_item *m);
 ocw_result ocw_encode_saved_updated(ocw_wbuf *w, uint16_t version, const ocw_saved_updated *m);
@@ -2515,6 +3448,16 @@ ocw_result ocw_encode_deactivate_self(ocw_wbuf *w, uint16_t version);
 ocw_result ocw_encode_channel_list(ocw_wbuf *w, uint16_t version, const ocw_channel_list *m);
 ocw_result ocw_encode_join_channel(ocw_wbuf *w, uint16_t version, const ocw_channel_ref *m);
 ocw_result ocw_encode_leave_channel(ocw_wbuf *w, uint16_t version, const ocw_channel_ref *m);
+ocw_result ocw_encode_channel_visited(ocw_wbuf *w, uint16_t version, const ocw_channel_ref *m);
+ocw_result ocw_encode_get_message_versions(ocw_wbuf *w, uint16_t version, const ocw_get_message_versions *m);
+ocw_result ocw_encode_message_versions(ocw_wbuf *w, uint16_t version, const ocw_message_versions *m);
+ocw_result ocw_encode_set_reminder(ocw_wbuf *w, uint16_t version, const ocw_set_reminder *m);
+ocw_result ocw_encode_reminders(ocw_wbuf *w, uint16_t version, const ocw_reminders *m);
+ocw_result ocw_encode_list_deleted_files(ocw_wbuf *w, uint16_t version);
+ocw_result ocw_encode_deleted_files(ocw_wbuf *w, uint16_t version, const ocw_deleted_files *m);
+ocw_result ocw_encode_restore_file(ocw_wbuf *w, uint16_t version, const ocw_restore_file *m);
+ocw_result ocw_encode_set_linkifier(ocw_wbuf *w, uint16_t version, const ocw_set_linkifier *m);
+ocw_result ocw_encode_linkifiers(ocw_wbuf *w, uint16_t version, const ocw_linkifiers *m);
 ocw_result ocw_encode_invite_to_channel(ocw_wbuf *w, uint16_t version, const ocw_channel_member_op *m);
 ocw_result ocw_encode_remove_from_channel(ocw_wbuf *w, uint16_t version, const ocw_channel_member_op *m);
 ocw_result ocw_encode_open_dm(ocw_wbuf *w, uint16_t version, const ocw_open_dm *m);
@@ -2558,6 +3501,8 @@ ocw_result ocw_encode_emoji_list(ocw_wbuf *w, uint16_t version, const ocw_emoji_
 ocw_result ocw_decode_set_notify_default(ocw_rbuf *p, ocw_set_notify_default *m);
 ocw_result ocw_decode_set_avatar(ocw_rbuf *p, ocw_set_avatar *m);
 ocw_result ocw_decode_open_group_dm(ocw_rbuf *p, ocw_open_group_dm *m);
+ocw_result ocw_encode_add_to_dm(ocw_wbuf *w, uint16_t version, const ocw_add_to_dm *m);
+ocw_result ocw_decode_add_to_dm(ocw_rbuf *p, ocw_add_to_dm *m);
 ocw_result ocw_decode_list_groups(ocw_rbuf *p);
 ocw_result ocw_decode_create_group(ocw_rbuf *p, ocw_create_group *m);
 ocw_result ocw_decode_update_group(ocw_rbuf *p, ocw_update_group *m);
@@ -2593,6 +3538,10 @@ typedef struct { uint64_t channel_id; ocw_slice description; } ocw_channel_descr
 ocw_result ocw_encode_get_channel_description(ocw_wbuf *w, uint16_t version,
                                             const ocw_get_channel_description *m);
 ocw_result ocw_decode_get_channel_description(ocw_rbuf *r, ocw_get_channel_description *m);
+/* GET_CHANNEL_INFO: answered with one CHANNEL_INFO, to this connection. */
+typedef struct { uint64_t channel_id; } ocw_get_channel_info;
+ocw_result ocw_encode_get_channel_info(ocw_wbuf *w, uint16_t version, const ocw_get_channel_info *m);
+ocw_result ocw_decode_get_channel_info(ocw_rbuf *r, ocw_get_channel_info *m);
 ocw_result ocw_encode_channel_description(ocw_wbuf *w, uint16_t version,
                                         const ocw_channel_description *m);
 ocw_result ocw_decode_channel_description(ocw_rbuf *r, ocw_channel_description *m);
@@ -2630,6 +3579,15 @@ ocw_result ocw_decode_set_user_mute(ocw_rbuf *r, ocw_set_user_mute *m);
 ocw_result ocw_encode_muted_users(ocw_wbuf *w, uint16_t version, const ocw_muted_users *m);
 /* Into `ids`, which holds OCW_MAX_MUTED_USERS; a frame with more is refused. */
 ocw_result ocw_decode_muted_users(ocw_rbuf *r, uint64_t *ids, uint16_t *out_n);
+/* Search exclusions (REQ-081): SET_SEARCH_EXCLUDE, and the whole list. */
+#define OCW_MAX_SEARCH_EXCLUDED 256u
+typedef struct { uint64_t channel_id; uint8_t on; } ocw_set_search_exclude;
+typedef struct { uint16_t count; const uint64_t *ids; } ocw_search_excluded;
+ocw_result ocw_encode_set_search_exclude(ocw_wbuf *w, uint16_t version, const ocw_set_search_exclude *m);
+ocw_result ocw_decode_set_search_exclude(ocw_rbuf *r, ocw_set_search_exclude *m);
+ocw_result ocw_encode_search_excluded(ocw_wbuf *w, uint16_t version, const ocw_search_excluded *m);
+/* Into `ids`, which holds OCW_MAX_SEARCH_EXCLUDED; a frame with more is refused. */
+ocw_result ocw_decode_search_excluded(ocw_rbuf *r, uint64_t *ids, uint16_t *out_n);
 ocw_result ocw_encode_set_block(ocw_wbuf *w, uint16_t version, const ocw_set_block *m);
 ocw_result ocw_decode_set_block(ocw_rbuf *r, ocw_set_block *m);
 ocw_result ocw_encode_blocks(ocw_wbuf *w, uint16_t version, const ocw_blocks *m);
@@ -2713,6 +3671,11 @@ ocw_result ocw_encode_call_media_up(ocw_wbuf *w, uint16_t version, const ocw_cal
 ocw_result ocw_encode_call_media_down(ocw_wbuf *w, uint16_t version, const ocw_call_media_pkt *m);
 ocw_result ocw_encode_call_camera(ocw_wbuf *w, uint16_t version, const ocw_call_camera *m);
 ocw_result ocw_encode_call_video_sub(ocw_wbuf *w, uint16_t version, const ocw_call_video_sub *m);
+ocw_result ocw_encode_call_share_sub(ocw_wbuf *w, uint16_t version, const ocw_call_share_sub *m);
+ocw_result ocw_encode_call_transcribe(ocw_wbuf *w, uint16_t version, const ocw_call_transcribe *m);
+ocw_result ocw_encode_call_transcription(ocw_wbuf *w, uint16_t version, const ocw_call_transcription *m);
+ocw_result ocw_encode_call_caption(ocw_wbuf *w, uint16_t version, const ocw_call_caption *m);
+ocw_result ocw_decode_call_caption(ocw_rbuf *p, ocw_call_caption *m);
 ocw_result ocw_encode_upload_begin(ocw_wbuf *w, uint16_t version, const ocw_upload_begin *m);
 ocw_result ocw_encode_upload_ready(ocw_wbuf *w, uint16_t version, const ocw_upload_ready *m);
 ocw_result ocw_encode_upload_chunk(ocw_wbuf *w, uint16_t version, const ocw_upload_chunk *m);
@@ -2727,6 +3690,8 @@ ocw_result ocw_encode_audio_end(ocw_wbuf *w, uint16_t version, const ocw_audio_e
 ocw_result ocw_encode_export_get(ocw_wbuf *w, uint16_t version, const ocw_export_get *m);
 ocw_result ocw_encode_preview_begin(ocw_wbuf *w, uint16_t version, const ocw_preview_begin *m);
 ocw_result ocw_encode_preview_info(ocw_wbuf *w, uint16_t version, const ocw_preview_info *m);
+ocw_result ocw_encode_preview_page(ocw_wbuf *w, uint16_t version, const ocw_preview_page *m);
+ocw_result ocw_encode_preview_page_info(ocw_wbuf *w, uint16_t version, const ocw_preview_page_info *m);
 ocw_result ocw_encode_preview_chunk(ocw_wbuf *w, uint16_t version, const ocw_preview_chunk *m);
 ocw_result ocw_encode_preview_end(ocw_wbuf *w, uint16_t version, const ocw_preview_end *m);
 ocw_result ocw_encode_create_agent(ocw_wbuf *w, uint16_t version, const ocw_create_agent *m);
@@ -2744,10 +3709,48 @@ ocw_result ocw_encode_list_connections(ocw_wbuf *w, uint16_t version, const ocw_
 ocw_result ocw_encode_connection_list(ocw_wbuf *w, uint16_t version, const ocw_connection_list *m);
 ocw_result ocw_encode_revoke_connection(ocw_wbuf *w, uint16_t version, const ocw_revoke_connection *m);
 ocw_result ocw_encode_create_outgoing_webhook(ocw_wbuf *w, uint16_t version, const ocw_create_outgoing_webhook *m);
+ocw_result ocw_encode_app_upload(ocw_wbuf *w, uint16_t version, const ocw_app_upload *m);
+ocw_result ocw_encode_list_apps(ocw_wbuf *w, uint16_t version);
+ocw_result ocw_encode_app_info(ocw_wbuf *w, uint16_t version, const ocw_app_info *m);
+ocw_result ocw_encode_apps_end(ocw_wbuf *w, uint16_t version, const ocw_apps_end *m);
+ocw_result ocw_encode_decide_app(ocw_wbuf *w, uint16_t version, const ocw_decide_app *m);
+ocw_result ocw_encode_uninstall_app(ocw_wbuf *w, uint16_t version, const ocw_uninstall_app *m);
+ocw_result ocw_encode_app_secrets(ocw_wbuf *w, uint16_t version, const ocw_app_secrets *m);
+ocw_result ocw_encode_set_app_runtime(ocw_wbuf *w, uint16_t version, const ocw_set_app_runtime *m);
+ocw_result ocw_encode_app_delegate(ocw_wbuf *w, uint16_t version, const ocw_app_delegate *m);
+ocw_result ocw_encode_app_delegates(ocw_wbuf *w, uint16_t version, const ocw_app_delegates *m);
+ocw_result ocw_encode_app_refused(ocw_wbuf *w, uint16_t version, const ocw_app_refused *m);
+ocw_result ocw_encode_app_code(ocw_wbuf *w, uint16_t version, const ocw_app_code *m);
+ocw_result ocw_encode_app_code_info(ocw_wbuf *w, uint16_t version, const ocw_app_code_info *m);
+ocw_result ocw_encode_ephemeral(ocw_wbuf *w, uint16_t version, const ocw_ephemeral *m);
+ocw_result ocw_encode_app_commands_get(ocw_wbuf *w, uint16_t version, const ocw_app_commands_get *m);
+ocw_result ocw_encode_app_commands(ocw_wbuf *w, uint16_t version, const ocw_app_commands *m);
+ocw_result ocw_encode_app_run(ocw_wbuf *w, uint16_t version, const ocw_app_run *m);
+ocw_result ocw_encode_message_blocks(ocw_wbuf *w, uint16_t version, const ocw_message_blocks *m);
+ocw_result ocw_encode_app_action(ocw_wbuf *w, uint16_t version, const ocw_app_action *m);
+ocw_result ocw_encode_app_view(ocw_wbuf *w, uint16_t version, const ocw_app_view *m);
+ocw_result ocw_encode_app_view_submit(ocw_wbuf *w, uint16_t version, const ocw_app_view_submit *m);
+ocw_result ocw_encode_app_home_get(ocw_wbuf *w, uint16_t version, const ocw_app_home_get *m);
+ocw_result ocw_encode_set_app_secret(ocw_wbuf *w, uint16_t version, const ocw_set_app_secret *m);
+ocw_result ocw_encode_rotate_app_hook(ocw_wbuf *w, uint16_t version, const ocw_rotate_app_hook *m);
+ocw_result ocw_encode_rotate_app_client_secret(ocw_wbuf *w, uint16_t version, const ocw_rotate_app_client_secret *m);
+ocw_result ocw_encode_app_options_get(ocw_wbuf *w, uint16_t version, const ocw_app_options_get *m);
+ocw_result ocw_encode_app_options(ocw_wbuf *w, uint16_t version, const ocw_app_options *m);
+ocw_result ocw_encode_app_hook(ocw_wbuf *w, uint16_t version, const ocw_app_hook *m);
+ocw_result ocw_encode_app_links_get(ocw_wbuf *w, uint16_t version, const ocw_app_links_get *m);
+ocw_result ocw_encode_app_links(ocw_wbuf *w, uint16_t version, const ocw_app_links *m);
+ocw_result ocw_encode_app_link_revoke(ocw_wbuf *w, uint16_t version, const ocw_app_link_revoke *m);
+ocw_result ocw_encode_app_grants_get(ocw_wbuf *w, uint16_t version);
+ocw_result ocw_encode_app_grants(ocw_wbuf *w, uint16_t version, const ocw_app_grants *m);
+ocw_result ocw_encode_app_grant_revoke(ocw_wbuf *w, uint16_t version, const ocw_app_grant_revoke *m);
 ocw_result ocw_encode_outgoing_webhook_secret(ocw_wbuf *w, uint16_t version, const ocw_outgoing_webhook_secret *m);
 ocw_result ocw_encode_release_notes_get(ocw_wbuf *w, uint16_t version, const ocw_release_notes_get *m);
 ocw_result ocw_encode_sync(ocw_wbuf *w, uint16_t version, const ocw_sync *m);
 ocw_result ocw_encode_sync_done(ocw_wbuf *w, uint16_t version, const ocw_sync *m);
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+ocw_result ocw_encode_clock_advance_harness(ocw_wbuf *w, uint16_t version, const ocw_clock_advance_harness *m);
+ocw_result ocw_encode_clock_advance_done_harness(ocw_wbuf *w, uint16_t version, const ocw_sync *m);
+#endif
 ocw_result ocw_encode_release_notes(ocw_wbuf *w, uint16_t version, const ocw_release_notes *m);
 ocw_result ocw_encode_list_outgoing_webhooks(ocw_wbuf *w, uint16_t version);
 ocw_result ocw_encode_outgoing_webhook_list(ocw_wbuf *w, uint16_t version, const ocw_outgoing_webhook_list *m);
@@ -2869,6 +3872,21 @@ ocw_result ocw_decode_list_members(ocw_rbuf *p, ocw_list_members *m);
 ocw_result ocw_decode_member_entry(ocw_rbuf *p, ocw_member_entry *m);
 ocw_result ocw_decode_members(ocw_rbuf *p, ocw_members *m);
 ocw_result ocw_decode_list_files(ocw_rbuf *p, ocw_list_files *m);
+ocw_result ocw_decode_set_file_folder(ocw_rbuf *p, ocw_set_file_folder *m);
+ocw_result ocw_decode_file_folder_item(ocw_rbuf *p, ocw_file_folder_item *m);
+/* At most `cap` entries into `out`, their count in `*n`; a frame with more is malformed. */
+ocw_result ocw_decode_file_folders(ocw_rbuf *p, ocw_file_folder_entry *out, uint16_t cap, uint16_t *n);
+/* The same, with the files in Starred: `starred` holds `scap`. */
+ocw_result ocw_decode_file_folders_starred(ocw_rbuf *p, ocw_file_folder_entry *out, uint16_t cap, uint16_t *n,
+                                           uint64_t *starred, uint16_t scap, uint16_t *n_starred);
+ocw_result ocw_decode_list_channel_feeds(ocw_rbuf *p, ocw_list_channel_feeds *m);
+ocw_result ocw_decode_set_channel_feed(ocw_rbuf *p, ocw_set_channel_feed *m);
+/* At most `cap` entries into `out` (their slices point into the frame); a
+ * frame with more than OCW_MAX_CHANNEL_FEEDS, or than `cap`, is malformed. */
+ocw_result ocw_decode_channel_feeds(ocw_rbuf *p, uint64_t *channel_id, ocw_channel_feed_entry *out, uint16_t cap, uint16_t *n);
+ocw_result ocw_decode_file_access(ocw_rbuf *p, ocw_file_access *m);
+ocw_result ocw_decode_invitee_joined(ocw_rbuf *p, ocw_invitee_joined *m);
+ocw_result ocw_decode_file_access_info(ocw_rbuf *p, ocw_file_access_info *m);
 ocw_result ocw_decode_file_entry(ocw_rbuf *p, ocw_file_entry *m);
 ocw_result ocw_decode_files(ocw_rbuf *p, ocw_files *m);
 ocw_result ocw_decode_reactions(ocw_rbuf *p, ocw_reaction_entry *entries, uint16_t cap, uint16_t *out_count, uint64_t *out_message_id);
@@ -2877,6 +3895,9 @@ ocw_result ocw_decode_thread_reply(ocw_rbuf *p, ocw_thread_reply *m);
 ocw_result ocw_decode_list_thread(ocw_rbuf *p, ocw_list_thread *m);
 ocw_result ocw_decode_thread(ocw_rbuf *p, ocw_thread *m);
 ocw_result ocw_decode_thread_meta(ocw_rbuf *p, ocw_thread_meta *m);
+ocw_result ocw_decode_create_search_channel(ocw_rbuf *p, ocw_create_search_channel *m);
+ocw_result ocw_decode_set_search_query(ocw_rbuf *p, ocw_set_search_query *m);
+ocw_result ocw_decode_search_channel_info(ocw_rbuf *p, ocw_search_channel_info *m);
 ocw_result ocw_decode_create_channel(ocw_rbuf *p, ocw_create_channel *m);
 ocw_result ocw_decode_update_channel(ocw_rbuf *p, ocw_update_channel *m);
 ocw_result ocw_decode_save_item(ocw_rbuf *p, ocw_save_item *m);
@@ -2892,6 +3913,18 @@ ocw_result ocw_decode_list_channels(ocw_rbuf *p);
 ocw_result ocw_decode_channel_list(ocw_rbuf *p, ocw_channel_list_entry *entries, uint16_t cap, uint16_t *out_count);
 ocw_result ocw_decode_join_channel(ocw_rbuf *p, ocw_channel_ref *m);
 ocw_result ocw_decode_leave_channel(ocw_rbuf *p, ocw_channel_ref *m);
+ocw_result ocw_decode_channel_visited(ocw_rbuf *p, ocw_channel_ref *m);
+ocw_result ocw_decode_get_message_versions(ocw_rbuf *p, ocw_get_message_versions *m);
+/* Up to `cap` versions into `out` (their bodies point into the frame); more is malformed. */
+ocw_result ocw_decode_message_versions(ocw_rbuf *p, ocw_message_versions *m, ocw_message_version *out, uint16_t cap);
+ocw_result ocw_decode_set_reminder(ocw_rbuf *p, ocw_set_reminder *m);
+/* Up to `cap` entries into `out` (text pointing into the frame); more is malformed. */
+ocw_result ocw_decode_reminders(ocw_rbuf *p, ocw_reminder_entry *out, uint16_t cap, uint16_t *count);
+ocw_result ocw_decode_list_deleted_files(ocw_rbuf *p);
+ocw_result ocw_decode_deleted_files(ocw_rbuf *p, ocw_deleted_file *out, uint16_t cap, uint16_t *count);
+ocw_result ocw_decode_restore_file(ocw_rbuf *p, ocw_restore_file *m);
+ocw_result ocw_decode_set_linkifier(ocw_rbuf *p, ocw_set_linkifier *m);
+ocw_result ocw_decode_linkifiers(ocw_rbuf *p, ocw_linkifier_entry *out, uint16_t cap, uint16_t *count);
 ocw_result ocw_decode_invite_to_channel(ocw_rbuf *p, ocw_channel_member_op *m);
 ocw_result ocw_decode_remove_from_channel(ocw_rbuf *p, ocw_channel_member_op *m);
 ocw_result ocw_decode_open_dm(ocw_rbuf *p, ocw_open_dm *m);
@@ -2987,6 +4020,9 @@ ocw_result ocw_decode_call_media_down(ocw_rbuf *p, ocw_call_media_pkt *m);
 ocw_result ocw_decode_call_camera(ocw_rbuf *p, ocw_call_camera *m);
 /* `users` has room for `cap`; more is malformed. */
 ocw_result ocw_decode_call_video_sub(ocw_rbuf *p, ocw_call_video_sub *m, uint64_t *users, uint16_t cap);
+ocw_result ocw_decode_call_share_sub(ocw_rbuf *p, ocw_call_share_sub *m);
+ocw_result ocw_decode_call_transcribe(ocw_rbuf *p, ocw_call_transcribe *m);
+ocw_result ocw_decode_call_transcription(ocw_rbuf *p, ocw_call_transcription *m, uint64_t *consent, uint16_t cap);
 ocw_result ocw_decode_upload_begin(ocw_rbuf *p, ocw_upload_begin *m);
 ocw_result ocw_decode_upload_ready(ocw_rbuf *p, ocw_upload_ready *m);
 ocw_result ocw_decode_upload_chunk(ocw_rbuf *p, ocw_upload_chunk *m);
@@ -3001,6 +4037,8 @@ ocw_result ocw_decode_audio_end(ocw_rbuf *p, ocw_audio_end *m);
 ocw_result ocw_decode_export_get(ocw_rbuf *p, ocw_export_get *m);
 ocw_result ocw_decode_preview_begin(ocw_rbuf *p, ocw_preview_begin *m);
 ocw_result ocw_decode_preview_info(ocw_rbuf *p, ocw_preview_info *m);
+ocw_result ocw_decode_preview_page(ocw_rbuf *p, ocw_preview_page *m);
+ocw_result ocw_decode_preview_page_info(ocw_rbuf *p, ocw_preview_page_info *m);
 ocw_result ocw_decode_preview_chunk(ocw_rbuf *p, ocw_preview_chunk *m);
 ocw_result ocw_decode_preview_end(ocw_rbuf *p, ocw_preview_end *m);
 ocw_result ocw_decode_create_agent(ocw_rbuf *p, ocw_create_agent *m);
@@ -3023,9 +4061,51 @@ ocw_result ocw_decode_connection_list(ocw_rbuf *p, uint8_t *all, ocw_connection_
 ocw_result ocw_decode_revoke_connection(ocw_rbuf *p, ocw_revoke_connection *m);
 /* More than OCW_OUTWH_MAX_CHANNELS channels is MALFORMED. */
 ocw_result ocw_decode_create_outgoing_webhook(ocw_rbuf *p, ocw_create_outgoing_webhook *m);
+/* A piece past `total`, or a total over OCW_APP_PACKAGE_MAX, is MALFORMED. */
+ocw_result ocw_decode_app_upload(ocw_rbuf *p, ocw_app_upload *m);
+ocw_result ocw_decode_app_info(ocw_rbuf *p, ocw_app_info *m);
+ocw_result ocw_decode_apps_end(ocw_rbuf *p, ocw_apps_end *m);
+ocw_result ocw_decode_decide_app(ocw_rbuf *p, ocw_decide_app *m);
+ocw_result ocw_decode_uninstall_app(ocw_rbuf *p, ocw_uninstall_app *m);
+ocw_result ocw_decode_app_secrets(ocw_rbuf *p, ocw_app_secrets *m);
+ocw_result ocw_decode_set_app_runtime(ocw_rbuf *p, ocw_set_app_runtime *m);
+ocw_result ocw_decode_app_delegate(ocw_rbuf *p, ocw_app_delegate *m);
+/* Up to `cap` entries into `entries`; the count sent in *out_count. */
+ocw_result ocw_decode_app_delegates(ocw_rbuf *p, ocw_app_delegate_entry *entries, uint16_t cap, uint16_t *out_count);
+ocw_result ocw_decode_app_refused(ocw_rbuf *p, ocw_app_refused *m);
+ocw_result ocw_decode_app_code(ocw_rbuf *p, ocw_app_code *m);
+ocw_result ocw_decode_app_code_info(ocw_rbuf *p, ocw_app_code_info *m);
+ocw_result ocw_decode_ephemeral(ocw_rbuf *p, ocw_ephemeral *m);
+ocw_result ocw_decode_app_commands_get(ocw_rbuf *p, ocw_app_commands_get *m);
+/* Up to `cap` entries into `entries`; `*channel_id` and `*out_count` the frame's. */
+ocw_result ocw_decode_app_commands(ocw_rbuf *p, uint64_t *channel_id, ocw_app_command_entry *entries, uint16_t cap, uint16_t *out_count);
+ocw_result ocw_decode_app_run(ocw_rbuf *p, ocw_app_run *m);
+ocw_result ocw_decode_message_blocks(ocw_rbuf *p, ocw_message_blocks *m);
+ocw_result ocw_decode_app_action(ocw_rbuf *p, ocw_app_action *m);
+ocw_result ocw_decode_app_view(ocw_rbuf *p, ocw_app_view *m);
+ocw_result ocw_decode_app_view_submit(ocw_rbuf *p, ocw_app_view_submit *m);
+ocw_result ocw_decode_app_home_get(ocw_rbuf *p, ocw_app_home_get *m);
+ocw_result ocw_decode_set_app_secret(ocw_rbuf *p, ocw_set_app_secret *m);
+ocw_result ocw_decode_rotate_app_hook(ocw_rbuf *p, ocw_rotate_app_hook *m);
+ocw_result ocw_decode_rotate_app_client_secret(ocw_rbuf *p, ocw_rotate_app_client_secret *m);
+ocw_result ocw_decode_app_options_get(ocw_rbuf *p, ocw_app_options_get *m);
+ocw_result ocw_decode_app_options(ocw_rbuf *p, ocw_app_options *m);
+ocw_result ocw_decode_app_hook(ocw_rbuf *p, ocw_app_hook *m);
+ocw_result ocw_decode_app_links_get(ocw_rbuf *p, ocw_app_links_get *m);
+/* Up to `cap` entries into `entries`; the count sent in `out_count` and `*all`. */
+ocw_result ocw_decode_app_links(ocw_rbuf *p, uint8_t *all, ocw_app_link_entry *entries, uint16_t cap, uint16_t *out_count);
+ocw_result ocw_decode_app_link_revoke(ocw_rbuf *p, ocw_app_link_revoke *m);
+ocw_result ocw_decode_app_grants_get(ocw_rbuf *p);
+/* Up to `cap` of the entries into `entries`; `*out_count` how many the frame holds. */
+ocw_result ocw_decode_app_grants(ocw_rbuf *p, ocw_app_grant_entry *entries, uint16_t cap, uint16_t *out_count);
+ocw_result ocw_decode_app_grant_revoke(ocw_rbuf *p, ocw_app_grant_revoke *m);
 ocw_result ocw_decode_outgoing_webhook_secret(ocw_rbuf *p, ocw_outgoing_webhook_secret *m);
 ocw_result ocw_decode_release_notes_get(ocw_rbuf *p, ocw_release_notes_get *m);
 ocw_result ocw_decode_sync(ocw_rbuf *p, ocw_sync *m);   /* SYNC and SYNC_DONE alike */
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+ocw_result ocw_decode_clock_advance_harness(ocw_rbuf *p, ocw_clock_advance_harness *m);
+/* CLOCK_ADVANCE_DONE: its token, as SYNC_DONE's (ocw_decode_sync). */
+#endif
 ocw_result ocw_decode_release_notes(ocw_rbuf *p, ocw_release_notes *m);
 /* Entries past `cap` are read and dropped; *out_count is the frame's count. */
 ocw_result ocw_decode_outgoing_webhook_list(ocw_rbuf *p, ocw_outgoing_webhook_entry *entries, uint16_t cap,

@@ -2,6 +2,10 @@
  * (MCP.md, AUTH.md §8.13). */
 
 #include "ocd/netloop.priv.h"
+#include "ocd/harness.h"
+#include "ocd/dlp.h"
+
+#include <mbedtls/base64.h>
 
 static const char *mcp_action(const mcp_req *m);
 
@@ -290,15 +294,14 @@ static void mcp_tool_refuse(int ep, conn **conns, ocd_dbwriter *dbw, conn *c, co
     mcp_finish(ep, conns, c, 200, &b, NULL);
 }
 
-static int has_scope(const char *list, const char *want) {
-    size_t n = strlen(want);
-    for (const char *p = list; p && *p;) {
-        const char *e = strchr(p, ' ');
-        size_t l = e ? (size_t)(e - p) : strlen(p);
-        if (l == n && memcmp(p, want, n) == 0) return 1;
-        p = e ? e + 1 : p + l;
-    }
-    return 0;
+int ocd_nl_mcp_refused(int ep, conn **conns, ocd_dbwriter *dbw, uint64_t conn_id, int blocked, const char *reason) {
+    conn *c = conn_id ? ocd_nl_find_by_id(conns, conn_id) : NULL;
+    if (!c || !c->mcp) return 0;
+    char why[OCD_DLP_REASON_MAX * 4 + 16];
+    if (blocked && reason && reason[0]) snprintf(why, sizeof why, "blocked: %s", reason);
+    else snprintf(why, sizeof why, "%s", ocw_error_text(blocked ? OCW_ERR_DLP_BLOCKED : OCW_ERR_DLP_UNAVAILABLE));
+    mcp_tool_refuse(ep, conns, dbw, c, why);
+    return 1;
 }
 
 int ocd_nl_on_mcp(conn *c, const ocd_http_req *req, ocd_dbwriter *dbw) {
@@ -325,17 +328,13 @@ int ocd_nl_on_mcp(conn *c, const ocd_http_req *req, ocd_dbwriter *dbw) {
         ocd_nl_mcp_req_free(m);
         return -1;
     }
-    static const char BEARER[] = "bearer ";
-    const char *a = req->authorization;
-    size_t al = req->authorization_len;
-    if (!a || al <= sizeof BEARER - 1 || strncasecmp(a, BEARER, sizeof BEARER - 1) != 0) {
+    const char *a = NULL;
+    size_t al = 0;
+    if (!ocd_nl_bearer(req, &a, &al)) {
         mcp_challenge(-1, NULL, c, m->call.id, m->base);
         ocd_nl_mcp_req_free(m);
         return -1;
     }
-    a += sizeof BEARER - 1;
-    al -= sizeof BEARER - 1;
-    while (al && *a == ' ') { a++; al--; }
     /* A person's access token (AUTH.md §8.13), or an agent's. While people's
      * connections are off, every one is refused as if unknown. */
     int person = ocd_oauth_token_of(a, al) == OCD_OAUTH_TOKEN_PERSON;
@@ -407,9 +406,9 @@ static void mcp_channels(int ep, conn **conns, ocd_dbwriter *dbw, conn *c, ocd_d
         m->channel_id = m->chans[ci].id;
         mcp_label(&m->chans[ci], m->channel, sizeof m->channel);
     }
-    int pub = has_scope(m->scopes, "channels:history"), priv = has_scope(m->scopes, "groups:history");
+    int pub = ocw_scopes_has(m->scopes, "channels:history"), priv = ocw_scopes_has(m->scopes, "groups:history");
     if (q->tool == OCD_MCP_POST) {
-        if (!has_scope(m->scopes, "chat:write")) { mcp_tool_refuse(ep, conns, dbw, c, "this token lacks the chat:write scope"); return; }
+        if (!ocw_scopes_has(m->scopes, "chat:write")) { mcp_tool_refuse(ep, conns, dbw, c, "this token lacks the chat:write scope"); return; }
         if (q->text_len > OCW_MAX_BODY_SIZE) { mcp_tool_refuse(ep, conns, dbw, c, "text is longer than 64 KiB"); return; }
         if (!ocd_nl_demo_ok(OCD_DL_MESSAGE, m->agent)) { mcp_tool_refuse(ep, conns, dbw, c, "posting is closed here"); return; }
         ocd_job *j = ocd_job_new(q->thread ? OCD_JOB_SEND_REPLY : OCD_JOB_SEND, c->conn_id);
@@ -428,7 +427,8 @@ static void mcp_channels(int ep, conn **conns, ocd_dbwriter *dbw, conn *c, ocd_d
         } else if (ocd_rand_bytes(idem, OCD_IDEM_LEN) != 0) memset(idem, 0, sizeof idem);
         memcpy(j->idem, idem, OCD_IDEM_LEN);
         if (ocd_job_set_body(j, q->text, q->text_len) != 0) { ocd_job_free(j); mcp_tool_refuse(ep, conns, dbw, c, "the post could not be made"); return; }
-        ocd_dbwriter_submit(dbw, j);
+        /* Through the content check, where one is set, as every other post is. */
+        ocd_nl_submit_content(ep, conns, dbw, j, "send", c->conn_id);
         return;
     }
     if (ci >= 0) {
@@ -706,21 +706,6 @@ int ocd_nl_is_oauth_path(const ocd_http_req *req) {
            oa_path_is(req, OCD_OAUTH_REGISTER_PATH, 0);
 }
 
-/* Whether every address `url`'s host has is a public one: the daemon fetches
- * nothing on a private network for a stranger. */
-static int oa_host_public(const char *url) {
-    char host[256], port[8];
-    if (ocd_unfurl_url_target(url, host, sizeof host, port, sizeof port) != 0) return 0;
-    struct addrinfo hints, *res = NULL;
-    memset(&hints, 0, sizeof hints);
-    hints.ai_socktype = SOCK_STREAM;
-    if (getaddrinfo(host, port, &hints, &res) != 0 || !res) return 0;
-    int ok = 1;
-    for (struct addrinfo *a = res; a; a = a->ai_next) if (!ocd_unfurl_addr_public(a->ai_addr)) ok = 0;
-    freeaddrinfo(res);
-    return ok;
-}
-
 /* A Client ID Metadata Document, fetched off the loop: 64 KiB at most, five
  * seconds, its client_id its own URL. Whatever comes of it goes to the writer,
  * which stores it and answers the loop. */
@@ -728,22 +713,35 @@ static void *oa_fetch_main(void *arg) {
     oa_fetch *f = arg;
     ocd_job *j = ocd_job_new(OCD_JOB_OAUTH_DOC_STORE, f->conn_id);
     char err[200] = "";
+    /* Why, for the operator's log: the request's error, the reply's status or
+     * the parser's sentence (none of them: the address check refused it). */
+    char herr[160] = "", perr[200] = "";
+    int status = 0;
     ocd_oauth_client_meta meta;
-    if (!f->test && !oa_host_public(f->url)) {
+    if (!f->test && !ocd_unfurl_url_public(f->url)) {
         snprintf(err, sizeof err, "The client's metadata document is not on a public address.");
     } else {
         ocd_https_resp resp;
         memset(&resp, 0, sizeof resp);
-        char herr[160];
         if (ocd_https_request("GET", f->url, NULL, NULL, 0, "Accept: application/json\r\n", OCD_OAUTH_DOC_TIMEOUT_MS, &resp,
                              herr, sizeof herr) != 0) {
             snprintf(err, sizeof err, "The client's metadata document could not be fetched.");
+            if (!herr[0]) snprintf(herr, sizeof herr, "the request failed");
         } else {
-            if (resp.status != 200) snprintf(err, sizeof err, "The client's metadata document could not be fetched.");
-            else if (ocd_oauth_parse_document(resp.body, resp.body_len, f->url, f->test, &meta, err, sizeof err) != 0 && !err[0])
-                snprintf(err, sizeof err, "The client's metadata document is not one this workspace reads.");
+            if (resp.status != 200) {
+                snprintf(err, sizeof err, "The client's metadata document could not be fetched.");
+                status = resp.status;
+            } else if (ocd_oauth_parse_document(resp.body, resp.body_len, f->url, f->test, &meta, err, sizeof err) != 0) {
+                if (!err[0]) snprintf(err, sizeof err, "The client's metadata document is not one this workspace reads.");
+                snprintf(perr, sizeof perr, "%s", err);
+            }
             ocd_https_resp_free(&resp);
         }
+    }
+    if (err[0]) {
+        char line[OCD_OAUTH_URI_MAX + 512];
+        ocd_oauth_fetch_failure(f->url, herr, status, perr, line, sizeof line);
+        fprintf(stderr, "%s\n", line);
     }
     if (j) {
         j->oa_client_id = strdup(f->url);
@@ -756,6 +754,7 @@ static void *oa_fetch_main(void *arg) {
         ocd_dbwriter_submit(f->dbw, j);
     }
     free(f);
+    OCD_HARNESS_WORK_END();                 /* what it found is with the writer */
     pthread_mutex_lock(&g_oa_fetch_mu);
     g_oa_fetching--;
     pthread_cond_broadcast(&g_oa_fetch_cv);
@@ -780,6 +779,7 @@ static int oa_fetch_start(ocd_dbwriter *dbw, uint64_t conn_id, const char *url) 
         snprintf(f->url, sizeof f->url, "%s", url);
         /* The test seam fetches on the caller's thread: what it found is with
          * the writer when this returns. */
+        OCD_HARNESS_WORK_BEGIN();            /* until it has handed the writer what it found (harness.h) */
         if (ocd_nl_seam) { oa_fetch_main(f); return 0; }
         if (pthread_attr_init(&at) == 0) {
             pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
@@ -788,6 +788,7 @@ static int oa_fetch_start(ocd_dbwriter *dbw, uint64_t conn_id, const char *url) 
         }
     }
     if (!started) {
+        if (f) OCD_HARNESS_WORK_END();
         free(f);
         pthread_mutex_lock(&g_oa_fetch_mu);
         g_oa_fetching--;
@@ -904,12 +905,173 @@ int ocd_nl_on_oauth(conn *c, const ocd_http_req *req, ocd_dbwriter *dbw) {
     return 0;
 }
 
+/* --- An app's install by OAuth (APPS.md §9.2) ---------------------------- */
+
+static int app_page_kind(int page) {
+    return page == OCD_OAUTH_PAGE_APP_AS_YOU ? OCD_OAUTH_PAGE_APP_AS_YOU
+         : page == OCD_OAUTH_PAGE_PENDING || page == OCD_OAUTH_PAGE_APP_PENDING ? OCD_OAUTH_PAGE_APP_PENDING
+                                                                              : OCD_OAUTH_PAGE_APP_EXPIRED;
+}
+
+int ocd_nl_on_app_authorize(conn *c, const ocd_http_req *req, ocd_dbwriter *dbw) {
+    char base[300];
+    if (ocd_oauth_base(req->host, req->host_len, base, sizeof base) != 0) {
+        ocd_nl_http_reply(c, 400, "text/plain", "bad host\n", 9);
+        return -1;
+    }
+    oa_req *o = calloc(1, sizeof *o);
+    if (!o) { ocd_nl_http_reply(c, 500, "text/plain", "out of memory\n", 14); return -1; }
+    snprintf(o->base, sizeof o->base, "%s", base);
+    o->kind = OA_APP_AUTHORIZE;
+    const char *q = memchr(req->path, '?', req->path_len);
+    size_t ql = q ? req->path_len - (size_t)(q + 1 - req->path) : 0;
+    char err[200];
+    if (ocd_oauth_parse_app_authorize(q ? q + 1 : "", ql, &o->az, err, sizeof err) != 0) {
+        oa_page(c, 400, OCD_OAUTH_PAGE_REFUSED, NULL, NULL, NULL, err);
+        ocd_nl_oa_req_free(o);
+        return -1;
+    }
+    ocd_job *j = NULL;
+    if (o->az.request[0]) {
+        if ((j = ocd_job_new(OCD_JOB_OAUTH_POLL, c->conn_id))) j->oa_request = strdup(o->az.request);
+    } else {
+        uint64_t now = ocd_nl_now_ms();
+        if (ocd_nl_oa_begin_rl && ocd_ratelimit_blocked(ocd_nl_oa_begin_rl, c->source, now)) {
+            oa_page(c, 429, OCD_OAUTH_PAGE_REFUSED, NULL, NULL, NULL, "Too many requests from here: wait a minute and start again.");
+            ocd_nl_oa_req_free(o);
+            return -1;
+        }
+        if (ocd_nl_oa_begin_rl) ocd_ratelimit_record(ocd_nl_oa_begin_rl, c->source, now);
+        if ((j = oa_begin_job(o, c->conn_id, c->source))) {
+            j->oa_app = 1;
+            j->oa_user_scope = strdup(o->az.user_scope);
+        }
+    }
+    if (!j) { ocd_nl_http_reply(c, 500, "text/plain", "out of memory\n", 14); ocd_nl_oa_req_free(o); return -1; }
+    c->oa = o;
+    c->http_pending = 1;
+    ocd_dbwriter_submit(dbw, j);
+    return 0;
+}
+
+static void app_access_reply(conn *c, int status, const char *error) {
+    ocd_mcp_buf b = { 0 };
+    ocd_webapi_error(&b, error);
+    oa_send(c, status, "application/json; charset=utf-8", &b, OA_JSON_HDRS);
+    ocd_mcp_buf_free(&b);
+}
+
+static char *app_arg(const ocd_webapi_args *a, const char *name) {
+    size_t n = 0;
+    const char *v = ocd_webapi_get(a, name, &n);
+    return v && n && n < 2048 ? strndup(v, n) : NULL;
+}
+
+/* HTTP Basic credentials (RFC 6749 §2.3.1): "Basic base64(id:secret)". An
+ * app's id and secret are plain (a key and hex), so nothing in them is
+ * encoded. 1 with both (heap), else 0. */
+static int basic_client(const ocd_http_req *req, char **id, char **secret) {
+    static const char BASIC[] = "basic ";
+    const char *a = req->authorization;
+    size_t al = req->authorization_len;
+    *id = *secret = NULL;
+    if (!a || al <= sizeof BASIC - 1 || al > 600 || strncasecmp(a, BASIC, sizeof BASIC - 1) != 0) return 0;
+    a += sizeof BASIC - 1;
+    al -= sizeof BASIC - 1;
+    while (al && *a == ' ') { a++; al--; }
+    unsigned char raw[450];
+    size_t n = 0;
+    if (mbedtls_base64_decode(raw, sizeof raw - 1, &n, (const unsigned char *)a, al) != 0) return 0;
+    raw[n] = '\0';
+    char *colon = memchr(raw, ':', n);
+    int ok = colon && colon != (char *)raw && colon[1] != '\0' && strlen((char *)raw) == n;
+    if (ok) {
+        *colon = '\0';
+        *id = strdup((char *)raw);
+        *secret = strdup(colon + 1);
+        if (!*id || !*secret) { free(*id); free(*secret); *id = *secret = NULL; ok = 0; }
+    }
+    memset(raw, 0, sizeof raw);
+    return ok;
+}
+
+int ocd_nl_on_app_access(conn *c, const ocd_http_req *req, const ocd_webapi_args *args, ocd_dbwriter *dbw) {
+    char *grant = app_arg(args, "grant_type");
+    int refresh = grant && strcmp(grant, "refresh_token") == 0;
+    if (grant && !refresh && strcmp(grant, "authorization_code") != 0) {
+        free(grant);
+        app_access_reply(c, 200, "invalid_grant_type");
+        return -1;
+    }
+    free(grant);
+    oa_req *o = calloc(1, sizeof *o);
+    ocd_job *j = o ? ocd_job_new(OCD_JOB_APP_OAUTH_ACCESS, c->conn_id) : NULL;
+    if (!j) { free(o); app_access_reply(c, 500, "internal_error"); return -1; }
+    o->kind = OA_APP_ACCESS;
+    /* The client: by HTTP Basic, as the convention prefers, or in the form. */
+    if (!basic_client(req, &j->oa_client_id, &j->oa_client_secret)) {
+        j->oa_client_id = app_arg(args, "client_id");
+        j->oa_client_secret = app_arg(args, "client_secret");
+    }
+    if (refresh) j->oa_refresh = app_arg(args, "refresh_token");
+    else {
+        j->oa_code = app_arg(args, "code");
+        j->oa_verifier = app_arg(args, "code_verifier");
+        j->oa_redirect = app_arg(args, "redirect_uri");
+    }
+    if (!j->oa_client_id || (refresh ? !j->oa_refresh : !j->oa_code || (!j->oa_verifier && !j->oa_client_secret))) {
+        ocd_job_free(j);
+        free(o);
+        app_access_reply(c, 200, "invalid_arguments");
+        return -1;
+    }
+    c->oa = o;
+    c->http_pending = 1;
+    ocd_dbwriter_submit(dbw, j);
+    return 0;
+}
+
+/* The writer's answer to an app's request: 1 when consumed. */
+static int app_oa_result(int ep, conn **conns, conn *c, ocd_dbres *r) {
+    oa_req *o = c->oa;
+    if (r->type == OCD_RES_APP_OAUTH) {
+        if (r->app_json) {
+            ocd_mcp_buf b = { r->app_json, strlen(r->app_json), strlen(r->app_json) + 1, 0 };
+            oa_send(c, 200, "application/json; charset=utf-8", &b, OA_JSON_HDRS);
+            memset(r->app_json, 0, strlen(r->app_json));
+        } else app_access_reply(c, 200, r->app_err && r->app_err[0] ? r->app_err : "internal_error");
+        oa_done(ep, conns, c);
+        return 1;
+    }
+    if (r->type == OCD_RES_OAUTH_PAGE) {
+        int kind = app_page_kind(r->oa_page);
+        if (kind == OCD_OAUTH_PAGE_APP_EXPIRED) {
+            oa_page(c, 200, OCD_OAUTH_PAGE_APP_EXPIRED, NULL, NULL, NULL, NULL);
+        } else {
+            const char *request = r->oa_request ? r->oa_request : o->az.request;
+            const char *code = r->oa_code ? r->oa_code : o->az.code;
+            char reload[200];
+            snprintf(reload, sizeof reload, OCD_APP_AUTHORIZE_PATH "?request=%s&code=%s", request, code);
+            oa_page(c, 200, kind, r->oa_name, code, reload, NULL);
+        }
+        oa_done(ep, conns, c);
+        return 1;
+    }
+    if (r->type == OCD_RES_OAUTH_ERR) {
+        oa_page(c, 400, OCD_OAUTH_PAGE_REFUSED, NULL, NULL, NULL, r->oa_error && r->oa_error[0] ? r->oa_error : "The request was refused.");
+        oa_done(ep, conns, c);
+        return 1;
+    }
+    return 0;   /* a redirect: as a person's AI client's */
+}
+
 /* The writer's answer to a request a connection carries in `oa`: 1 when it is
  * consumed. */
 int ocd_nl_oa_result(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r) {
     conn *c = ocd_nl_find_by_id(conns, r->conn_id);
     if (!c || !c->oa) return 0;
     oa_req *o = c->oa;
+    if ((o->kind == OA_APP_AUTHORIZE || o->kind == OA_APP_ACCESS) && app_oa_result(ep, conns, c, r)) return 1;
     ocd_mcp_buf b = { 0 };
     switch (r->type) {
     case OCD_RES_OAUTH_PAGE: {

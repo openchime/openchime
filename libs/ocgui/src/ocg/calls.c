@@ -5,6 +5,7 @@
 #include "ocg/calls.h"
 #include "ocg/bars.h"
 #include "ocg/composer.h"
+#include "ocg/platform.h"
 #include "ocg/draw.h"
 #include "ocg/field.h"
 #include "ocg/menu.h"
@@ -16,10 +17,13 @@
 #include "ocg/feedback.h"
 #include "ocg/toasts.h"
 #include "ocg/ui.h"
+#include "ocvo/calltr.h"
 
 #define CC_MAX_DEV   16
 
 #define CC_MAX_CONV  40
+
+_Static_assert((int)OCG_CC_LAST < OCG_PD_FIRST, "a call command has a private conversation's number");
 
 #define PD_TRUST   2552
 
@@ -53,6 +57,7 @@ static const char *cam_error_text(int err);
 static void share_open_picker(ocg_window *hwnd);
 static int share_begin(ocg_window *hwnd, const char *id, const char *name);
 static void share_tick(ocg_window *hwnd);
+static void tr_tick(ocg_window *hwnd, const oca_model *m);
 
 static occ_call_engine *g_call_engine;       /* one: there is one microphone */
 
@@ -209,6 +214,15 @@ static uint64_t g_cam_sub[OCW_MAX_CALL_PARTICIPANTS];
 static uint64_t g_share_seen;            /* the sharer last told about */
 
 static ocg_rectf    g_share_stage;
+static ocg_rectf    g_share_pic;          /* where the picture itself is drawn: what strokes map onto */
+
+/* Drawing on the share (CALLS.md §6.10): the stroke being drawn, its points not
+ * yet sent, and when "Drawing is off" was last said to someone who tried. */
+static int      g_draw_on;
+static uint32_t g_draw_id;
+static uint16_t g_draw_x[OCC_STROKE_MAX_PTS], g_draw_y[OCC_STROKE_MAX_PTS];
+static int      g_draw_n;
+static uint64_t g_draw_off_ms;
 
 static uint64_t g_share_err_until;      /* say that sharing failed until then */
 
@@ -248,6 +262,17 @@ static int          g_nc_err;
 
 static int          g_nc_level;
 
+/* A microphone's level as its bar shows it, 0..1. A driven client's is half when
+ * anything is heard: the peak of whichever moment the frame falls on is not the
+ * same twice. */
+static float level_shown(int level) {
+#ifdef OC_HARNESS
+    return level > 0 ? 0.5f : 0.0f;
+#else
+    return (float)level / 32767.0f;
+#endif
+}
+
 static uint64_t     g_nc_seq;
 
 static char         g_cpick_msg[120];       /* why a pick was refused, said under the list */
@@ -286,6 +311,18 @@ static int call_back_here(const oca_model *m) {
     return m && m->call_rejoining && ocg_ui_call_client() == ocg_ui_client();
 }
 
+/* "Reconnecting to the call…", and when the next try waits on its backoff,
+ * how long: "… next try in 8 s" (PROTOCOL.md §5.17). */
+static void rejoin_line(const oca_model *m, char *out, size_t cap) {
+    uint64_t now = ocg_ui_now_ms();
+    if (m && m->call_rejoin_next_ms > now) {
+        unsigned secs = (unsigned)((m->call_rejoin_next_ms - now + 999) / 1000);
+        snprintf(out, cap, "Reconnecting\u2026 next try in %u s", secs);
+    } else {
+        snprintf(out, cap, "Reconnecting to the call\u2026");
+    }
+}
+
 static void share_tex_drop(void) {
     if (g_share_tex) ocg_gfx_tex_destroy(g_share_tex);
     g_share_tex = NULL;
@@ -312,9 +349,31 @@ static void share_frame_update(void) {
     g_share_tw = g_share_tex ? w : 0; g_share_th = g_share_tex ? h : 0;
 }
 
-/* Someone else is sharing in the call this client is in: who, else 0. */
+/* Whose share this client chose to see (REQ-161), 0 for whoever began last. */
+static uint64_t g_share_pick;
+
+/* Whether this client's own screen is among those shared. */
+static int share_self(const oca_model *m) {
+    for (int i = 0; ocg_ui_call_here(m) && i < m->call.n_sharers; i++) if (m->call.sharers[i] == m->user_id) return 1;
+    return 0;
+}
+
+/* The others sharing, in the order they began; how many. */
+static int share_others(const oca_model *m, uint64_t *out) {
+    int n = 0;
+    for (int i = 0; ocg_ui_call_here(m) && i < m->call.n_sharers; i++)
+        if (m->call.sharers[i] != m->user_id) out[n++] = m->call.sharers[i];
+    return n;
+}
+
+/* The share shown: the one chosen while that person shares, else whoever
+ * began last who is not this client -- the rule the core tells the engine and
+ * the relay by (oca_client_call_watch_share). 0 for none. */
 static uint64_t share_other(const oca_model *m) {
-    return ocg_ui_call_here(m) && m->call.sharer && m->call.sharer != m->user_id ? m->call.sharer : 0;
+    uint64_t o[OCW_MAX_CALL_SHARERS];
+    int n = share_others(m, o);
+    for (int i = 0; i < n; i++) if (o[i] == g_share_pick) return g_share_pick;
+    return n ? o[n - 1] : 0;
 }
 
 /* The picture in `box`: fitted, or one screen pixel to one pixel and scrolled. */
@@ -346,7 +405,90 @@ static void draw_share_stage(ocg_gfx *rt, ocg_rectf box) {
     }
     ocg_gfx_clip_push(rt, ocg_draw_gr(box));
     ocg_gfx_tex_draw(rt, g_share_tex, ocg_draw_gr(ocg_draw_rf(x, y, x + dw, y + dh)), 0.0f, 1.0f);
+    g_share_pic = ocg_draw_rf(x, y, x + dw, y + dh);
+    /* What is drawn on it, each stroke in its drawer's colour, fading. */
+    if (g_call_engine) {
+        static occ_stroke st[OCC_STROKES_MAX];
+        uint64_t now = 0;
+        int n = occ_call_engine_strokes(g_call_engine, st, OCC_STROKES_MAX, &now);
+        ocg_bars_strokes_draw(rt, st, n, now, ocg_draw_gr(g_share_pic), OCG_UIS(3));
+        if (n) ocg_ui_invalidate();                 /* fading: drawn again until gone */
+        /* How to draw on it, or that the sharer has turned drawing off -- said
+         * plainly, for a while, to someone who just tried. A label on the
+         * picture's corner, where the pointer is when it matters. */
+        int dr = occ_call_engine_drawing(g_call_engine);
+        int tried = !dr && g_draw_off_ms && ocg_ui_now_ms() - g_draw_off_ms < 3000;
+        const char *hint = dr ? "Draw on it with the pointer" : tried ? "Drawing is off: the sharer turned it off" : "Drawing is off";
+        if (tried) ocg_ui_invalidate();
+        float hw = ocg_draw_text_width(hint, ocg_draw_meta()) + OCG_UIS(16);
+        ocg_rectf hp = ocg_draw_rf(box.left + OCG_UIS(8), box.top + OCG_UIS(8), box.left + OCG_UIS(8) + hw, box.top + OCG_UIS(30));
+        ocg_draw_fill_round_a(rt, hp, OCG_R_CONTROL, OCG_COL_BASE, 0.75f);
+        ocg_draw_text(rt, hint, ocg_draw_meta(), ocg_draw_rf(hp.left + OCG_UIS(8), hp.top + OCG_UIS(3), hp.right, hp.bottom),
+                      tried ? OCG_COL_AWAY : OCG_COL_TEXT);
+    }
     ocg_gfx_clip_pop(rt);
+}
+
+/* This device's colour: its place among the call's people, round the palette. */
+static uint8_t draw_colour(const oca_model *m) {
+    for (uint16_t i = 0; m && i < m->call.n_parts; i++)
+        if (m->call.parts[i] == m->user_id) return (uint8_t)(i % OCC_STROKE_COLOURS);
+    return 0;
+}
+
+static void draw_flush(void) {
+    if (g_draw_n && g_call_engine)
+        occ_call_engine_stroke_send(g_call_engine, g_draw_id, draw_colour(ocg_ui_model()), g_draw_x, g_draw_y, g_draw_n);
+    /* The next batch carries on from the last point, so the line has no gap. */
+    if (g_draw_n) { g_draw_x[0] = g_draw_x[g_draw_n - 1]; g_draw_y[0] = g_draw_y[g_draw_n - 1]; g_draw_n = 1; }
+}
+
+static int draw_point(float px, float py) {
+    float w = g_share_pic.right - g_share_pic.left, h = g_share_pic.bottom - g_share_pic.top;
+    if (w <= 0 || h <= 0) return 0;
+    float fx = (px - g_share_pic.left) / w, fy = (py - g_share_pic.top) / h;
+    if (fx < 0) fx = 0;
+    if (fx > 1) fx = 1;
+    if (fy < 0) fy = 0;
+    if (fy > 1) fy = 1;
+    uint16_t nx = (uint16_t)(fx * 65535.0f + 0.5f), ny = (uint16_t)(fy * 65535.0f + 0.5f);
+    if (g_draw_n && g_draw_x[g_draw_n - 1] == nx && g_draw_y[g_draw_n - 1] == ny) return 1;
+    g_draw_x[g_draw_n] = nx; g_draw_y[g_draw_n] = ny; g_draw_n++;
+    if (g_draw_n == OCC_STROKE_MAX_PTS) draw_flush();
+    return 1;
+}
+
+int ocg_calls_draw_down(float x, float y) {
+    const oca_model *m = ocg_ui_model();
+    if (!g_call_engine || !share_other(m) || !g_share_tex || !ocg_draw_in_rect(g_share_pic, x, y)) return 0;
+    if (!occ_call_engine_drawing(g_call_engine)) {
+        g_draw_off_ms = ocg_ui_now_ms();
+        ocg_a11y_announce("Drawing is off");
+        ocg_ui_invalidate();
+        return 1;
+    }
+    g_draw_on = 1;
+    g_draw_id++;
+    g_draw_n = 0;
+    draw_point(x, y);
+    return 1;
+}
+
+int ocg_calls_draw_move(float x, float y) {
+    if (!g_draw_on) return 0;
+    draw_point(x, y);
+    ocg_ui_invalidate();
+    return 1;
+}
+
+int ocg_calls_draw_up(void) {
+    if (!g_draw_on) return 0;
+    if (g_draw_n == 1) { g_draw_x[1] = g_draw_x[0]; g_draw_y[1] = g_draw_y[0]; g_draw_n = 2; }   /* a dot */
+    if (g_draw_n > 1) draw_flush();
+    g_draw_on = 0;
+    g_draw_n = 0;
+    ocg_ui_invalidate();
+    return 1;
 }
 
 static void cam_pic_drop(cam_pic_t *p) {
@@ -431,7 +573,61 @@ static int draw_cam(ocg_gfx *rt, const oca_model *m, uint64_t uid, ocg_rectf box
 /* A person in the strip -- under a share, or beside the speaker -- in a tile of
  * their own: their camera when it is on, their face when it is not, their name,
  * and the ring while they speak. */
+static void draw_call_tile_body(ocg_gfx *rt, const oca_model *m, const occ_call_stats *st, uint64_t uid, ocg_rectf t);
+
+/* A person's signals over their tile (CALLS.md §5.8): a hand while it is up,
+ * the reaction they sent while it shows, and "Be right back". */
+#define HAND_EMOJI "\xE2\x9C\x8B\xEF\xB8\x8F"   /* ✋, as an emoji */
+
+static void draw_signals(ocg_gfx *rt, const oca_model *m, const occ_call_stats *st, uint64_t uid, ocg_rectf t) {
+    int hand = 0, brb = 0, react = 0;
+    if (uid == m->user_id) {
+        if (g_call_engine) {
+            hand = occ_call_engine_hand(g_call_engine);
+            brb = occ_call_engine_brb(g_call_engine);
+            react = occ_call_engine_react_self(g_call_engine);
+        }
+    } else {
+        for (int k = 0; k < st->n_peers; k++)
+            if (st->peers[k].user_id == uid) { hand = st->peers[k].hand; brb = st->peers[k].brb; react = st->peers[k].react; }
+    }
+    if (hand) {
+        ocg_rectf hb = ocg_draw_rf(t.left + OCG_UIS(6), t.top + OCG_UIS(6), t.left + OCG_UIS(44), t.top + OCG_UIS(44));
+        ocg_draw_fill_round(rt, hb, OCG_R_CONTROL, OCG_COL_AWAY);
+        ocg_draw_title()->align = ST_ALIGN_CENTER;
+        ocg_draw_text(rt, HAND_EMOJI, ocg_draw_title(), ocg_draw_rf(hb.left, hb.top + 4, hb.right, hb.bottom), OCG_COL_TEXT);
+        ocg_draw_title()->align = ST_ALIGN_LEFT;
+    }
+    if (react > 0 && react <= OCC_N_REACTIONS) {
+        ocg_draw_title()->align = ST_ALIGN_CENTER;
+        ocg_draw_text(rt, OCC_REACTIONS[react - 1], ocg_draw_title(),
+                      ocg_draw_rf(t.right - OCG_UIS(48), t.top + OCG_UIS(4), t.right - OCG_UIS(4), t.top + OCG_UIS(44)), OCG_COL_TEXT);
+        ocg_draw_title()->align = ST_ALIGN_LEFT;
+        ocg_ui_invalidate();                     /* until it goes */
+    }
+    if (brb) {
+        ocg_rectf bb = ocg_draw_rf(t.left + OCG_UIS(6), t.bottom - OCG_UIS(30), t.right - OCG_UIS(6), t.bottom - OCG_UIS(6));
+        ocg_draw_fill_round_a(rt, bb, OCG_R_CONTROL, OCG_COL_BASE, 0.85f);
+        ocg_draw_meta()->align = ST_ALIGN_CENTER;
+        ocg_draw_text(rt, "Be right back", ocg_draw_meta(), ocg_draw_rf(bb.left, bb.top + 4, bb.right, bb.bottom), OCG_COL_AWAY);
+        ocg_draw_meta()->align = ST_ALIGN_LEFT;
+    }
+    if (hand || react || brb) {
+        char aid[48], nm[160];
+        snprintf(aid, sizeof aid, "call.signals.%llu", (unsigned long long)uid);
+        snprintf(nm, sizeof nm, "%s%s%s%s%s", hand ? "Hand raised" : "", hand && (react || brb) ? ", " : "",
+                 react > 0 && react <= OCC_N_REACTIONS ? OCC_REACTIONS[react - 1] : "", react && brb ? ", " : "",
+                 brb ? "Be right back" : "");
+        ocg_draw_control(aid, nm, t);
+    }
+}
+
 static void draw_call_tile(ocg_gfx *rt, const oca_model *m, const occ_call_stats *st, uint64_t uid, ocg_rectf t) {
+    draw_call_tile_body(rt, m, st, uid, t);
+    draw_signals(rt, m, st, uid, t);
+}
+
+static void draw_call_tile_body(ocg_gfx *rt, const oca_model *m, const occ_call_stats *st, uint64_t uid, ocg_rectf t) {
     const occ_call_peer_stats *ps = NULL;
     for (int k = 0; k < st->n_peers; k++) if (st->peers[k].user_id == uid) ps = &st->peers[k];
     int me = uid == m->user_id;
@@ -480,13 +676,10 @@ static void call_subject_suggest(const oca_model *m, uint64_t ch, char *out, siz
     char lbl[OCW_CALL_SUBJECT_MAX];
     ocg_calls_call_conv_label(m, ch, lbl, sizeof lbl);
     const char *name = lbl;
-    if (c && c->kind != OCW_CHANNEL_KIND_DM) {
-        if (*name == '#') name++;
-        while (*name == ' ') name++;          /* the label's "# " is the sidebar's, not the name's */
-        snprintf(out, cap, "%s", name);
-    } else {
-        snprintf(out, cap, "Call with %s", lbl);
-    }
+    if (*name == '#' || *name == '@') name++;
+    while (*name == ' ') name++;              /* the label's "# " or "@ " is the sidebar's, not the name's */
+    if (c && c->kind != OCW_CHANNEL_KIND_DM) snprintf(out, cap, "%s", name);
+    else                                     snprintf(out, cap, "Call with %s", name);
 }
 
 float ocg_calls_section_h(const oca_model *m) {
@@ -567,7 +760,9 @@ void ocg_calls_draw_call_strip(ocg_gfx *rt, const oca_model *m, float h) {
     ocg_msgtext_call_duration(m->call.started_at, dur, sizeof dur);
     if (call_back_here(m)) {
         /* Nothing to mute while out: Leave alone, which stops getting back in. */
-        snprintf(line, sizeof line, "%s  \u00B7  Reconnecting to the call\u2026", lbl);
+        char rl[80];
+        rejoin_line(m, rl, sizeof rl);
+        snprintf(line, sizeof line, "%s  \u00B7  %s", lbl, rl);
         ocg_draw_lucide(rt, OCP_ICON_PHONE, ocg_draw_rf(x0 + OCG_UIS(8), g_cstrip.top + OCG_UIS(8), x0 + OCG_UIS(24), g_cstrip.top + OCG_UIS(24)),
                     OCG_COL_MUTED);
         ocg_draw_text(rt, line, ocg_draw_ui_b(), ocg_draw_rf(x0 + OCG_UIS(30), g_cstrip.top + 2, x1 - 8, g_cstrip.top + OCG_UIS(30)), OCG_COL_MUTED);
@@ -575,15 +770,19 @@ void ocg_calls_draw_call_strip(ocg_gfx *rt, const oca_model *m, float h) {
         ocg_msgtext_call_button(rt, g_cstrip_leave, OCP_ICON_PHONE_OFF, "Leave", 0, 1);
         return;
     }
-    if (m->call.sharer == m->user_id) {
+    uint64_t others[OCW_MAX_CALL_SHARERS];
+    int n_others = share_others(m, others);
+    if (share_self(m) && !n_others) {
         snprintf(line, sizeof line, "%s  \u00B7  You're sharing", lbl);
-    } else if (m->call.sharer) {
-        const char *sn = oca_model_user_name(m, m->call.sharer);
-        snprintf(line, sizeof line, "%s  \u00B7  %s is sharing", lbl, (sn && sn[0]) ? sn : "Someone");
+    } else if (n_others) {
+        const char *sn = oca_model_user_name(m, share_other(m));
+        int more = n_others - 1 + share_self(m);
+        if (more) snprintf(line, sizeof line, "%s  \u00B7  %s and %d more are sharing", lbl, (sn && sn[0]) ? sn : "Someone", more);
+        else      snprintf(line, sizeof line, "%s  \u00B7  %s is sharing", lbl, (sn && sn[0]) ? sn : "Someone");
     } else {
         snprintf(line, sizeof line, "%s  \u00B7  %s", lbl, dur);
     }
-    ocg_draw_lucide(rt, m->call.sharer ? OCP_ICON_SCREEN_SHARE : OCP_ICON_PHONE,
+    ocg_draw_lucide(rt, m->call.n_sharers ? OCP_ICON_SCREEN_SHARE : OCP_ICON_PHONE,
                 ocg_draw_rf(x0 + OCG_UIS(8), g_cstrip.top + OCG_UIS(8), x0 + OCG_UIS(24), g_cstrip.top + OCG_UIS(24)), OCG_COL_ONLINE);
     ocg_draw_text(rt, line, ocg_draw_ui_b(), ocg_draw_rf(x0 + OCG_UIS(30), g_cstrip.top + 2, x1 - 8, g_cstrip.top + OCG_UIS(30)), OCG_COL_TEXT);
     int muted = g_call_engine && occ_call_engine_muted(g_call_engine);
@@ -676,7 +875,7 @@ float ocg_calls_draw_e2e_strip(ocg_gfx *rt, const oca_model *m, float x0, float 
         snprintf(head, sizeof head, "%s's device key has changed", who);
         y += e2e_notice(rt, x0, w, y, OCG_COL_DANGER, head,
                         "This can mean they signed in again, or that someone is in the middle. Compare the "
-                        "safety number with them in person or on a call before you trust it. Nothing you "
+                        "safety words with them in person or on a call before you trust it. Nothing you "
                         "type is sent until then.",
                         "Compare and trust", PD_TRUST, "pdm.trust", NULL, 0, NULL);
     } else if (v->state == OCA_PDM_EV_ENDED) {
@@ -727,7 +926,17 @@ float ocg_calls_draw_call_banner(ocg_gfx *rt, const oca_model *m, float x0, floa
  * otherwise their face; their name, the ring while they speak, the mark when
  * they are muted, and -- for someone else, in the call -- their volume. `i` is
  * their place in the roster; `big` says it is the speaker layout's large one. */
+static void draw_call_card_body(ocg_gfx *rt, const oca_model *m, const occ_call_stats *st, uint64_t uid, int i,
+                           ocg_rectf card, int in, int back, int big);
+
+/* A card, and the person's signals over it (CALLS.md §5.8). */
 static void draw_call_card(ocg_gfx *rt, const oca_model *m, const occ_call_stats *st, uint64_t uid, int i,
+                           ocg_rectf card, int in, int back, int big) {
+    draw_call_card_body(rt, m, st, uid, i, card, in, back, big);
+    draw_signals(rt, m, st, uid, card);
+}
+
+static void draw_call_card_body(ocg_gfx *rt, const oca_model *m, const occ_call_stats *st, uint64_t uid, int i,
                            ocg_rectf card, int in, int back, int big) {
     float cardh = card.bottom - card.top;
     ocg_draw_fill_round(rt, card, OCG_R_CONTROL, OCG_COL_BASE);
@@ -740,6 +949,11 @@ static void draw_call_card(ocg_gfx *rt, const oca_model *m, const occ_call_stats
     const char *nm = oca_model_user_name(m, uid);
     char name[80];
     snprintf(name, sizeof name, "%s%s", (nm && nm[0]) ? nm : "someone", me ? " (you)" : "");
+    {   /* The card, as a control (REQ-290): whose it is, and where. */
+        char aid[48];
+        snprintf(aid, sizeof aid, "call.card.%llu", (unsigned long long)uid);
+        ocg_draw_control(aid, name, card);
+    }
     if (draw_cam(rt, m, uid, card, big)) {
         /* The picture fills the card; the name and the volume sit on a band
          * across its foot, the ring goes round the card, the mute mark in its
@@ -1049,6 +1263,16 @@ static void call_page_region(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
     const oca_call_page_view *p = m->call_page && m->call_page->call_id == g_cpage_id ? m->call_page : NULL;
     const oca_call_view *live = oca_model_call(m, g_cpage_id);
     if (!live && (m->in_call || m->call_rejoining) && m->call.call_id == g_cpage_id) live = &m->call;
+    /* The page as it stood while the call went on, the call now over: asked
+     * for again, once, so it says when it ended rather than "going on now". */
+    {
+        static uint64_t asked_again;
+        if (p && !p->ended_at && (!live || live->ended) && asked_again != g_cpage_id && ocg_ui_client()) {
+            asked_again = g_cpage_id;
+            oca_client_call_detail(ocg_ui_client(), g_cpage_id, 0);
+        }
+        if (p && p->ended_at && asked_again == g_cpage_id) asked_again = 0;
+    }
     char title[OCW_CALL_SUBJECT_MAX + 1], sub[200];
     snprintf(title, sizeof title, "%s", p && p->subject[0] ? p->subject : live ? live->subject : "Call");
     if (p) {
@@ -1244,7 +1468,57 @@ static void call_page_region(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
     if (g_cpage_scroll > g_cpage_scroll_max) g_cpage_scroll = g_cpage_scroll_max;
 }
 
+/* Captions (CALLS.md §8.5): what was said last in a transcribed call, over the
+ * stage's foot, for a viewer who turned them on. Each shows for CAPTION_MS from
+ * when it came, then goes over CAPTION_FADE_MS. */
+#define CAPTION_MS      6000u
+#define CAPTION_FADE_MS 500u
+
+static int caption_live(const oca_model *m, int i, uint64_t now) {
+    return now - m->captions[i].at_ms < CAPTION_MS + CAPTION_FADE_MS;
+}
+
+static int captions_showing(const oca_model *m) {
+    if (!m || !m->in_call || !m->call.tr_on || !ocg_prefs_call_captions()) return 0;
+    for (int i = 0; i < m->n_captions; i++) if (caption_live(m, i, ocg_ui_now_ms())) return 1;
+    return 0;
+}
+
+static void draw_captions(ocg_gfx *rt, const oca_model *m, ocg_rectf body) {
+    if (!captions_showing(m)) return;
+    uint64_t now = ocg_ui_now_ms();
+    float w = body.right - body.left - 48, y = body.bottom - OCG_UIS(184);
+    if (w > OCG_UIS(680)) w = OCG_UIS(680);
+    float x = (body.left + body.right - w) / 2;
+    for (int i = m->n_captions; i-- > 0; ) {          /* the newest lowest */
+        if (!caption_live(m, i, now)) continue;
+        const char *who = oca_model_user_name(m, m->captions[i].speaker);
+        char line[OCA_CAPTION_MAX + 80];
+        snprintf(line, sizeof line, "%s: %s", who && who[0] ? who : "someone", m->captions[i].text);
+        int nl = ocg_draw_text_lines(line, ocg_draw_meta_w(), w - 24);
+        if (nl > 3) nl = 3;
+        float h = OCG_UIS(19) * (float)(nl < 1 ? 1 : nl) + 10;
+        uint64_t age = now - m->captions[i].at_ms;
+        float a = age <= CAPTION_MS ? 1.0f : 1.0f - (float)(age - CAPTION_MS) / (float)CAPTION_FADE_MS;
+        ocg_rectf r = ocg_draw_rf(x, y - h, x + w, y);
+        if (r.top < body.top + OCG_UIS(60)) break;
+        ocg_draw_fill_round_a(rt, r, OCG_R_CONTROL, 0x000000, 0.78f * a);
+        if (a > 0.5f) ocg_draw_text(rt, line, ocg_draw_meta_w(), ocg_draw_rf(r.left + 12, r.top + 5, r.right - 12, r.bottom - 3), 0xFFFFFF);
+        char aid[32];
+        snprintf(aid, sizeof aid, "call.caption.%d", i);
+        ocg_draw_control(aid, line, r);
+        y = r.top - 4;
+    }
+}
+
 void ocg_calls_draw_call_page(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) { call_page_region(rt, m, reg); }
+
+/* One of the call view header's buttons, as it is laid out. */
+typedef struct { int on; const char *label; int icon; float w; } hdr_btn;
+
+/* The buttons of the call's bar that can be an icon alone and are always there, between
+ * Mute and Leave: the camera, Share, React, Invite and Settings. */
+enum { CALL_BAR_ICONS = 5 };
 
 void ocg_calls_draw_call_view(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
     /* The buttons are the frame's (ocg_calls_call_rects_reset): the sidebar's Calls rows
@@ -1256,12 +1530,23 @@ void ocg_calls_draw_call_view(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
     int back = !in && call_back_here(m) && g_call_view_id && m->call.call_id == g_call_view_id;
     snprintf(lbl, sizeof lbl, "%s", v && v->subject[0] ? v->subject : m->call_pending ? "Starting the call" : "Call");
     if (back) {
-        snprintf(sub, sizeof sub, "Reconnecting to the call\u2026");
+        rejoin_line(m, sub, sizeof sub);
     } else if (in) {
         char dur[16];
         ocg_msgtext_call_duration(m->call.started_at, dur, sizeof dur);
         snprintf(sub, sizeof sub, "In the call \u00B7 %s \u00B7 %u %s \u00B7 end-to-end encrypted", dur,
                  (unsigned)m->call.n_parts, m->call.n_parts == 1 ? "person" : "people");
+        /* Transcribed (REQ-306): said to everyone in it, with whose speech is taken. */
+        if (m->call.tr_on) {
+            size_t n = strlen(sub);
+            snprintf(sub + n, sizeof sub - n, " \u00B7 Transcribing: ");
+            for (int i = 0; i < m->call.n_tr_consent; i++) {
+                const char *tn = oca_model_user_name(m, m->call.tr_consent[i]);
+                n = strlen(sub);
+                snprintf(sub + n, sizeof sub - n, "%s%s", i ? ", " : "", (tn && tn[0]) ? tn : "someone");
+            }
+            if (!m->call.n_tr_consent) { n = strlen(sub); snprintf(sub + n, sizeof sub - n, "nobody yet"); }
+        }
     } else if (v) {
         const char *st = oca_model_user_name(m, v->starter);
         snprintf(sub, sizeof sub, "Call started by %s \u00B7 %u in it", (st && st[0]) ? st : "someone",
@@ -1269,50 +1554,85 @@ void ocg_calls_draw_call_view(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
     } else {
         snprintf(sub, sizeof sub, "No call here right now");
     }
-    ocg_rectf body = ocg_msgtext_view_header(rt, reg, lbl, sub);
-    /* The call's chat beside it: shown by default, folded away here; and the
-     * call's page, a press away. */
-    if (oca_model_channel((oca_model *)m, ocg_ui_call_view_ch())) {
-        const char *cl = ocg_ui_call_chat_hidden() ? "Show chat" : "Hide chat";
-        float hh = body.top - reg.top, cw = ocg_msgtext_call_button_w(cl, OCP_ICON_MESSAGE);
-        ocg_rectf cb = ocg_draw_rf(reg.right - 24 - cw, reg.top + (hh - OCG_UIS(32)) / 2, reg.right - 24, reg.top + (hh + OCG_UIS(32)) / 2);
-        ocg_msgtext_call_button(rt, cb, OCP_ICON_MESSAGE, cl, !ocg_ui_call_chat_hidden(), 0);
-        ocg_msgtext_call_btn_add(cb, OCG_CC_CHAT, "call.chat", cl);
-        float pw = ocg_msgtext_call_button_w("Details", OCP_ICON_INFO);
-        ocg_rectf pb = ocg_draw_rf(cb.left - 10 - pw, cb.top, cb.left - 10, cb.bottom);
-        ocg_msgtext_call_button(rt, pb, OCP_ICON_INFO, "Details", 0, 0);
-        ocg_msgtext_call_btn_add(pb, OCG_CC_PAGE_OPEN, "call.page", "The call's page");
-        cb = pb;
-        /* Record (CALLS.md §8), in a call where the daemon records them. */
-        if (in && oca_model_has_capability(m, OCW_CAP_CALL_RECORDING)) {
-            const char *rl = m->call.recording ? "Stop recording" : "Record";
-            float rw = ocg_msgtext_call_button_w(rl, -1) + OCG_UIS(14);
-            ocg_rectf rb = ocg_draw_rf(cb.left - 10 - rw, cb.top, cb.left - 10, cb.bottom);
-            ocg_msgtext_call_button(rt, rb, -1, "", m->call.recording, 0);
-            ocg_draw_fill_round(rt, ocg_draw_rf(rb.left + OCG_UIS(12), (rb.top + rb.bottom) / 2 - OCG_UIS(5), rb.left + OCG_UIS(22),
-                              (rb.top + rb.bottom) / 2 + OCG_UIS(5)), OCG_UIS(5), OCG_REC_RED);
-            ocg_draw_text(rt, rl, ocg_draw_ui(), ocg_draw_rf(rb.left + OCG_UIS(28), rb.top, rb.right - 6, rb.bottom),
-                      m->call.recording ? OCG_COL_ON_ACCENT : OCG_COL_TEXT);
-            ocg_msgtext_call_btn_add(rb, OCG_CC_RECORD, "call.record", m->call.recording ? "Recording: on. Stop recording"
-                                                                          : "Recording: off. Record the call");
-            cb = rb;
-        }
-        /* The grid, or the speaker large (REQ-160): one click between them. */
+    /* The header's buttons, right to left: the chat, the page, and in a call
+     * Record, the layout and the self-view. Measured first: beside the title when
+     * they leave it a readable width, so it ends where they begin; otherwise on a
+     * row of their own under it, the title keeping the whole width. */
+    int has_buttons = oca_model_channel((oca_model *)m, ocg_ui_call_view_ch()) != NULL;
+    enum { HB_CHAT, HB_PAGE, HB_REC, HB_LAYOUT, HB_SELF, HB_N };
+    hdr_btn hb[HB_N];
+    memset(hb, 0, sizeof hb);
+    float total = 0;
+    if (has_buttons) {
+        hb[HB_CHAT] = (hdr_btn){ 1, ocg_ui_call_chat_hidden() ? "Show chat" : "Hide chat", OCP_ICON_MESSAGE, 0 };
+        hb[HB_PAGE] = (hdr_btn){ 1, "Details", OCP_ICON_INFO, 0 };
+        if (in && oca_model_has_capability(m, OCW_CAP_CALL_RECORDING))
+            hb[HB_REC] = (hdr_btn){ 1, m->call.recording ? "Stop recording" : "Record", -1, 0 };
         if (in) {
-            const char *ll = ocg_prefs_call_layout() ? "Grid view" : "Speaker view";
-            float lw = ocg_msgtext_call_button_w(ll, -1);
-            ocg_rectf lb = ocg_draw_rf(cb.left - 10 - lw, cb.top, cb.left - 10, cb.bottom);
-            ocg_msgtext_call_button(rt, lb, -1, ll, 0, 0);
-            ocg_msgtext_call_btn_add(lb, OCG_CC_LAYOUT, "call.layout", ocg_prefs_call_layout() ? "Layout: speaker. Switch to the grid"
-                                                                      : "Layout: grid. Switch to the speaker");
-            /* Self-view: among the others, small, or hidden. */
-            const char *sl = ocg_prefs_selfview() == 0 ? "Shrink self-view" : ocg_prefs_selfview() == 1 ? "Hide self-view" : "Show self-view";
-            float sw2 = ocg_msgtext_call_button_w(sl, -1);
-            ocg_rectf svb = ocg_draw_rf(lb.left - 10 - sw2, lb.top, lb.left - 10, lb.bottom);
-            ocg_msgtext_call_button(rt, svb, -1, sl, ocg_prefs_selfview() != 0, 0);
-            ocg_msgtext_call_btn_add(svb, OCG_CC_SELFVIEW, "call.selfview", ocg_prefs_selfview() == 0 ? "Self-view: shown. Shrink it"
-                                                          : ocg_prefs_selfview() == 1 ? "Self-view: small. Hide it"
-                                                                            : "Self-view: hidden. Show it");
+            hb[HB_LAYOUT] = (hdr_btn){ 1, ocg_prefs_call_layout() ? "Grid view" : "Speaker view", -1, 0 };
+            hb[HB_SELF] = (hdr_btn){ 1, ocg_prefs_selfview() == 0 ? "Shrink self-view" : ocg_prefs_selfview() == 1
+                                       ? "Hide self-view" : "Show self-view", -1, 0 };
+        }
+        for (int k = 0; k < HB_N; k++)
+            if (hb[k].on) { hb[k].w = ocg_msgtext_call_button_w(hb[k].label, hb[k].icon) + (k == HB_REC ? OCG_UIS(14) : 0);
+                            total += hb[k].w + (total > 0 ? 10 : 0); }
+    }
+    int below = has_buttons && reg.right - 24 - total - OCG_UIS(6) < reg.left + 20 + OCG_UIS(160);
+    float text_right = has_buttons && !below ? reg.right - 24 - total - OCG_UIS(6) : reg.right - 20;
+    ocg_rectf body = ocg_msgtext_view_header_to(rt, reg, lbl, sub, text_right);
+    ocg_draw_control("call.title", lbl, ocg_draw_rf(reg.left + 20, reg.top, text_right, reg.top + 34.0f));
+    if (has_buttons) {
+        float hh = body.top - reg.top;
+        float row_top = below ? body.top + OCG_UIS(8) : reg.top + (hh - OCG_UIS(32)) / 2;
+        if (below) {   /* rows of their own, as many as they need, the body below them */
+            int rows = 1;
+            float rx = reg.right - 24;
+            for (int k = 0; k < HB_N; k++) {
+                if (!hb[k].on) continue;
+                if (rx - hb[k].w < reg.left + 20 && rx < reg.right - 24) { rows++; rx = reg.right - 24; }
+                rx -= hb[k].w + 10;
+            }
+            float band = OCG_UIS(8) + (float)rows * OCG_UIS(40);
+            ocg_draw_fill(rt, ocg_draw_rf(reg.left, body.top, reg.right, body.top + band), OCG_COL_HEADER);
+            ocg_draw_fill(rt, ocg_draw_rf(reg.left, body.top + band - 1, reg.right, body.top + band), OCG_COL_BORDER);
+            body.top += band;
+        }
+        float x = reg.right - 24;
+        for (int k = 0; k < HB_N; k++) {
+            if (!hb[k].on) continue;
+            if (below && x - hb[k].w < reg.left + 20 && x < reg.right - 24) { x = reg.right - 24; row_top += OCG_UIS(40); }   /* the next row */
+            ocg_rectf b = ocg_draw_rf(x - hb[k].w, row_top, x, row_top + OCG_UIS(32));
+            x = b.left - 10;
+            switch (k) {
+            case HB_CHAT:
+                ocg_msgtext_call_button(rt, b, OCP_ICON_MESSAGE, hb[k].label, !ocg_ui_call_chat_hidden(), 0);
+                ocg_msgtext_call_btn_add(b, OCG_CC_CHAT, "call.chat", hb[k].label);
+                break;
+            case HB_PAGE:
+                ocg_msgtext_call_button(rt, b, OCP_ICON_INFO, "Details", 0, 0);
+                ocg_msgtext_call_btn_add(b, OCG_CC_PAGE_OPEN, "call.page", "The call's page");
+                break;
+            case HB_REC:   /* Record (CALLS.md §8), in a call where the daemon records them */
+                ocg_msgtext_call_button(rt, b, -1, "", m->call.recording, 0);
+                ocg_draw_fill_round(rt, ocg_draw_rf(b.left + OCG_UIS(12), (b.top + b.bottom) / 2 - OCG_UIS(5), b.left + OCG_UIS(22),
+                                  (b.top + b.bottom) / 2 + OCG_UIS(5)), OCG_UIS(5), OCG_REC_RED);
+                ocg_draw_text(rt, hb[k].label, ocg_draw_ui(), ocg_draw_rf(b.left + OCG_UIS(28), b.top, b.right - 6, b.bottom),
+                          m->call.recording ? OCG_COL_ON_ACCENT : OCG_COL_TEXT);
+                ocg_msgtext_call_btn_add(b, OCG_CC_RECORD, "call.record", m->call.recording ? "Recording: on. Stop recording"
+                                                                              : "Recording: off. Record the call");
+                break;
+            case HB_LAYOUT:   /* the grid, or the speaker large (REQ-160): one click between them */
+                ocg_msgtext_call_button(rt, b, -1, hb[k].label, 0, 0);
+                ocg_msgtext_call_btn_add(b, OCG_CC_LAYOUT, "call.layout", ocg_prefs_call_layout() ? "Layout: speaker. Switch to the grid"
+                                                                          : "Layout: grid. Switch to the speaker");
+                break;
+            default:          /* self-view: among the others, small, or hidden */
+                ocg_msgtext_call_button(rt, b, -1, hb[k].label, ocg_prefs_selfview() != 0, 0);
+                ocg_msgtext_call_btn_add(b, OCG_CC_SELFVIEW, "call.selfview", ocg_prefs_selfview() == 0 ? "Self-view: shown. Shrink it"
+                                                              : ocg_prefs_selfview() == 1 ? "Self-view: small. Hide it"
+                                                                                : "Self-view: hidden. Show it");
+                break;
+            }
         }
     }
 
@@ -1324,6 +1644,9 @@ void ocg_calls_draw_call_view(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
                         : m->call_error == OCW_ERR_NOT_CALL_STARTER ? "Only the person who started the call can end it for everyone."
                         : m->call_error == OCW_ERR_CALL_UNAVAILABLE ? "Calls are unavailable on this server right now."
                         : m->call_error == OCW_ERR_NOT_A_MEMBER ? "You cannot join a call in a conversation you cannot read."
+                        : m->call_error == OCW_ERR_CALLS_RESTRICTED ? "Only some people can start a call from this channel."
+                        : m->call_error == OCW_ERR_SHARE_LIMIT ? "Four people are sharing already. You can share once one of them stops."
+                        : m->call_error == OCW_ERR_STT_UNAVAILABLE ? "Transcription is unavailable on this server right now."
                         : "The call could not be joined.";
         ocg_draw_text(rt, why, ocg_draw_meta(), ocg_draw_rf(body.left + 24, body.top + 6, body.right - 24, body.top + 26), OCG_COL_DANGER);
     }
@@ -1376,13 +1699,30 @@ void ocg_calls_draw_call_view(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
         people[np++] = m->call.parts[i];
     }
     else if (v) for (int i = 0; i < v->n_parts && np < 32; i++) people[np++] = v->parts[i];
+    if (in && g_call_engine && np > 1) {
+        /* Raised hands first, in the order they went up (CALLS.md §5.8). */
+        int64_t at[OCW_MAX_CALL_PARTICIPANTS];
+        for (int i = 0; i < np; i++) {
+            at[i] = 0;
+            if (people[i] == m->user_id) at[i] = occ_call_engine_hand(g_call_engine) ? occ_call_engine_hand_at(g_call_engine) : 0;
+            else for (int k = 0; k < st.n_peers; k++) if (st.peers[k].user_id == people[i] && st.peers[k].hand) at[i] = st.peers[k].hand_at;
+        }
+        int order[OCW_MAX_CALL_PARTICIPANTS], nh = occ_hands_order(at, np, order);
+        if (nh) {
+            uint64_t re[OCW_MAX_CALL_PARTICIPANTS];
+            int k = 0;
+            for (int i = 0; i < nh; i++) re[k++] = people[order[i]];
+            for (int i = 0; i < np; i++) if (!at[i]) re[k++] = people[i];
+            memcpy(people, re, (size_t)np * sizeof people[0]);
+        }
+    }
     float cardw = OCG_UIS(176.0f), cardh = OCG_UIS(150.0f), gap = OCG_UIS(14.0f);
     float gx = body.left + 24, gy = body.top + 36;
 
     /* Sharing a screen (REQ-161). Your own share is said, not shown: a picture
      * of it would contain itself, smaller, for ever. */
     uint64_t other = share_other(m);
-    if (in && m->call.sharer == m->user_id) {
+    if (in && share_self(m)) {
         ocg_rectf ban = ocg_draw_rf(body.left + 24, body.top + 30, body.right - 24, body.top + 30 + OCG_UIS(56));
         ocg_draw_fill_round(rt, ban, OCG_R_CONTROL, OCG_COL_SELECT);
         ocg_draw_lucide(rt, OCP_ICON_SCREEN_SHARE, ocg_draw_rf(ban.left + OCG_UIS(14), ban.top + OCG_UIS(16), ban.left + OCG_UIS(38),
@@ -1394,10 +1734,29 @@ void ocg_calls_draw_call_view(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
         ocg_rectf sb = ocg_draw_rf(ban.right - OCG_UIS(12) - sw, ban.top + OCG_UIS(10), ban.right - OCG_UIS(12), ban.bottom - OCG_UIS(10));
         ocg_msgtext_call_button(rt, sb, OCP_ICON_SCREEN_SHARE_OFF, "Stop sharing", 0, 1);
         ocg_msgtext_call_btn_add(sb, OCG_CC_SHARE_STOP, "call.share.banner.stop", "Stop sharing");
+        /* Whether the others may draw on it (CALLS.md §6.10): on until turned off. */
+        int dr = g_call_engine ? occ_call_engine_my_drawing(g_call_engine) : 1;
+        float dw2 = ocg_msgtext_call_button_w("Allow drawing", OCP_ICON_SQUARE_PEN);
+        ocg_rectf db = ocg_draw_rf(sb.left - 8 - dw2, sb.top, sb.left - 8, sb.bottom);
+        ocg_msgtext_call_button(rt, db, OCP_ICON_SQUARE_PEN, "Allow drawing", dr, 0);
+        ocg_msgtext_call_btn_add(db, OCG_CC_SHARE_DRAW, "call.share.drawing", dr ? "Allow drawing: on" : "Allow drawing: off");
+        sb.left = db.left;
         ocg_draw_text(rt, yl, ocg_draw_ui_b(), ocg_draw_rf(ban.left + OCG_UIS(50), ban.top + OCG_UIS(6), sb.left - 12, ban.top + OCG_UIS(30)),
                   OCG_COL_TEXT);
-        ocg_draw_text(rt, "Everyone in the call can see it.", ocg_draw_meta(),
-                  ocg_draw_rf(ban.left + OCG_UIS(50), ban.top + OCG_UIS(28), sb.left - 12, ban.bottom - 4), OCG_COL_MUTED);
+        {   /* Who is drawing on it, while their stroke shows: the sharer sees no
+             * picture of their own screen here, so this is how they know. */
+            uint64_t who = g_call_engine ? occ_call_engine_drawer(g_call_engine) : 0;
+            char dl[160];
+            if (who) {
+                const char *wn = oca_model_user_name(m, who);
+                snprintf(dl, sizeof dl, "%s is drawing on it.", wn && wn[0] ? wn : "Someone");
+                ocg_ui_invalidate();
+            } else {
+                snprintf(dl, sizeof dl, "Everyone in the call can see it.");
+            }
+            ocg_draw_text(rt, dl, ocg_draw_meta(),
+                      ocg_draw_rf(ban.left + OCG_UIS(50), ban.top + OCG_UIS(28), sb.left - 12, ban.bottom - 4), OCG_COL_MUTED);
+        }
         gy += OCG_UIS(66);
     }
     if (other) {
@@ -1411,7 +1770,28 @@ void ocg_calls_draw_call_view(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
         const char *al = g_share_actual ? "Fit to window" : "Actual size";
         ocg_rectf ab = ocg_draw_rf(body.right - 24 - ocg_msgtext_call_button_w(al, -1), ty, body.right - 24, ty + th);
         ocg_rectf fb = ocg_draw_rf(ab.left - 8 - ocg_msgtext_call_button_w("Full screen", OCP_ICON_MAXIMIZE), ty, ab.left - 8, ty + th);
-        ocg_draw_text(rt, sl, ocg_draw_ui_b(), ocg_draw_rf(body.left + 24, ty, fb.left - 8, ty + th), OCG_COL_TEXT);
+        uint64_t sh[OCW_MAX_CALL_SHARERS];
+        int nsh = share_others(m, sh);
+        if (nsh > 1) {
+            /* Several sharing: a choice of whose screen to see, the one shown
+             * marked (REQ-161). */
+            float px = body.left + 24;
+            for (int i = 0; i < nsh; i++) {
+                const char *pn = oca_model_user_name(m, sh[i]);
+                char pl[96], pname[120], aid[32];
+                snprintf(pl, sizeof pl, "%s", (pn && pn[0]) ? pn : "Someone");
+                float pw = ocg_msgtext_call_button_w(pl, OCP_ICON_SCREEN_SHARE);
+                if (px + pw > fb.left - 8) break;
+                ocg_rectf pb = ocg_draw_rf(px, ty, px + pw, ty + th);
+                ocg_msgtext_call_button(rt, pb, OCP_ICON_SCREEN_SHARE, pl, sh[i] == other, 0);
+                snprintf(pname, sizeof pname, "%s's screen%s", pl, sh[i] == other ? ", shown" : "");
+                snprintf(aid, sizeof aid, "call.share.pick.%d", i);
+                ocg_msgtext_call_btn_add(pb, OCG_CC_SHAREPICK0 + i, aid, pname);
+                px = pb.right + 8;
+            }
+        } else {
+            ocg_draw_text(rt, sl, ocg_draw_ui_b(), ocg_draw_rf(body.left + 24, ty, fb.left - 8, ty + th), OCG_COL_TEXT);
+        }
         ocg_msgtext_call_button(rt, fb, OCP_ICON_MAXIMIZE, "Full screen", 0, 0);
         ocg_msgtext_call_btn_add(fb, OCG_CC_SHARE_FULL, "call.share.fullscreen", "Full screen");
         ocg_msgtext_call_button(rt, ab, -1, al, g_share_actual, 0);
@@ -1463,14 +1843,28 @@ void ocg_calls_draw_call_view(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
     int cols = 1;
     if (np > 0 && stage_w > 0 && stage_h > 0) {
         float best = 0;
-        for (int c = 1; c <= np; c++) {
+        /* Two people always side by side, as Slack and Zoom show them: on a
+         * narrow stage (the chat open) one column would win, stacking them. */
+        for (int c = np == 2 ? 2 : 1; c <= np; c++) {
             int rows = (np + c - 1) / c;
             float cw = (stage_w - gap * (float)(c - 1)) / (float)c;
             float chh = (stage_h - gap * (float)(rows - 1)) / (float)rows;
             float w = cw < chh * 1.25f ? cw : chh * 1.25f;        /* five wide to four high */
-            if (w > best) { best = w; cols = c; }
+            /* Measured as drawn, capped; a tie goes to more columns, so two
+             * people sit side by side, not one above the other. */
+            if (w > OCG_UIS(420)) w = OCG_UIS(420);
+            if (w >= best) { best = w; cols = c; }
         }
-        if (best > OCG_UIS(140)) {
+        /* Two people face each other, left and right, as in a conversation,
+         * while each card can still be a fair size; stacked only on a stage
+         * too narrow for that. */
+        if (np == 2 && cols == 1) {
+            float cw = (stage_w - gap) / 2, w = cw < stage_h * 1.25f ? cw : stage_h * 1.25f;
+            if (w > OCG_UIS(420)) w = OCG_UIS(420);
+            if (w >= OCG_UIS(180)) { best = w; cols = 2; }
+        }
+        /* Two, below the usual floor, still fit side by side. */
+        if (best > OCG_UIS(140) || (np == 2 && best > 0)) {
             cardw = best > OCG_UIS(420) ? OCG_UIS(420) : best;
             cardh = cardw / 1.25f;
         }
@@ -1547,15 +1941,24 @@ void ocg_calls_draw_call_view(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
     if (ocg_toasts_toast_floor() > row1 - OCG_UIS(30)) ocg_toasts_toast_floor_set(row1 - OCG_UIS(30));   /* ...the bar's hint */
     float rx = body.right - 24;
     ocg_rectf endb = ocg_draw_rf(0, 0, 0, 0);
+    const char *end_label = "End for everyone";
     if (m->call.starter == m->user_id) {
-        endb = ocg_draw_rf(rx - ocg_msgtext_call_button_w("End for everyone", -1), by, rx, by + bh);
-        rx = endb.left - OCG_UIS(40);                /* a gap, not a neighbour */
+        /* The shortest the row before it can be -- Mute, the five as icons,
+         * Leave -- decides End's label before anything is laid out: when that
+         * row does not fit beside "End for everyone" and its gap, End says only
+         * "End", so the row never runs under it. */
+        float iw = OCG_UIS(46), mw = ocg_msgtext_call_button_w(muted ? "Unmute" : "Mute", OCP_ICON_MIC);
+        float shortest = mw + 10 + CALL_BAR_ICONS * (iw + 10) + ocg_msgtext_call_button_w("Leave", OCP_ICON_PHONE_OFF);
+        float gap = OCG_UIS(40);
+        if (x + shortest > rx - ocg_msgtext_call_button_w(end_label, -1) - gap) { end_label = "End"; gap = OCG_UIS(16); }
+        endb = ocg_draw_rf(rx - ocg_msgtext_call_button_w(end_label, -1), by, rx, by + bh);
+        rx = endb.left - gap;                         /* a gap, not a neighbour */
     }
 
     b = ocg_draw_rf(x, by, x + ocg_msgtext_call_button_w(muted ? "Unmute" : "Mute", OCP_ICON_MIC), by + bh);
     ocg_msgtext_call_button(rt, b, muted ? OCP_ICON_MIC_OFF : OCP_ICON_MIC, muted ? "Unmute" : "Mute", muted, 0);
     {   /* The microphone's level, on Mute: what you are sending, where you would stop it. */
-        float lv = muted ? 0 : (float)st.mic_level / 32767.0f;
+        float lv = muted ? 0 : level_shown(st.mic_level);
         ocg_draw_fill(rt, ocg_draw_rf(b.left + 10, b.bottom - 5, b.left + 10 + (b.right - b.left - 20) * lv, b.bottom - 3),
              st.speaking ? CALL_SPEAKING : OCG_COL_MUTED);
     }
@@ -1568,50 +1971,80 @@ void ocg_calls_draw_call_view(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
      * for a screen reader. Leave always says what it does. */
     float icon_w = OCG_UIS(46);
     float leave_w = ocg_msgtext_call_button_w("Leave", OCP_ICON_PHONE_OFF);
+    /* Last, Leave itself: when even the shortest row -- Mute, the icons and
+     * Leave -- does not fit before End, Leave is its icon too, named Leave
+     * for a screen reader, rather than running under End. */
+    int leave_icon = x + CALL_BAR_ICONS * (icon_w + 10) + leave_w > rx;
+    /* And when that does not fit either, two rows: Share, React, Invite and
+     * Settings above, where the hint is otherwise; Mute, the camera, Leave
+     * and End below, as near the hand as ever. */
+    const int two = x + CALL_BAR_ICONS * (icon_w + 10) + icon_w > rx;
+    if (two) leave_icon = x + icon_w + 10 + leave_w > rx;
+    if (leave_icon) leave_w = icon_w;
+    const float ry = two ? row1 : by;                 /* where those four are */
     float inv_w = ocg_msgtext_call_button_w("Invite", OCP_ICON_USER_PLUS), set_w = ocg_msgtext_call_button_w("Settings", OCP_ICON_SETTINGS);
-    int short_tail = x + icon_w + 10 + icon_w + 10 + inv_w + 10 + set_w + 10 + leave_w > rx;
+    /* React always (CALLS.md §5.8), and Raise hand beside it when everything
+     * still fits with only icons; its menu holds Raise hand too, so it is never
+     * out of reach. */
+    int hand_room = !two && x + (icon_w + 10) * 6 + leave_w <= rx;
+    float sig_w = (hand_room ? 2 : 1) * (icon_w + 10);
+    int short_tail = two || x + icon_w + 10 + icon_w + 10 + sig_w + inv_w + 10 + set_w + 10 + leave_w > rx;
     if (short_tail) inv_w = set_w = icon_w;
-    float tail = inv_w + 10 + set_w + 10 + leave_w + 10;
+    float tail = sig_w + inv_w + 10 + set_w + 10 + leave_w + 10;
     {   /* The camera (REQ-160): on and off, filled while it is on. */
         const char *cl = g_cam_on ? "Stop camera" : "Camera";
         float w = ocg_msgtext_call_button_w(cl, OCP_ICON_VIDEO);
-        if (x + w + 10 + icon_w + 10 + tail > rx) { cl = ""; w = icon_w; }
+        if (two || x + w + 10 + icon_w + 10 + tail > rx) { cl = ""; w = icon_w; }
         b = ocg_draw_rf(x, by, x + w, by + bh);
         ocg_msgtext_call_button(rt, b, OCP_ICON_VIDEO, cl, g_cam_on, 0);
         ocg_msgtext_call_btn_add(b, OCG_CC_CAMERA, "call.camera", g_cam_on ? "Camera: on" : "Camera: off");
         x = b.right + 10;
     }
+    const float x_low = x;
+    if (two) x = body.left + 24;
     {
-        float right = rx - tail;
+        float right = two ? body.right - 24 - 3 * (icon_w + 10) : rx - tail;
         const char *shl = g_share_on ? "Stop sharing" : "Share screen";
         const char *name = shl;
         if (x + ocg_msgtext_call_button_w(shl, OCP_ICON_SCREEN_SHARE) > right) shl = g_share_on ? "Stop" : "Share";
         float w = ocg_msgtext_call_button_w(shl, OCP_ICON_SCREEN_SHARE);
         if (x + w > right) { shl = ""; w = icon_w; }
-        b = ocg_draw_rf(x, by, x + w, by + bh);
+        b = ocg_draw_rf(x, ry, x + w, ry + bh);
         ocg_msgtext_call_button(rt, b, g_share_on ? OCP_ICON_SCREEN_SHARE_OFF : OCP_ICON_SCREEN_SHARE, shl, g_share_on, 0);
         ocg_msgtext_call_btn_add(b, g_share_on ? OCG_CC_SHARE_STOP : OCG_CC_SHARE, g_share_on ? "call.share.stop" : "call.share", name);
         x = b.right + 10;
     }
-    b = ocg_draw_rf(x, by, x + inv_w, by + bh);
+    {   /* Raise hand, and React with its menu (CALLS.md §5.8). */
+        int up = g_call_engine && occ_call_engine_hand(g_call_engine);
+        if (hand_room) {
+            b = ocg_draw_rf(x, ry, x + icon_w, ry + bh);
+            ocg_msgtext_call_button(rt, b, -1, HAND_EMOJI, up, 0);
+            ocg_msgtext_call_btn_add(b, OCG_CC_HAND, "call.hand", up ? "Lower hand" : "Raise hand");
+            x = b.right + 10;
+        }
+        b = ocg_draw_rf(x, ry, x + icon_w, ry + bh);
+        ocg_msgtext_call_button(rt, b, OCP_ICON_SMILE, "", 0, 0);
+        ocg_msgtext_call_btn_add(b, OCG_CC_REACT, "call.react", "React");
+        x = b.right + 10;
+    }
+    b = ocg_draw_rf(x, ry, x + inv_w, ry + bh);
     ocg_msgtext_call_button(rt, b, OCP_ICON_USER_PLUS, short_tail ? "" : "Invite", 0, 0);
     ocg_msgtext_call_btn_add(b, OCG_CC_INVITE, "call.invite", "Invite");
     x = b.right + 10;
-    b = ocg_draw_rf(x, by, x + set_w, by + bh);
+    b = ocg_draw_rf(x, ry, x + set_w, ry + bh);
     ocg_msgtext_call_button(rt, b, OCP_ICON_SETTINGS, short_tail ? "" : "Settings", g_call_settings, 0);
     ocg_msgtext_call_btn_add(b, OCG_CC_SETTINGS, "call.settings", g_call_settings ? "Settings: open" : "Settings");
     ocg_rectf setb = b;
-    x = b.right + 10;
-    b = ocg_draw_rf(x, by, x + ocg_msgtext_call_button_w("Leave", OCP_ICON_PHONE_OFF), by + bh);
-    ocg_msgtext_call_button(rt, b, OCP_ICON_PHONE_OFF, "Leave", 0, 1);
+    x = two ? x_low : b.right + 10;
+    b = ocg_draw_rf(x, by, x + leave_w, by + bh);
+    ocg_msgtext_call_button(rt, b, OCP_ICON_PHONE_OFF, leave_icon ? "" : "Leave", 0, 1);
     ocg_msgtext_call_btn_add(b, OCG_CC_LEAVE, "call.leave", "Leave");
     if (endb.right > endb.left) {
-        /* Still short: End says only that, keeping a gap from Leave. */
-        const char *el = "End for everyone";
-        if (b.right + OCG_UIS(16) > endb.left) { el = "End"; endb.left = endb.right - ocg_msgtext_call_button_w(el, -1); }
-        ocg_msgtext_call_button(rt, endb, -1, el, 0, 2);
+        ocg_msgtext_call_button(rt, endb, -1, end_label, 0, 2);
         ocg_msgtext_call_btn_add(endb, OCG_CC_END, "call.end", "End for everyone");
     }
+
+    draw_captions(rt, m, body);
 
     /* Settings: the microphone and speaker, the microphone's level and noise
      * suppression, in a panel over the stage above the bar. */
@@ -1625,11 +2058,14 @@ void ocg_calls_draw_call_view(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
         char cam[160];
         snprintf(cam, sizeof cam, "%s", g_ncams ? g_cams[0].name : "No camera");
         for (int i = 0; i < g_ncams; i++) if (ocg_ui_hash32(g_cams[i].id) == ocg_prefs_cam_h()) snprintf(cam, sizeof cam, "%s", g_cams[i].name);
-        float pw = OCG_UIS(360), ph = bh * 4 + OCG_UIS(10) * 3 + OCG_UIS(52);
+        /* A call's transcript (REQ-306), where the daemon can hear speech:
+         * start or stop it, and allow or refuse your own while it runs. */
+        int tr_rows = oca_model_stt_available(m) ? (m->call.tr_on ? 3 : 1) : 0;
+        float pw = OCG_UIS(360), ph = bh * (5 + tr_rows) + OCG_UIS(10) * (4 + tr_rows) + OCG_UIS(52);
         float px = setb.left;
         if (px + pw > body.right - 24) px = body.right - 24 - pw;
         if (px < body.left + 24) px = body.left + 24;
-        ocg_rectf panel = ocg_draw_rf(px, by - OCG_UIS(10) - ph, px + pw, by - OCG_UIS(10));
+        ocg_rectf panel = ocg_draw_rf(px, ry - OCG_UIS(10) - ph, px + pw, ry - OCG_UIS(10));
         ocg_draw_fill_round(rt, ocg_draw_rf(panel.left + 1, panel.top + 2, panel.right + 1, panel.bottom + 2), OCG_R_CONTROL, OCG_COL_RAIL);
         ocg_draw_fill_round(rt, panel, OCG_R_CONTROL, OCG_COL_BASE);
         ocg_draw_stroke_round(rt, panel, OCG_R_CONTROL, OCG_COL_BORDER, 1.0f);
@@ -1639,7 +2075,7 @@ void ocg_calls_draw_call_view(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
         b = ocg_draw_rf(panel.left + OCG_UIS(14), yy, panel.left + OCG_UIS(14) + w, yy + bh);
         ocg_msgtext_call_button(rt, b, OCP_ICON_MIC, mic, 0, 0);
         {
-            float lv = (float)st.mic_level / 32767.0f;
+            float lv = level_shown(st.mic_level);
             ocg_draw_fill(rt, ocg_draw_rf(b.left + 10, b.bottom - 5, b.left + 10 + (b.right - b.left - 20) * lv, b.bottom - 3),
                  st.speaking ? CALL_SPEAKING : OCG_COL_MUTED);
         }
@@ -1655,10 +2091,40 @@ void ocg_calls_draw_call_view(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
         ocg_msgtext_call_button(rt, b, OCP_ICON_VIDEO, cam, 0, 0);
         snprintf(mn, sizeof mn, "Camera: %s", cam);
         ocg_msgtext_call_btn_add(b, OCG_CC_CAMMENU, "call.camera.picker", mn);
+        /* The camera's background (REQ-428, CALLS.md §7.9): blurred here, before it is sent. */
+        char bll[48];
+        snprintf(bll, sizeof bll, "Blur background: %s", ocg_prefs_blur_name[ocg_prefs_call_blur()]);
+        yy += bh + OCG_UIS(10);
+        b = ocg_draw_rf(panel.left + OCG_UIS(14), yy, panel.left + OCG_UIS(14) + ocg_msgtext_call_button_w(bll, -1), yy + bh);
+        ocg_msgtext_call_button(rt, b, -1, bll, ocg_prefs_call_blur() != OCC_BLUR_OFF, 0);
+        ocg_msgtext_call_btn_add(b, OCG_CC_BLUR, "call.blur", bll);
         yy += bh + OCG_UIS(10);
         b = ocg_draw_rf(panel.left + OCG_UIS(14), yy, panel.left + OCG_UIS(14) + ocg_msgtext_call_button_w(nsl, -1), yy + bh);
         ocg_msgtext_call_button(rt, b, -1, nsl, ocg_prefs_call_ns(), 0);
         ocg_msgtext_call_btn_add(b, OCG_CC_NS, "call.noise", nsl);
+        if (tr_rows) {
+            const char *tl = m->call.tr_on ? "Stop transcribing" : "Transcribe the call";
+            yy += bh + OCG_UIS(10);
+            b = ocg_draw_rf(panel.left + OCG_UIS(14), yy, panel.left + OCG_UIS(14) + ocg_msgtext_call_button_w(tl, -1), yy + bh);
+            ocg_msgtext_call_button(rt, b, -1, tl, m->call.tr_on, 0);
+            ocg_msgtext_call_btn_add(b, OCG_CC_TRANSCRIBE, "call.transcribe", m->call.tr_on ? "Transcription: on. Stop it for everyone"
+                                                                                   : "Transcription: off. Transcribe the call");
+        }
+        if (tr_rows == 3) {
+            int me = 0;
+            for (int i = 0; i < m->call.n_tr_consent; i++) if (m->call.tr_consent[i] == m->user_id) me = 1;
+            const char *ml = me ? "Stop transcribing me" : "Transcribe me too";
+            yy += bh + OCG_UIS(10);
+            b = ocg_draw_rf(panel.left + OCG_UIS(14), yy, panel.left + OCG_UIS(14) + ocg_msgtext_call_button_w(ml, -1), yy + bh);
+            ocg_msgtext_call_button(rt, b, -1, ml, me, 0);
+            ocg_msgtext_call_btn_add(b, OCG_CC_TRANSCRIBE_ME, "call.transcribe.me", me ? "Your speech: transcribed. Stop it"
+                                                                                       : "Your speech: not transcribed. Allow it");
+            const char *cl = ocg_prefs_call_captions() ? "Captions: on" : "Captions: off";
+            yy += bh + OCG_UIS(10);
+            b = ocg_draw_rf(panel.left + OCG_UIS(14), yy, panel.left + OCG_UIS(14) + ocg_msgtext_call_button_w(cl, -1), yy + bh);
+            ocg_msgtext_call_button(rt, b, -1, cl, ocg_prefs_call_captions(), 0);
+            ocg_msgtext_call_btn_add(b, OCG_CC_CAPTIONS, "call.captions", cl);
+        }
         if (ocg_toasts_toast_floor() > panel.top - OCG_UIS(8)) ocg_toasts_toast_floor_set(panel.top - OCG_UIS(8));
     }
     /* The usual hint, whatever route the audio takes: the route is the call's
@@ -1670,7 +2136,7 @@ void ocg_calls_draw_call_view(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
                      : muted ? "Muted. Hold Ctrl+Shift+Space to talk; Ctrl+Shift+M to unmute."
                      : "Ctrl+Shift+M mutes. Hold Ctrl+Shift+Space to talk while muted.";
     if (!g_call_settings)
-        ocg_draw_text(rt, hint, ocg_draw_meta(), ocg_draw_rf(body.left + 24, row1 + bh - OCG_UIS(26), body.right - 24, row1 + bh - 4),
+        ocg_draw_text(rt, hint, ocg_draw_meta(), ocg_draw_rf(body.left + 24, two ? row1 - OCG_UIS(26) : row1 + bh - OCG_UIS(26), body.right - 24, two ? row1 - 4 : row1 + bh - 4),
                   st.mic_error || st.speaker_error || st.share_error || ocg_ui_now_ms() < g_cam_err_until
                   ? OCG_COL_DANGER : OCG_COL_FAINT);
 }
@@ -1692,7 +2158,7 @@ static void newcall_preview_open(void) {
     for (int i = 0; i < nc; i++) if (ocg_ui_hash32(cams[i].id) == ocg_prefs_cam_h()) o.camera_id = cams[i].id;
     if (nc > 0 && !o.camera_id) o.camera_id = cams[0].id;
     ocv_audio_device mics[8];
-    int nm = ocv_audio_list(1, mics, 8);
+    int nm = ocg_plat_audio_list(1, mics, 8);
     for (int i = 0; i < nm; i++) if (ocg_ui_hash32(mics[i].id) == ocg_prefs_call_mic_h()) o.mic_id = mics[i].id;
     if (nm > 0 && !o.mic_id) o.mic_id = mics[0].id;
     o.height = 360;
@@ -1797,6 +2263,15 @@ static void newcall_subject_auto(const oca_model *m, char *out, size_t cap) {
     else snprintf(out, cap, "Call with %s", names[0] ? names : "nobody");
 }
 
+/* Whether `uid` is in this app's call, or asked to it: Invite offers neither,
+ * as its suggestions do not. */
+static int in_or_asked(const oca_model *m, uint64_t uid) {
+    if (!ocg_ui_call_here(m)) return 0;
+    for (uint16_t j = 0; j < m->call.n_parts; j++) if (m->call.parts[j] == uid) return 1;
+    for (uint16_t j = 0; j < m->call.n_invited; j++) if (m->call.invited[j] == uid) return 1;
+    return 0;
+}
+
 void ocg_calls_draw_newcall(ocg_gfx *rt, const oca_model *m, ocg_rectf body) {
     g_nc_btn_from = ocg_msgtext_n_call_btns();
     newcall_preview_tick();
@@ -1847,6 +2322,7 @@ void ocg_calls_draw_newcall(ocg_gfx *rt, const oca_model *m, ocg_rectf body) {
     if (g_cpick_q) {
         ocg_field_show(g_cpick_q, 1);
         ocg_field_draw(rt, g_cpick_q, ocg_draw_rf(qb.left + 32, qb.top, qb.right - 8, qb.bottom), OCG_COL_TEXT);
+        ocg_draw_control("call.pick.search", "Add people, a group or a channel", qb);   /* as a control (REQ-290): pressed, it takes the keys */
     }
     y = qb.bottom + 8;
     const char *q = g_cpick_q ? g_cpick_q->buf : "";
@@ -1872,7 +2348,7 @@ void ocg_calls_draw_newcall(ocg_gfx *rt, const oca_model *m, ocg_rectf body) {
     } else {
         /* People, then groups, then conversations, whose names hold it. */
         for (size_t i = 0; i < m->n_users && g_n_nc_res < 32; i++)
-            if (m->users[i].user_id != m->user_id &&
+            if (m->users[i].user_id != m->user_id && !(g_cpick_invite && in_or_asked(m, m->users[i].user_id)) &&
                 (newcall_match(m->users[i].name, q) || newcall_match(m->users[i].label, q))) {
                 g_nc_res[g_n_nc_res].kind = NCR_USER; g_nc_res[g_n_nc_res++].id = m->users[i].user_id;
             }
@@ -1940,7 +2416,7 @@ void ocg_calls_draw_newcall(ocg_gfx *rt, const oca_model *m, ocg_rectf body) {
         yy += 20;
         ocg_rectf lv = ocg_draw_rf(px0, yy, px1, yy + OCG_UIS(6));
         ocg_draw_fill_round(rt, lv, OCG_UIS(3), OCG_COL_INPUT);
-        float lw = pw * (float)g_nc_level / 32767.0f;
+        float lw = pw * level_shown(g_nc_level);
         if (lw > 0) ocg_draw_fill_round(rt, ocg_draw_rf(lv.left, lv.top, lv.left + lw, lv.bottom), OCG_UIS(3), CALL_SPEAKING);
         yy = lv.bottom + 10;
         const char *dl[3] = { "Microphone…", "Speaker…", "Camera…" };
@@ -2040,7 +2516,7 @@ void ocg_calls_draw_prejoin(ocg_gfx *rt, const oca_model *m, ocg_rectf body) {
     float yy = pv.bottom + 10;
     ocg_rectf lv = ocg_draw_rf(px0, yy, px1, yy + OCG_UIS(6));
     ocg_draw_fill_round(rt, lv, OCG_UIS(3), OCG_COL_INPUT);
-    float lw = g_pj_mic ? pw * (float)g_nc_level / 32767.0f : 0;
+    float lw = g_pj_mic ? pw * level_shown(g_nc_level) : 0;
     if (lw > 0) ocg_draw_fill_round(rt, ocg_draw_rf(lv.left, lv.top, lv.left + lw, lv.bottom), OCG_UIS(3), CALL_SPEAKING);
     yy = lv.bottom + 10;
     const char *dl[3] = { "Microphone…", "Speaker…", "Camera…" };
@@ -2056,9 +2532,9 @@ void ocg_calls_draw_prejoin(ocg_gfx *rt, const oca_model *m, ocg_rectf body) {
 }
 
 static void call_devices_refresh(void) {
-    g_call_nmics = ocv_audio_list(1, g_call_mics, CC_MAX_DEV);
+    g_call_nmics = ocg_plat_audio_list(1, g_call_mics, CC_MAX_DEV);
     if (g_call_nmics < 0) g_call_nmics = 0;
-    g_call_nspks = ocv_audio_list(0, g_call_spks, CC_MAX_DEV);
+    g_call_nspks = ocg_plat_audio_list(0, g_call_spks, CC_MAX_DEV);
     if (g_call_nspks < 0) g_call_nspks = 0;
     g_ncams = ocv_capture_list(g_cams, CC_MAX_DEV);
     if (g_ncams < 0) g_ncams = 0;
@@ -2168,6 +2644,9 @@ static const char *call_dev_id(const ocv_audio_device *d, int n, uint32_t h) {
     return NULL;
 }
 
+/* What the call's engine opened, by hash ([1] microphone, [0] speaker); 0 before. */
+static uint32_t g_dev_open_h[2];              /* what the call's engine opened, by hash; 0 before */
+
 static void call_engine_ensure(void) {
     if (g_call_engine) return;
     call_devices_refresh();
@@ -2176,11 +2655,134 @@ static void call_engine_ensure(void) {
     o.mic_id = call_dev_id(g_call_mics, g_call_nmics, ocg_prefs_call_mic_h());
     o.speaker_id = call_dev_id(g_call_spks, g_call_nspks, ocg_prefs_call_spk_h());
     o.noise_suppression = ocg_prefs_call_ns();
+    /* What it opens, by hash: the chosen device, or the default. */
+    g_dev_open_h[1] = o.mic_id ? ocg_ui_hash32(o.mic_id) : g_call_nmics ? ocg_ui_hash32(g_call_mics[0].id) : 0;
+    g_dev_open_h[0] = o.speaker_id ? ocg_ui_hash32(o.speaker_id) : g_call_nspks ? ocg_ui_hash32(g_call_spks[0].id) : 0;
     g_call_engine = occ_call_engine_new(&o);
+    if (g_call_engine) occ_call_engine_camera_blur(g_call_engine, ocg_prefs_call_blur());
 }
 
 /* The engine serves one client at a time -- there is one microphone. Joining
  * from another workspace leaves the call this one was in first. */
+/* ---- The preferred microphone and speaker ------------------------
+ * A preference missing, or there but not in use, is asked about before a call
+ * or voice input, and when it changes during a call: switch to it, carry on
+ * with the one in use this session, or make that one the preference. A pause,
+ * never a block. */
+static int      g_dev_session_ok[2];          /* [1] microphone, [0] speaker */
+static int      g_dev_last[2];                /* the last answer during a call */
+static uint64_t g_dev_poll_ms;
+static int      g_dev_due;                    /* bit 1 microphone, bit 0 speaker: a card to show */
+
+static int dev_state(int cap, uint32_t *sel_out, int *pref_at, char *cur_name, size_t cn) {
+    uint32_t pref = 0; const char *pname = "";
+    ocg_prefs_audio_pref(cap, &pref, &pname);
+    call_devices_refresh();
+    const ocv_audio_device *d = cap ? g_call_mics : g_call_spks;
+    int n = cap ? g_call_nmics : g_call_nspks;
+    uint32_t hs[CC_MAX_DEV], sel = cap ? ocg_prefs_call_mic_h() : ocg_prefs_call_spk_h();
+    int sel_here = 0, cur = -1;
+    *pref_at = -1;
+    for (int i = 0; i < n && i < CC_MAX_DEV; i++) {
+        hs[i] = ocg_ui_hash32(d[i].id);
+        if (hs[i] == sel) { sel_here = 1; cur = i; }
+        if (hs[i] == pref) *pref_at = i;
+    }
+    if (!sel_here) {
+        /* None chosen here: what the call opened, while there is one; else the
+         * default, which a call would open. */
+        uint32_t open = ocg_ui_call_here(ocg_ui_model()) ? g_dev_open_h[cap] : 0;
+        sel = n > 0 ? hs[0] : 0; cur = n > 0 ? 0 : -1;
+        for (int i = 0; open && i < n && i < CC_MAX_DEV; i++) if (hs[i] == open) { sel = open; cur = i; }
+    }
+    snprintf(cur_name, cn, "%s", cur >= 0 ? d[cur].name : "none");
+    *sel_out = sel;
+    return oca_audio_pref_check(pref, hs, n < CC_MAX_DEV ? n : CC_MAX_DEV, sel);
+}
+
+/* Asks, when it should, about one device; 1 always: the call goes on. */
+static int dev_ask(ocg_window *hwnd, int cap, int state, uint32_t sel, int pref_at, const char *cur) {
+    if (state != OCA_APREF_ABSENT && state != OCA_APREF_NOT_SELECTED) return 1;
+    uint32_t pref = 0; const char *pname = "";
+    ocg_prefs_audio_pref(cap, &pref, &pname);
+    const char *what = cap ? "microphone" : "speaker";
+    static char label[400], opts[400];
+    (void)what;
+    if (state == OCA_APREF_ABSENT) snprintf(label, sizeof label, "%s is not here. In use: %s.", pname, cur);
+    else                           snprintf(label, sizeof label, "%s is here. In use: %s.", pname, cur);
+    int sw = state == OCA_APREF_NOT_SELECTED && pref_at >= 0;
+    if (sw) snprintf(opts, sizeof opts, "Switch to %s|Continue with %s|Make %s my preference", pname, cur, cur);
+    else    snprintf(opts, sizeof opts, "Continue with %s|Make %s my preference", cur, cur);
+    ocg_text_field f[1] = { { OCG_FF_CHOICE, label, opts, "0" } };
+    if (!ocg_modal_form_dialog(hwnd, cap ? "Your preferred microphone" : "Your preferred speaker", f, 1)) { g_dev_session_ok[cap] = 1; return 1; }
+    int v = atoi(f[0].value) - (sw ? 0 : 1);
+    if (v == 0 && sw) ocg_calls_call_cmd(hwnd, (cap ? OCG_CC_MIC0 : OCG_CC_SPK0) + pref_at);   /* switch, live too */
+    else if (v == 1) g_dev_session_ok[cap] = 1;                                                 /* this session */
+    else if (v == 2) ocg_prefs_audio_pref_set(cap, sel, cur);                                    /* the new preference */
+    return 1;
+}
+
+void ocg_calls_device_check(ocg_window *hwnd, int speaker_too) {
+    for (int cap = 1; cap >= (speaker_too ? 0 : 1); cap--) {
+        if (g_dev_session_ok[cap]) continue;
+        uint32_t sel = 0; int at = -1; char cur[256];
+        int st = dev_state(cap, &sel, &at, cur, sizeof cur);
+        g_dev_last[cap] = st;
+        dev_ask(hwnd, cap, st, sel, at, cur);
+    }
+}
+
+/* During a call, every few seconds: a preferred device gone, or back while
+ * another is in use, is asked about again. */
+static void dev_poll(ocg_window *hwnd) {
+    uint64_t now = ocg_ui_now_ms();
+    if (now - g_dev_poll_ms < 3000) return;
+    g_dev_poll_ms = now;
+    for (int cap = 1; cap >= 0; cap--) {
+        uint32_t sel = 0; int at = -1; char cur[256];
+        int st = dev_state(cap, &sel, &at, cur, sizeof cur);
+        int was = g_dev_last[cap];
+        g_dev_last[cap] = st;
+        if (st != was && (st == OCA_APREF_ABSENT || st == OCA_APREF_NOT_SELECTED)) g_dev_due |= 1 << cap;
+    }
+    (void)hwnd;
+}
+
+/* During a call a dialog would stop the call view, so a change is a notice
+ * with one action: Switch when the preferred device is back, Make it my
+ * preference when it is gone and another is in use. */
+static int g_dev_notice_state[2];
+
+void ocg_calls_device_due_show(ocg_window *hwnd) {
+    (void)hwnd;
+    for (int cap = 1; cap >= 0; cap--) {
+        if (!(g_dev_due & (1 << cap))) continue;
+        g_dev_due &= ~(1 << cap);
+        uint32_t sel = 0, pref = 0; int at = -1; char cur[256]; const char *pname = "";
+        int st = dev_state(cap, &sel, &at, cur, sizeof cur);
+        ocg_prefs_audio_pref(cap, &pref, &pname);
+        g_dev_last[cap] = st;
+        g_dev_notice_state[cap] = st;
+        char text[400];
+        const char *what = cap ? "microphone" : "speaker";
+        if (st == OCA_APREF_NOT_SELECTED) {
+            snprintf(text, sizeof text, "Your preferred %s, %s, is here, but %s is in use.", what, pname, cur);
+            ocp_fb_show(ocg_feedback_fb(), OCP_FB_NOTICE, text, "Switch", OCG_FBA_DEVICE + cap, ocg_feedback_now());
+        } else if (st == OCA_APREF_ABSENT) {
+            snprintf(text, sizeof text, "Your preferred %s, %s, is not here. %s is in use.", what, pname, cur);
+            ocp_fb_show(ocg_feedback_fb(), OCP_FB_NOTICE, text, "Make it my preference", OCG_FBA_DEVICE + cap, ocg_feedback_now());
+        }
+    }
+}
+
+void ocg_calls_device_notice_act(ocg_window *hwnd, int cap) {
+    uint32_t sel = 0; int at = -1; char cur[256];
+    int st = dev_state(cap, &sel, &at, cur, sizeof cur);
+    if (st == OCA_APREF_NOT_SELECTED && at >= 0) ocg_calls_call_cmd(hwnd, (cap ? OCG_CC_MIC0 : OCG_CC_SPK0) + at);
+    else if (st == OCA_APREF_ABSENT) ocg_prefs_audio_pref_set(cap, sel, cur);
+    g_dev_last[cap] = dev_state(cap, &sel, &at, cur, sizeof cur);
+}
+
 static void call_claim(void) {
     call_engine_ensure();
     if (!g_call_engine || !ocg_ui_client()) return;
@@ -2255,6 +2857,7 @@ static void call_take_microphone(ocg_window *hwnd) {
 /* Join call `id`. A recorded one shows its notice first (CALLS.md §8): its
  * Join joins, and says the recording was seen. */
 static void call_join_id(ocg_window *hwnd, uint64_t id, int seen) {
+    ocg_calls_device_check(hwnd, 1);   /* the preferred devices, asked about first */
     const oca_model *m = ocg_ui_model();
     if (!ocg_ui_client() || !id || !m) return;
     /* Every join goes through the pre-join screen; its Join comes back here. */
@@ -2294,10 +2897,16 @@ static int call_candidates(const oca_model *m, const oca_channel *c, uint64_t *o
  * `ch` (0: from anywhere else) with its subject, or to invite more to the call
  * one is in. `cand` are the suggestions, the first `room` of them asked; then
  * those called lately. Starting, the camera and microphone are previewed. */
+static uint64_t g_cpick_thread;   /* started from a thread: its root (REQ-304), else 0 */
+
 static void call_pick_open(ocg_window *hwnd, uint64_t ch, int invite, const uint64_t *cand, int n, int room) {
+    /* A new call's devices, asked about before its picker: a card cannot
+     * open over the picker as it closes. */
+    if (!invite) ocg_calls_device_check(hwnd, 1);
     const oca_model *m = ocg_ui_model();
     ocg_ui_modal_enter(hwnd, ocg_ui_cpick_open_ref());
     g_cpick_from = ch;
+    g_cpick_thread = 0;                /* a thread's start sets it after */
     g_cpick_invite = invite;
     g_cpick_msg[0] = '\0';
     g_cpick_n = n < OCG_CC_MAX_PICK ? n : OCG_CC_MAX_PICK;
@@ -2334,6 +2943,11 @@ void ocg_calls_call_start_here(ocg_window *hwnd, uint64_t ch) {
     if (oca_model_call_from(m, ch)) { ocg_calls_call_join_here(hwnd, ch); return; }
     const oca_channel *c = oca_model_channel((oca_model *)m, ch);
     if (!c) return;
+    if (!oca_model_may_call(m, ch)) {   /* the channel keeps it to some, or to nobody (REQ-301) */
+        ocg_feedback_failed(c->call_policy == OCW_CALLS_NOBODY ? "Calls can't be started from this channel."
+                                                               : "Only this channel's managers and admins can start calls here.");
+        return;
+    }
     if (c->kind != OCW_CHANNEL_KIND_DM && (m->chanmem_channel != ch || m->chanmem_loading)) {
         if (m->chanmem_channel != ch) oca_client_list_members(ocg_ui_client(), ch);
         g_call_start_pending = ch;
@@ -2365,14 +2979,70 @@ void ocg_calls_call_start_here(ocg_window *hwnd, uint64_t ch) {
     ocg_calls_call_open_view(hwnd, 0);
 }
 
+/* From a thread (REQ-304): the picker, its subject the root's first line and
+ * the thread's people ticked, the most recent first, as many as the call
+ * holds; the call's message goes in the thread. */
+void ocg_calls_call_start_thread(ocg_window *hwnd, uint64_t ch, uint64_t root) {
+    const oca_model *m = ocg_ui_model();
+    if (!m || !ch || !root) return;
+    if (oca_model_call_from(m, ch)) { ocg_calls_call_join_here(hwnd, ch); return; }
+    const oca_channel *c = oca_model_channel((oca_model *)m, ch);
+    const oca_msg *rm = c ? ocg_ui_find_msg(c, root) : NULL;
+    uint64_t cand[OCG_CC_MAX_PICK];
+    int n = 0;
+    for (size_t i = m->n_thread_msgs + 1; i-- > 0 && n < OCG_CC_MAX_PICK; ) {
+        uint64_t u = i == 0 ? (rm ? rm->author_id : 0) : m->thread_msgs[i - 1].author_id;
+        int dup = !u || u == m->user_id;
+        for (int k = 0; k < n && !dup; k++) dup = cand[k] == u;
+        if (!dup) cand[n++] = u;
+    }
+    int room = (m->call_max ? m->call_max : 10) - 1;
+    call_pick_open(hwnd, ch, 0, cand, n, room);
+    g_cpick_thread = root;
+    if (g_cpick_subject) {
+        char subject[OCW_CALL_SUBJECT_MAX + 1] = "";
+        const char *b = rm && rm->body ? rm->body : "";
+        size_t k = strcspn(b, "\n");
+        if (k > OCW_CALL_SUBJECT_MAX) k = OCW_CALL_SUBJECT_MAX;
+        while (k > 0 && ((unsigned char)b[k] & 0xC0) == 0x80) k--;   /* not inside a character */
+        memcpy(subject, b, k); subject[k] = '\0';
+        if (!subject[0]) call_subject_suggest(m, ch, subject, sizeof subject);
+        ocg_field_set(g_cpick_subject, subject);
+        ocg_field_select_all(g_cpick_subject);
+    }
+}
+
 void ocg_calls_call_start_confirmed(ocg_window *hwnd, uint64_t ch) {
     g_call_start_ok = 1;
     ocg_calls_call_start_here(hwnd, ch);
     g_call_start_ok = 0;
 }
 
+/* The automatic "In a call" status (oca_auto_status_call): as this client
+ * joins and leaves a call, set it when there is no status of the person's own,
+ * and clear only the one set here. */
+static void auto_status_tick(const oca_model *m) {
+    static int was_in, auto_set;
+    if (!m || !ocg_ui_client() || !m->authed) return;
+    int in = m->in_call != 0;
+    if (in == was_in) return;
+    was_in = in;
+    const char *em = "", *tx = "";
+    for (size_t i = 0; i < m->n_users; i++)
+        if (m->users[i].user_id == m->user_id) { em = m->users[i].status_emoji; tx = m->users[i].status_text; break; }
+    int act = oca_auto_status_call(in, em, tx, ocg_prefs_status_in_call(), auto_set);
+    if (act == OCA_AUTO_STATUS_SET) { oca_client_set_status(ocg_ui_client(), OCA_AUTO_STATUS_EMOJI, OCA_AUTO_STATUS_TEXT, 0); auto_set = 1; }
+    else if (act == OCA_AUTO_STATUS_CLEAR) { oca_client_set_status(ocg_ui_client(), "", "", 0); auto_set = 0; }
+    else if (!in) auto_set = 0;
+}
+
 void ocg_calls_call_tick(ocg_window *hwnd) {
+    auto_status_tick(ocg_ui_model());
+    /* Blur background, however it was last chosen: the call's settings,
+     * Preferences, or Preferences cancelled. */
+    if (g_call_engine) occ_call_engine_camera_blur(g_call_engine, ocg_prefs_call_blur());
     const oca_model *m = ocg_ui_model();
+    if (m && ocg_ui_call_here(m) && !ocg_ui_modal_open()) dev_poll(hwnd);   /* */
     if (g_call_start_pending && m && m->chanmem_channel == g_call_start_pending && !m->chanmem_loading)
         ocg_calls_call_start_here(hwnd, g_call_start_pending);
     /* The talk key held when the call ended lets go of nothing. */
@@ -2509,6 +3179,30 @@ void ocg_calls_call_tick(ocg_window *hwnd) {
             }
         }
     }
+    /* Back in after a rejoin that turned the camera on again (the daemon was
+     * told already): the engine opens it, and if it cannot, the daemon is told
+     * it is off after all. While a retry waits, the countdown is redrawn each
+     * second. */
+    {
+        static const oca_model *cam_m;
+        static uint32_t cam_seq;
+        if (m && m != cam_m) { cam_m = m; cam_seq = m->call_cam_seq; }
+        if (m && m->call_cam_seq != cam_seq) {
+            cam_seq = m->call_cam_seq;
+            if (ocg_ui_call_here(m) && g_call_engine && !g_cam_on) {
+                call_devices_refresh();
+                int w, h, fps;
+                ocg_plat_camera_limits(&w, &h, &fps);
+                if (occ_call_engine_camera_start(g_call_engine, cam_dev_id(), w, h, fps) == 0) g_cam_on = 1;
+                else oca_client_call_camera(ocg_ui_client(), m->call.call_id, 0);
+            }
+        }
+        static uint64_t shown_s;
+        if (call_back_here(m) && m->call_rejoin_next_ms) {
+            uint64_t s_now = ocg_ui_now_ms() / 1000;
+            if (s_now != shown_s) { shown_s = s_now; ocg_ui_invalidate(); }
+        }
+    }
     /* Joined from the pre-join screen: muted, and the camera on, as it chose. */
     if (g_pj_apply_id && ocg_ui_call_here(m) && m->call.call_id == g_pj_apply_id && g_call_engine) {
         if (g_pj_apply_mute) occ_call_engine_set_mute(g_call_engine, 1);
@@ -2526,6 +3220,36 @@ void ocg_calls_call_tick(ocg_window *hwnd) {
         g_call_err_seq = m->call_error_seq;
         g_call_err_at = ocg_ui_now_ms();
         if (m->call_error == OCW_ERR_CALL_FULL) ocg_a11y_announce("The call is full");
+        if (m->call_error == OCW_ERR_SHARE_LIMIT && g_share_on) {
+            /* Refused at the cap: this share never began (REQ-161). */
+            ocg_calls_share_end(0);
+            ocg_feedback_failed("Four people are sharing already. You can share once one of them stops.");
+        }
+    }
+    /* Someone else's hand going up is said, once a raising (CALLS.md §5.8). */
+    if (m && g_call_engine && ocg_ui_call_here(m)) {
+        static uint64_t up_seen[32];
+        static int n_up_seen;
+        static occ_call_stats hs;
+        memset(&hs, 0, sizeof hs);
+        occ_call_engine_stats(g_call_engine, &hs);
+        uint64_t now_up[32];
+        int n_now = 0;
+        for (int k = 0; k < hs.n_peers && n_now < 32; k++) {
+            if (!hs.peers[k].hand) continue;
+            uint64_t u = hs.peers[k].user_id;
+            now_up[n_now++] = u;
+            int was = 0;
+            for (int j = 0; j < n_up_seen; j++) was |= up_seen[j] == u;
+            if (!was) {
+                char t[160];
+                const char *nm = oca_model_user_name(m, u);
+                snprintf(t, sizeof t, "%s raised their hand", nm && nm[0] ? nm : "Someone");
+                ocg_a11y_announce(t);
+            }
+        }
+        memcpy(up_seen, now_up, (size_t)n_now * sizeof now_up[0]);
+        n_up_seen = n_now;
     }
     /* Getting back into a call (PROTOCOL.md §5.17): said as it starts, and how
      * it ended -- each once, and only for the model they happened in. */
@@ -2543,6 +3267,7 @@ void ocg_calls_call_tick(ocg_window *hwnd) {
         }
     }
     if (m) share_tick(hwnd);
+    tr_tick(hwnd, m);
     if (m) cam_tick();
     /* Out of the call, no picture of anyone is kept. */
     if (!ocg_ui_call_here(m) && g_cam_pics_held) cam_pics_clear();
@@ -2650,12 +3375,12 @@ void ocg_calls_pdm_cmd(ocg_window *hwnd, int cmd) {
     const oca_channel *c = ocg_ui_sel() ? oca_model_channel(m, ocg_ui_sel()) : NULL;
     oca_pdm_view *v = c && c->e2e ? oca_model_pdm(m, c->channel_id) : NULL;
     if (!v) return;
-    char body[400], rows[80];
-    /* The twelve groups as three rows of four, as they are compared aloud. */
+    char body[480], rows[80];
+    /* The seven words as two rows, four and three, as they are read aloud. */
     {
         size_t o = 0; int g = 0;
         for (const char *p = v->safety; *p && o + 2 < sizeof rows; p++) {
-            if (*p == ' ') { rows[o++] = (++g % 4 == 0) ? '\n' : ' '; continue; }
+            if (*p == ' ') { rows[o++] = (++g == 4) ? '\n' : ' '; continue; }
             rows[o++] = *p;
         }
         rows[o] = '\0';
@@ -2669,15 +3394,15 @@ void ocg_calls_pdm_cmd(ocg_window *hwnd, int cmd) {
         ocg_composer_layout_composer(hwnd);
         break;
     case OCG_PD_SAFETY:
-        snprintf(body, sizeof body, "%s\n\nThe same twelve groups should show on %s's device. Compare them in "
-                 "person or on a call: if they match, no one is in the middle.", rows,
-                 oca_model_user_name(m, v->peer));
-        ocg_modal_confirm_open(hwnd, OCG_CONF_PDM_SAFETY, v->id, "Safety number", body, "Done");
+        snprintf(body, sizeof body, "%s\n\nThe same seven words should show on %s's device. Compare every "
+                 "word, in person or on a call, not only the first few: if they all match, no one is in the middle.",
+                 rows, oca_model_user_name(m, v->peer));
+        ocg_modal_confirm_open(hwnd, OCG_CONF_PDM_SAFETY, v->id, "Safety words", body, "Done");
         break;
     case PD_TRUST:
-        snprintf(body, sizeof body, "%s\n\nTrust this key only if %s's device shows the same number.",
-                 rows, oca_model_user_name(m, v->peer));
-        ocg_modal_confirm_open(hwnd, OCG_CONF_PDM_TRUST, v->id, "Compare the safety number", body, "They match: trust");
+        snprintf(body, sizeof body, "%s\n\nTrust this key only if %s's device shows the same seven words, "
+                 "every one of them.", rows, oca_model_user_name(m, v->peer));
+        ocg_modal_confirm_open(hwnd, OCG_CONF_PDM_TRUST, v->id, "Compare the safety words", body, "They match: trust");
         break;
     }
     ocg_ui_invalidate();
@@ -2694,7 +3419,10 @@ void ocg_calls_pdm_tick(ocg_window *hwnd) {
     if (m->pdm_refused_seq != refused_seq) {
         refused_seq = m->pdm_refused_seq;
         char t[200];
-        snprintf(t, sizeof t, "Couldn't start an encrypted conversation with %s: they need to be signed in.",
+        /* One sentence for every refusal, as the daemon gives one answer: true
+         * whether they are signed out, block you or take no new DMs, and
+         * saying nothing of which. */
+        snprintf(t, sizeof t, "Couldn't start an encrypted conversation with %s. They may not be signed in.",
                  oca_model_user_name(m, m->pdm_refused_peer));
         ocg_feedback_failed(t);
         g_pdm_ask_peer = 0;
@@ -2746,6 +3474,12 @@ void ocg_calls_pdm_tick(ocg_window *hwnd) {
 }
 
 void ocg_calls_call_cmd(ocg_window *hwnd, int cmd) {
+    if (cmd >= OCG_CC_REACT0 && cmd < OCG_CC_REACT0 + OCC_N_REACTIONS) {
+        if (g_call_engine && occ_call_engine_react(g_call_engine, cmd - OCG_CC_REACT0) != 0)
+            ocg_feedback_failed("One reaction a second.");
+        ocg_ui_invalidate();
+        return;
+    }
     if (cmd >= OCG_PD_FIRST && cmd <= OCG_PD_LAST) { ocg_calls_pdm_cmd(hwnd, cmd); return; }
     const oca_model *m = ocg_ui_model();
     if (!m) return;
@@ -2961,6 +3695,32 @@ void ocg_calls_call_cmd(ocg_window *hwnd, int cmd) {
         call_pick_open(hwnd, c ? c->channel_id : 0, 1, keep, k, 0);
         break;
     }
+    case OCG_CC_TRANSCRIBE: {
+        const oca_model *tm = ocg_ui_model();
+        if (tm && ocg_ui_call_here(tm))
+            oca_client_call_transcribe(ocg_ui_client(), tm->call.call_id, tm->call.tr_on ? OCW_TRANSCRIBE_STOP : OCW_TRANSCRIBE_START);
+        break;
+    }
+    case OCG_CC_TRANSCRIBE_ME: {
+        const oca_model *tm = ocg_ui_model();
+        if (!tm || !ocg_ui_call_here(tm) || !tm->call.tr_on) break;
+        int me = 0;
+        for (int i = 0; i < tm->call.n_tr_consent; i++) if (tm->call.tr_consent[i] == tm->user_id) me = 1;
+        oca_client_call_transcribe(ocg_ui_client(), tm->call.call_id, me ? OCW_TRANSCRIBE_REFUSE : OCW_TRANSCRIBE_ALLOW);
+        break;
+    }
+    case OCG_CC_CAPTIONS:
+        ocg_prefs_call_captions_set(!ocg_prefs_call_captions());
+        ocg_prefs_save();
+        break;
+    case OCG_CC_BLUR: {   /* off, light, medium, heavy, and round again */
+        char say[48];
+        ocg_prefs_call_blur_set((ocg_prefs_call_blur() + 1) % OCC_BLUR_COUNT);
+        if (g_call_engine) occ_call_engine_camera_blur(g_call_engine, ocg_prefs_call_blur());
+        snprintf(say, sizeof say, "Blur background: %s", ocg_prefs_blur_name[ocg_prefs_call_blur()]);
+        ocg_a11y_announce(say);
+        call_prefs_changed();
+        break; }
     case OCG_CC_NS:
         ocg_prefs_call_ns_set(!ocg_prefs_call_ns());
         if (g_call_engine) occ_call_engine_set_noise_suppression(g_call_engine, ocg_prefs_call_ns());
@@ -2975,6 +3735,9 @@ void ocg_calls_call_cmd(ocg_window *hwnd, int cmd) {
         else ocg_calls_call_start_here(hwnd, ocg_ui_sel());
         break;
     case OCG_CC_PLUS: call_open_conv_menu(hwnd); return;
+    case OCG_CC_THREAD:
+        if (m->thread_open) ocg_calls_call_start_thread(hwnd, m->thread_channel, m->thread_parent);
+        break;
     case OCG_CC_OPEN:
         if (in || call_back_here(m)) ocg_calls_call_open_view(hwnd, m->call.call_id);
         break;
@@ -2999,7 +3762,10 @@ void ocg_calls_call_cmd(ocg_window *hwnd, int cmd) {
         ocg_ui_close_overlays();                                   /* the preview lets the devices go first */
         call_take_microphone(hwnd);
         call_claim();
-        oca_client_call_start(ocg_ui_client(), from, subject, uids, n);
+        uint64_t root = g_cpick_thread;
+        g_cpick_thread = 0;
+        if (root) oca_client_call_start_thread(ocg_ui_client(), from, root, subject, uids, n);
+        else      oca_client_call_start(ocg_ui_client(), from, subject, uids, n);
         ocg_calls_call_open_view(hwnd, 0);                            /* the call's own id comes with it */
         break;
     }
@@ -3015,14 +3781,66 @@ void ocg_calls_call_cmd(ocg_window *hwnd, int cmd) {
     case OCG_CC_SHARE_FULL:
         g_share_full = share_other(m) ? !g_share_full : 0;
         break;
+    case OCG_CC_SHARE_DRAW:
+        if (g_call_engine) {
+            int on = !occ_call_engine_my_drawing(g_call_engine);
+            occ_call_engine_set_drawing(g_call_engine, on);
+            ocg_a11y_announce(on ? "Drawing allowed" : "Drawing turned off");
+        }
+        break;
     case OCG_CC_SHARE_ACTUAL:
         g_share_actual = !g_share_actual;
         g_share_sx = g_share_sy = 0;
         break;
+    case OCG_CC_SHAREPICK0: case OCG_CC_SHAREPICK0 + 1: case OCG_CC_SHAREPICK0 + 2: case OCG_CC_SHAREPICK_LAST: {
+        /* Another's screen to see: the core tells the engine and the relay. */
+        const oca_model *pm = ocg_ui_model();
+        uint64_t sh[OCW_MAX_CALL_SHARERS];
+        int nsh = pm ? share_others(pm, sh) : 0, k = cmd - OCG_CC_SHAREPICK0;
+        if (k < nsh) {
+            g_share_pick = sh[k];
+            oca_client_call_watch_share(ocg_ui_client(), pm->call.call_id, sh[k]);
+            ocg_ui_invalidate();
+        }
+        break;
+    }
     case OCG_CC_CAMERA:
         cam_set(!g_cam_on);
         break;
     case OCG_CC_CAMMENU: call_open_camera_menu(); return;
+    case OCG_CC_HAND:
+        if (g_call_engine) {
+            int up = !occ_call_engine_hand(g_call_engine);
+            occ_call_engine_set_hand(g_call_engine, up);
+            ocg_a11y_announce(up ? "Hand raised" : "Hand lowered");
+        }
+        break;
+    case OCG_CC_REACT: {
+        /* The six, and Be right back, opening upward from the button. */
+        ocg_menu_n_mi_set(0);
+        OCG_MI_ITEM(OCG_CC_HAND, g_call_engine && occ_call_engine_hand(g_call_engine) ? "Lower hand" : "Raise hand");
+        OCG_MI_SECTION("REACT");
+        for (int i = 0; i < OCC_N_REACTIONS; i++) OCG_MI_ITEM(OCG_CC_REACT0 + i, OCC_REACTIONS[i]);
+        OCG_MI_SECTION("STATUS");
+        OCG_MI_ITEM(OCG_CC_BRB, g_call_engine && occ_call_engine_brb(g_call_engine) ? "I'm back" : "Be right back");
+        ocg_rectf field = ocg_draw_rf(0, 0, 0, 0);
+        for (int i = 0; i < ocg_msgtext_n_call_btns(); i++) if (ocg_msgtext_call_btns()[i].cmd == OCG_CC_REACT) field = ocg_msgtext_call_btns()[i].r;
+        ocg_ui_menu_set(OCG_MENU_SECTION); ocg_menu_headerblock_set(0); ocg_menu_hover_set(-1);
+        ocg_menu_w_set(OCG_UIS(200));
+        float h = 12; for (int i = 0; i < ocg_menu_n_mi(); i++) h += ocg_menu_item_h(ocg_menu_mi()[i].kind);
+        ocg_menu_x_set(field.left);
+        ocg_menu_y_set(field.top - 4 - h);
+        if (ocg_menu_y() < 8) ocg_menu_y_set(8);
+        ocg_ui_invalidate();
+        return;
+    }
+    case OCG_CC_BRB:
+        if (g_call_engine) {
+            int on = !occ_call_engine_brb(g_call_engine);
+            occ_call_engine_set_brb(g_call_engine, on);
+            ocg_a11y_announce(on ? "Be right back" : "You're back");
+        }
+        break;
     case OCG_CC_LAYOUT:
         ocg_prefs_call_layout_set(!ocg_prefs_call_layout());
         ocg_a11y_announce(ocg_prefs_call_layout() ? "Speaker view" : "Grid view");
@@ -3155,6 +3973,62 @@ void ocg_calls_share_end(int tell) {
 }
 
 /* Once a tick, from ocg_calls_call_tick: what the engine and the daemon say about sharing. */
+/* A call's transcript (REQ-306, CALLS.md §8.5): this device's part in it. Its
+ * speech goes while it consents and not a frame longer; someone else's start
+ * asks it once a run; and each start and stop is said. */
+static ocvo_calltr *g_tr;
+static uint64_t     g_tr_call;
+
+static void tr_send(void *ctx, uint8_t mode, uint64_t ch, uint64_t root, const int16_t *pcm, size_t n) {
+    oca_client_stt_send((oca_client *)ctx, mode, ch, root, pcm, n);
+}
+
+static void tr_heard(void *ctx, const int16_t *frame) { ocvo_calltr_frame(ctx, frame); }
+
+static void tr_stop_local(void) {
+    if (!g_tr) return;
+    if (g_call_engine) occ_call_engine_set_heard(g_call_engine, NULL, NULL);   /* no frame reaches it after */
+    ocvo_calltr_free(g_tr);
+    g_tr = NULL;
+    g_tr_call = 0;
+}
+
+static void tr_tick(ocg_window *hwnd, const oca_model *m) {
+    static int was_on, asked;
+    int in = m && ocg_ui_call_here(m) && ocg_ui_call_client() == ocg_ui_client();
+    int on = in && m->call.tr_on, mine = 0;
+    for (int i = 0; on && i < m->call.n_tr_consent; i++) if (m->call.tr_consent[i] == m->user_id) mine = 1;
+    if (mine && g_call_engine && (!g_tr || g_tr_call != m->call.call_id)) {
+        tr_stop_local();
+        g_tr = ocvo_calltr_new(tr_send, ocg_ui_call_client(), m->call.call_id, m->stt_max_ms);
+        if (g_tr) {
+            g_tr_call = m->call.call_id;
+            occ_call_engine_set_heard(g_call_engine, tr_heard, g_tr);
+        }
+    } else if (!mine && g_tr) {
+        tr_stop_local();
+    }
+    static int showing;
+    int now_showing = captions_showing(m);
+    if (showing || now_showing) ocg_ui_invalidate();      /* they come, fade and go by the clock */
+    showing = now_showing;
+    if (on != was_on) {
+        ocg_a11y_announce(on ? "This call is being transcribed" : "Transcription stopped");
+        was_on = on;
+        asked = 0;
+    }
+    if (on && !mine && !asked && m->call.tr_by != m->user_id && !ocg_ui_modal_open()) {
+        asked = 1;
+        const char *bn = oca_model_user_name(m, m->call.tr_by);
+        char body[400];
+        snprintf(body, sizeof body, "%s started transcribing this call. If you allow it, what you say from now on is "
+                 "written down, and the transcript is posted in the call's chat when it stops. Speech of anyone who "
+                 "does not allow it is never sent.", (bn && bn[0]) ? bn : "Someone");
+        ocg_modal_confirm_open(hwnd, OCG_CONF_CALL_TRANSCRIBE, m->call.call_id, "Allow your speech to be transcribed?", body,
+                               "Allow");
+    }
+}
+
 static void share_tick(ocg_window *hwnd) {
     const oca_model *m = ocg_ui_model();
     int in = ocg_ui_call_here(m);
@@ -3171,20 +4045,33 @@ static void share_tick(ocg_window *hwnd) {
         if (!in) {
             ocg_calls_share_end(0);                              /* the call is over for this device */
         } else if (st.share_taken) {
-            /* Someone took over: one sharer at a time. */
-            const char *sn = oca_model_user_name(m, m->call.sharer);
-            char t[160];
-            snprintf(t, sizeof t, "%s is sharing now, so your screen is no longer shared.", (sn && sn[0]) ? sn : "Someone");
+            /* The daemon no longer lists this share. */
             ocg_calls_share_end(0);
-            ocg_feedback_confirm(t);
+            ocg_feedback_confirm("Your screen is no longer shared.");
         } else if (st.share_state == 0) {
             ocg_calls_share_end(1);                              /* the source went away, or never opened */
             g_share_err_until = ocg_ui_now_ms() + 8000;
             ocg_feedback_failed("Screen sharing stopped.");
         } else {
             ocg_bars_shareborder_place();                       /* a shared window moves */
+            static occ_stroke st_mine[OCC_STROKES_MAX];
+            uint64_t now = 0;
+            int nst = occ_call_engine_my_strokes(g_call_engine, st_mine, OCC_STROKES_MAX, &now);
+            ocg_bars_shareover_tick(g_call_engine && occ_call_engine_my_drawing(g_call_engine), st_mine, nst, now);
         }
     }
+    /* The share shown changed: its picture starts over. */
+    static uint64_t shown_seen;
+    uint64_t shown = in ? share_other(m) : 0;
+    if (shown != shown_seen) {
+        share_tex_drop();
+        g_share_full = 0;
+        g_share_actual = 0;
+        g_share_sx = g_share_sy = 0;
+        shown_seen = shown;
+        ocg_ui_invalidate();
+    }
+    if (!in) g_share_pick = 0;
     uint64_t sharer = in ? m->call.sharer : 0;
     if (sharer != g_share_seen) {
         if (sharer && sharer != m->user_id) {
@@ -3228,7 +4115,7 @@ void ocg_calls_draw_share_full(ocg_gfx *rt, const oca_model *m, float W, float H
 
 void ocg_calls_notify_call(const char *title, const char *body, const char *source,
                         uint64_t ws_slot, uint64_t channel_id) {
-    int snd = ocg_prefs_snd_muted() ? OCG_SNDV_SILENT : ocg_notify_snd_choice()[OCG_OCSND_CALL];
+    int snd = ocg_prefs_snd_muted() ? OCG_SNDV_SILENT : ocg_prefs_snd_choice()[OCG_OCSND_CALL];
     if (ocg_prefs_pref_deliver() == OCG_DELIVER_OS && (ocp_osn_caps() & OCP_OSN_CAP_ACTIONS)) {
         char tag[64], grp[64], arg[96], ja[96], da[96];
         snprintf(tag, sizeof tag, "call%llu", (unsigned long long)channel_id);

@@ -46,6 +46,10 @@ void ocg_gfx_fill_round  (ocg_gfx *, ocg_gfx_rect r, float radius, uint32_t rgb,
 void ocg_gfx_stroke_round(ocg_gfx *, ocg_gfx_rect r, float radius, float w, uint32_t rgb, float a);
 void ocg_gfx_line        (ocg_gfx *, float x0, float y0, float x1, float y1,
                       float w, uint32_t rgb, float a);
+/* A convex polygon, its `n` corners in order as x,y pairs (DIPs): a chart's
+ * wedges and the bands of its areas. */
+void ocg_gfx_fill_poly(ocg_gfx *, const float *xy, int n, uint32_t rgb, float a);
+
 /* Center + radii, DIPs — presence dots, avatar discs, radio marks. */
 void ocg_gfx_ellipse       (ocg_gfx *, float cx, float cy, float rx, float ry,
                         uint32_t rgb, float a);

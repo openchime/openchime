@@ -438,6 +438,34 @@ static void test_hpke_vector(void) {
     CHECK(memcmp(back, pt, pl) == 0);
 }
 
+/* RFC 9180 Appendix A.1.1: the same suite, Base mode, at sequence number 0; and
+ * what anyone seals opens for its receiver alone, with its own info and aad. */
+static void test_hpke_base(void) {
+    uint8_t info[64], skE[32], pkE[32], skR[32], pkR[32], pt[64], aad[16], want[96], enc[32], ct[96], back[64], pk[32];
+    size_t il = unhex("4f6465206f6e2061204772656369616e2055726e", info, sizeof info);
+    unhex("52c4a758a802cd8b936eceea314432798d5baf2d7e9235dc084ab1b9cfa2f736", skE, 32);
+    unhex("37fda3567bdbd628e88668c3c8d7e97d1d1253b6d4ea6d44c150f741f1bf4431", pkE, 32);
+    unhex("4612c550263fc8ad58375df3f557aac531d26850903e55a9f23f21d8534e8ac8", skR, 32);
+    unhex("3948cfe0ad1ddb695d780e59077195da6c56506b027329794ab02bca80815c4d", pkR, 32);
+    size_t pl = unhex("4265617574792069732074727574682c20747275746820626561757479", pt, sizeof pt);
+    size_t al = unhex("436f756e742d30", aad, sizeof aad);
+    size_t wl = unhex("f938558b5d72f1a23810b4be2ab4f84331acc02fc97babc53a52ae8218a355a96d8770ac83d07bea87e13c512a", want, sizeof want);
+    CHECK(ocx_x25519_public(skE, pk) == 0 && memcmp(pk, pkE, 32) == 0 && ocx_x25519_public(skR, pk) == 0 && memcmp(pk, pkR, 32) == 0);
+    CHECK(wl == pl + OCX_HPKE_TAG_LEN && ocx_hpke_seal_base_with(skE, pkR, info, il, aad, al, pt, pl, enc, ct) == 0);
+    CHECK(memcmp(enc, pkE, 32) == 0 && memcmp(ct, want, wl) == 0);
+    CHECK(ocx_hpke_open_base(pkE, skR, info, il, aad, al, want, wl, back) == 0 && memcmp(back, pt, pl) == 0);
+    CHECK(ocx_hpke_seal_base(pkR, info, il, aad, al, pt, pl, enc, ct) == 0 && memcmp(enc, pkE, 32) != 0);
+    CHECK(ocx_hpke_open_base(enc, skR, info, il, aad, al, ct, wl, back) == 0 && memcmp(back, pt, pl) == 0);
+    CHECK(ocx_hpke_open_base(enc, skE, info, il, aad, al, ct, wl, back) != 0 && ocx_hpke_open_base(enc, skR, info, il - 1, aad, al, ct, wl, back) != 0);
+    aad[0] ^= 1;
+    CHECK(ocx_hpke_open_base(enc, skR, info, il, aad, al, ct, wl, back) != 0);
+    aad[0] ^= 1; ct[3] ^= 1;
+    CHECK(ocx_hpke_open_base(enc, skR, info, il, aad, al, ct, wl, back) != 0 && back[0] == 0);
+    /* Auth mode's sealing is not Base mode's. */
+    CHECK(ocx_hpke_seal_auth(pkR, skE, info, il, aad, al, pt, pl, enc, ct) == 0 && ocx_hpke_open_base(enc, skR, info, il, aad, al, ct, wl, back) != 0);
+    CHECK(ocx_hpke_open_base(enc, skR, info, il, aad, al, ct, 8, back) != 0);
+}
+
 /* Beyond the vector: a fresh seal opens; only the right receiver opens it; only
  * with the right sender's key; only for the same info and aad; not altered. */
 static void test_hpke_properties(void) {
@@ -492,6 +520,7 @@ int run_e2e_tests(void) {
     test_sframe_vector();
     test_sframe_replay();
     test_hpke_vector();
+    test_hpke_base();
     test_hpke_properties();
     return failures;
 }

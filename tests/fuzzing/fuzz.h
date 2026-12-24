@@ -31,6 +31,10 @@ int oc_fuzz_http(const uint8_t *data, size_t len);
 int oc_fuzz_ws(const uint8_t *data, size_t len);
 int oc_fuzz_proxy(const uint8_t *data, size_t len);
 int oc_fuzz_json(const uint8_t *data, size_t len);
+/* The HTTP API's request reader (docs/details/API.md), before any token is checked. */
+int oc_fuzz_webapi(const uint8_t *data, size_t len);
+/* A channel's RSS and Atom feeds, fetched from anywhere on the web (REQ-403). */
+int oc_fuzz_feed(const uint8_t *data, size_t len);
 int oc_fuzz_cbor(const uint8_t *data, size_t len);
 int oc_fuzz_jwt(const uint8_t *data, size_t len);
 int oc_fuzz_webauthn(const uint8_t *data, size_t len);
@@ -39,6 +43,10 @@ int oc_fuzz_idtoken(const uint8_t *data, size_t len);
 int oc_fuzz_image(const uint8_t *data, size_t len);
 /* The session state machine: the loop's dispatch and the writer (session.c). */
 int oc_fuzz_session(const uint8_t *data, size_t len);
+/* Apps (docs/details/APPS.md): a manifest, Block Kit, an uploaded package. */
+int oc_fuzz_manifest(const uint8_t *data, size_t len);
+int oc_fuzz_blocks(const uint8_t *data, size_t len);
+int oc_fuzz_apppkg(const uint8_t *data, size_t len);
 
 /* A frame the daemon wrote, read by the client's decoder for its type: that
  * decoder's ocw_result, or OC_FUZZ_NOT_SENT for a type the daemon never sends. */
@@ -474,6 +482,48 @@ static inline int oc_fuzz_decode_server(uint16_t type, const uint8_t *buf, size_
     case OCW_MSG_USER_LIST: { R(ocw_user_list_entry e); return ocw_decode_user_list(&p, e, OC_FUZZ_ROOM, &n16); }
     case OCW_MSG_INVITE_LIST: { R(ocw_invite_entry e); return ocw_decode_invite_list(&p, e, OC_FUZZ_ROOM, &n16); }
     case OCW_MSG_SEARCH_RESULTS: { R(ocw_search_result_entry e); return ocw_decode_search_results(&p, e, OC_FUZZ_ROOM, &n16, &b8); }
+    case OCW_MSG_MENTION_UNRESOLVED: { static ocw_mention_unresolved m; memset(&m, 0, sizeof m); return ocw_decode_mention_unresolved(&p, &m); }
+    case OCW_MSG_MENTION_UNRESOLVED_MORE: { static ocw_mention_unresolved_more m; memset(&m, 0, sizeof m); return ocw_decode_mention_unresolved_more(&p, &m); }
+    case OCW_MSG_ALT_TEXT: { static ocw_alt_text m; memset(&m, 0, sizeof m); return ocw_decode_alt_text(&p, &m); }
+    case OCW_MSG_BOOKMARKS: { static ocw_bookmarks m; memset(&m, 0, sizeof m); return ocw_decode_bookmarks(&p, &m); }
+    case OCW_MSG_DM_CONVERSION: { static ocw_dm_conversion m; memset(&m, 0, sizeof m); return ocw_decode_dm_conversion(&p, &m); }
+    case OCW_MSG_HEAVY_QUEUED: { static ocw_heavy_queued m; memset(&m, 0, sizeof m); return ocw_decode_heavy_queued(&p, &m); }
+    case OCW_MSG_TODO_ITEM: { static ocw_todo_item m; memset(&m, 0, sizeof m); return ocw_decode_todo_item(&p, &m); }
+    case OCW_MSG_RECAP: { static ocw_recap m; memset(&m, 0, sizeof m); return ocw_decode_recap(&p, &m); }
+    case OCW_MSG_SEARCH_CHANNEL_INFO: { static ocw_search_channel_info m; memset(&m, 0, sizeof m); return ocw_decode_search_channel_info(&p, &m); }
+    case OCW_MSG_FILE_ACCESS_INFO: { static ocw_file_access_info m; memset(&m, 0, sizeof m); return ocw_decode_file_access_info(&p, &m); }
+    case OCW_MSG_INVITEE_JOINED: { static ocw_invitee_joined m; memset(&m, 0, sizeof m); return ocw_decode_invitee_joined(&p, &m); }
+    case OCW_MSG_SNIPPET_EDITED: { static ocw_snippet_edited m; memset(&m, 0, sizeof m); return ocw_decode_snippet_edited(&p, &m); }
+    case OCW_MSG_SIDEBAR_SUGGESTIONS: { static ocw_sidebar_suggestions m; memset(&m, 0, sizeof m); return ocw_decode_sidebar_suggestions(&p, &m); }
+    case OCW_MSG_CALL_CAPTION: { static ocw_call_caption m; memset(&m, 0, sizeof m); return ocw_decode_call_caption(&p, &m); }
+    case OCW_MSG_EMAIL_PREFS: { static ocw_email_prefs m; memset(&m, 0, sizeof m); return ocw_decode_email_prefs(&p, &m); }
+    case OCW_MSG_MAIL_ADDRESS_INFO: { static ocw_mail_address_info m; memset(&m, 0, sizeof m); return ocw_decode_mail_address_info(&p, &m); }
+    case OCW_MSG_PREVIEW_PAGE_INFO: { static ocw_preview_page_info m; memset(&m, 0, sizeof m); return ocw_decode_preview_page_info(&p, &m); }
+    case OCW_MSG_APP_INFO: { static ocw_app_info m; memset(&m, 0, sizeof m); return ocw_decode_app_info(&p, &m); }
+    case OCW_MSG_APPS_END: { static ocw_apps_end m; memset(&m, 0, sizeof m); return ocw_decode_apps_end(&p, &m); }
+    case OCW_MSG_APP_SECRETS: { static ocw_app_secrets m; memset(&m, 0, sizeof m); return ocw_decode_app_secrets(&p, &m); }
+    case OCW_MSG_APP_REFUSED: { static ocw_app_refused m; memset(&m, 0, sizeof m); return ocw_decode_app_refused(&p, &m); }
+    case OCW_MSG_APP_CODE_INFO: { static ocw_app_code_info m; memset(&m, 0, sizeof m); return ocw_decode_app_code_info(&p, &m); }
+    case OCW_MSG_EPHEMERAL: { static ocw_ephemeral m; memset(&m, 0, sizeof m); return ocw_decode_ephemeral(&p, &m); }
+    case OCW_MSG_MESSAGE_BLOCKS: { static ocw_message_blocks m; memset(&m, 0, sizeof m); return ocw_decode_message_blocks(&p, &m); }
+    case OCW_MSG_APP_VIEW: { static ocw_app_view m; memset(&m, 0, sizeof m); return ocw_decode_app_view(&p, &m); }
+    case OCW_MSG_APP_HOOK: { static ocw_app_hook m; memset(&m, 0, sizeof m); return ocw_decode_app_hook(&p, &m); }
+    case OCW_MSG_APP_OPTIONS: { static ocw_app_options m; memset(&m, 0, sizeof m); return ocw_decode_app_options(&p, &m); }
+    case OCW_MSG_REMINDERS: { R(ocw_reminder_entry e); return ocw_decode_reminders(&p, e, OC_FUZZ_ROOM, &n16); }
+    case OCW_MSG_DELETED_FILES: { R(ocw_deleted_file e); return ocw_decode_deleted_files(&p, e, OC_FUZZ_ROOM, &n16); }
+    case OCW_MSG_LINKIFIERS: { R(ocw_linkifier_entry e); return ocw_decode_linkifiers(&p, e, OC_FUZZ_ROOM, &n16); }
+    case OCW_MSG_FILE_FOLDERS: { R(ocw_file_folder_entry e); return ocw_decode_file_folders(&p, e, OC_FUZZ_ROOM, &n16); }
+    case OCW_MSG_APP_DELEGATES: { R(ocw_app_delegate_entry e); return ocw_decode_app_delegates(&p, e, OC_FUZZ_ROOM, &n16); }
+    case OCW_MSG_APP_GRANTS: { R(ocw_app_grant_entry e); return ocw_decode_app_grants(&p, e, OC_FUZZ_ROOM, &n16); }
+    case OCW_MSG_SEARCH_EXCLUDED: { static uint64_t ids[OCW_MAX_SEARCH_EXCLUDED]; return ocw_decode_search_excluded(&p, ids, &n16); }
+    case OCW_MSG_MESSAGE_VERSIONS: { ocw_message_versions m; memset(&m, 0, sizeof m); R(ocw_message_version e); return ocw_decode_message_versions(&p, &m, e, OC_FUZZ_ROOM); }
+    case OCW_MSG_TODOS: { uint32_t n = 0; return ocw_decode_todos(&p, &n); }
+    case OCW_MSG_CALL_TRANSCRIPTION: { ocw_call_transcription m; memset(&m, 0, sizeof m); R(uint64_t e); return ocw_decode_call_transcription(&p, &m, e, OC_FUZZ_ROOM); }
+    case OCW_MSG_CHANNEL_FEEDS: { R(ocw_channel_feed_entry e); return ocw_decode_channel_feeds(&p, &id, e, OC_FUZZ_ROOM, &n16); }
+    case OCW_MSG_APP_COMMANDS: { R(ocw_app_command_entry e); return ocw_decode_app_commands(&p, &id, e, OC_FUZZ_ROOM, &n16); }
+    case OCW_MSG_APP_LINKS: { R(ocw_app_link_entry e); return ocw_decode_app_links(&p, &b8, e, OC_FUZZ_ROOM, &n16); }
+    case OCW_MSG_CONVERSATION_CLOSED: { ocw_set_closed m; memset(&m, 0, sizeof m); return ocw_decode_set_closed(&p, &m); }
+    case OCW_MSG_CLOCK_ADVANCE_DONE: { ocw_sync m; memset(&m, 0, sizeof m); return ocw_decode_sync(&p, &m); }   /* to a test, its hooks on */
     default:
         return OC_FUZZ_NOT_SENT;
     }

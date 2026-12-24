@@ -1,7 +1,12 @@
 /* The rail and the sidebar: workspaces, sections, channels and DMs, their
  * menus and colours. */
 
+#include "ocg/appviews.h"
+#include "ocg/checklist.h"
+#include "ocg/suggest.h"
+#include "ocg/split.h"
 #include "ocg/sidebar.h"
+#include "ocg/chprops.h"
 #include "ocg/admin.h"
 #include "ocg/calls.h"
 #include "ocg/dms.h"
@@ -108,6 +113,7 @@ void ocg_sidebar_draw_dm_list(ocg_gfx *rt, const oca_model *m, float h) {
     ocg_draw_lucide(rt, OCP_ICON_SQUARE_PEN, ocg_draw_rf(g_dm_compose_btn.left + 2, g_dm_compose_btn.top + 2,
                                            g_dm_compose_btn.right - 2, g_dm_compose_btn.bottom - 2),
                 OCG_COL_MUTED);
+    ocg_draw_control("dms.compose", "New message", g_dm_compose_btn);
 
     g_n_dmrows = 0;
     float y = OCG_EMOJI_HEADER_H + 6;
@@ -182,6 +188,11 @@ void ocg_sidebar_draw_dm_list(ocg_gfx *rt, const oca_model *m, float h) {
                   unread ? OCG_COL_TEXT : OCG_COL_FAINT);
 
         if (g_n_dmrows < (int)(sizeof g_dmrows / sizeof g_dmrows[0])) {
+            /* The row, reachable as Home's conversation rows are. */
+            char aid[40], nm2[300];
+            snprintf(aid, sizeof aid, "conv.%llu", (unsigned long long)best->channel_id);
+            snprintf(nm2, sizeof nm2, "%s, %s", label, prev[0] ? prev : "No messages yet");
+            ocg_draw_control(aid, nm2, row);
             g_dmrows[g_n_dmrows].r = row;
             g_dmrows[g_n_dmrows].cid = best->channel_id;
             g_n_dmrows++;
@@ -218,7 +229,7 @@ void ocg_sidebar_draw_later_sidebar(ocg_gfx *rt, const oca_model *m, float h) {
     ocg_files_draw_chan_column(rt, m, h, "Later", "All channels", OCP_ICON_BOOKMARK,
                      g_lchan, g_n_lchan, ocg_thread_later_chan(),
                      g_lchan_rows, &g_n_lchan_rows,
-                     "Channels appear here once you save something in them.", NULL);
+                     "Channels appear here once you save something in them.", NULL, 0);
 }
 
 void ocg_sidebar_draw_sidebar(ocg_gfx *rt, const oca_model *m, float h) {
@@ -239,11 +250,13 @@ void ocg_sidebar_draw_sidebar(ocg_gfx *rt, const oca_model *m, float h) {
     if (ocg_members_chrome_hover() == 2) ocg_draw_fill_round(rt, g_hdr_compose, OCG_R_CONTROL, OCG_COL_HOVER);
     ocg_draw_lucide(rt, OCP_ICON_SQUARE_PEN, ci,
                 ocg_members_chrome_hover() == 2 ? OCG_COL_TEXT : OCG_COL_MUTED);
+    ocg_draw_control("sidebar.compose", "New message", g_hdr_compose);
     float hdr_lim = g_hdr_compose.left;     /* the name and its chrome stop here */
     g_ws_hdr_btn = ocg_draw_rf(OCG_RAIL_W, 0, hdr_lim - 4, OCG_EMOJI_HEADER_H);
     if (ocg_members_chrome_hover() == 3)
         ocg_draw_fill_round(rt, ocg_draw_rf(g_ws_hdr_btn.left + 8, 10, g_ws_hdr_btn.right, OCG_EMOJI_HEADER_H - 10), OCG_R_CONTROL, OCG_COL_HOVER);
     char wsname[80]; ocg_ui_ws_display_name(m, wsname, sizeof wsname);
+    ocg_draw_control("sidebar.workspace", wsname, g_ws_hdr_btn);   /* opens the workspace menu */
     ocg_draw_text(rt, wsname, ocg_draw_display(), ocg_draw_rf(OCG_RAIL_W + 16, 0, hdr_lim - 22, OCG_EMOJI_HEADER_H), OCG_COL_TEXT);
     /* Chevron and connection dot both hug the NAME, in that order — the chevron
      * belongs to the name (it opens the workspace menu), and the dot is a status
@@ -266,6 +279,8 @@ void ocg_sidebar_draw_sidebar(ocg_gfx *rt, const oca_model *m, float h) {
          * does nothing is worse than no control. */
         g_ws_dot = live ? ocg_draw_rf(0, 0, 0, 0)
                         : ocg_draw_rf(dx - 4, OCG_EMOJI_HEADER_H / 2 - 12, dx + 14, OCG_EMOJI_HEADER_H / 2 + 12);
+        /* A control while it is one, as the pointer finds it: it was a hit-box alone. */
+        if (!live) ocg_draw_control("sidebar.reconnect", "Not connected: reconnect now", g_ws_dot);
     }
 
     /* "Find a conversation" box — a rounded container with a search glyph; the
@@ -274,6 +289,7 @@ void ocg_sidebar_draw_sidebar(ocg_gfx *rt, const oca_model *m, float h) {
      * numbers (ocg_header_find_box()), because two hand-kept copies is how the white box
      * ended up floating half out of its own border at large text. */
     ocg_field_search_box_draw(rt, ocg_header_find_box(), OCG_COL_INPUT);
+    ocg_draw_control("sidebar.find", "Find a conversation", ocg_header_find_box());
     if (ocg_field_find()) ocg_field_draw(rt, ocg_field_find(), ocg_field_search_text_box(ocg_header_find_box()), OCG_COL_TEXT);
     /* Unreads only: one chip, lit while on. Beside the find box because both
      * answer the same question — which conversations should this list show. */
@@ -292,6 +308,7 @@ void ocg_sidebar_draw_sidebar(ocg_gfx *rt, const oca_model *m, float h) {
          * about people — showing a starred #channel there would contradict the whole
          * reason that view exists. */
         o.collapsed[OCA_SB_STARRED] = 1;
+        o.collapsed[OCA_SB_PINNED] = 1;    /* the workspace's pins are channels too */
     }
     /* Sized to what the model actually holds — a fixed 512 was a silent cap on
      * how many conversations could appear, which a busy workspace would hit
@@ -307,6 +324,9 @@ void ocg_sidebar_draw_sidebar(ocg_gfx *rt, const oca_model *m, float h) {
     size_t nrows = oca_model_sidebar(m, &o, rows, rows_cap);
 
     float top = OCG_EMOJI_HEADER_H + 46, bot = h - ocg_calls_call_strip_h(m);
+    float cl_h = ocg_checklist_h(m);   /* the setup checklist, at the foot (checklist.h) */
+    float sg_h = cl_h > 0 ? 0 : ocg_suggest_h(m);   /* or the sections it could have (suggest.h) */
+    bot -= cl_h + sg_h;
     /* The "Empty" placeholders occupy rows too, so they count toward the scrollable
      * height — otherwise the list is short by one row per empty section and the last
      * conversation is unreachable, which is the old unreachable-conversation bug all over again. */
@@ -424,7 +444,14 @@ void ocg_sidebar_draw_sidebar(ocg_gfx *rt, const oca_model *m, float h) {
             const char *chev = oca_sb_collapsed_of(ocg_menu_sb(), r->section) ? "\xE2\x96\xB8" : "\xE2\x96\xBE";
             ocg_draw_text(rt, chev, ocg_draw_meta(), ocg_draw_rf(sx0 + 6, ry, sx0 + 22, ry + OCG_ROW_H), OCG_COL_MUTED);
             ocg_draw_text(rt, r->label, ocg_draw_meta(), ocg_draw_rf(sx0 + 22, ry, sx1 - 30, ry + OCG_ROW_H), OCG_COL_FAINT);
-            if (g_sb_hover_sec == r->section || g_sb_menu_sec == r->section) {
+            {   /* published, as a row is: pressed to collapse or expand */
+                char aid[48], nm[96];
+                snprintf(aid, sizeof aid, "sidebar.section.%d", r->section);
+                snprintf(nm, sizeof nm, "%s, %s", r->label, oca_sb_collapsed_of(ocg_menu_sb(), r->section) ? "collapsed" : "expanded");
+                ocg_draw_control(aid, nm, ocg_draw_rf(sx0 + 6, ry, sx1 - 30, ry + OCG_ROW_H));
+            }
+            /* A workspace folder has no menu: it is the operator's, collapsed by a click. */
+            if ((g_sb_hover_sec == r->section || g_sb_menu_sec == r->section) && oca_sb_folder_index(r->section) < 0) {
                 g_sb_kebab = ocg_draw_rf(sx1 - 26, ry + 4, sx1 - 6, ry + OCG_ROW_H - 4);
                 ocg_draw_meta()->align = ST_ALIGN_CENTER;
                 ocg_draw_text(rt, "\xE2\x8B\xAF", ocg_draw_meta(), g_sb_kebab, OCG_COL_MUTED);
@@ -442,8 +469,9 @@ void ocg_sidebar_draw_sidebar(ocg_gfx *rt, const oca_model *m, float h) {
                 (ri + 1 >= nrows || rows[ri + 1].is_header)) {
                 float ey = y; y += OCG_ROW_H;         /* the placeholder occupies a row */
                 if (!(ey + OCG_ROW_H < top || ey > bot))
-                    ocg_draw_text(rt, ocg_menu_sb()->find[0] ? "No matches"
-                                  : ocg_menu_sb()->unreads_only ? "All caught up" : "Empty", ocg_draw_meta_i(),
+                    ocg_draw_text(rt, o.find[0] ? "No matches"
+                                  : (ocg_menu_sb()->unreads_only || oca_sb_filter_of(ocg_menu_sb(), r->section) == OCA_SB_FILTER_UNREAD)
+                                    ? "All caught up" : "Empty", ocg_draw_meta_i(),
                               ocg_draw_rf(sx0 + 34, ey, sx1 - 12, ey + OCG_ROW_H), OCG_COL_FAINT);
             }
         } else {
@@ -451,7 +479,7 @@ void ocg_sidebar_draw_sidebar(ocg_gfx *rt, const oca_model *m, float h) {
              * conversation stays REMEMBERED while a pane (Drafts, New Message)
              * has the main area, but painting it selected then lit two rows at
              * once. */
-            int selected = (r->channel_id == ocg_ui_sel()) && ocg_ui_main_is_conversation();
+            int selected = ((r->channel_id == ocg_ui_sel()) && ocg_ui_main_is_conversation()) || ocg_sidebar_sel_has(r->channel_id);
             /* MUTED (REQ-137): the row de-emphasises and its badge goes.
              * This is what makes mute different from notification level "none" —
              * level silences the notification, mute also stops the conversation
@@ -507,9 +535,16 @@ void ocg_sidebar_draw_sidebar(ocg_gfx *rt, const oca_model *m, float h) {
                                      oca_model_dnd_of(m, r->peer_id));
                 }
             } else {
+                if (r->is_search) {
+                    /* A search channel: its own icon (SEARCH-CHANNELS.md). */
+                    float cy = ry + OCG_ROW_H / 2;
+                    ocg_draw_lucide(rt, OCP_ICON_SEARCH, ocg_draw_rf(sx0 + 12, cy - OCG_UIS(7), sx0 + 12 + OCG_UIS(14), cy + OCG_UIS(7)),
+                                    selected ? OCG_COL_TEXT : OCG_INK_ON(OCG_TH_FAINT, row_surface));
+                } else {
                 const char *mark = r->is_private ? "\xF0\x9F\x94\x92" : "#";
                 ocg_draw_text(rt, mark, ocg_draw_ui(), ocg_draw_rf(sx0 + 12, ry, sx0 + 34, ry + OCG_ROW_H),
                           selected ? OCG_COL_TEXT : OCG_INK_ON(OCG_TH_FAINT, row_surface));
+                }
             }
             /* A muted conversation's label is the faint tier, and on a hovered
              * or selected row that tier was under the floor (2.81:1 and worse).
@@ -591,21 +626,17 @@ void ocg_sidebar_draw_sidebar(ocg_gfx *rt, const oca_model *m, float h) {
         float ty = top + (trackh - th) * (g_sb_scroll / maxscroll);
         ocg_draw_fill_round(rt, ocg_draw_rf(sx1 + 2, ty, sx1 + 5, ty + th), OCG_R_PILL, OCG_COL_BORDER);
     }
+    if (cl_h > 0) ocg_checklist_draw(rt, m, ocg_draw_rf(sx0, bot, sx1 + 6, bot + cl_h));
+    ocg_suggest_draw(rt, m, ocg_draw_rf(sx0, bot, sx1 + 6, bot + sg_h));
     ocg_calls_draw_call_strip(rt, m, h);
 }
 
 void ocg_sidebar_opts_save(void) {
-    if (!ocg_ui_client()) return;
-    /* Bigger than the old 64: the encoding now carries up to 32 starred channel ids
-     *, and a truncated setting would silently drop stars. */
-    char enc[512];
-    oca_sidebar_opts_encode(ocg_menu_sb(), enc, sizeof enc);
-    oca_client_set_setting(ocg_ui_client(), OCG_SB_SETTING_KEY, enc);
+    ocg_menu_sb_save();
 }
 
 void ocg_sidebar_opts_load(const oca_model *m) {
-    const char *v = m ? oca_model_setting(m, OCG_SB_SETTING_KEY) : NULL;
-    if (v && v[0]) oca_sidebar_opts_parse(ocg_menu_sb(), v);
+    oca_sidebar_opts_load(ocg_menu_sb(), m);
 }
 
 void ocg_sidebar_open_section_menu(ocg_window *hwnd, int sec) {
@@ -624,9 +655,15 @@ void ocg_sidebar_open_section_menu(ocg_window *hwnd, int sec) {
         OCG_MI_SECTION(up);
     } else {
         OCG_MI_SECTION(sec == OCA_SB_CHANNELS ? "CHANNELS" :
-                   sec == OCA_SB_DMS ? "DIRECT MESSAGES" : "STARRED");
+                   sec == OCA_SB_DMS ? "DIRECT MESSAGES" : sec == OCA_SB_PINNED ? "PINNED" :
+                   sec == OCA_SB_PRIVATE ? "PRIVATE CHANNELS" : "STARRED");
     }
     OCG_MI_ITEM(SEC_CMD(sec, 0), oca_sb_collapsed_of(ocg_menu_sb(), sec) ? "Expand" : "Collapse");
+    if (sec == OCA_SB_PINNED) {   /* the workspace's order, not to be sorted or filtered */
+        ocg_ui_menu_set(OCG_MENU_SECTION); ocg_menu_headerblock_set(0); ocg_menu_hover_set(-1);
+        ocg_menu_x_set(OCG_RAIL_W + 24); ocg_menu_y_set(OCG_EMOJI_HEADER_H + 60); ocg_menu_w_set(236);
+        return;
+    }
     OCG_MI_SEP();
     OCG_MI_SECTION("SORT");
     static const char *SORTS[3] = { "A\xE2\x80\x93Z", "Recent activity", "Unread first" };
@@ -644,6 +681,18 @@ void ocg_sidebar_open_section_menu(ocg_window *hwnd, int sec) {
         char lbl[72];
         snprintf(lbl, sizeof lbl, "%s%s", oca_sb_filter_of(ocg_menu_sb(), sec) == i ? "\xE2\x9C\x93 " : "    ", FILTERS[i]);
         OCG_MI_ITEM(SEC_CMD(sec, 4 + i), lbl);
+    }
+    /* The sidebar's display options, the same in every section's menu. */
+    OCG_MI_SEP();
+    OCG_MI_SECTION("SHOW");
+    {
+        static const char *SHOWS[3] = { "Hide muted", "Private channels apart", "Mentions first" };
+        const uint8_t on[3] = { ocg_menu_sb()->hide_muted, ocg_menu_sb()->private_apart, ocg_menu_sb()->mentions_first };
+        for (int i = 0; i < 3; i++) {
+            char lbl[72];
+            snprintf(lbl, sizeof lbl, "%s%s", on[i] ? "\xE2\x9C\x93 " : "    ", SHOWS[i]);
+            OCG_MI_ITEM(SEC_CMD(sec, 9 + i), lbl);
+        }
     }
     /* A user-defined section can be renamed and removed; the built-ins cannot,
      * which is why these two live here rather than in the shared block above. */
@@ -711,8 +760,142 @@ static void colors_save(void) {
     oca_client_set_setting(ocg_ui_client(), OCG_COLORS_SETTING_KEY, enc);
 }
 
+/* ---- Several conversations at once: Ctrl- and Shift-click --------------------
+ * The selection is ids, in the order chosen; the anchor is the row a range
+ * starts from. A plain click clears it, as Esc does. The bulk menu's commands
+ * are the single-row actions applied to each, so their rules stay in one place. */
+#define SEL_MAX 64
+static uint64_t g_sel[SEL_MAX];
+static int      g_n_sel;
+static uint64_t g_sel_anchor;
+
+int  ocg_sidebar_sel_n(void) { return g_n_sel; }
+int  ocg_sidebar_sel_has(uint64_t cid) {
+    for (int i = 0; i < g_n_sel; i++) if (g_sel[i] == cid) return 1;
+    return 0;
+}
+void ocg_sidebar_sel_clear(void) { g_n_sel = 0; g_sel_anchor = 0; }
+
+static void sel_add(uint64_t cid) { if (cid && !ocg_sidebar_sel_has(cid) && g_n_sel < SEL_MAX) g_sel[g_n_sel++] = cid; }
+
+void ocg_sidebar_sel_click(uint64_t cid, int ctrl, int shift) {
+    /* A range starts from the last row Ctrl- or Shift-clicked, or else the
+     * conversation open. */
+    uint64_t anchor = g_sel_anchor ? g_sel_anchor : ocg_ui_sel();
+    if (shift && anchor) {
+        /* The rows between the anchor and this one, as shown. */
+        int a = -1, b = -1;
+        for (int i = 0; i < ocg_shortcuts_n_rows(); i++) {
+            if (ocg_shortcuts_rows()[i].header) continue;
+            if (ocg_shortcuts_rows()[i].cid == anchor) a = i;
+            if (ocg_shortcuts_rows()[i].cid == cid) b = i;
+        }
+        if (a >= 0 && b >= 0) {
+            if (a > b) { int t = a; a = b; b = t; }
+            for (int i = a; i <= b; i++) if (!ocg_shortcuts_rows()[i].header) sel_add(ocg_shortcuts_rows()[i].cid);
+        }
+        return;
+    }
+    (void)ctrl;
+    /* Ctrl: in or out; the first takes the open conversation along. */
+    if (ocg_sidebar_sel_has(cid)) {
+        for (int i = 0; i < g_n_sel; i++) if (g_sel[i] == cid) { g_sel[i] = g_sel[--g_n_sel]; break; }
+    } else {
+        if (!g_n_sel && ocg_ui_sel() && ocg_ui_sel() != cid) sel_add(ocg_ui_sel());
+        sel_add(cid);
+    }
+    g_sel_anchor = cid;
+}
+
+void ocg_sidebar_bulk_menu_open(ocg_window *hwnd, float x, float y) {
+    ocg_menu_n_mi_set(0);
+    char head[48];
+    snprintf(head, sizeof head, "%d SELECTED", g_n_sel);
+    OCG_MI_SECTION(head);
+    static char move_lbl[OCA_SB_CUSTOM_MAX][64];
+    for (int i = 0; i < ocg_menu_sb()->n_custom; i++) {
+        snprintf(move_lbl[i], sizeof move_lbl[i], "Move to %s", ocg_menu_sb()->custom[i].name);
+        OCG_MI_ITEM(490 + i, move_lbl[i]);
+    }
+    if (ocg_menu_sb()->n_custom) OCG_MI_ITEM(486, "Remove from section");
+    OCG_MI_SEP();
+    OCG_MI_ITEM(480, "Star");
+    OCG_MI_ITEM(481, "Unstar");
+    OCG_MI_ITEM(482, "Mute");
+    OCG_MI_ITEM(483, "Unmute");
+    OCG_MI_ITEM(484, "Mark as read");
+    OCG_MI_SEP();
+    OCG_MI_ITEM_D(485, "Leave\xE2\x80\xA6");
+    ocg_ui_menu_set(OCG_MENU_CHANNEL); ocg_menu_headerblock_set(0); ocg_menu_hover_set(-1); ocg_menu_w_set(240);
+    ocg_menu_target_set(g_sel[0]); ocg_menu_target2_set(0);
+    ocg_menu_x_set(x); ocg_menu_y_set(y);
+    ocg_irect rc; ocg_ui_client_rect(hwnd, &rc);
+    float h = 12; for (int i = 0; i < ocg_menu_n_mi(); i++) h += ocg_menu_item_h(ocg_menu_mi()[i].kind);
+    if (ocg_menu_y() + h > OCG_DIPF(rc.bottom) - 8) ocg_menu_y_set(OCG_DIPF(rc.bottom) - 8 - h);
+    if (ocg_menu_y() < 8) ocg_menu_y_set(8);
+    ocg_ui_invalidate();
+}
+
+/* Leave the selected channels, after the one question; DMs are not left. */
+void ocg_sidebar_bulk_leave(void) {
+    const oca_model *m = ocg_ui_model();
+    int left = 0, dms = 0;
+    for (int i = 0; m && i < g_n_sel; i++) {
+        const oca_channel *c = oca_model_channel((oca_model *)m, g_sel[i]);
+        if (!c) continue;
+        if (c->kind == OCW_CHANNEL_KIND_DM) { dms++; continue; }
+        oca_client_leave_channel(ocg_ui_client(), g_sel[i]);
+        left++;
+    }
+    char msg[96];
+    if (dms) snprintf(msg, sizeof msg, "Left %d channel%s. Direct messages are not left: %d skipped.", left, left == 1 ? "" : "s", dms);
+    else     snprintf(msg, sizeof msg, "Left %d channel%s.", left, left == 1 ? "" : "s");
+    ocg_feedback_confirm(msg);
+    ocg_sidebar_sel_clear();
+}
+
+static int bulk_run(ocg_window *hwnd, int cmd) {
+    if (cmd < 480 || cmd >= 490 + (int)OCA_SB_CUSTOM_MAX || !g_n_sel) return 0;
+    if (cmd == 485) {
+        char q[64];
+        snprintf(q, sizeof q, "Leave %d channels?", g_n_sel);
+        ocg_modal_confirm_open(hwnd, OCG_CONF_LEAVE_MANY, 0, "Leave channels", q, "Leave");
+        return 1;
+    }
+    int changed = 0, full = 0;
+    for (int i = 0; i < g_n_sel; i++) {
+        uint64_t c = g_sel[i];
+        switch (cmd) {
+        case 480: if (!oca_sidebar_is_starred(ocg_menu_sb(), c)) { if (oca_sidebar_toggle_star(ocg_menu_sb(), c)) changed = 1; else full = 1; } break;
+        case 481: if (oca_sidebar_is_starred(ocg_menu_sb(), c) && oca_sidebar_toggle_star(ocg_menu_sb(), c)) changed = 1; break;
+        case 482: oca_client_set_mute(ocg_ui_client(), c, 1, 0); break;
+        case 483: oca_client_set_mute(ocg_ui_client(), c, 0, 0); break;
+        case 484: oca_client_mark_read(ocg_ui_client(), c); break;
+        case 486: if (oca_sidebar_assign(ocg_menu_sb(), c, -1)) changed = 1; break;
+        default:
+            if (cmd >= 490) { if (oca_sidebar_assign(ocg_menu_sb(), c, cmd - 490)) changed = 1; else full = 1; }
+            break;
+        }
+    }
+    if (changed) ocg_sidebar_opts_save();
+    if (full) ocg_feedback_failed(cmd == 480 ? "Starred is full (32)." : "That section is full (32).");
+    ocg_ui_invalidate();
+    return 1;
+}
+
+/* Conversation `cid` is going from the sidebar: off the screen too, if it is on it. */
+static void off_screen(const oca_model *m, uint64_t cid) {
+    if (ocg_ui_sel() != cid) return;
+    for (size_t i = 0; i < m->n_channels; i++)
+        if (m->channels[i].kind == OCW_CHANNEL_KIND && m->channels[i].joined && !m->channels[i].archived && !m->channels[i].call_id) {
+            ocg_ui_select_channel(m->channels[i].channel_id);
+            return;
+        }
+}
+
 void ocg_sidebar_channel_menu_run(ocg_window *hwnd, int cmd) {
     const oca_model *m = ocg_ui_model();
+    if (bulk_run(hwnd, cmd)) return;       /* the selection's menu */
     uint64_t cid = ocg_menu_target();
     if (!m || !cid) return;
     switch (cmd) {
@@ -747,8 +930,39 @@ void ocg_sidebar_channel_menu_run(ocg_window *hwnd, int cmd) {
         break;
     case 1:  oca_client_join_channel(ocg_ui_client(), cid); break;
     case 2:  oca_client_mark_read(ocg_ui_client(), cid); break;
-    case 3:  oca_client_leave_channel(ocg_ui_client(), cid); break;
-    case 4:  ocg_ui_close_overlays(); oca_client_webhooks(ocg_ui_client(), cid); break;
+    case 93: ocg_split_open(hwnd, cid); ocg_composer_layout_composer(hwnd); break;   /* split view */
+    case 94: {   /* a bot's DM: its app's Home tab */
+        const oca_channel *hc = oca_model_channel((oca_model *)m, cid);
+        if (hc && hc->peer_id) ocg_appviews_home_open(hc->peer_id);
+        break; }
+    case 77: {   /* out of my search, or back in (REQ-081) */
+        int out = !oca_model_search_excluded(m, cid);
+        oca_client_set_search_exclude(ocg_ui_client(), cid, out);
+        ocg_feedback_confirm(out ? "Left out of your search. Search with in: to look here." : "Back in your search.");
+        break; }
+    case 3: {
+        const oca_channel *lc = oca_model_channel((oca_model *)m, cid);
+        int dm = lc && lc->kind == OCW_CHANNEL_KIND_DM;
+        oca_client_leave_channel(ocg_ui_client(), cid);
+        if (dm) { off_screen(m, cid); ocg_feedback_confirm("You left the conversation."); }
+        break; }
+    case 78: {   /* close a DM: out of the sidebar, and off the screen if it was on it */
+        oca_client_set_closed(ocg_ui_client(), cid, 1);
+        off_screen(m, cid);
+        ocg_feedback_confirm("Conversation closed. A new message brings it back.");
+        break; }
+    case 79: {   /* a DM made a private channel, once everyone in it agrees */
+        ocg_text_field f[1] = { { OCG_FF_TEXT, "Channel name", "Lower-case, no spaces. Everyone in the conversation is asked to agree.", "" } };
+        if (ocg_modal_form_dialog(hwnd, "Turn into a channel", f, 1) && f[0].value[0])
+            oca_client_dmconv_propose(ocg_ui_client(), cid, f[0].value);
+        break; }
+    case 4:  ocg_chprops_open(hwnd, cid, OCG_CHP_INTEGRATIONS); break;   /* its webhooks, in Channel properties */
+    case 90: ocg_chprops_open(hwnd, cid, OCG_CHP_ABOUT); break;
+    case 92: {   /* in or out of the daily recap (REQ-310) */
+        int rc = oca_client_recap_toggle(ocg_ui_client(), cid);
+        if (rc < 0) ocg_feedback_failed("The daily recap holds 20 channels at most.");
+        else ocg_feedback_confirm(rc ? "Added to your daily recap." : "Taken out of your daily recap.");
+        break; }
     case 5: {
         ocg_text_field f[1] = { { OCG_FF_TEXT, "Webhook label",
                             "Shown as the sender for messages posted through it.", "" } };
@@ -782,9 +996,17 @@ void ocg_sidebar_channel_menu_run(ocg_window *hwnd, int cmd) {
     case 44: ocg_jumpcal_date_jump(cid, ocg_menu_target2(), ocg_ui_local_day_start(30)); break;
     case 45: ocg_jumpcal_open(hwnd, cid, ocg_menu_target2()); break;
     default:
-        if (cmd >= 300 && cmd < 300 + (int)OCA_SB_CUSTOM_MAX) {
+        if (cmd >= 600 && cmd < 600 + OCW_APP_COMMANDS_MAX) {        /* an app's global shortcut (APPS.md §6) */
+            size_t i = (size_t)(cmd - 600);
+            if (m->app_cmds_have && m->app_cmds_channel == cid && i < m->n_app_cmds && m->app_cmds[i].kind == OCW_APP_RUN_GLOBAL)
+                oca_client_app_shortcut(ocg_ui_client(), cid, 0, m->app_cmds[i].install_id, m->app_cmds[i].callback_id);
+        }
+        else if (cmd >= 300 && cmd < 300 + (int)OCA_SB_CUSTOM_MAX) {
             if (oca_sidebar_assign(ocg_menu_sb(), cid, cmd - 300)) ocg_sidebar_opts_save();
             else ocg_feedback_failed("That section is full (32).");
+        }
+        else if (cmd == 299) {                                   /* back out of its section */
+            if (oca_sidebar_assign(ocg_menu_sb(), cid, -1)) ocg_sidebar_opts_save();
         }
         break;
     }
@@ -835,6 +1057,8 @@ static void draw_alert_badge(ocg_gfx *rt, const oca_model *m, float y) {
     ocg_rectf b = ocg_draw_rf(cx + 6, y + 2, cx + 24, y + 20);
     ocg_draw_fill_round(rt, b, OCG_R_PILL, m->srvalerts_unacked ? OCG_COL_DANGER : OCG_COL_AWAY);
     ocg_draw_lucide(rt, OCP_ICON_ALERT, ocg_draw_rf(b.left + 3, b.top + 3, b.right - 3, b.bottom - 3), OCG_COL_ON_ACCENT);
+    /* What the colour says, for a screen reader. */
+    ocg_draw_control("rail.admin.alert", m->srvalerts_unacked ? "A failure is not acknowledged" : "A failure still holds", b);
 }
 
 float ocg_sidebar_you_slot_extra(const oca_model *m) {

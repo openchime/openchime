@@ -42,6 +42,15 @@ if [ -f /etc/apt/apt-mirrors.txt ] && grep -q azure /etc/apt/apt-mirrors.txt; th
   printf 'https://archive.ubuntu.com/ubuntu/\tpriority:1\nhttp://security.ubuntu.com/ubuntu/\tpriority:2\n' \
     | sudo tee /etc/apt/apt-mirrors.txt >/dev/null
 fi
+# Microsoft's source, which the image lists too, is set aside: it answers 403 at
+# times, a 403 from any one source fails the whole `apt-get update`, and no
+# workflow installs anything from it. apt ignores a file named .disabled.
+# Any other source stays: the release's check installs from our own.
+for f in /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
+  if [ -f "$f" ] && grep -q 'packages\.microsoft\.com' "$f"; then
+    sudo mv "$f" "$f.disabled"
+  fi
+done
 printf 'Acquire::Retries "3";\nAcquire::http::Timeout "15";\nAcquire::https::Timeout "15";\nAcquire::ForceIPv4 "true";\nDpkg::Lock::Timeout "120";\n' \
   | sudo tee /etc/apt/apt.conf.d/99-ci-timeouts >/dev/null
 for try in 1 2 3; do
