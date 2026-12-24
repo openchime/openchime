@@ -120,6 +120,23 @@ static int app_said(room *r, ui_client *c, const app_t *a, const char *text) {
     return 0;
 }
 
+/* The app's newest message in general has reached `c`: on its screen, or general
+ * marked unread in its sidebar. `app_said` finds a message in the database, which
+ * is before it reaches a client; a frame taken between the two catches either. */
+static int app_reached(room *r, ui_client *c, const app_t *a) {
+    char q[200], conv[48], nm[160];
+    snprintf(q, sizeof q, "SELECT MAX(id) FROM messages WHERE channel_id=%llu AND author_id=%llu",
+             (unsigned long long)a->general, (unsigned long long)a->bot);
+    uint64_t mid = (uint64_t)ui_db_int(r->f.d, q);
+    snprintf(conv, sizeof conv, "conv.%llu", (unsigned long long)a->general);
+    for (int k = 0; k < 40; k++) {
+        if (on_screen(c, mid) || (ui_tree_has(c, conv, nm, sizeof nm) && strstr(nm, "unread"))) return ui_sync(c) == 0;
+        ui_sync(c);
+        ui_clock_advance(c, 0);
+    }
+    return 0;
+}
+
 /* A control of message `mid`'s blocks: block `b`, element `el`, and option `opt` (or -1). */
 static const char *bk_id(char *out, size_t cap, uint64_t mid, int b, int el, int opt) {
     if (opt >= 0) snprintf(out, cap, "blocks.%llu.%d.%d.%d", (unsigned long long)mid, b, el, opt);
@@ -205,6 +222,12 @@ static void test_newer_blocks_app(void) {
             CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
             CHECK(app_said(&r, c, &a, CTL[k].said));
         }
+        /* The last answer in Alice's client, read or unread, before anything more is drawn:
+         * both her frames and Bob's (who sees whether she has read it) depend on it. Her
+         * clock is then put at the same moment on every run, however long `app_said`
+         * stepped it, so whatever it times (a read sent) has happened or not alike. */
+        CHECK(app_reached(&r, c, &a));
+        CHECK(ui_clock_upto(c, 300000) == 0 && ui_sync(c) == 0);
 
         /* The container closed: its title stays, what is inside goes; opened again, back. */
         CHECK(in_view(c, bk_id(id, sizeof id, mid, 0, -17, 0)));
