@@ -498,8 +498,9 @@ static void http_done(int ep, conn **conns, conn *c, int status, const char *cty
 int ocd_nl_on_app_hook(conn *c, const ocd_http_req *req, ocd_dbwriter *dbw) {
     static const char NF[] = "not found\n";
     const char *tok = req->path + sizeof OCD_APP_HOOK_PREFIX - 1;
-    size_t tl = req->path_len - (sizeof OCD_APP_HOOK_PREFIX - 1), qn = strcspn(tok, "?");
-    if (qn < tl) tl = qn;
+    size_t tl = req->path_len - (sizeof OCD_APP_HOOK_PREFIX - 1);
+    const char *q = memchr(tok, '?', tl);      /* the path has a length, and no NUL */
+    if (q) tl = (size_t)(q - tok);
     int hex = tl == 48;
     for (size_t i = 0; hex && i < tl; i++) hex = isxdigit((unsigned char)tok[i]) != 0;
     if (!__atomic_load_n(&g_rt, __ATOMIC_ACQUIRE) || !hex) { ocd_nl_http_reply(c, 404, "text/plain", NF, sizeof NF - 1); return -1; }
@@ -519,7 +520,6 @@ int ocd_nl_on_app_hook(conn *c, const ocd_http_req *req, ocd_dbwriter *dbw) {
     ocd_mcp_buf b = { 0 };
     ocd_mcp_put(&b, "{\"method\":");
     ocd_mcp_put_str(&b, req->method, req->method_len);
-    const char *q = memchr(req->path, '?', req->path_len);
     ocd_mcp_put(&b, ",\"query\":");
     ocd_mcp_put_str(&b, q ? q + 1 : "", q ? req->path_len - (size_t)(q + 1 - req->path) : 0);
     ocd_mcp_put(&b, ",\"content_type\":");
@@ -649,7 +649,8 @@ int ocd_nl_on_app_connect(conn *c, const ocd_http_req *req, ocd_dbwriter *dbw) {
     } else {
         const char *s = req->path + sizeof OCD_APP_CONNECT_PREFIX - 1;
         size_t n = req->path_len - (sizeof OCD_APP_CONNECT_PREFIX - 1);
-        n = n < strcspn(s, "?") ? n : strcspn(s, "?");
+        const char *q = memchr(s, '?', n);
+        if (q) n = (size_t)(q - s);
         if (n < sizeof state) { memcpy(state, s, n); state[n] = '\0'; }
     }
     if (!__atomic_load_n(&g_rt, __ATOMIC_ACQUIRE) || strlen(state) != 48) {

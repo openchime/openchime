@@ -10125,6 +10125,12 @@ static void test_inws_app_wire(void) {
         static char resp[4096];
         CHECK(rt_http("POST", path, "application/json", "{\"x\":3}", resp, sizeof resp) == 201 && strstr(resp, "{\"got\":3}"));
         CHECK(rt_http("POST", "/hooks/00112233445566778899aabbccddeeff0011223344556677", "application/json", "{}", resp, sizeof resp) == 404);
+        /* A query after the address is no part of it; an address cut short is nobody's. */
+        char asked[220];
+        snprintf(asked, sizeof asked, "%s?from=ci", path);
+        CHECK(rt_http("POST", asked, "application/json", "{\"x\":3}", resp, sizeof resp) == 201 && strstr(resp, "{\"got\":3}"));
+        CHECK(rt_http("POST", "/hooks/", NULL, NULL, resp, sizeof resp) == 404);
+        CHECK(rt_http("POST", "/hooks/?", NULL, NULL, resp, sizeof resp) == 404);
     }
 
     /* Its schedule: not on first sight; once its interval has passed, run. */
@@ -10151,6 +10157,9 @@ static void test_inws_app_wire(void) {
     CHECK(strstr(told, "Connect here: https://") && strlen(state) == 48);
     static char resp[8192];
     char path[200];
+    snprintf(path, sizeof path, "/apps/connect/%s?from=mail", state);   /* a query is no part of the link */
+    CHECK(rt_http("GET", path, NULL, NULL, resp, sizeof resp) == 302);
+    CHECK(rt_http("GET", "/apps/connect/", NULL, NULL, resp, sizeof resp) == 404);
     snprintf(path, sizeof path, "/apps/connect/%s", state);
     CHECK(rt_http("GET", path, NULL, NULL, resp, sizeof resp) == 302);
     char loc[600] = "";
