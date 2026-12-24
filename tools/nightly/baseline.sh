@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # tools/nightly/baseline.sh fetch|upload <store> <commit>
+# tools/nightly/baseline.sh manifest <store>
 # tools/nightly/baseline.sh pick <commit> <captured>
 #
 # The baseline frames the end-to-end proof compares key frames with
@@ -20,6 +21,10 @@
 #           <store>/baseline.manifest, its frames as <store>/baseline/ (make test-rc)
 #   upload  <store>/baseline/ and <store>/baseline.manifest as the capture of
 #           <commit> (make test-baseline)
+#   manifest
+#           <store>/baseline.manifest written from the frames in <store>/baseline/,
+#           as the end-to-end proof writes it (tests/nightly/driver.h): groups of
+#           flows captured on runners of their own, put together
 #   pick    the newest commit named in the file <captured>, one full id a line,
 #           that is <commit> or one of its ancestors; exit 1 when none is
 #
@@ -33,9 +38,9 @@
 # configuration: an `oc-baseline` remote whose root is the bucket.
 #
 # Needs: git, rclone, sha256sum.
-# Run by: make test-rc (fetch), make test-baseline (fetch, upload).
+# Run by: make test-rc (fetch), make test-baseline (manifest, upload).
 set -euo pipefail
-usage="usage: tools/nightly/baseline.sh fetch|upload <store> <commit>, or pick <commit> <captured>"
+usage="usage: tools/nightly/baseline.sh fetch|upload <store> <commit>, manifest <store>, or pick <commit> <captured>"
 op=${1:?$usage}
 cd "$(dirname "$0")/../.."
 remote=oc-baseline
@@ -58,6 +63,14 @@ if [ "$op" = pick ]; then
     got=$(pick "$2" "$3") || exit $?
     [ -n "$got" ] || { echo "baseline: no captured commit is $2 or one of its ancestors" >&2; exit 1; }
     echo "$got"
+    exit 0
+fi
+
+if [ "$op" = manifest ]; then
+    [ $# -eq 2 ] || { echo "$usage" >&2; exit 2; }
+    [ -n "$(ls -A "$2/baseline" 2>/dev/null)" ] || { echo "baseline: nothing under $2/baseline" >&2; exit 1; }
+    (cd "$2/baseline" && find . -type f -printf '%P\0' | LC_ALL=C sort -z | xargs -0 sha256sum | sed 's/^\([0-9a-f]*\) [ *]/\1 /') > "$2/baseline.manifest"
+    echo "baseline: $(wc -l < "$2/baseline.manifest") files in the manifest"
     exit 0
 fi
 

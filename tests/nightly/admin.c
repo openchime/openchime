@@ -657,7 +657,7 @@ static void test_getting_started_app(void) {
         for (int k = 0; k < 40 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM client_settings WHERE key='ws_checklist_done' AND value='1'") != 1; k++) ui_sync(a);
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM client_settings WHERE key='ws_checklist_done' AND value='1'") == 1);
     }
-    if (a) CHECK(ui_check(a, "admin", "getting_started_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (a) CHECK(ui_check_end(a, "admin", "getting_started_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -753,7 +753,7 @@ static void test_members_app(void) {
         for (int k = 0; k < 40 && ui_db_int(r.f.d, q) != 0; k++) { ui_clock_advance(a, 100); ui_sync(a); }
         CHECK(ui_db_int(r.f.d, q) == 0);
     }
-    if (a) CHECK(ui_check(a, "admin", "members_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (a) CHECK(ui_check_end(a, "admin", "members_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -842,7 +842,7 @@ static void test_console_app(void) {
         char id[64];
         CHECK(ui_click_id(d, "sidebar.workspace") == 0 && ui_sync(d) == 0);
         CHECK_SCREEN(d, menu_id_named(d, "Invite people as member", id, sizeof id) && !menu_id_named(d, "Invite people as admin", id, sizeof id));
-        CHECK(ui_key(d, "Escape", 0, 0) == 0 && ui_check(d, "admin", "console_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+        CHECK(ui_key(d, "Escape", 0, 0) == 0 && ui_check_end(d, "admin", "console_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     }
     room_close(&r);
 }
@@ -866,7 +866,7 @@ static void test_usage_heavy_app(void) {
                         ui_shows(a, "Waiting for memory") && ui_shows(a, "nothing"));
         CHECK(ui_check(a, "admin", "usage_heavy", &UI_DEFAULT) == 0);
     }
-    if (a) CHECK(ui_check(a, "admin", "usage_heavy_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (a) CHECK(ui_check_end(a, "admin", "usage_heavy_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 

@@ -1076,7 +1076,7 @@ static void test_desktop_app(void) {
         CHECK(flow_advance(&r.f, 1000, 250) == 0 && ui_sync(c) == 0);
         pl = asked(c); CHECK(pl && strstr(pl, "\"what\":\"withdraw\"") && strstr(pl, key)); free(pl);
     }
-    if (c) CHECK(ui_check(c, "notifications", "desktop_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "notifications", "desktop_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -1151,7 +1151,7 @@ static void test_actions_app(void) {
         char nm[80];
         CHECK_SCREEN(c, ui_tree_has(c, "composer", nm, sizeof nm) && !strcmp(nm, "Message #side"));
     }
-    if (c) CHECK(ui_check(c, "notifications", "actions_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "notifications", "actions_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -1213,7 +1213,7 @@ static void test_pause_app(void) {
         for (int k = 0; k < 40 && carol_col(&r, "dnd_until_ms") != (long long)(UI_T0 + 2 * 3600000ull); k++) { ui_sync(c); }
         CHECK(carol_col(&r, "dnd_until_ms") == (long long)(UI_T0 + 2 * 3600000ull));
     }
-    if (c) CHECK(ui_check(c, "notifications", "pause_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "notifications", "pause_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -1292,7 +1292,7 @@ static void test_mute_app(void) {
         CHECK_SCREEN(c, ui_tree_has(c, lid, nm, sizeof nm) && strstr(nm, "Mentions"));
         CHECK(ui_key(c, "Escape", 0, 0) == 0);
     }
-    if (c) CHECK(ui_check(c, "notifications", "mute_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "notifications", "mute_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -1407,7 +1407,7 @@ static void test_own_window_app(void) {
             CHECK(ui_click_id(c, "modal.button.cancel") == 0 && ui_sync(c) == 0);
         }
     }
-    if (c) CHECK(ui_check(c, "notifications", "own_window_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "notifications", "own_window_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -1497,7 +1497,7 @@ static void test_lists_app(void) {
         CHECK_SCREEN(c, shows_soon(c, "Blocked. They can't start a conversation with you, and you won't get their direct messages.", 20));
         CHECK(msg_menu(c, dm) == 0 && ui_tree_has(c, "menu.122", nm, sizeof nm) && !strcmp(nm, "Unblock dave") && ui_click_id(c, "menu.122") == 0 && ui_sync(c) == 0);
     }
-    if (c) CHECK(ui_check(c, "notifications", "lists_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "notifications", "lists_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -1576,7 +1576,7 @@ static void test_schedule_app(void) {
         CHECK(ui_db_int(r.f.d, "SELECT level FROM notification_prefs WHERE channel_id=1 AND user_id=(SELECT id FROM users WHERE subject='local:carol')") == OCW_NOTIFY_NONE);
         CHECK(ui_click_id(c, "modal.button.done") == 0);
     }
-    if (c) CHECK(ui_check(c, "notifications", "schedule_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "notifications", "schedule_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
     /* With no workspace default and no hours of her own, the first choice starts at 08:00-22:00. */
     CHECK(room_open(&r, NULL) == 0);
@@ -1682,7 +1682,7 @@ static void test_activity_app(void) {
             free(pl);
         }
     }
-    if (c) CHECK(ui_check(c, "notifications", "activity_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "notifications", "activity_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -1737,7 +1737,7 @@ static void test_workspaces_app(void) {
         free(pl);
     }
     ui_wire_close(&ca.w); ui_wire_close(&cb.w); ui_wire_close(&ba.w); ui_wire_close(&bb.w);
-    if (c) CHECK(ui_check(c, "notifications", "workspaces_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "notifications", "workspaces_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     flow_end(&a); flow_end(&b);
 }
 
@@ -1879,7 +1879,7 @@ static void test_mail_in_app(void) {
         snprintf(addr, sizeof addr, "%.*s", rt ? (int)strcspn(rt + 11, "\"") : 0, rt ? rt + 11 : "");
         CHECK(mail_put(&r, addr, "Lee Chan <lee@partner.example>", "", "Tuesday?\r\n\r\nOn Monday, Alice wrote:\r\n> Shall we meet?\r\n") == 202);
         CHECK_SCREEN(a, shows_soon(a, "Tuesday?", 40) && ui_shows(a, "Lee Chan (lee@partner.example)") && !ui_shows(a, "Alice wrote"));
-        CHECK(ui_check(a, "notifications", "mail_in_app_end", &UI_DEFAULT) == 0);
+        CHECK(ui_check_end(a, "notifications", "mail_in_app_end", &UI_DEFAULT) == 0);
     }
     room_close(&r);
 }

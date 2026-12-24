@@ -650,7 +650,7 @@ static void test_feeds(void) {
         for (int k = 0; k < 40 && !ui_tree_has(c, "about.feeds.none", NULL, 0); k++) { ui_clock_advance(c, 100); ui_sync(c); }
         CHECK_SCREEN(c, ui_tree_has(c, "about.feeds.none", NULL, 0));
     }
-    if (b) CHECK(ui_check(b, "integrations", "feeds_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (b) CHECK(ui_check_end(b, "integrations", "feeds_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
     stub_web_stop(web);
 }
@@ -1938,7 +1938,7 @@ static void test_agent_activity_app(void) {
         CHECK(ui_click_id(c, "activity.from.agents") == 0 && ui_click_id(c, "activity.filter.reactions") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_shows(c, "Nothing here from agents."));
     }
-    if (c) CHECK(ui_check(c, "integrations", "agent_activity_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "integrations", "agent_activity_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -2040,7 +2040,7 @@ static void test_agents_app(void) {
             snprintf(sql, sizeof sql, "SELECT COUNT(*) FROM channel_members WHERE user_id=%llu", (unsigned long long)agent);
             CHECK(ui_db_int(r.f.d, sql) == 0 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM messages WHERE CAST(body AS TEXT)='hello from helper'") == 1);
         }
-        CHECK(ui_check(c, "integrations", "agents_app_end", &UI_DEFAULT) == 0);
+        CHECK(ui_check_end(c, "integrations", "agents_app_end", &UI_DEFAULT) == 0);
     }
     room_close(&r);
 }
@@ -2207,7 +2207,7 @@ static void test_webhooks_app(void) {
             for (int k = 0; k < 40 && ui_db_int(r.f.d, sql) != 0; k++) ui_sync(c);
             CHECK(ui_db_int(r.f.d, sql) == 0);
         }
-        CHECK(ui_check(c, "integrations", "webhooks_app_end", &UI_DEFAULT) == 0);
+        CHECK(ui_check_end(c, "integrations", "webhooks_app_end", &UI_DEFAULT) == 0);
     }
     room_close(&r);
     stub_web_stop(web);
@@ -2301,7 +2301,7 @@ static void test_ai_clients_app(void) {
         CHECK_SCREEN(c, shows_soon(c, "None connected.", 40));
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM audit_log WHERE action='mcp.connection_revoke' AND family=1") == 1);
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM messages") == msgs);           /* nobody told */
-        CHECK(ui_check(c, "integrations", "ai_clients_app_end", &UI_DEFAULT) == 0);
+        CHECK(ui_check_end(c, "integrations", "ai_clients_app_end", &UI_DEFAULT) == 0);
         flow_end_client(&r.f, c);
     }
     room_close(&r);
@@ -2400,7 +2400,7 @@ static void test_app_grants_app(void) {
         CHECK(ui_http(r.f.d, "POST", "/api/auth.test", hdr, "application/x-www-form-urlencoded", "", g_resp, sizeof g_resp) == 200 &&
               strstr(g_resp, "\"error\":\"invalid_auth\""));
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM audit_log WHERE action='app.user_token.revoke'") == 1);
-        CHECK(ui_check(c, "integrations", "app_grants_end", &UI_DEFAULT) == 0);
+        CHECK(ui_check_end(c, "integrations", "app_grants_end", &UI_DEFAULT) == 0);
         flow_end_client(&r.f, c);
     }
     room_close(&r);
@@ -2453,7 +2453,7 @@ static void test_webhooks_out_limits(void) {
             /* The newest, scrolled to. */
             snprintf(did, sizeof did, "admin.webhook.%lld.delete", ui_db_int(r.f.d, "SELECT MAX(id) FROM outgoing_webhooks"));
             for (int k = 0; k < 40 && !ui_tree_has(c, did, NULL, 0); k++) { ui_wheel(c, 560, 420, k < 20 ? -3 : 3); ui_sync(c); }
-            CHECK(ui_check(c, "integrations", "outwh_list_end", &UI_DEFAULT) == 0);
+            CHECK(ui_check_end(c, "integrations", "outwh_list_end", &UI_DEFAULT) == 0);
             CHECK(ui_click_id(c, did) == 0 && ui_sync(c) == 0 && ui_click_id(c, "modal.button.delete") == 0 && ui_sync(c) == 0);
             for (int k = 0; k < 40 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM outgoing_webhooks") != 31; k++) ui_sync(c);
             CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM outgoing_webhooks") == 31);
@@ -2570,7 +2570,7 @@ static void test_link_previews_more(void) {
         CHECK(post_and_fetch(&r, &r.bob, text) > 0);
         CHECK_SCREEN(c, shows_soon(c, "Card title", 40) && ui_shows(c, "Card description"));
         CHECK(ui_check(c, "integrations", "link_preview_card", &UI_DEFAULT) == 0);
-        CHECK(ui_check(c, "integrations", "link_previews_more_end", &UI_DEFAULT) == 0);
+        CHECK(ui_check_end(c, "integrations", "link_previews_more_end", &UI_DEFAULT) == 0);
     }
     room_close(&r);
     stub_web_stop(web);

@@ -607,7 +607,7 @@ static void test_talking_mode_app(void) {
         long long m = renders(r.f.d);
         CHECK(post(&r, &r.carol, 1, "nobody is listening now") != 0 && ui_sync(c) == 0 && step(&r, c, 2000) == 0);
         CHECK(renders(r.f.d) == m);
-        CHECK(ui_check(c, "read_aloud", "talking_mode_app_end", &UI_DEFAULT) == 0);
+        CHECK(ui_check_end(c, "read_aloud", "talking_mode_app_end", &UI_DEFAULT) == 0);
     }
     speech_close(&r, data);
 }
@@ -668,7 +668,7 @@ static void test_voice_settings_app(void) {
         CHECK_SCREEN(c, ui_tree_has(c, "form.6", nm, sizeof nm) && strstr(nm, "Automatic"));
         CHECK(ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM users WHERE subject='local:carol' AND voice_id='another-voice'") == 1);
-        CHECK(ui_check(c, "read_aloud", "voice_settings_app_end", &UI_DEFAULT) == 0);
+        CHECK(ui_check_end(c, "read_aloud", "voice_settings_app_end", &UI_DEFAULT) == 0);
     }
     speech_close(&r, data);
 }

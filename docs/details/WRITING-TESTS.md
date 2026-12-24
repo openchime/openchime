@@ -144,7 +144,7 @@ When the code under test has no seam, add one rather than wait for it:
 
 | The test | Suite |
 |---|---|
-| Any behaviour of the code, driven as above | `tests/test/` (`make test`, before every push) |
+| Any behaviour of the code, driven as above | `tests/test/` (`make test`, on every pull request) |
 | The programs as a person runs them: the harness builds of the daemon and the graphical client, driven through a session, their frames compared with baseline frames | `tests/nightly/` (`make test-rc`, [TESTING.md](./TESTING.md) §2.2c) |
 | Coverage-guided input to a decoder or a state machine; the test suite under the sanitizers | `tests/fuzzing/` (`make test-nightly`; their known inputs in `make test-rc`) |
 

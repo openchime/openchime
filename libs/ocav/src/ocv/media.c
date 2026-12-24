@@ -8,6 +8,10 @@
 #include "ocs/port.h"      /* ocs_sleep_us */
 #include "ocv/media.h"
 
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#include <emscripten/threading.h>
+#endif
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
@@ -16,6 +20,16 @@
  * hold, below, is the media's). */
 static int64_t system_clock_us(void) { return (int64_t)(ocs_clock_real_ns() / 1000u); }
 static void sleep_us(int64_t us) { ocs_sleep_us(us); }
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+/* Between looks at the media threads. A page's own thread has to give the
+ * browser its turn: the devices those threads wait on are the browser's. */
+static void settle_pause(void) {
+#ifdef __EMSCRIPTEN__
+    if (emscripten_is_main_runtime_thread()) { emscripten_sleep(0); return; }
+#endif
+    sleep_us(200);
+}
+#endif
 
 /* A test's hold on the clock (media.h): while held, the clock reads
  * `g_held_us` and moves only when the test advances it. Otherwise it is the
@@ -102,7 +116,7 @@ void ocv_media_clock_settle_harness(void) {
             ocs_mutex_unlock(&g_th_mu);
             if (!left) break;
             if (system_clock_us() > end) return;
-            sleep_us(200);
+            settle_pause();
         }
     }
 }

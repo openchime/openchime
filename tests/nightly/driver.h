@@ -210,6 +210,10 @@ static inline int ui_baseline(void);
  * In a baseline run, they are written instead. 0 equal (or written); -1 different,
  * saying which on stderr and leaving what was seen under build/ui-out/. */
 static inline int ui_check(ui_client *c, const char *test, const char *step, const ui_settings *s);
+/* The same where a flow ends: what anyone did last, another person, an app or the
+ * daemon itself, has reached `c` first, so the frame is of the end and not of
+ * how far it had got. */
+static inline int ui_check_end(ui_client *c, const char *test, const char *step, const ui_settings *s);
 /* A baseline run: write the manifest of the baseline written to
  * build/nightly-store/baseline.manifest, which make test-baseline uploads with
  * the frames, and print it. */
@@ -271,7 +275,9 @@ struct ui_daemon {
     int     nenv;
     char   *argv[16];
     int     nargv;
+    void   *clock;         /* the connection its clock is moved over (ui_daemon_clock), while it runs */
 };
+static inline void ui_daemon_clock_close(ui_daemon *d);
 
 /* A datagram socket at `path` for the daemon's readiness word: its descriptor, or -1. */
 static inline int ui_notify_socket(const char *path) {
@@ -468,6 +474,7 @@ static inline int ui_daemon_exit_code(const ui_daemon *d) { return d ? d->code :
 
 static inline int ui_daemon_end(ui_daemon *d) {
     if (!d) return -1;
+    ui_daemon_clock_close(d);
     if (d->pid > 0) {
         int st = 0;
         kill(d->pid, SIGTERM);
@@ -512,6 +519,7 @@ static inline int ui_daemon_logged(const ui_daemon *d, const char *text) {
 
 static inline void ui_daemon_stop(ui_daemon *d) {
     if (!d) return;
+    ui_daemon_clock_close(d);
     if (d->pid > 0) { kill(d->pid, SIGTERM); waitpid(d->pid, NULL, 0); }
     if (d->dir[0]) oc_test_rmtree(d->dir);
     for (int i = 0; i < d->nenv; i++) free(d->env[i]);
@@ -944,6 +952,9 @@ static inline int ui_wire_open_tls(ui_wire *w, const ui_daemon *d, int rcvbuf) {
     a.sin_port = htons((uint16_t)d->port);
     a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     if (w->fd < 0 || connect(w->fd, (struct sockaddr *)&a, sizeof a) != 0) { ui_wire_close(w); return -1; }
+    /* As the clients and the daemon set it: a frame leaves when it is written. */
+    int one = 1;
+    setsockopt(w->fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
     const char *alpn[] = { OCW_ALPN_PROTO, NULL };
     if (ocn_tls_client_init_ex(&w->cli, d->fp, alpn) != 0) { ui_wire_close(w); return -1; }
     w->have_cli = 1;
@@ -1072,18 +1083,30 @@ static inline int ui_wire_sync(ui_wire *w, uint16_t type, uint8_t *frame, size_t
     }
 }
 
+static inline void ui_daemon_clock_close(ui_daemon *d) {
+    if (!d->clock) return;
+    ui_wire_close(d->clock);
+    free(d->clock);
+    d->clock = NULL;
+}
+
 static inline int ui_daemon_clock(ui_daemon *d, uint64_t ms) {
     static uint64_t token = 0;
-    ui_wire w;
-    if (!d || ui_wire_open(&w, d) != 0) { fprintf(stderr, "ui: no connection for the clock\n"); return -1; }
+    if (d && !d->clock) {
+        ui_wire *n = malloc(sizeof *n);
+        if (n && ui_wire_open(n, d) == 0) d->clock = n;
+        else free(n);
+    }
+    if (!d || !d->clock) { fprintf(stderr, "ui: no connection for the clock\n"); return -1; }
+    ui_wire *w = d->clock;
     uint8_t out[64];
     ocw_wbuf wb; ocw_wbuf_init(&wb, out, sizeof out);
     ocw_clock_advance_harness ca = { ++token, ms };
     int rc = -1;
-    if (ocw_encode_clock_advance_harness(&wb, w.version, &ca) == OCW_OK && ui_wire_write(&w, out, wb.len) == 0) {
+    if (ocw_encode_clock_advance_harness(&wb, w->version, &ca) == OCW_OK && ui_wire_write(w, out, wb.len) == 0) {
         static uint8_t frame[OCW_MAX_FRAME_SIZE];
         for (;;) {
-            int n = ui_wire_frame(&w, frame, sizeof frame);
+            int n = ui_wire_frame(w, frame, sizeof frame);
             ocw_header hdr; ocw_rbuf p;
             if (n < 0 || ocw_parse_frame(frame, (size_t)n, &hdr, &p) != OCW_OK) break;
             if (hdr.msg_type != OCW_MSG_CLOCK_ADVANCE_DONE) continue;
@@ -1092,8 +1115,8 @@ static inline int ui_daemon_clock(ui_daemon *d, uint64_t ms) {
             break;
         }
     }
-    ui_wire_close(&w);
     if (rc != 0) {
+        ui_daemon_clock_close(d);
         fprintf(stderr, "ui: CLOCK_ADVANCE %llu ms was not answered\n", (unsigned long long)ms);
         /* Gone? Then how it ended, and what it said last. */
         int st = 0;
@@ -1128,7 +1151,11 @@ struct ui_client {
     int      nenv;
     uint64_t moved_ms;     /* how far its clock was moved since it started */
     const char *shot_of;   /* the window ui_shot is of, by its name in the tree; NULL the main one */
+    ui_client *open_next;  /* the next of those running (ui_open) */
 };
+
+/* The clients running now. */
+static ui_client *ui_open;
 
 /* Settings the next client started takes (OPENCHIME_DEV_AUDIO=synthetic, ...):
  * "NAME=VALUE" strings, NULL-ended; taken by that one start and then cleared. */
@@ -1266,6 +1293,8 @@ static inline int ui_client_spawn(ui_client *c, const ui_settings *s, uint64_t w
     char cmd[64];
     snprintf(cmd, sizeof cmd, "{\"cmd\":\"clock\",\"set_ms\":%llu}", (unsigned long long)wall_ms);
     if (ui_cmd(c, cmd, NULL, 0) != 0 || ui_settings_apply(c, s ? s : &UI_DEFAULT) != 0) return -1;
+    c->open_next = ui_open;
+    ui_open = c;
     return 0;
 }
 
@@ -1286,6 +1315,8 @@ static inline ui_client *ui_client_start_tokens(const ui_settings *s, uint64_t w
 
 /* Ended and started again in the same home, keeping what it stored. */
 static inline void ui_client_end(ui_client *c) {
+    for (ui_client **pp = &ui_open; *pp; pp = &(*pp)->open_next)
+        if (*pp == c) { *pp = c->open_next; break; }
     if (c->fd >= 0) { send_all(c->fd, "{\"cmd\":\"quit\"}\n", 15); close(c->fd); c->fd = -1; }
     if (c->pidfd >= 0) {
         struct pollfd p1 = { c->pidfd, POLLIN, 0 };
@@ -1809,12 +1840,27 @@ static inline int ui_name_taken(const char *name) {
     return 0;
 }
 
+/* Where several clients run, what each is still sending -- that it has read a
+ * message, say -- reaches the others before a frame of any: every one settled,
+ * again for what that brought them to send, and `c` last. */
+static inline void ui_settle_all(ui_client *c) {
+    if (!ui_open || !ui_open->open_next) return;
+    for (int round = 0; round < 2; round++)
+        for (ui_client *o = ui_open; o; o = o->open_next) (void)ui_cmd(o, "{\"cmd\":\"settle\"}", NULL, 0);
+    (void)ui_cmd(c, "{\"cmd\":\"settle\"}", NULL, 0);
+}
+
+static inline int ui_check_end(ui_client *c, const char *test, const char *step, const ui_settings *s) {
+    return ui_sync(c) == 0 ? ui_check(c, test, step, s) : -1;
+}
+
 static inline int ui_check(ui_client *c, const char *test, const char *step, const ui_settings *s) {
     int record = ui_baseline() == 1;
     char name[600];
     ref_path(name, sizeof name, "", test, step, s, "png");
     if (ui_name_taken(name + 1)) { fprintf(stderr, "ui: %s/%s: a screenshot of this name was taken already\n", test, step); return -1; }
     ui_report_add(2, name + 1);
+    ui_settle_all(c);
     char *tree = ui_tree(c);
     int w = 0, h = 0;
     uint8_t *px = ui_shot(c, &w, &h);

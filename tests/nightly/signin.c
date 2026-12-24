@@ -779,7 +779,7 @@ static void test_choosing_how_to_sign_in(void) {
         CHECK(ui_browser_link(c, url, sizeof url) && strstr(url, "/v1/workspace/oidc/authorize?workspace="));
         CHECK(ui_key(c, "Escape", 0, 0) == 0);
     }
-    if (c) CHECK(ui_check(c, "signin", "choosing_how_to_sign_in_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "signin", "choosing_how_to_sign_in_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     flow_end(&f);
     stub_central_stop(cen);
 }

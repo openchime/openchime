@@ -15,28 +15,20 @@
 
 #include "ocw/protocol.h"
 
-/* A room whose daemon serves the client the build made, and holds its clock at now, which the
- * browser keeps its own time by. */
+/* A room whose daemon serves the client the build made for these flows (browser.h). */
 static int web_room(room *r) {
-    char path[1024], web[1200], now[64];
-    oc_test_tree_path("build", path, sizeof path);
+    char path[1024], web[1200];
+    oc_test_tree_path("build/web-harness", path, sizeof path);
     snprintf(web, sizeof web, "OPENCHIME_DEV_HARNESS_WEB=%s", path);
-    snprintf(now, sizeof now, "OPENCHIME_HARNESS_WALL_MS=%lld", (long long)time(NULL) * 1000);
-    const char *env[] = { web, now, NULL };
+    const char *env[] = { web, NULL };
     return room_open(r, env);
 }
 
-/* The page loaded again, as its reload button does: 1 once what `cond` says is true of the new one. */
-static int reloaded(browser *b, const char *cond) {
-    char v[8], js[600];
-    if (br_eval(b, "(window.before = 1)", v, sizeof v) != 0) return 0;
-    char *m = br_call(b, "Page.reload", "{}");
-    free(m);
-    snprintf(js, sizeof js, "!window.before && (%s)", cond);
-    return m && br_until(b, js);
+/* The page loaded again, as its reload button does, and the client in it settled: 1. A client that
+ * leaves for the sign-in page instead answers nothing, which fails it. */
+static int reloaded(browser *b) {
+    return br_reload(b) == 0 && br_arrived(b, "/app/") && br_sync(b) == 0 && br_sync(b) == 0;
 }
-#define WEB_IN  "location.pathname === '/app/' && !document.getElementById('load') && document.querySelector('#oc-a11y [data-aid=\"conv.1\"]')"
-#define WEB_ASKED "document.querySelector('#password')"                  /* the daemon's own sign-in page */
 
 /* signed_in:
  * - A browser stays signed in when its page is loaded again, without asking. (Web)
@@ -53,8 +45,7 @@ static void test_signed_in(void) {
     if (b) {
         CHECK_PAGE(b, br_signin(b, r.f.d, "alice") == 0 && br_has(b, "conv.1", NULL));
         const long long had = ui_db_int(r.f.d, SESSIONS);
-        /* Loaded again: in, or asked to sign in, whichever comes; and it is in, by the session it had. */
-        CHECK_PAGE(b, reloaded(b, "(" WEB_IN ") || " WEB_ASKED) && br_eval(b, "location.pathname", id, sizeof id) == 0 && !strcmp(id, "/app/"));
+        CHECK_PAGE(b, reloaded(b) && br_has(b, "conv.1", NULL));          /* by the session it had */
         CHECK_PAGE(b, br_click(b, "tour.skip") == 0 && br_gone(b, "tour.card"));
         CHECK_PAGE(b, br_click(b, "conv.1") == 0 && chan_post(&r.bob, 1, "said since") == 0);
         snprintf(id, sizeof id, "message.%llu", (unsigned long long)newest_in(r.f.d, 1));
@@ -63,7 +54,7 @@ static void test_signed_in(void) {
         snprintf(id, sizeof id, "wsmgr.signout.127.0.0.1:%d", ui_daemon_port(r.f.d));
         CHECK_PAGE(b, br_click(b, "rail.switcher") == 0 && br_click(b, "menu.81") == 0 && br_click(b, id) == 0);
         CHECK_PAGE(b, br_has(b, "signin.submit", NULL) && ui_db_int(r.f.d, SESSIONS) == had - 1);
-        CHECK_PAGE(b, reloaded(b, "(" WEB_IN ") || " WEB_ASKED) && br_eval(b, "location.pathname", id, sizeof id) == 0 && !strcmp(id, "/signin"));
+        CHECK_PAGE(b, br_reload(b) == 0 && br_arrived(b, "/app/") && br_leaves(b) && br_is(b, "!!document.querySelector('#password')"));
     }
 done:
     br_close(b);
@@ -79,10 +70,7 @@ static void test_unsent_preference(void) {
     if (!r.f.d) return;
     static const char PREFS[] = "SELECT COUNT(*) FROM client_settings WHERE client_type='gui' AND key='prefs' AND value LIKE '%;M:1%'";
     static const char ON[] = "Reduce motion: On, selected";
-    /* Until nothing is kept: told by the removal, which changes nothing in the document. */
-    static const char NONE_KEPT[] =
-        "new Promise((done) => { const none = () => !Object.keys(localStorage).some((k) => k.startsWith('oc.kept.')); if (none()) return done(1);"
-        " const was = Storage.prototype.removeItem; Storage.prototype.removeItem = function (k) { was.call(this, k); if (none()) done(1); }; })";
+    static const char KEPT[] = "Object.keys(localStorage).some((k) => k.startsWith('oc.kept.'))";
     char url[80];
     browser *b = br_open();
     CHECK(b != NULL);
@@ -94,13 +82,12 @@ static void test_unsent_preference(void) {
         ui_daemon_end(r.f.d);
         CHECK_PAGE(b, br_click(b, "prefs.motion.1") == 0 && br_has(b, "prefs.motion.1", ON) &&
                       br_click(b, "modal.button.save") == 0 && br_gone(b, "modal.button.save"));
-        free(br_call(b, "Page.navigate", "{\"url\":\"about:blank\"}"));
-        CHECK(br_until(b, "location.href === 'about:blank'"));
+        CHECK_PAGE(b, br_is(b, KEPT) && br_go(b, "about:blank") == 0 && br_arrived(b, "about:blank"));
         CHECK(ui_daemon_restart(r.f.d, NULL) == 0 && ui_db_int(r.f.d, PREFS) == 0);
-        snprintf(url, sizeof url, "{\"url\":\"https://127.0.0.1:%d/app/\"}", ui_daemon_port(r.f.d));
-        free(br_call(b, "Page.navigate", url));
+        snprintf(url, sizeof url, "https://127.0.0.1:%d/app/", ui_daemon_port(r.f.d));
+        CHECK_PAGE(b, br_go(b, url) == 0 && br_arrived(b, "/app/") && br_sync(b) == 0);
         /* Stored, nothing of it kept any more, and what the page goes by. */
-        CHECK_PAGE(b, br_has(b, "conv.1", NULL) && br_eval(b, NONE_KEPT, url, sizeof url) == 0);
+        CHECK_PAGE(b, br_has(b, "conv.1", NULL) && !br_is(b, KEPT));
         CHECK(ui_db_int(r.f.d, PREFS) == 1);
         CHECK_PAGE(b, br_click(b, "rail.you") == 0 && br_click(b, "menu.70") == 0 && br_click(b, "prefs.cat.appearance") == 0 && br_has(b, "prefs.motion.1", ON));
     }
@@ -114,17 +101,17 @@ done:
  * The counts are on the document, so a wait on them ends with the sound and not with a time. */
 static const char NO_WORKLET[] =
     "delete (window.BaseAudioContext || AudioContext).prototype.audioWorklet;"
-    "const ocHeard = { mic: 0, spk: 0, passed: 0, threw: 0 };"
+    "const ocHeard = { mic: 0, spk: 0, threw: 0 };"
     "const loud = (b) => { const d = b.getChannelData(0); let k = 0; for (const v of d) if (Math.abs(v) > 0.001) k++; return k; };"
     "const on = Object.getOwnPropertyDescriptor(ScriptProcessorNode.prototype, 'onaudioprocess');"
     "Object.defineProperty(ScriptProcessorNode.prototype, 'onaudioprocess', { get() { return on.get.call(this); }, set(fn) {"
     "  on.set.call(this, !fn ? null : (ev) => {"
     "    try { fn(ev); } catch (e) { ocHeard.threw++; }"
-    "    ocHeard.mic += loud(ev.inputBuffer); ocHeard.spk += loud(ev.outputBuffer); ocHeard.passed += ev.outputBuffer.length;"
+    "    ocHeard.mic += loud(ev.inputBuffer); ocHeard.spk += loud(ev.outputBuffer);"
     "    Object.assign(document.documentElement.dataset, ocHeard); }); } });";
-/* `n` frames of sound the way `to`; or it threw, or ten seconds' worth of frames went by without.
+/* `n` frames of sound the way `to`, or it threw.
  * A clip is recorded with more in it than its playing is asked for: coding it and starting it lose some. */
-#define HEARD(to, n) "((d) => d." to " >= " #n " || d.threw > 0 || d.passed >= 480000)(document.documentElement.dataset)"
+#define HEARD(b, to, n) br_event(b, "document", "((d) => d." to " >= " #n " || d.threw > 0)(document.documentElement.dataset)")
 static long long counted(browser *b, const char *what) {
     char js[80], v[32] = "";
     snprintf(js, sizeof js, "document.documentElement.dataset.%s", what);
@@ -132,7 +119,7 @@ static long long counted(browser *b, const char *what) {
 }
 static int count_anew(browser *b) {
     char v[8];
-    return br_eval(b, "(ocHeard.mic = ocHeard.spk = ocHeard.passed = 0, Object.assign(document.documentElement.dataset, ocHeard), 1)", v, sizeof v);
+    return br_eval(b, "(ocHeard.mic = ocHeard.spk = 0, Object.assign(document.documentElement.dataset, ocHeard), 1)", v, sizeof v);
 }
 
 /* audio_fallback:
@@ -147,21 +134,21 @@ static void test_audio_fallback(void) {
     CHECK(b != NULL);
     if (b) {
         sprintf(p, "{\"source\":%s}", js);
-        free(br_call(b, "Page.enable", "{}"));
         free(br_call(b, "Page.addScriptToEvaluateOnNewDocument", p));
         CHECK_PAGE(b, br_signin(b, r.f.d, "alice") == 0 && br_click(b, "tour.skip") == 0 && br_gone(b, "tour.card"));
         /* Recorded, from the browser's own pretended microphone, which beeps. */
-        CHECK_PAGE(b, br_click(b, "conv.1") == 0 && br_click(b, "composer.audio") == 0 && br_click(b, "rec.record") == 0 && br_has(b, "rec.stop", "Stop") && count_anew(b) == 0);
-        CHECK_PAGE(b, br_until(b, HEARD("mic", 48000)) && counted(b, "threw") == 0 && counted(b, "mic") >= 48000);
-        /* Reviewed aloud. Send is where Stop was, and a second press there at once is a double click, which sends nothing. */
+        CHECK_PAGE(b, br_click(b, "conv.1") == 0 && br_click(b, "composer.audio") == 0 && br_click(b, "rec.record") == 0 && br_has(b, "rec.stop", "Cancel countdown") &&
+                      br_clock(b, 3000) == 0 && br_has(b, "rec.stop", "Stop") && count_anew(b) == 0);
+        CHECK_PAGE(b, HEARD(b, "mic", 48000) && counted(b, "threw") == 0 && counted(b, "mic") >= 48000);
+        /* Reviewed aloud. */
         CHECK_PAGE(b, br_click(b, "rec.stop") == 0 && br_has(b, "player.play", NULL) && count_anew(b) == 0 && br_click(b, "player.play") == 0);
-        CHECK_PAGE(b, br_until(b, HEARD("spk", 12000)) && counted(b, "threw") == 0 && counted(b, "spk") >= 12000);
+        CHECK_PAGE(b, HEARD(b, "spk", 12000) && counted(b, "threw") == 0 && counted(b, "spk") >= 12000);
         /* Sent, and played from the conversation: what is heard is what was recorded, kept and fetched. */
-        CHECK_PAGE(b, br_click(b, "rec.send") == 0 && br_until(b, "document.querySelector('#oc-a11y [data-aid^=\"message.\"][data-aid*=\".audio.\"]')"));
+        CHECK_PAGE(b, br_click(b, "rec.send") == 0 && br_sync(b) == 0 && br_is(b, "!!document.querySelector('#oc-a11y [data-aid^=\"message.\"][data-aid*=\".audio.\"]')"));
         const long long att = ui_db_int(r.f.d, "SELECT attachment_id FROM attachment_media WHERE kind=3"), mid = ui_db_int(r.f.d, "SELECT message_id FROM attachments WHERE mime='audio/mp4'");
         snprintf(id, sizeof id, "message.%lld.audio.%lld", mid, att);
         CHECK_PAGE(b, att > 0 && mid > 0 && count_anew(b) == 0 && br_click(b, id) == 0);
-        CHECK_PAGE(b, br_until(b, HEARD("spk", 12000)) && counted(b, "threw") == 0 && counted(b, "spk") >= 12000);
+        CHECK_PAGE(b, HEARD(b, "spk", 12000) && counted(b, "threw") == 0 && counted(b, "spk") >= 12000);
     }
 done:
     br_close(b);
@@ -182,16 +169,13 @@ static void site_page(void *ctx, const stub_req *rq, stub_resp *rs) {
                    "<h1>Shop</h1><script src=\"https://127.0.0.1:%d/widget/v1/widget.js\" async data-workspace=\"Acme\" data-color=\"#ffe600\"></script>", s->daemon);
 }
 
-/* The widget's own document, which the page's selectors and br_until do not see into. */
+/* The widget's own document, which the page's selectors do not see into. */
 #define WG "document.querySelector('openchime-widget').shadowRoot"
-/* Until `cond` is true of it, `w`: 1, or 0 when it says it could not be loaded. */
+/* Until its answer is in and `cond` is true of it, `w`: 1; or 0 when it says it could not be loaded. */
 static int wg_until(browser *b, const char *cond) {
-    char js[1200], v[8];
-    snprintf(js, sizeof js, "new Promise((done) => { const w = " WG "; let on; const look = () => { let ok = false; try { ok = !!(%s); } catch (e) {} "
-             "if (!ok && w.querySelector('.failed:not([hidden])') === null) return; if (on) on.disconnect(); done(ok ? 1 : 0); }; "
-             "on = new MutationObserver(look); on.observe(w, { subtree: true, childList: true, attributes: true, characterData: true }); look(); })", cond);
-    if (oc_ui_trace) fprintf(oc_ui_trace, "widget: until %s\n", cond);
-    return br_eval(b, js, v, sizeof v) == 0 && v[0] == '1';
+    char js[1200];
+    snprintf(js, sizeof js, "(() => { try { return !!(%s); } catch (e) { return false; } })() || !!w.querySelector('.failed:not([hidden])')", cond);
+    return br_event(b, WG, js) && br_is(b, "!" WG ".querySelector('.failed:not([hidden])')");
 }
 static int wg_is(browser *b, const char *cond) {
     char js[700], v[8];
@@ -218,25 +202,24 @@ static int wg_say(browser *b, const char *text) { return wg_type(b, text) == 0 ?
 
 /* The site on a server of its own, and a daemon it may embed the chat of, which lands in #general; `more`, a setting beside, or NULL. */
 static stub_http *widget_room(room *r, site *s, const char *more) {
-    char path[1024], web[1200], now[64], origins[100];
+    char path[1024], web[1200], origins[100];
     memset(r, 0, sizeof *r);
     stub_http *h = stub_http_start(site_page, s, NULL, NULL);
     if (!h) return NULL;
-    oc_test_tree_path("build", path, sizeof path);
+    oc_test_tree_path("build/web-harness", path, sizeof path);
     snprintf(web, sizeof web, "OPENCHIME_DEV_HARNESS_WEB=%s", path);
-    snprintf(now, sizeof now, "OPENCHIME_HARNESS_WALL_MS=%lld", (long long)time(NULL) * 1000);
     snprintf(origins, sizeof origins, "OPENCHIME_WIDGET_ORIGINS=http://127.0.0.1:%d", stub_http_port(h));
-    const char *env[] = { web, now, "OPENCHIME_WIDGET=on", origins, "OPENCHIME_WIDGET_CHANNEL=general", more, NULL };
+    const char *env[] = { web, "OPENCHIME_WIDGET=on", origins, "OPENCHIME_WIDGET_CHANNEL=general", more, NULL };
     if (room_open(r, env) != 0) { room_close(r); stub_http_stop(h); r->f.d = NULL; return NULL; }
     s->daemon = ui_daemon_port(r->f.d);
     return h;
 }
+/* The site loaded, its script with it, which puts the bubble there. */
+static const char BUBBLE[] = "!!document.querySelector('openchime-widget')";
 static int site_open(browser *b, stub_http *h) {
     char url[80];
-    snprintf(url, sizeof url, "{\"url\":\"http://127.0.0.1:%d/\"}", stub_http_port(h));
-    char *m = br_call(b, "Page.navigate", url);
-    free(m);
-    return m && br_until(b, "document.querySelector('h1') && document.querySelector('openchime-widget')");
+    snprintf(url, sizeof url, "http://127.0.0.1:%d/", stub_http_port(h));
+    return br_go(b, url) == 0 && br_arrived(b, url) && br_event(b, "document", BUBBLE);
 }
 static const char VISITORS[] = "SELECT COUNT(*) FROM widget_sessions";
 
@@ -277,9 +260,7 @@ static void test_widget_chat(void) {
         CHECK_PAGE(b, chan_reply(&r.bob, 1, root, 0, "Anything else?") == 0 &&
                       wg_until(b, "!w.querySelector('.dot').hidden && w.querySelector('.bubble').getAttribute('aria-label') === 'Chat with Acme, new reply'"));
         /* The site loaded again: the same visitor, and all of it. */
-        CHECK_PAGE(b, br_eval(b, "(window.before = 1)", v, sizeof v) == 0);
-        free(br_call(b, "Page.reload", "{}"));
-        CHECK_PAGE(b, br_until(b, "!window.before && document.querySelector('openchime-widget')") && br_press_of(b, WG ".querySelector('.bubble')") == 0);
+        CHECK_PAGE(b, br_reload(b) == 0 && br_arrived(b, "http://127.0.0.1:") && br_event(b, "document", BUBBLE) && br_press_of(b, WG ".querySelector('.bubble')") == 0);
         CHECK_PAGE(b, wg_until(b, WG_OPEN) && wg_until(b, "[...w.querySelectorAll('.said p')].map((p) => p.textContent).join('|') === "
                                                           "'Where is my order?|It ships today: https://shop.test/t/1.|Anything else?'"));
         /* Ten in a minute are taken, the first among them; the eleventh is the visitor's still. */
@@ -314,7 +295,6 @@ static void test_widget_polls(void) {
     browser *b = br_open();
     CHECK(b != NULL);
     if (b) {
-        free(br_call(b, "Page.enable", "{}"));
         free(br_call(b, "Page.addScriptToEvaluateOnNewDocument", NO_SOCKET));
         CHECK_PAGE(b, site_open(b, h) && br_press_of(b, WG ".querySelector('.bubble')") == 0 && wg_until(b, WG_OPEN));
         CHECK_PAGE(b, wg_say(b, "Is anyone there?") == 0 && wg_shows(b, "Is anyone there?", 1));
@@ -344,7 +324,7 @@ static void test_widget_away(void) {
     room r;
     site s;
     char hours[60], cond[200];
-    const time_t now = time(NULL);
+    const time_t now = (time_t)(UI_T0 / 1000);
     struct tm lt;
     localtime_r(&now, &lt);
     const char *day = D[(lt.tm_wday + 2) % 7];             /* not today, whatever the hour */

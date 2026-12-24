@@ -775,7 +775,7 @@ static void test_encrypted_app(void) {
         CHECK(ui_click_id(b, "pdm.forget") == 0 && ui_sync(b) == 0);
         CHECK_SCREEN(b, !ui_tree_has(b, row, NULL, 0) && !ui_shows(b, "an answer, sealed"));
     }
-    if (c) CHECK(ui_check(c, "direct", "encrypted_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "direct", "encrypted_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -888,7 +888,7 @@ static void test_encrypted_devices(void) {
             CHECK_SCREEN(b2, shows_soon_with(b2, c, "third try", 40));                      /* sent once trusted */
         }
     }
-    if (c) CHECK(ui_check(c, "direct", "encrypted_devices_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "direct", "encrypted_devices_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -903,7 +903,8 @@ static int conv_rows(ui_client *c, uint64_t *ids, int cap) {
 
 /* What a dialog's first field holds, typed fresh. */
 static int field_type_d(ui_client *c, const char *text) {
-    for (int i = 0; i < 80; i++) ui_key(c, "Backspace", 0, 0);
+    ui_key(c, "a", 1, 0);
+    ui_key(c, "Backspace", 0, 0);
     return ui_text(c, text);
 }
 
@@ -954,7 +955,7 @@ static void test_dm_to_channel_app(void) {
         CHECK_SCREEN(c, ui_shows(c, "This conversation is now #launch-crew.") && !ui_tree_has(c, "dmconv.proposal", NULL, 0));
         CHECK(ui_check(c, "direct", "dm_to_channel_done", &UI_DEFAULT) == 0);
     }
-    if (c) CHECK(ui_check(c, "direct", "dm_to_channel_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "direct", "dm_to_channel_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -1025,7 +1026,7 @@ static void test_add_people_app(void) {
         CHECK(v == 1);
         CHECK_SCREEN(c, shows_soon(c, "@carol added @alice.", 40));
     }
-    if (c) CHECK(ui_check(c, "direct", "add_people_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "direct", "add_people_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -1072,7 +1073,7 @@ static void test_leave_group_app(void) {
         CHECK(chan_post(&r.alice, g.channel_id, "just us now") == 0);
         CHECK_SCREEN(b, shows_soon(b, "just us now", 40));
     }
-    if (c) CHECK(ui_check(c, "direct", "leave_group_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "direct", "leave_group_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -1121,7 +1122,7 @@ static void test_close_conversation_app(void) {
         CHECK(ui_click_id(c, "rail.home") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_tree_has(c, id, NULL, 0));
     }
-    if (c) CHECK(ui_check(c, "direct", "close_conversation_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "direct", "close_conversation_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -1192,7 +1193,7 @@ static void test_dms_view(void) {
         CHECK(ui_click_id(c, "rail.dms") == 0 && ui_click_id(c, "dms.compose") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_tree_has(c, "newmsg.to", NULL, 0));
     }
-    if (c) CHECK(ui_check(c, "direct", "dms_view_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "direct", "dms_view_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -1262,7 +1263,7 @@ static void test_new_direct_message(void) {
         CHECK(ui_text(c, "bo") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_tree_has(c, "newmsg.match.0", nm, sizeof nm) && !strcmp(nm, "bob"));
     }
-    if (c) CHECK(ui_check(c, "direct", "new_direct_message_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "direct", "new_direct_message_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -1401,7 +1402,7 @@ static void test_newmsg_recipients(void) {
         if (ui_tree_has(c, "newmsg.to", NULL, 0)) CHECK(ui_key(c, "Escape", 0, 0) == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, !ui_tree_has(c, "newmsg.to", NULL, 0) && ui_tree_has(c, "conv.1", NULL, 0));
     }
-    if (c) CHECK(ui_check(c, "direct", "newmsg_recipients_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "direct", "newmsg_recipients_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -1499,7 +1500,7 @@ static void test_newmsg_sending(void) {
         CHECK_SCREEN(c, synced_soon(c, 40) && shows_soon(c, "the three of us", 20) && ui_shows(c, "alice, bob, carol"));
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM channels WHERE kind='dm'") == 2);
     }
-    if (c) CHECK(ui_check(c, "direct", "newmsg_sending_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "direct", "newmsg_sending_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -1560,7 +1561,7 @@ static void test_newmsg_files(void) {
         CHECK(ui_click_id(c, "composer.file.0") == 0 && ui_cmd(c, cmd, NULL, 0) == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, !ui_tree_has(c, "composer.file.0", NULL, 0) && shows_soon(c, "Files cannot be sent in an encrypted conversation.", 10));
     }
-    if (c) CHECK(ui_check(c, "direct", "newmsg_files_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "direct", "newmsg_files_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -1592,7 +1593,7 @@ static void test_newmsg_held(void) {
                         ui_composer_has(c, "into the void") && tray_has(c, "Remove void.txt"));
         CHECK(kill(r.f.d->pid, SIGCONT) == 0);
     }
-    if (c) CHECK(ui_check(c, "direct", "newmsg_held_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "direct", "newmsg_held_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -1654,7 +1655,7 @@ static void test_newmsg_limits(void) {
         (void)nm;
     }
     ui_wire_close(&u1.w); ui_wire_close(&ca.w);
-    if (c) CHECK(ui_check(c, "direct", "newmsg_limits_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "direct", "newmsg_limits_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     flow_end(&f);
 }
 
@@ -1735,7 +1736,7 @@ static void test_encrypted_rules(void) {
         /* bob puts it away: its words are gone from his app. */
         CHECK(open_conv(b, id) == 0 && ui_click_id(b, "pdm.forget") == 0 && ui_sync(b) == 0);
         CHECK_SCREEN(b, !ui_shows(b, "the sealed secret"));
-        CHECK(ui_check(b, "direct", "encrypted_rules_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+        CHECK(ui_check_end(b, "direct", "encrypted_rules_end", &UI_DEFAULT) == 0);   /* where the flow ends */
         (void)nm;
     }
     room_close(&r);

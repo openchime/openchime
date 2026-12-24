@@ -1,5 +1,5 @@
 # Pull request policy: the checks on the title, the attribution and the
-# tree, beside pr-test.yml, which runs the test suite (`make test`) on the
+# tree, beside pr-test.yml, which runs the whole suite (suite.yml) on the
 # pull request (docs/details/TESTING.md). The
 # title becomes the commit subject once merged (squash-only merges, repo
 # setting), so the title is checked here, beside the attribution scan and the

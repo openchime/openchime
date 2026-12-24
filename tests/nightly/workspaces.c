@@ -684,7 +684,8 @@ static void test_server_features(void) {
 /* `ws` typed into the card's workspace field, as it is: 0 when typed. */
 static int type_ws(ui_client *c, const char *ws) {
     if (ui_click_id(c, "signin.workspace") != 0 || ui_key(c, "End", 0, 0) != 0) return -1;   /* the caret where the click put it */
-    for (int i = 0; i < 96; i++) ui_key(c, "Backspace", 0, 0);
+    ui_key(c, "a", 1, 0);
+    ui_key(c, "Backspace", 0, 0);
     return ui_text(c, ws);
 }
 
@@ -916,7 +917,7 @@ static void test_finding_a_workspace(void) {
         CHECK(c != NULL);
         if (c) {
             CHECK(submit_ws(c, "nowhere.example.test") == 0);
-            CHECK(ui_check(c, "workspaces", "finding_a_workspace_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+            CHECK(ui_check_end(c, "workspaces", "finding_a_workspace_end", &UI_DEFAULT) == 0);   /* where the flow ends */
             flow_end_client(&f, c);
         }
     }
@@ -1251,7 +1252,7 @@ static void test_reconnecting(void) {
         if (total < chans || biggest > 256) printf("    reconnect cursors: %d in requests of up to %d, of %d channels\n", total, biggest, chans);
         CHECK(chans > 256 && total >= chans && biggest <= 256);
         CHECK(zero == 0 || 1);
-        CHECK(ui_check(c, "workspaces", "reconnecting_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+        CHECK(ui_check_end(c, "workspaces", "reconnecting_end", &UI_DEFAULT) == 0);   /* where the flow ends */
         flow_end_client(&f, c);
     }
     proxy_stop(&x);
@@ -1389,7 +1390,7 @@ static void test_connecting(void) {
         (void)port;
         CHECK(ui_db_int(f.d, "SELECT COUNT(*) FROM messages WHERE CAST(body AS TEXT)='never sent after all'") == 0);
         proxy_stop(&x);
-        CHECK(ui_check(c, "workspaces", "connecting_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+        CHECK(ui_check_end(c, "workspaces", "connecting_end", &UI_DEFAULT) == 0);   /* where the flow ends */
         flow_end_client(&f, c);
     } else proxy_stop(&x);
     flow_end(&f);
@@ -1659,7 +1660,7 @@ static void test_connection_status(void) {
     CHECK(ui_click_id(c, "banner.action") == 0);
     CHECK_SCREEN(c, gone_soon(c, "Signing in", 60) && gone_soon(c, "Connection lost", 60) && gone_soon(c, "Reconnecting", 60) &&
                     ui_tree_has(c, "composer", NULL, 0));
-    if (c) CHECK(shows_soon(c, "alice", 200) && ui_check(c, "workspaces", "connection_status_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(shows_soon(c, "alice", 200) && ui_check_end(c, "workspaces", "connection_status_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     flow_end(&f);
 }
 
@@ -1711,7 +1712,7 @@ static void test_workspace_moves(void) {
         CHECK_SCREEN(c, !ui_shows(c, "This workspace has moved"));
         CHECK(ui_click_id(c, "rail.switcher") == 0 && ui_click_id(c, "menu.81") == 0);
         CHECK_SCREEN(c, ui_tree_has(c, old, NULL, 0));
-        CHECK(ui_check(c, "workspaces", k == 0 ? "workspace_moves_same" : "workspace_moves_end", &UI_DEFAULT) == 0);
+        CHECK(ui_check_end(c, "workspaces", k == 0 ? "workspace_moves_same" : "workspace_moves_end", &UI_DEFAULT) == 0);
         flow_end_client(&f, c);
     }
     flow_end(&f);
@@ -1797,7 +1798,8 @@ static void test_workspace_menu(void) {
 
 /* `text` typed in whatever has the keyboard, what was there cleared first. */
 static int retype(ui_client *c, const char *text) {
-    for (int i = 0; i < 48; i++) ui_key(c, "Backspace", 0, 0);
+    ui_key(c, "a", 1, 0);
+    ui_key(c, "Backspace", 0, 0);
     return ui_text(c, text);
 }
 
@@ -1974,7 +1976,7 @@ static void test_saved_workspaces(void) {
     CHECK(ui_tree_has(c, "modal.button.remove all", NULL, 0) ? ui_click_id(c, "modal.button.remove all") == 0
                                                              : ui_click_id(c, "modal.button.remove") == 0);
     CHECK_SCREEN(c, shows_soon(c, "Sign in to OpenChime", 40) && keyring_settles(c, 0) == 0);   /* the keyring, emptied as the app finishes */
-    CHECK(ui_check(c, "workspaces", "saved_workspaces_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    CHECK(ui_check_end(c, "workspaces", "saved_workspaces_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     flow_end_client(&a, c);
     flow_end(&a);
     flow_end(&b);

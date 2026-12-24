@@ -593,7 +593,7 @@ static void test_daily_recap_app(void) {
         CHECK_SCREEN(c, ui_shows(c, "Daily recap") && ui_shows(c, "#general"));
         CHECK(ui_check(c, "summaries", "daily_recap_posted", &UI_DEFAULT) == 0);
     }
-    if (c) CHECK(ui_check(c, "summaries", "daily_recap_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "summaries", "daily_recap_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
     stub_summary_stop(st);
 }
@@ -624,7 +624,7 @@ static void test_thread_app(void) {
         CHECK(ui_check(c, "summaries", "thread_summary", &UI_DEFAULT) == 0);
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM summary_nodes WHERE kind=3 AND root_id IS NOT NULL") >= 1);
     }
-    if (c) CHECK(ui_check(c, "summaries", "thread_app_end", &UI_DEFAULT) == 0);
+    if (c) CHECK(ui_check_end(c, "summaries", "thread_app_end", &UI_DEFAULT) == 0);
     room_close(&r);
     stub_summary_stop(st);
 }
@@ -684,7 +684,7 @@ static void test_summary_app(void) {
             CHECK(ch_create(&r.dave, "side", 1, &side) == 0 && ui_sync(c) == 0 && open_conv(c, side.channel_id) == 0);
             CHECK_SCREEN(c, !ui_shows(c, "Summary of #general"));
         }
-        CHECK(ui_check(c, "summaries", "summary_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+        CHECK(ui_check_end(c, "summaries", "summary_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     }
     sum_close(&r, st);
 }
@@ -731,7 +731,7 @@ static void test_file_app(void) {
         CHECK(sum_wait(&r.carol, req, &a) == 0 && a.status == OCW_SUM_OK && strstr(a.body, "The launch was planned for Friday."));
         CHECK(stub_summary_count(st) == calls);
     }
-    if (c) CHECK(ui_check(c, "summaries", "file_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "summaries", "file_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     sum_close(&r, st);
 }
 
@@ -790,7 +790,7 @@ static void test_range_app(void) {
         CHECK(ui_key(c, "Return", 0, 0) == 0 && ui_sync(c) == 0);
         for (int k = 0; k < 40 && !ui_shows(c, "No messages in this span."); k++) step_c(&r, c, 100);
         CHECK_SCREEN(c, ui_shows(c, "No messages in this span."));
-        CHECK(ui_check(c, "summaries", "range_app_end", &UI_DEFAULT) == 0);
+        CHECK(ui_check_end(c, "summaries", "range_app_end", &UI_DEFAULT) == 0);
     }
     sum_close(&r, st);
 }
@@ -883,7 +883,7 @@ static void test_notify_app(void) {
         CHECK(ui_click_id(c, "summary.retry") == 0 && ui_sync(c) == 0);
         for (int k = 0; k < 40 && !ui_shows(c, "The launch was planned for Friday."); k++) step_c(&r, c, 100);
         CHECK_SCREEN(c, ui_shows(c, "The launch was planned for Friday."));
-        CHECK(ui_check(c, "summaries", "notify_app_end", &UI_DEFAULT) == 0);
+        CHECK(ui_check_end(c, "summaries", "notify_app_end", &UI_DEFAULT) == 0);
     }
     sum_close(&r, st);
 }

@@ -304,7 +304,7 @@ static void test_sending_app(void) {
         CHECK(ui_click_id(c, "rail.dms") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, !ui_tree_has(c, "composer", NULL, 0));
     }
-    if (c) CHECK(ui_check(c, "composer", "sending_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "composer", "sending_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -462,7 +462,7 @@ static void test_formatting_app(void) {
         CHECK(ui_text(c, "middle") == 0 && ui_key(c, "Home", 0, 0) == 0 && ui_text(c, "[") == 0 && ui_key(c, "End", 0, 0) == 0 && ui_text(c, "]") == 0);
         CHECK_BOX(c, !strcmp(box(c, bx, sizeof bx), "[middle]"));
     }
-    if (c) CHECK(ui_check(c, "composer", "formatting_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "composer", "formatting_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -560,7 +560,7 @@ static void test_preview_spoilers_links_app(void) {
         CHECK(said(r.f.d, 1, "the end is") == 0);
         (void)blk;
     }
-    if (c) CHECK(ui_check(c, "composer", "preview_spoilers_links_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "composer", "preview_spoilers_links_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -667,7 +667,7 @@ static void test_autocomplete_app(void) {
         snprintf(lid, sizeof lid, "message.%llu.link.2", (unsigned long long)refs);
         CHECK(!ui_tree_has(c, lid, NULL, 0));
     }
-    if (c) CHECK(ui_check(c, "composer", "autocomplete_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "composer", "autocomplete_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -727,7 +727,7 @@ static void test_mentions_app(void) {
         CHECK(open_conv(c, dm.channel_id) == 0 && ui_click_id(c, "composer") == 0 && ui_text(c, "@dave hello") == 0 && ui_key(c, "Return", 0, 0) == 0);
         CHECK_SCREEN(c, shows_soon(c, "dave is not in this conversation.", 40));
     }
-    if (c) CHECK(ui_check(c, "composer", "mentions_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "composer", "mentions_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -790,7 +790,7 @@ static void test_broadcast_app(void) {
         CHECK_SCREEN(c, shows_soon(c, "@channel won't notify anyone here.", 40));
         CHECK(synced_soon(c, 20) && said(r.f.d, 1, "nobody hears") == 1);
     }
-    if (c) CHECK(ui_check(c, "composer", "broadcast_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "composer", "broadcast_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -936,7 +936,7 @@ static void test_times_app(void) {
         CHECK(ui_key(c, "Return", 0, 0) == 0 && ui_sync(c) == 0);
         CHECK_BOX(c, ui_composer_has(c, "<time:2026-01-02T"));
     }
-    if (c) CHECK(ui_check(c, "composer", "times_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "composer", "times_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -1016,7 +1016,7 @@ static void test_rich_paste_app(void) {
         CHECK(ui_key(c, "Escape", 0, 0) == 0 && ui_sync(c) == 0);
         CHECK_BOX(c, strstr(box(c, bx, sizeof bx), "line 0 of the log\nline 1 of the log") != NULL);
     }
-    if (c) CHECK(ui_check(c, "composer", "rich_paste_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "composer", "rich_paste_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -1256,7 +1256,7 @@ static void test_box_app(void) {
         CHECK_BOX(c, !strcmp(box(c, bx, sizeof bx), "*word*"));
         CHECK(ui_settings_apply(c, &UI_DEFAULT) == 0);
     }
-    if (c) CHECK(ui_check(c, "composer", "box_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "composer", "box_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -1363,7 +1363,7 @@ static void test_tables_limits_app(void) {
         { char cid0[32]; CHECK_SCREEN(c, card_id(c, cid0, sizeof cid0)); }
         CHECK(ui_key(c, "Escape", 0, 0) == 0);
     }
-    if (c) CHECK(ui_check(c, "composer", "tables_limits_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "composer", "tables_limits_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -1445,7 +1445,7 @@ static void test_to_field_app(void) {
             CHECK_SCREEN(c, ui_tree_has(c, "newmsg.recipient.0", nm, sizeof nm) && !strcmp(nm, "Remove alice"));
         }
     }
-    if (c) CHECK(ui_check(c, "composer", "to_field_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "composer", "to_field_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -1598,7 +1598,7 @@ static void test_spoilers_more_app(void) {
               ui_key(c, "Backspace", 0, 0) == 0 && ui_sync(c) == 0);
         CHECK_BOX(c, !strcmp(box(c, bx, sizeof bx), ">!ab!<"));
     }
-    if (c) CHECK(ui_check(c, "composer", "spoilers_more_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "composer", "spoilers_more_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -1800,7 +1800,7 @@ static void test_paste_media_app(void) {
         box_clear(c);
         unlink(png); unlink(gif); unlink(doc);
     }
-    if (c) CHECK(ui_check(c, "composer", "paste_media_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "composer", "paste_media_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -1891,7 +1891,7 @@ static void test_wide_held_app(void) {
         CHECK(kill(r.f.d->pid, SIGCONT) == 0 && ui_sync(c) == 0 && ui_clock_advance(c, 2000) == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, !ui_shows(c, "Notify 4 people?") && said(r.f.d, 1, "left behind") == 0);
     }
-    if (c) CHECK(ui_check(c, "composer", "wide_held_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "composer", "wide_held_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -1937,7 +1937,7 @@ static void test_smart_punct_app(void) {
             CHECK(!strcmp(copied(c, nm, sizeof nm), "see https://example.com/a/very/long/path/that/goes/on/and/on/for/a/while/until/it/is/far/too/long/x"));
         }
     }
-    if (c) CHECK(ui_check(c, "composer", "smart_punct_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "composer", "smart_punct_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -1996,7 +1996,7 @@ static void test_toolbar_app(void) {
         }
         CHECK(ui_check(c, "composer", "toolbar_narrow", &narrow) == 0);
         CHECK(ui_settings_apply(c, &UI_DEFAULT) == 0 && ui_sync(c) == 0);
-        CHECK(ui_check(c, "composer", "toolbar_app_end", &UI_DEFAULT) == 0);
+        CHECK(ui_check_end(c, "composer", "toolbar_app_end", &UI_DEFAULT) == 0);
     }
     room_close(&r);
 }

@@ -460,7 +460,7 @@ static void test_search_tabs_app(void) {
             CHECK_SCREEN(c, ui_shows(c, "dave"));
         }
     }
-    if (c) CHECK(ui_check(c, "search", "search_tabs_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "search", "search_tabs_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -608,7 +608,7 @@ static void test_field_app(void) {
         CHECK_SCREEN(c, !ui_tree_has(c, "topbar.search", NULL, 0));
         CHECK(ui_settings_apply(c, &UI_DEFAULT) == 0 && ui_sync(c) == 0 && ui_tree_has(c, "topbar.search", NULL, 0));
     }
-    if (c) CHECK(ui_check(c, "search", "field_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "search", "field_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -738,7 +738,7 @@ static void test_panel_app(void) {
         }
         CHECK(ui_key(c, "Escape", 0, 0) == 0);
     }
-    if (c) CHECK(ui_check(c, "search", "panel_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "search", "panel_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 

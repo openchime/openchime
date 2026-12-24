@@ -1719,7 +1719,7 @@ static void test_alerts_app(void) {
             CHECK_SCREEN(c, shows_soon(c, "All acknowledged  \xC2\xB7  1 still failing", 20) && ui_tree_has(c, "rail.admin.alert", nm, sizeof nm) &&
                             !strcmp(nm, "A failure still holds"));
             CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM alerts WHERE acked_ms > 0") == 1);
-            CHECK(ui_check(c, "server", "alerts_app_end", &UI_DEFAULT) == 0);
+            CHECK(ui_check_end(c, "server", "alerts_app_end", &UI_DEFAULT) == 0);
         }
     }
     room_close(&r);
@@ -1787,7 +1787,7 @@ static void test_crash_reports(void) {
         CHECK(find_file(home, want, path, sizeof path));
         const char *t = slurp(path);
         CHECK(t && strstr(t, "the previous run ended WITHOUT a clean exit") && strstr(t, "breadcrumbs --"));
-        CHECK(ui_check(c, "server", "crash_reports_end", &UI_DEFAULT) == 0);
+        CHECK(ui_check_end(c, "server", "crash_reports_end", &UI_DEFAULT) == 0);
         flow_end_client(&r.f, c);
     }
     room_close(&r);

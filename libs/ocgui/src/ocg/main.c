@@ -18,6 +18,9 @@
 
 #include <SDL3/SDL_main.h>    /* main() is the entry on every platform */
 #include "ocn/tls.h"         /* ocn_tls_set_os_roots: the harness's root */
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>      /* emscripten_sleep: the harness's turn for the page */
+#endif
 #include "ocm/codec.h"
 #include "ocs/random.h"
 #include "ocg/apps.h"
@@ -117,7 +120,6 @@ enum { DRAFT_CMD_OPEN = 2600, DRAFT_CMD_DELETE = 2601 };
  * rounds repeat until one prompted no request: then the screen is what the
  * daemon holds. The rounds draw without showing or counting a frame
  * (paint_rehearse): the command's one frame is harness_step's, after. */
-#define HS_SYNC_ROUNDS 64
 
 static void handle_event(const SDL_Event *e);
 #ifdef OC_HARNESS
@@ -4855,16 +4857,26 @@ static void hs_tick(void) {
     ocv_media_clock_settle_harness();
 }
 
-static int hs_sync_signin(void) {
+/* The network thread's turn; no time is waited for. In a page the browser's own
+ * turn as well: its sockets and its other work run only between these. */
+static void hs_yield(void) {
+#ifdef __EMSCRIPTEN__
+    emscripten_sleep(0);
+#else
+    SDL_Delay(0);
+#endif
+}
+
+static void hs_sync_signin(void) {
     hs_tick();
     while (ocg_workspaces_si_looking()) {   /* the server found, and how it signs people in */
-        SDL_Delay(0);
+        hs_yield();
         hs_tick();
     }
     paint_rehearse();
     oca_client *c = ocg_workspaces_si_client();
     const oca_model *m = c ? oca_client_model(c) : NULL;
-    if (!m || ocg_ui_modal_open()) return 1;   /* nothing under way, or a question waiting on the person */
+    if (!m || ocg_ui_modal_open()) return;   /* nothing under way, or a question waiting on the person */
     uint16_t err0 = m->last_error_code;
     uint8_t kind0 = m->last_error_kind;
     int url0 = m->signin_url[0] != 0;
@@ -4877,7 +4889,7 @@ static int hs_sync_signin(void) {
     g_hs_expired = 0;
     /* The browser's five minutes run out on the clock the driver moves. */
     if (url0 && ocg_workspaces_si_browser() && ocg_ui_now_ms() - ocg_workspaces_si_link_opened_ms() >= 300u * 1000u) expired = 1;
-    if (url0 && !ocg_workspaces_si_cancel_pending() && !expired) return 1;
+    if (url0 && !ocg_workspaces_si_cancel_pending() && !expired) return;
     char dev0[sizeof m->device_url];
     snprintf(dev0, sizeof dev0, "%s", m->device_url);
     unsigned opens0 = ocg_plat_harness_browser_opens();
@@ -4890,48 +4902,63 @@ static int hs_sync_signin(void) {
         if (ocg_workspaces_si_client() != c || !ocg_workspaces_si_connecting()) break;   /* the attempt is over */
         if (ocg_ui_modal_open()) break;            /* the sign-in asks the person something */
         if (ocg_plat_harness_browser_opens() != opens0) break;   /* the person is sent to the browser */
-        SDL_Delay(0);   /* the network thread's turn; no time is waited for */
+        hs_yield();
     }
     hs_tick();
     paint_rehearse();
-    return 1;
+    return;
 }
 
-static int hs_sync(void) {
+/* Until everything under way is done and on the screen. It gives up on nothing:
+ * a screen that never settles is a fault, and the driver waits on it. With
+ * `transfers`, every upload and download is part of what is under way. */
+static void hs_sync(int transfers) {
     /* A workspace just opened: where its server is, or that there is none. */
     while (ocg_ui_client() && oca_client_model(ocg_ui_client())->finding) {
-        SDL_Delay(0);
+        hs_yield();
         hs_tick();
     }
-    if (!ocg_ui_client() || ocg_workspaces_si_looking()) return hs_sync_signin();
+    if (!ocg_ui_client() || ocg_workspaces_si_looking()) { hs_sync_signin(); return; }
     hs_tick();                           /* what the screen asks for now */
     paint_rehearse();
-    for (int round = 0; round < HS_SYNC_ROUNDS; round++) {
+    for (;;) {
         uint64_t tok = ++g_sync_next;
         oca_client_sync(ocg_ui_client(), tok);
         uint64_t after_sync = oca_client_cmds_sent(ocg_ui_client());
+        int lost = 0;
         for (;;) {
+            /* Read first: what the thread told before it came to rest is then
+             * taken in by the tick after. */
+            int idle = oca_client_idle_harness(ocg_ui_client());
             oca_client_tick(ocg_ui_client());
             const oca_model *m = oca_client_model(ocg_ui_client());
             if (m && m->sync_done == tok) break;
-            /* Signed out, or the connection lost with nothing to answer it:
-             * what follows is the screen's, and its next step the person's
-             * (or a clock's, which the driver moves). */
-            /* ...or offline at all: nothing will answer the sync until it is
-             * back, which is the driver's to bring about, not this loop's. */
-            if (!m || m->signed_out || !m->connected) {
+            /* Signed out, or no connection and none being made: what follows is
+             * the person's, or a clock's, which the driver moves. */
+            if (!m || m->signed_out || (!m->connected && idle)) {
                 hs_tick();
                 paint_rehearse();
-                return 1;
+                return;
             }
-            SDL_Delay(0);   /* the network thread's turn; no time is waited for */
+            if (!m->connected) lost = 1;
+            else if (lost) break;        /* connected anew: this one's SYNC may have gone with the last */
+            hs_yield();
         }
+        int moving = transfers && oca_client_transfers_harness(ocg_ui_client());
+        if (moving) hs_yield();
         hs_tick();                       /* the answers, reacted to */
         paint_rehearse();
-        if (!ocg_ui_client()) return 1;                 /* signed out by what came */
-        if (oca_client_cmds_sent(ocg_ui_client()) == after_sync) return 1;
+        if (!ocg_ui_client()) return;    /* signed out by what came */
+        if (!lost && !moving && oca_client_cmds_sent(ocg_ui_client()) == after_sync) return;
     }
-    return 0;                                  /* never settled: a loop of requests */
+}
+
+/* What `sync` waits for, when there is a connection to wait on: beside another
+ * client's screen, for what this one is still sending. One signed out, signing
+ * in or not connected has nothing to say to anyone, and is answered at once. */
+static void hs_settle(void) {
+    const oca_model *m = ocg_ui_client() ? oca_client_model(ocg_ui_client()) : NULL;
+    if (m && m->connected && !m->signed_out && !ocg_workspaces_si_looking()) hs_sync(0);
 }
 
 static int harness_step(void) {
@@ -4953,6 +4980,11 @@ static int harness_step(void) {
     int rc = 0;
     {
         if (ocg_harness_read_line(line, sizeof line) < 0) { ocg_harness_close(); g_hs_open = outer; return -1; }
+#ifdef __EMSCRIPTEN__
+        /* What the driver did to the page before this, with the browser's own
+         * mouse and keyboard: done first, so a `sync` covers it. */
+        { SDL_Event ev; while (SDL_PollEvent(&ev)) on_event(&ev); }
+#endif
         ocg_harness_cmd *c = ocg_harness_cmd_parse(line);
         char cmd[32] = "", err[96] = "";
         if (!c || !ocg_harness_cmd_str(c, "cmd", cmd, sizeof cmd)) snprintf(err, sizeof err, "not a command");
@@ -4981,7 +5013,9 @@ static int harness_step(void) {
         } else if (!strcmp(cmd, "signin")) {
             if (!hs_signin(c)) snprintf(err, sizeof err, "signin: could not start");
         } else if (!strcmp(cmd, "sync")) {
-            if (!hs_sync()) snprintf(err, sizeof err, "sync: no connection");
+            hs_sync(ocg_harness_cmd_num(c, "transfers", &v) && v != 0);
+        } else if (!strcmp(cmd, "settle")) {
+            hs_settle();
         } else if (!strcmp(cmd, "click")) {
             double bt = 1, n = 1, cc = 0, cs = 0, ca = 0;
             ocg_harness_cmd_num(c, "clicks", &n);
@@ -5195,6 +5229,21 @@ int main(int argc, char *argv[]) {
         else if (!strcmp(argv[i], "--harness-host") && i + 1 < argc) harness_host = argv[++i];
         else if (!strcmp(argv[i], "--harness-headless")) harness_headless = 1;
     }
+#ifdef __EMSCRIPTEN__
+    /* In a page, driven when a driver is on it (harness.web.c). The browser
+     * itself is what a web flow is about, so nothing of it is stood in for: its
+     * storage, its downloads and its sound are the page's own. */
+    if (ocg_harness_page_driven()) {
+        ocg_notify_harness_set(1);
+        g_geom_applied = 1;
+        /* The run's time from the start; the browser's sound and camera keep
+         * their own, which is the device's. */
+        ocs_clock_hold(1000000u, ocg_harness_page_wall_ms());
+        /* A press is one press, however soon it follows another: a pair would
+         * be made or not by the real time between them. */
+        SDL_SetHint(SDL_HINT_MOUSE_DOUBLE_CLICK_TIME, "0");
+    }
+#endif
     if (harness_port) {
         if (!harness_token || !harness_token[0]) return 2;
         ocg_notify_harness_set(1);
@@ -5257,7 +5306,7 @@ int main(int argc, char *argv[]) {
 #ifdef OC_HARNESS
     /* Driven, the keyring is the harness's, a file in the client's own home,
      * so a client started again in the same home reconnects as a person's does. */
-    if (ocg_notify_harness()) {
+    if (harness_port) {
         char kr[1024];
         const char *home = getenv("HOME");
         snprintf(kr, sizeof kr, "%s/harness-keyring", home ? home : ".");
@@ -5774,6 +5823,7 @@ static void main_paint(ocg_window *hwnd) {
     }
 #ifdef OC_HARNESS
     g_frames++;
+#ifndef __EMSCRIPTEN__                        /* a page's pixels are the browser's to give (harness.web.c) */
     if (ocg_notify_harness()) {               /* the frame as drawn, before it is shown */
         SDL_Surface *sf = SDL_RenderReadPixels(ocg_draw_ren(), NULL);
         SDL_Surface *cv = sf ? SDL_ConvertSurface(sf, SDL_PIXELFORMAT_RGBA32) : NULL;
@@ -5790,6 +5840,7 @@ static void main_paint(ocg_window *hwnd) {
         if (cv) SDL_DestroySurface(cv);
         if (sf) SDL_DestroySurface(sf);
     }
+#endif
 #endif
     ocg_gfx_end(rt);
     ocg_gfx_set_origin(rt, 0, 0);   /* the scene's origin is this paint's alone */

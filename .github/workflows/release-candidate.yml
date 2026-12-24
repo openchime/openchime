@@ -16,7 +16,7 @@
 #      checks over <last release>..tip, the attribution scan, which refuses,
 #      and the commit policy, which only warns, so one bad subject already on
 #      staging does not stop every later release-candidate -- and then the
-#      suite (`make build` and `make test-rc`; docs/details/TESTING.md), and the
+#      suite (suite.yml: `make test-rc`, a job a part; docs/details/TESTING.md), and the
 #      Linux client's .deb, .rpm and Flatpak for both architectures, built and
 #      checked there (`make dist PART=linux-client`), on Ubuntu 24.04, the
 #      client's floor;

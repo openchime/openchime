@@ -9,7 +9,7 @@ every push — is [CONTRIBUTING.md](./CONTRIBUTING.md); the suites are
 
 ```
 make build      # everything (a bare `make`): the daemon, the web, Linux and Windows clients, the tests
-make test       # the test suite, before every push (TESTING.md)
+make test       # the test suite; the pull request runs it, on GitHub's runner (TESTING.md)
 make build-daemon, make build-tui, make build-gui, make build-web   # one part
 make <file>     # that file and what it needs, e.g. make build/openchimed
 ```

@@ -242,7 +242,7 @@ static void test_newer_blocks_app(void) {
         ui_move(b, 200, 500);
         CHECK(ui_sync(b) == 0 && ui_check(b, "apps", "newer_blocks_bob", &UI_DEFAULT) == 0);
     }
-    if (c) CHECK(ui_check(c, "apps", "newer_blocks_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "apps", "newer_blocks_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -328,7 +328,7 @@ static void test_table_app(void) {
         CHECK(field_type(c, "mars") == 0 && ui_key(c, "Return", 0, 0) == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_shows(c, "Nothing matches.") && !strcmp(hosts_shown(c, hs, sizeof hs), ""));
     }
-    if (c) CHECK(ui_check(c, "apps", "table_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "apps", "table_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -363,7 +363,7 @@ static void test_charts_app(void) {
         ui_move(c, 200, 500);
         CHECK(ui_sync(c) == 0 && ui_check(c, "apps", "charts", &UI_DEFAULT) == 0);
     }
-    if (c) CHECK(ui_check(c, "apps", "charts_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "apps", "charts_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -402,7 +402,7 @@ static void test_modal_app(void) {
         }
         CHECK_SCREEN(c, closed);
     }
-    if (c) CHECK(ui_check(c, "apps", "modal_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "apps", "modal_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -460,7 +460,7 @@ static void test_home_app(void) {
         ui_move(c, 200, 500);
         CHECK(ui_sync(c) == 0 && ui_check(c, "apps", "home_closed", &UI_DEFAULT) == 0);
     }
-    if (c) CHECK(ui_check(c, "apps", "home_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "apps", "home_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -495,7 +495,7 @@ static void test_narrow_app(void) {
         CHECK_SCREEN(c, t2 > b1 && l2 < r1);   /* under it, no longer beside it */
         ui_move(c, 100, 500);
         CHECK(ui_sync(c) == 0 && ui_check(c, "apps", "narrow", &s) == 0);
-        CHECK(ui_check(c, "apps", "narrow_app_end", &s) == 0);   /* where the flow ends */
+        CHECK(ui_check_end(c, "apps", "narrow_app_end", &s) == 0);   /* where the flow ends */
     }
     room_close(&r);
 }
@@ -539,7 +539,7 @@ static void test_wasm_app(void) {
         /* Its other command, answered as before. */
         CHECK(app_command(&r, a.general, "/ping") == 0 && app_said(&r, c, &a, "Hello from WebAssembly"));
     }
-    if (c) CHECK(ui_check(c, "apps", "wasm_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "apps", "wasm_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -620,7 +620,7 @@ static void test_http_app(void) {
         CHECK(conv_menu(c, dm.channel_id) == 0 && ui_sync(c) == 0 && ui_click_id(c, "menu.94") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, shows_soon(c, "Maintenance tonight at 22:00", 100) && ui_shows(c, "Services") && ui_shows(c, "Queues"));
     }
-    if (c) CHECK(ui_check(c, "apps", "http_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "apps", "http_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 

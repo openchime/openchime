@@ -182,6 +182,10 @@ void oca_client_close_search(oca_client *c);
  * everything this client sent before is done; its answer sets the model's
  * `sync_done` to `token` (non-zero), after every earlier event is folded. */
 void oca_client_sync(oca_client *c, uint64_t token);
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+int  oca_client_idle_harness(oca_client *c);        /* oca_net_idle_harness, of its connection */
+int  oca_client_transfers_harness(oca_client *c);   /* oca_net_transfers_harness, of its connection */
+#endif
 /* How many commands this client has ever handed its network thread: a
  * harness's sync repeats until a round's answers prompted none. */
 uint64_t oca_client_cmds_sent(oca_client *c);

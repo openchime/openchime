@@ -86,6 +86,15 @@ struct oca_net {
      * while the other holds, so the goodbyes go before the stop. */
     atomic_int    serving, bye_said;
     atomic_int    reconnect_now;   /* set by oca_net_reconnect: cut short the backoff */
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+    /* What the thread is waiting for, told to the harness's barrier
+     * (oca_net_idle_harness): nothing (it is at work), or the person, or the
+     * clock at `rests_until`; and that it has ended. */
+    atomic_int       rests;
+    _Atomic uint64_t rests_until;
+    atomic_int       ended;
+    atomic_int       xfers;       /* transfers queued, running, or sent and not answered */
+#endif
     char          find[256];       /* the workspace whose server is to be looked up first; "" when it is known */
     oca_net_finder finder;         /* how it is looked up */
     char          host[256];
@@ -5027,6 +5036,28 @@ static int conn_open(oca_net *n, net_conn *k, int reconnecting,
     return conn_auth(n, k, reconnecting, sess, have_sess, hw, cs);
 }
 
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+static void net_rests(oca_net *n, uint64_t until) {
+    atomic_store(&n->rests_until, until);
+    atomic_store(&n->rests, 1);
+}
+static void net_works(oca_net *n) { atomic_store(&n->rests, 0); }
+/* Told only once what a finished one had for the UI is in its queue. */
+static void net_xfers(oca_net *n) { atomic_store(&n->xfers, (int)(n->xq.n + n->xq.n_sent + (n->xq.active ? 1 : 0))); }
+int oca_net_transfers_harness(oca_net *n) { return n ? atomic_load(&n->xfers) : 0; }
+
+int oca_net_idle_harness(oca_net *n) {
+    if (!n || atomic_load(&n->ended)) return 1;
+    if (!atomic_load(&n->rests)) return 0;
+    return !n->reconnect_now && !atomic_load(&n->trust_pending) && !n->signin_cancel &&
+           oca_model_now_ms() < atomic_load(&n->rests_until);
+}
+#else
+static void net_rests(oca_net *n, uint64_t until) { (void)n; (void)until; }
+static void net_works(oca_net *n) { (void)n; }
+static void net_xfers(oca_net *n) { (void)n; }
+#endif
+
 /* One turn of a served connection: media, timers, the frontend's commands, the
  * transfer queue, and what the daemon sent. A connection's own thread waits up
  * to 50 ms for the daemon; a stepped connection reads what the test fed it and
@@ -5805,6 +5836,7 @@ static int conn_turn(oca_net *n, net_conn *k, conn_store *cs, hwtab *hw) {
                 (void)write_all(&k->link, buf, w.len, &n->stop);
         }
         if (c->type == OCA_CMD_SYNC) {
+            net_xfers(n);                      /* those asked for before it are counted by its answer */
             uint8_t buf[32]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
             ocw_sync m = { c->message_id };
             if (ocw_encode_sync(&w, OCW_PROTOCOL_VERSION, &m) == OCW_OK)
@@ -6366,6 +6398,7 @@ static int run_connection(oca_net *n, int reconnecting,
         n->serving = 1;
         while (!n->stop) {
             int t = conn_turn(n, &k, cs, hw);
+            net_xfers(n);
             if (t != RC_SERVING) { rc = t; break; }
         }
         n->serving = 0;
@@ -6606,13 +6639,13 @@ static int net_find(oca_net *n) {
     return found;
 }
 
-static void *net_thread(void *arg) {
-    oca_net *n = (oca_net *)arg;
-    if (!net_find(n)) return NULL;
+static void net_run_all(oca_net *n) {
+    if (!net_find(n)) return;
     net_run *r = calloc(1, sizeof *r);
-    if (!r) return NULL;
+    if (!r) return;
     run_begin(n, r);
     while (!n->stop) {
+        net_works(n);
         run_before(n, r);
         int served = 0;
         int rc = run_connection(n, r->reconnecting, r->sess, &r->have_sess, &r->hw, &served, &r->cs);
@@ -6624,21 +6657,26 @@ static void *net_thread(void *arg) {
             oca_loopback_result lr = OCA_LOOPBACK_ERROR;
             /* Five minutes on the clock, a second at a time so a stop is seen. */
             uint64_t deadline = oca_model_now_ms() + 300u * 1000u;
+            net_rests(n, deadline);
             for (uint64_t now = oca_model_now_ms(); now < deadline && !n->stop; now = oca_model_now_ms()) {
                 uint64_t left = deadline - now;
                 lr = oca_loopback_wait(n->loopback, left < 1000 ? (int)left : 1000, &n->signin_cancel, query, sizeof query);
                 if (lr != OCA_LOOPBACK_TIMEOUT) break;
             }
+            net_works(n);
             if (run_browser_back(n, lr, query) == NEXT_STOP) break;
         } else if (next == NEXT_CERT) {
+            net_rests(n, UINT64_MAX);
             while (!n->stop && !atomic_load(&n->trust_pending) && !n->reconnect_now)
                 ocs_nanosleep(50 * 1000 * 1000);
             if (n->stop) break;
             run_cert_back(n, r);
         } else if (next == NEXT_DEVICE) {
+            net_rests(n, until);
             while (!n->stop && oca_model_now_ms() < until)
                 ocs_nanosleep(20 * 1000 * 1000);
         } else if (next == NEXT_BACKOFF) {
+            net_rests(n, until);
             while (!n->stop && !n->reconnect_now && oca_model_now_ms() < until) {
                 ocs_nanosleep(20 * 1000 * 1000);
                 oca_callsig_tick(&n->calls, oca_model_now_ms(), NULL, NULL, n->to_ui);   /* a rejoin's deadline */
@@ -6648,6 +6686,14 @@ static void *net_thread(void *arg) {
     }
     run_end(n, r);
     free(r);
+}
+
+static void *net_thread(void *arg) {
+    oca_net *n = arg;
+    net_run_all(n);
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+    atomic_store(&n->ended, 1);
+#endif
     return NULL;
 }
 

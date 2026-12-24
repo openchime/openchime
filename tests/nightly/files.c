@@ -939,7 +939,7 @@ static void test_tray_app(void) {
         CHECK_SCREEN(c, ui_tree_has(c, "composer.attach", NULL, 0));
         free(png);
     }
-    if (c) CHECK(ui_check(c, "files", "tray_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "files", "tray_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -1030,7 +1030,7 @@ static void test_alt_text_app(void) {
         CHECK_SCREEN(c, ui_tree_has(c, "tray.0.alt", NULL, 0) && !ui_shows(c, note));
     }
     free(png);
-    if (c) CHECK(ui_check(c, "files", "alt_text_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "files", "alt_text_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -1123,7 +1123,7 @@ static void test_tray_send_app(void) {
         unlink(big);
         (void)nm;
     }
-    if (c) CHECK(ui_clock_upto(c, 300000) == 0 && ui_check(c, "files", "tray_send_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_clock_upto(c, 300000) == 0 && ui_check_end(c, "files", "tray_send_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     proxy_stop(&x);
     room_close(&r);
 }
@@ -1165,7 +1165,7 @@ static void test_restart_mid_upload(void) {
         unlink(big);
     }
     /* The others, gone with the restart and not back: shown away once the daemon's wait for them is over. */
-    if (c) CHECK(ui_daemon_clock(r.f.d, 300000) == 0 && ui_sync(c) == 0 && ui_clock_upto(c, 300000) == 0 && ui_check(c, "files", "restart_mid_upload_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_daemon_clock(r.f.d, 300000) == 0 && ui_sync(c) == 0 && ui_clock_upto(c, 300000) == 0 && ui_check_end(c, "files", "restart_mid_upload_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -1212,7 +1212,7 @@ static void refused_round(int files) {
         CHECK(ui_db_int(r.f.d, sent) == files);
         unlink(big);
     }
-    if (c) CHECK(ui_clock_upto(c, 300000) == 0 && ui_check(c, "files", files == 1 ? "refused_message_end" : "refused_file_end", &UI_DEFAULT) == 0);
+    if (c) CHECK(ui_clock_upto(c, 300000) == 0 && ui_check_end(c, "files", files == 1 ? "refused_message_end" : "refused_file_end", &UI_DEFAULT) == 0);
     room_close(&r);
 }
 
@@ -1403,7 +1403,7 @@ static void test_files_view_app(void) {
         CHECK(ui_click_id(c, "rail.home") == 0 && open_conv(c, empty.channel_id) == 0 && ui_click_id(c, "tab.files") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, shows_soon(c, "No files shared in this channel yet.", 40));
     }
-    if (c) CHECK(ui_check(c, "files", "files_view_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "files", "files_view_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -1471,7 +1471,7 @@ static void test_starred_recent_app(void) {
         CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, shows_soon(c, "Nothing starred yet.", 40));
     }
-    if (c) CHECK(ui_check(c, "files", "starred_recent_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "files", "starred_recent_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -1545,7 +1545,7 @@ static void test_file_folders_app(void) {
         CHECK_SCREEN(c, !ui_tree_has(c, id, NULL, 0));
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM file_folders") == 0);
     }
-    if (c) CHECK(ui_check(c, "files", "file_folders_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "files", "file_folders_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -1581,7 +1581,7 @@ static void test_file_access_app(void) {
         snprintf(id, sizeof id, "file.row.%llu.access", (unsigned long long)pdf);
         CHECK_SCREEN(c, !ui_tree_has(c, id, NULL, 0));
     }
-    if (c) CHECK(ui_check(c, "files", "file_access_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "files", "file_access_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -1683,7 +1683,7 @@ static void test_image_app(void) {
         CHECK(ui_key(c, "Escape", 0, 0) == 0);
     }
     free(big); free(small);
-    if (c) CHECK(ui_check(c, "files", "image_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "files", "image_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -1737,7 +1737,7 @@ static void test_recently_deleted_app(void) {
         for (int k = 0; k < 40 && ui_tree_has(c, id, NULL, 0); k++) ui_sync(c);
         CHECK_SCREEN(c, !ui_tree_has(c, id, NULL, 0));   /* gone from the list */
     }
-    if (c) CHECK(ui_check(c, "files", "recently_deleted_app_end", &UI_DEFAULT) == 0);
+    if (c) CHECK(ui_check_end(c, "files", "recently_deleted_app_end", &UI_DEFAULT) == 0);
     room_close(&r);
 }
 
@@ -1800,7 +1800,7 @@ static void test_lightbox_app(void) {
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM attachment_previews WHERE rung=2 AND last_used_ms > created_at_ms") >= 1);
     }
     free(p1); free(p2); free(p3);
-    if (c) CHECK(ui_check(c, "files", "lightbox_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "files", "lightbox_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -1871,7 +1871,7 @@ static void test_pdf_app(void) {
         snprintf(id, sizeof id, "message.%llu.image.%llu", (unsigned long long)mb, (unsigned long long)bad);
         CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, shows_soon(c, "This PDF can't be shown here. Save it to open it in another program.", 80) && ui_tree_has(c, "lightbox.save", NULL, 0));
-        CHECK(ui_check(c, "files", "pdf_app_end", &UI_DEFAULT) == 0);
+        CHECK(ui_check_end(c, "files", "pdf_app_end", &UI_DEFAULT) == 0);
     }
     free(d);
     room_close(&r);
@@ -1895,13 +1895,9 @@ static void page_ink(const uint8_t *px, int w, int h, int *paper, int *ink) {
 static void test_pdf_web(void) {
     room r;
     char path[1024], web[1200], had[400];
-    oc_test_tree_path("build", path, sizeof path);
-    snprintf(web, sizeof web, "OPENCHIME_DEV_HARNESS_WEB=%s", path);            /* the client the build made, not a stand-in */
-    /* The browser keeps its own time, so the daemon's is held at now: at the run's
-     * usual instant the client would find its channels unvisited for months. */
-    char now[64];
-    snprintf(now, sizeof now, "OPENCHIME_HARNESS_WALL_MS=%lld", (long long)time(NULL) * 1000);
-    const char *env[] = { web, now, NULL };
+    oc_test_tree_path("build/web-harness", path, sizeof path);
+    snprintf(web, sizeof web, "OPENCHIME_DEV_HARNESS_WEB=%s", path);            /* the client the build made for these flows (browser.h) */
+    const char *env[] = { web, NULL };
     CHECK(room_open(&r, env) == 0);
     if (!r.f.d) return;
     size_t n = 0, got = 0;

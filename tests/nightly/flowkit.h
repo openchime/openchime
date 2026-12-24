@@ -266,7 +266,8 @@ static inline int signin_post(ui_daemon *d, const char *user, const char *pass, 
 static inline int card_workspace(ui_client *c, const char *ws, int advanced) {
     if (advanced && ui_click_id(c, "signin.advanced") != 0) return -1;
     if (ui_click_id(c, "signin.workspace") != 0) return -1;
-    for (int i = 0; i < 64; i++) ui_key(c, "Backspace", 0, 0);
+    ui_key(c, "a", 1, 0);
+    ui_key(c, "Backspace", 0, 0);
     return ui_text(c, ws) == 0 && ui_click_id(c, "signin.submit") == 0 && ui_sync(c) == 0 ? 0 : -1;
 }
 

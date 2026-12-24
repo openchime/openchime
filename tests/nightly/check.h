@@ -12,16 +12,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-#include <unistd.h>
-
-/* A flow's limit: none of its waits has one of its own, so a state that never
- * comes would hold the run to the job's end with nothing said. A flow still
- * running after this many seconds -- the longest takes about 190 -- is
- * stopped: the runner prints the flow, the trace's last lines and every
- * thread's stack, and the run fails (tests/nightly/main.c, on_fatal). */
-#define OC_FLOW_SECONDS 600
-/* The flow running, for that report (tests/nightly/main.c). */
-extern const char *volatile oc_flow_name;
 
 /* GCC and clang both spell it this way; a compiler without it loses only the
  * suppression, which is why this is a fallback rather than a hard error. */
@@ -104,10 +94,7 @@ extern int oc_test_ports, oc_test_starts;   /* likewise: from the first again at
             oc_flows_run++;                                                  \
             oc_test_ports = oc_test_starts = 0;                              \
             ocs_random_seed_harness(#name);                                  \
-            oc_flow_name = #name;                                            \
-            alarm(OC_FLOW_SECONDS);                                          \
             test_##name();                                                   \
-            alarm(0);                                                        \
         }                                                                    \
     } while (0)
 

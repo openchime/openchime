@@ -476,7 +476,7 @@ static void test_fields_app(void) {
         for (int k = 0; k < 40 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM profile_fields") != 1; k++) { ui_sync(c); }
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM profile_fields") == 1 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM profile_field_values") == 0);
     }
-    if (c) CHECK(ui_check(c, "people", "fields_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "people", "fields_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -575,7 +575,7 @@ static void test_profile_fields_app(void) {
         CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_shows(c, "Former member"));
     }
-    if (c) CHECK(ui_check(c, "people", "profile_fields_app_end", &UI_DEFAULT) == 0);
+    if (c) CHECK(ui_check_end(c, "people", "profile_fields_app_end", &UI_DEFAULT) == 0);
     room_close(&r);
 }
 
@@ -659,7 +659,7 @@ static void test_groups_app(void) {
         for (int k = 0; k < 40 && !group_id(r.f.d, "leads"); k++) { ui_sync(c); }
         CHECK(group_id(r.f.d, "leads") != 0);
     }
-    if (c) CHECK(ui_check(c, "people", "groups_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "people", "groups_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     /* A member: Groups is hers too; she makes one, and may not change alice's. */
     ui_client *m2 = app_as(&r, "carol");
     CHECK(m2 != NULL);
@@ -765,7 +765,7 @@ static void test_profile_app(void) {
         CHECK(ui_click_id(c, "profile.message") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_tree_has(c, "composer", nm, sizeof nm) && strstr(nm, "dave"));
     }
-    if (c) CHECK(ui_check(c, "people", "profile_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "people", "profile_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -861,7 +861,7 @@ static void test_directory_app(void) {
         CHECK_SCREEN(c, ui_tree_has(c, "selfcard.53", NULL, 0) && ui_tree_has(c, "selfcard.31", NULL, 0) && ui_tree_has(c, "selfcard.54", NULL, 0) &&
                         ui_tree_has(c, "selfcard.32", NULL, 0) && ui_tree_has(c, "selfcard.34", NULL, 0) && ui_shows(c, "No title, timezone or status set."));
     }
-    if (c) CHECK(ui_check(c, "people", "directory_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "people", "directory_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -910,7 +910,7 @@ static void test_picker_app(void) {
         for (int k = 0; k < 40 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM user_group_members") != 1; k++) { ui_sync(c); }
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM user_group_members") == 1);
     }
-    if (c) CHECK(ui_check(c, "people", "picker_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "people", "picker_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -954,7 +954,7 @@ static void test_photo_app(void) {
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM messages") == before);           /* nothing posted */
         CHECK(ui_click_id(c, "modal.button.cancel") == 0);
     }
-    if (c) CHECK(ui_check(c, "people", "photo_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "people", "photo_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 

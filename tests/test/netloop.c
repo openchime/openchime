@@ -2394,6 +2394,8 @@ static void test_pdf_pages(void) {
     free(pdf);
 }
 
+static int read_until(client *c, uint16_t type, ocw_rbuf *out);
+
 static void test_upload_restarted(void) {
     ocd_dbwriter *dbw = g_d->dbw;
     client a;
@@ -2463,6 +2465,55 @@ static void test_upload_restarted(void) {
     ocd_dbwriter_hold(dbw, 0);
     CHECK(read_frame(&a, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_UPLOAD_READY);
     free(fbuf); free(payload);
+    client_close(&a);
+}
+
+/* What a person sends while their upload is opened, or while its end is stored,
+ * is taken up when that is done, with nothing more sent (ARCH-69). */
+static int said_meanwhile(client *a, const char *text, uint8_t tag) {
+    uint8_t buf[256]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_send s = {0};
+    s.channel_id = OCD_DEFAULT_CHANNEL; memset(s.idem, tag, OCW_IDEM_SIZE); s.body = ocw_slice_str(text);
+    return ocw_encode_send(&w, OCW_PROTOCOL_VERSION, &s) == OCW_OK ? send_frame(a, buf, w.len) : -1;
+}
+
+static void test_upload_meanwhile(void) {
+    client a;
+    uint64_t ua = 0;
+    CHECK(seam_open(&a) == 0 && do_handshake(&a) == 0 && do_auth(&a, "alice", "pw-alice", &ua) == 0);
+    uint8_t *fbuf = malloc(OCW_MAX_FRAME_SIZE);
+    CHECK(fbuf != NULL);
+    if (!fbuf) { client_close(&a); return; }
+    uint8_t payload[1000];
+    memset(payload, 0x5A, sizeof payload);
+    ocw_header hdr; ocw_rbuf p; ocw_wbuf w;
+    ocd_netloop_test *seam = a.d->t;
+
+    ocd_netloop_seam_hold_transfers(seam, 1);
+    ocw_upload_begin ub = { OCD_DEFAULT_CHANNEL, {0}, ocw_slice_str("meanwhile.bin"), ocw_slice_str("application/octet-stream"), sizeof payload, 0, {0} };
+    memset(ub.idem, 0xC1, OCW_IDEM_SIZE);
+    ocw_wbuf_init(&w, fbuf, OCW_MAX_FRAME_SIZE);
+    CHECK(ocw_encode_upload_begin(&w, OCW_PROTOCOL_VERSION, &ub) == OCW_OK && send_frame(&a, fbuf, w.len) == 0);
+    CHECK(said_meanwhile(&a, "while it opens", 0xC2) == 0);
+    ocd_netloop_seam_hold_transfers(seam, 0);
+    CHECK(read_frame(&a, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_UPLOAD_READY);
+    ocw_upload_ready rd = { 0 };
+    CHECK(ocw_decode_upload_ready(&p, &rd) == OCW_OK && rd.attachment_id);
+    CHECK(read_until(&a, OCW_MSG_SEND_ACK, &p) == 0);
+
+    ocw_upload_chunk uc = { rd.attachment_id, 0, { payload, sizeof payload } };
+    ocw_wbuf_init(&w, fbuf, OCW_MAX_FRAME_SIZE);
+    CHECK(ocw_encode_upload_chunk(&w, OCW_PROTOCOL_VERSION, &uc) == OCW_OK && send_frame(&a, fbuf, w.len) == 0);
+    CHECK(read_until(&a, OCW_MSG_UPLOAD_ACK, &p) == 0);
+    ocd_netloop_seam_hold_transfers(seam, 1);
+    ocw_upload_end ue = { rd.attachment_id };
+    ocw_wbuf_init(&w, fbuf, OCW_MAX_FRAME_SIZE);
+    CHECK(ocw_encode_upload_end(&w, OCW_PROTOCOL_VERSION, &ue) == OCW_OK && send_frame(&a, fbuf, w.len) == 0);
+    CHECK(said_meanwhile(&a, "while it is stored", 0xC3) == 0);
+    ocd_netloop_seam_hold_transfers(seam, 0);
+    CHECK(read_until(&a, OCW_MSG_UPLOAD_OK, &p) == 0);
+    CHECK(read_until(&a, OCW_MSG_SEND_ACK, &p) == 0);
+    free(fbuf);
     client_close(&a);
 }
 
@@ -16993,6 +17044,7 @@ int run_netloop_tests(void) {
         test_voice_input_rate();
         test_voice_input_waiting();
         test_upload_restarted();
+        test_upload_meanwhile();
         test_pdf_pages();
         test_snippet_upload_cap();
         test_webhook_vertical();

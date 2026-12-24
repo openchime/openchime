@@ -9,9 +9,14 @@
  * its name, where it is drawn. A flow finds a control there and presses it
  * with the mouse, as a person would.
  *
- * A wait is for the page to come to a state: it looks again whenever the page
- * changes and ends the moment it has, or when the page says it failed. It has
- * no limit of its own (TESTING.md §3, "No waiting in the test suite").
+ * The client is the harness build's (build/web-harness), driven as the desktop
+ * one is: it takes `sync` and `clock` from here (harness.web.c), through an
+ * object put in the page before its scripts, and has no loop of its own. A step
+ * is the act, a `sync`, and one look. A page that is not the client -- the
+ * sign-in page, a website with the chat in it -- has no `sync`: there the wait
+ * is for the browser's own event, a page having loaded, a request answered.
+ * Nothing here has a limit (TESTING.md §3); a page or a browser that is gone,
+ * or a client that stopped, fails the step at once.
  * Header-only; every function is static inline (a test folder holds no
  * helper .c). */
 #ifndef OC_NIGHTLY_BROWSER_H
@@ -39,6 +44,10 @@ typedef struct {
     char   session[80];                /* the page's */
     int    id;                         /* the last call's number */
     int    saved, unsaved;             /* downloads that ended whole, and that did not */
+    int    crashed;                    /* the page is gone, and answers nothing more */
+    int    stopped;                    /* the client in the page stopped, or never started: said, and nothing more comes of it */
+    int    loaded;                     /* the page at `at` has loaded */
+    char   at[600];                    /* the address the page went to last */
     char  *buf;                        /* what was read and not yet taken */
     size_t len, cap;
 } browser;
@@ -81,15 +90,43 @@ static inline char *br_next(browser *b) {
     }
 }
 
+/* The string `"key":"..."` of an answer, as far as its closing quote, into `out`: 1 when it is there. */
+static inline int br_string(const char *m, const char *key, char *out, size_t cap) {
+    char k[64];
+    snprintf(k, sizeof k, "\"%s\":\"", key);
+    const char *p = m ? strstr(m, k) : NULL;
+    if (cap) out[0] = '\0';
+    if (!p) return 0;
+    size_t o = 0;
+    for (p += strlen(k); *p && *p != '"' && o + 1 < cap; p++) {
+        if (*p == '\\' && p[1]) p++;
+        out[o++] = *p;
+    }
+    out[o] = '\0';
+    return 1;
+}
+
+#define BR_STOPPED "the client stopped: "
 static inline void br_heard(browser *b, const char *m) {
     if (strstr(m, "\"Browser.downloadProgress\"") && strstr(m, "\"state\":\"completed\"")) b->saved++;
     if (strstr(m, "\"Browser.downloadProgress\"") && strstr(m, "\"state\":\"canceled\"")) b->unsaved++;
+    if (strstr(m, "\"method\":\"Inspector.targetCrashed\"")) { b->crashed = 1; printf("    the page crashed\n"); }
+    /* What the page says on its console, kept with the run; the client's stop among it (BR_PAGE). */
+    if (strstr(m, "\"method\":\"Runtime.consoleAPICalled\"") || strstr(m, "\"method\":\"Runtime.exceptionThrown\"")) {
+        char said[600] = "";
+        if (!br_string(m, "value", said, sizeof said)) br_string(m, "description", said, sizeof said);
+        if (oc_ui_trace) fprintf(oc_ui_trace, "browser: says %s\n", said);
+        if (!strncmp(said, BR_STOPPED, sizeof BR_STOPPED - 1)) { b->stopped = 1; printf("    %s\n", said); }
+    }
+    /* The page's own, not a frame's inside it. */
+    if (strstr(m, "\"method\":\"Page.frameNavigated\"") && !strstr(m, "\"parentId\"")) { br_string(m, "url", b->at, sizeof b->at); b->loaded = 0; }
+    if (strstr(m, "\"method\":\"Page.loadEventFired\"")) b->loaded = 1;
 }
 
 /* `method` with `params` (a JSON object): its answer (heap), or NULL. What
  * happened meanwhile is heard on the way. */
 static inline char *br_call(browser *b, const char *method, const char *params) {
-    if (!b) return NULL;
+    if (!b || b->crashed) return NULL;
     size_t cap = strlen(params) + strlen(method) + 200;
     char *out = malloc(cap), head[40];
     if (!out) return NULL;
@@ -107,24 +144,9 @@ static inline char *br_call(browser *b, const char *method, const char *params) 
     for (char *m; (m = br_next(b)) != NULL; free(m)) {
         if (!strncmp(m, head, (size_t)hl)) return m;
         br_heard(b, m);
+        if (b->crashed) { free(m); return NULL; }
     }
     return NULL;
-}
-
-/* The string `"key":"..."` of an answer, as far as its closing quote, into `out`: 1 when it is there. */
-static inline int br_string(const char *m, const char *key, char *out, size_t cap) {
-    char k[64];
-    snprintf(k, sizeof k, "\"%s\":\"", key);
-    const char *p = m ? strstr(m, k) : NULL;
-    if (cap) out[0] = '\0';
-    if (!p) return 0;
-    size_t o = 0;
-    for (p += strlen(k); *p && *p != '"' && o + 1 < cap; p++) {
-        if (*p == '\\' && p[1]) p++;
-        out[o++] = *p;
-    }
-    out[o] = '\0';
-    return 1;
 }
 
 /* The page's answer to `js`, a promise waited for, as a string in `out`: 0, or
@@ -138,33 +160,116 @@ static inline int br_eval(browser *b, const char *js, char *out, size_t cap) {
         sprintf(params, "{\"expression\":%s,\"awaitPromise\":true,\"returnByValue\":true,\"userGesture\":true}", q);
         m = br_call(b, "Runtime.evaluate", params);
         if (m && !strstr(m, "\"exceptionDetails\"") && br_string(m, "value", out, cap)) rc = 0;
+        else printf("    the page: %.500s\n", m ? m : "gone");
     }
     free(m); free(params); free(q); free(e);
     return rc;
 }
 
-/* Until `cond`, a JavaScript expression, is true of the page, across the pages
- * it goes through on the way: 1; or 0 when the page says it failed, or is gone. */
-static inline int br_until(browser *b, const char *cond) {
-    char *js = malloc(strlen(cond) + 700), v[16];
-    int seen = 0;
-    if (!js) return 0;
-    /* What the client draws is in its hidden layer, and everything else here in the
-     * document too: a change to it, or its having loaded, is when there is something new to see. */
-    sprintf(js, "new Promise((done) => { let on; const look = () => { let ok = false; try { ok = !!(%s); } catch (e) {} "
-                "const bad = document.querySelector('#load.failed') || BR_BAD.some((t) => !!document.querySelector('#oc-a11y [aria-label*=\"' + t + '\"]')); "
-                "if (!ok && !bad) return; if (on) on.disconnect(); done(ok ? 1 : 0); }; "
-                "const BR_BAD = [\"can't be shown\", 'could not be loaded']; "
-                "on = new MutationObserver(look); on.observe(document, { subtree: true, childList: true, attributes: true, characterData: true }); document.addEventListener('readystatechange', look); look(); })", cond);
-    if (oc_ui_trace) fprintf(oc_ui_trace, "browser: until %s\n", cond);
-    while (b) {
-        if (br_eval(b, js, v, sizeof v) == 0) { seen = v[0] == '1'; break; }
-        char *alive = br_call(b, "Browser.getVersion", "{}");
-        if (!alive) break;                                     /* the browser is gone, not the page */
-        free(alive);
+/* What the page has before any script of its own: the time, held at the run's,
+ * and the client's line to here (harness.web.c). A command is answered in turn;
+ * when the client stops -- its code threw, or it could not load -- every command
+ * out, and any after, fails with why. */
+static const char BR_PAGE[] =
+    "(() => { const wall = %llu, D = Date;"
+    " globalThis.Date = class extends D { constructor(...a) { if (a.length) super(...a); else super(wall); } static now() { return wall; } };"
+    " const out = []; let why = null;"
+    " const h = globalThis.ocHarness = { wall, todo: [], wake: null,"
+    "  done(line) { out.shift()[0](line); },"
+    "  cmd(line) { return why ? Promise.reject(new Error(why)) : new Promise((ok, no) => { out.push([ok, no]); h.todo.push(line);"
+    "   if (h.wake) { const w = h.wake; h.wake = null; w(); } }); } };"
+    " const stop = (m) => { if (!why) { why = '" BR_STOPPED "' + m; console.error(why); } for (const o of out.splice(0)) o[1](new Error(why)); };"
+    " addEventListener('error', (e) => { if (e.error) stop(e.message); });"
+    " addEventListener('unhandledrejection', (e) => { if (e.reason instanceof WebAssembly.RuntimeError) stop(e.reason); });"
+    " document.addEventListener('DOMContentLoaded', () => { const l = document.getElementById('load');"
+    "  if (l) new MutationObserver(() => { if (l.classList.contains('failed')) stop(l.innerText); }).observe(l, { attributes: true }); }); })();";
+
+/* One command to the client, answered: 0, or -1. */
+static inline int br_cmd(browser *b, const char *line) {
+    char v[300], *q = br_json(line), *js = q ? malloc(strlen(q) + 40) : NULL;
+    int rc = -1;
+    if (js) {
+        sprintf(js, "ocHarness.cmd(%s)", q);
+        if (oc_ui_trace) fprintf(oc_ui_trace, "browser> %s\n", line);
+        if (br_eval(b, js, v, sizeof v) == 0 && strstr(v, "\"ok\":true")) rc = 0;
+        if (oc_ui_trace) fprintf(oc_ui_trace, "browser< %s\n", rc == 0 ? v : "failed");
     }
+    free(js); free(q);
+    return rc;
+}
+/* Until all the client has under way is done and drawn, its transfers with it. */
+static inline int br_sync(browser *b) { return br_cmd(b, "{\"cmd\":\"sync\",\"transfers\":1}"); }
+
+/* The client's clock on by `ms`, and what fell due done. */
+static inline int br_clock(browser *b, unsigned ms) {
+    char line[64];
+    snprintf(line, sizeof line, "{\"cmd\":\"clock\",\"advance_ms\":%u}", ms);
+    return br_cmd(b, line) == 0 ? br_sync(b) : -1;
+}
+
+/* Whether `cond`, a JavaScript expression, is true of the page now. */
+static inline int br_is(browser *b, const char *cond) {
+    size_t n = strlen(cond) + 20;
+    char *js = malloc(n), v[8] = "";
+    if (!js) return 0;
+    snprintf(js, n, "(%s) ? 1 : 0", cond);
+    if (oc_ui_trace) fprintf(oc_ui_trace, "browser: %s\n", cond);
+    int yes = br_eval(b, js, v, sizeof v) == 0 && v[0] == '1';
+    free(js);
+    return yes;
+}
+
+/* What the page does by itself -- the browser's sound going by, a request's
+ * answer shown -- as the change to the document that says so: 1 once `cond` is
+ * true under `root`, or 0 when the page is gone. */
+static inline int br_event(browser *b, const char *root, const char *cond) {
+    size_t n = strlen(cond) + strlen(root) + 400;
+    char *js = malloc(n), v[8] = "";
+    if (!js) return 0;
+    snprintf(js, n, "new Promise((done) => { const w = %s; let on; const look = () => { if (!(%s)) return; if (on) on.disconnect(); done(1); }; "
+                    "on = new MutationObserver(look); on.observe(w, { subtree: true, childList: true, attributes: true, characterData: true }); look(); })", root, cond);
+    if (oc_ui_trace) fprintf(oc_ui_trace, "browser: event %s\n", cond);
+    int seen = br_eval(b, js, v, sizeof v) == 0 && v[0] == '1';
     free(js);
     return seen;
+}
+
+/* The page sent to `url`, and one reloaded, not waited for (br_arrived). */
+static inline int br_go(browser *b, const char *url) {
+    char p[300];
+    snprintf(p, sizeof p, "{\"url\":\"%s\"}", url);
+    b->loaded = b->stopped = 0; b->at[0] = '\0';
+    char *m = br_call(b, "Page.navigate", p);
+    int went = m && !strstr(m, "\"errorText\"");
+    free(m);
+    return went ? 0 : -1;
+}
+static inline int br_reload(browser *b) {
+    b->loaded = b->stopped = 0; b->at[0] = '\0';
+    char *m = br_call(b, "Page.reload", "{}");
+    free(m);
+    return m ? 0 : -1;
+}
+/* Until a page whose address holds `where` has loaded, those it goes through
+ * on the way passed by: 1, or 0 when the page is gone. */
+static inline int br_arrived(browser *b, const char *where) {
+    if (oc_ui_trace) fprintf(oc_ui_trace, "browser: arrive %s\n", where);
+    while (!b->crashed && !b->stopped && !(b->loaded && strstr(b->at, where))) {
+        char *m = br_next(b);
+        if (!m) return 0;
+        br_heard(b, m);
+        free(m);
+    }
+    return !b->crashed && !b->stopped;
+}
+/* The client told to settle where, knowing nobody, it sends the page to sign
+ * in: the page there, 1. The command goes with the page that is left, so its
+ * answer is not waited for; what the client shows if it stays is said on the
+ * page's console. */
+static inline int br_leaves(browser *b) {
+    char v[8];
+    return br_eval(b, "(ocHarness.cmd('{\"cmd\":\"sync\"}').then(() => console.log('settled: ' + [...document.querySelectorAll('#oc-a11y [data-aid]')]"
+                      ".map((e) => e.getAttribute('aria-label')).join(' | ')), () => 0), 1)", v, sizeof v) == 0 && br_arrived(b, "/signin");
 }
 
 /* A control the client drew, by its id; with `name`, one of that name. */
@@ -172,12 +277,12 @@ static inline int br_has(browser *b, const char *aid, const char *name) {
     char js[700];
     snprintf(js, sizeof js, "[...document.querySelectorAll('#oc-a11y [data-aid=\"%s\"]')].some((e) => !'%s' || e.getAttribute('aria-label') === '%s')",
              aid, name ? name : "", name ? name : "");
-    return br_until(b, js);
+    return br_sync(b) == 0 && br_is(b, js);
 }
 static inline int br_gone(browser *b, const char *aid) {
     char js[300];
     snprintf(js, sizeof js, "document.querySelector('#oc-a11y') && !document.querySelector('#oc-a11y [data-aid=\"%s\"]')", aid);
-    return br_until(b, js);
+    return br_sync(b) == 0 && br_is(b, js);
 }
 
 /* Where the element that the expression `el` is, or that `css` finds, is in the window: 0, or -1. */
@@ -212,10 +317,12 @@ static inline int br_press(browser *b, const char *css) {
     snprintf(el, sizeof el, "document.querySelector('%s')", css);
     return br_press_of(b, el);
 }
+/* The control `aid` pressed, and what the press set going done. The client takes
+ * the browser's mouse only with a command, so a press alone would wait for one. */
 static inline int br_click(browser *b, const char *aid) {
     char css[200];
     snprintf(css, sizeof css, "#oc-a11y [data-aid=\"%s\"]", aid);
-    return br_has(b, aid, NULL) ? br_press(b, css) : -1;
+    return br_has(b, aid, NULL) && br_press(b, css) == 0 ? br_sync(b) : -1;
 }
 
 /* A key with no text, by its name and its virtual code ("PageDown", 34). */
@@ -329,6 +436,15 @@ static inline browser *br_open(void) {
         m = br_call(b, "Target.attachToTarget", p);
         ok = br_string(m, "sessionId", b->session, sizeof b->session);
         free(m);
+        static char page[sizeof BR_PAGE + 40];
+        snprintf(page, sizeof page, BR_PAGE, (unsigned long long)UI_T0);
+        char *q = br_json(page), *src = q ? malloc(strlen(q) + 40) : NULL;
+        if (src) sprintf(src, "{\"source\":%s}", q);
+        free(br_call(b, "Runtime.enable", "{}"));
+        char *e1 = br_call(b, "Inspector.enable", "{}"), *e2 = br_call(b, "Page.enable", "{}"),
+             *e3 = src ? br_call(b, "Page.addScriptToEvaluateOnNewDocument", src) : NULL;
+        ok = ok && e1 && e2 && e3;
+        free(e1); free(e2); free(e3); free(src); free(q);
     }
     if (ok) return b;
     size_t said_n = 0;
@@ -339,17 +455,20 @@ static inline browser *br_open(void) {
     return NULL;
 }
 
-/* The daemon's web client, signed in to as `user` on the daemon's own page: 0, or -1. */
+/* The daemon's web client, signed in to as `user` on the daemon's own page: 0,
+ * or -1. Nobody known, the client's first `sync` sends the page to sign in, so
+ * that command has no answer: it is sent and not waited for. Back with the
+ * token, one `sync` ends the sign-in and the next settles the workspace. */
 static inline int br_signin(browser *b, ui_daemon *d, const char *user) {
-    char p[200], pw[80];
-    snprintf(p, sizeof p, "{\"url\":\"https://127.0.0.1:%d/app/\"}", ui_daemon_port(d));
-    char *m = br_call(b, "Page.navigate", p);
-    int went = m && !strstr(m, "\"errorText\"");
-    free(m);
+    char url[80], pw[80];
+    snprintf(url, sizeof url, "https://127.0.0.1:%d/app/", ui_daemon_port(d));
+    if (br_go(b, url) != 0 || !br_arrived(b, "/app/")) return -1;
+    if (!br_leaves(b)) return -1;
     snprintf(pw, sizeof pw, "pw-%s-harness", user);
-    if (!went || !br_until(b, "document.readyState === 'complete' && document.querySelector('#password')")) return -1;
-    if (br_type(b, "#username", user) != 0 || br_type(b, "#password", pw) != 0 || br_press(b, "form button[type=submit]") != 0) return -1;
-    return br_until(b, "location.pathname === '/app/' && !document.getElementById('load') && document.querySelector('#oc-a11y [data-aid]')") ? 0 : -1;
+    if (br_type(b, "#username", user) != 0 || br_type(b, "#password", pw) != 0) return -1;
+    b->loaded = b->stopped = 0; b->at[0] = '\0';
+    if (br_press(b, "form button[type=submit]") != 0 || !br_arrived(b, "/app/")) return -1;
+    return br_sync(b) == 0 && br_sync(b) == 0 && br_is(b, "!document.getElementById('load') && !!document.querySelector('#oc-a11y [data-aid]')") ? 0 : -1;
 }
 
 /* CHECK for a step in the browser: failing, the controls it showed are said,
@@ -370,7 +489,8 @@ static inline void br_said(browser *b) {
 /* Until `n` files have been saved, as the browser says when one has: 1, or 0
  * when it stopped one or has gone. */
 static inline int br_saved(browser *b, int n) {
-    while (b->saved < n && !b->unsaved) {
+    if (oc_ui_trace) fprintf(oc_ui_trace, "browser: saved %d\n", n);
+    while (b->saved < n && !b->unsaved && !b->crashed) {
         char *m = br_next(b);
         if (!m) return 0;
         br_heard(b, m);

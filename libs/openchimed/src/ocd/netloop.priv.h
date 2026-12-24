@@ -379,6 +379,10 @@ typedef struct conn_s {
      * with CLOCK_ADVANCE_DONE once what the advance brought due is done. */
     uint64_t     clock_token;
     uint8_t      clock_pending;
+    /* It has moved the clock: the driver's own connection, kept for the daemon's
+     * life and never signed in, so no sign-in deadline closes it and it takes no
+     * place under its address's cap. */
+    uint8_t      clock_conn;
 } conn;
 
 /* Scratch for encoding one outgoing frame; net thread only, so a single static

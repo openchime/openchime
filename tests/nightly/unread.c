@@ -473,7 +473,7 @@ static void test_badges_app(void) {
         CHECK(ui_key(c, "Escape", 0, 1) == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, shows_soon(c, "Nothing unread.", 20));
     }
-    if (c) CHECK(ui_check(c, "unread", "badges_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "unread", "badges_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -581,7 +581,7 @@ static void test_divider_app(void) {
         }
         CHECK(cursor_of(r.f.d, r.carol.id, lg.channel_id) == (long long)last);
     }
-    if (c) CHECK(ui_check(c, "unread", "divider_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "unread", "divider_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -627,7 +627,7 @@ static void test_receipts_app(void) {
         CHECK(ui_key(c, "Escape", 0, 0) == 0);
     }
     ui_wire_close(&erin.w); ui_wire_close(&frank.w);
-    if (c) CHECK(ui_check(c, "unread", "receipts_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "unread", "receipts_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -649,7 +649,7 @@ static void test_receipts_off_app(void) {
         CHECK_SCREEN(c, ui_shows(c, "Off for this workspace: nobody sees who has read what.") && !ui_tree_has(c, "prefs.receipts", NULL, 0));
         CHECK(ui_key(c, "Escape", 0, 0) == 0);
     }
-    if (c) CHECK(ui_check(c, "unread", "receipts_off_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "unread", "receipts_off_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -694,7 +694,7 @@ static void test_unread_view_app(void) {
         /* Read in the view, read nowhere. */
         CHECK(cursor_of(r.f.d, r.carol.id, side.channel_id) == 0 && cursor_of(r.f.d, r.carol.id, di.channel_id) == 0);
     }
-    if (c) CHECK(ui_check(c, "unread", "unread_view_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "unread", "unread_view_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 

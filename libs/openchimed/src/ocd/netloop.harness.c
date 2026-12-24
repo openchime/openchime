@@ -18,6 +18,8 @@ int ocd_nl_frame_clock_advance_harness(int ep, conn **conns, conn *c, ocd_dbwrit
     if (ocw_decode_clock_advance_harness(&p, &a) != OCW_OK) return -1;
     if (!c->clock_pending) ocd_nl_syncs_pending++;
     c->clock_pending = 1;
+    c->clock_conn = 1;
+    ocd_nl_src_count_del(c);
     c->clock_token = a.token;
     ocs_clock_advance(a.ms);
     ocd_nl_loop_sweeps(ep, conns, dbw, &last_sweep);

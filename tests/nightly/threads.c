@@ -553,7 +553,7 @@ static void test_thread_pane_app(void) {
         CHECK(ui_cmd(c, "{\"cmd\":\"click\",\"id\":\"conv.1\",\"button\":\"right\"}", NULL, 0) == 0 && ui_click_id(c, "menu.24") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, shows_soon(c, "No longer following every thread here.", 20));
     }
-    if (c) CHECK(ui_check(c, "threads", "thread_pane_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "threads", "thread_pane_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 

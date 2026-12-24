@@ -430,7 +430,8 @@ static inline int conv_menu(ui_client *c, uint64_t ch) {
 
 /* What the dialog's first field holds, typed fresh. */
 static inline int field_type(ui_client *c, const char *text) {
-    for (int i = 0; i < 80; i++) ui_key(c, "Backspace", 0, 0);
+    ui_key(c, "a", 1, 0);
+    ui_key(c, "Backspace", 0, 0);
     return ui_text(c, text);
 }
 

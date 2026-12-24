@@ -602,7 +602,7 @@ static void test_pins_app(void) {
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM pins") == 0);
         CHECK_SCREEN(c, shows_soon(c, "Nothing pinned yet.", 20));
     }
-    if (c) CHECK(ui_check(c, "keep", "pins_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "keep", "pins_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -676,7 +676,7 @@ static void test_later_app(void) {
         CHECK(ui_click_id(c, "rail.later") == 0 && ui_sync(c) == 0 && ui_click_id(c, id) == 0 && ui_sync(c) == 0);
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM saved_items") == 0);
     }
-    if (c) CHECK(ui_check(c, "keep", "later_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "keep", "later_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -739,7 +739,7 @@ static void test_todo_app(void) {
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM todo_items") == 0);
         CHECK_SCREEN(c, !ui_shows(c, "Send the report") && ui_shows(c, "DONE \xC2\xB7 0"));
     }
-    if (c) CHECK(ui_check(c, "keep", "todo_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "keep", "todo_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -827,7 +827,7 @@ static void test_send_later_app(void) {
         CHECK(ui_click_id(c, cid) == 0 && ui_sync(c) == 0);
         CHECK(qk(r.f.d, "SELECT COUNT(*) FROM scheduled_messages WHERE id=%llu AND %llu>0", sid, 1) == 0);
     }
-    if (c) CHECK(ui_check(c, "keep", "send_later_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "keep", "send_later_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -920,7 +920,7 @@ static void test_reminders_app(void) {
         for (int k = 0; k < 40 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM reminders") != 0; k++) ui_sync(c);
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM reminders") == 0);
     }
-    if (c) CHECK(ui_check(c, "keep", "reminders_app_end", &UI_DEFAULT) == 0);
+    if (c) CHECK(ui_check_end(c, "keep", "reminders_app_end", &UI_DEFAULT) == 0);
     room_close(&r);
 }
 
@@ -1068,7 +1068,7 @@ static void test_drafts_app(void) {
         CHECK_SCREEN(c, ui_shows(c, "Saved"));
         CHECK(ui_click_id(c, "shelf.drafts") == 0 && ui_click_id(c, "drafts.tab.drafts") == 0 && ui_sync(c) == 0 && ui_shows(c, "New message (no recipients yet)"));
     }
-    if (c) CHECK(ui_check(c, "keep", "drafts_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "keep", "drafts_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 

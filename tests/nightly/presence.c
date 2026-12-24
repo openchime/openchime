@@ -383,7 +383,7 @@ static void test_typing_app(void) {
         CHECK(typing(&r.bob, 1, root) == 0 && ui_sync(c) == 0 && ui_clock_advance(c, 200) == 0);
         CHECK_SCREEN(c, !ui_shows(c, "bob is typing"));
     }
-    if (c) CHECK(ui_check(c, "presence", "typing_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "presence", "typing_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -433,7 +433,7 @@ static void test_focus_app(void) {
         for (int k = 0; k < 40 && (carol_status(r.f.d, st, sizeof st), strcmp(st, "Lunch")); k++) { ui_sync(c); ui_clock_advance(c, 0); }
         CHECK_SCREEN(c, !strcmp(st, "Lunch") && !ui_tree_has(c, "focus.end", NULL, 0));
     }
-    if (c) CHECK(ui_check(c, "presence", "focus_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "presence", "focus_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -482,7 +482,7 @@ static void test_status_app(void) {
             CHECK(ui_key(c2, "Escape", 0, 0) == 0);
         }
     }
-    if (c) CHECK(ui_check(c, "presence", "status_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "presence", "status_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -525,7 +525,7 @@ static void test_ooo_app(void) {
         CHECK(ui_daemon_clock(r.f.d, 2 * 86400000ull + 1000) == 0 && ui_clock_advance(c, 2 * 86400000ull + 1000) == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, shows_soon(c, "@dave look", 5) && !ui_shows(c, "out of office until"));
     }
-    if (c) CHECK(ui_check(c, "presence", "ooo_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "presence", "ooo_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 

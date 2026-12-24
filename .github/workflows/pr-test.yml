@@ -1,13 +1,12 @@
-# The test suite on a pull request (docs/details/TESTING.md): `make test`, the
-# command the pre-push hook asks for, on the pull request's merge with staging,
-# so a commit that breaks the suite is caught before it reaches staging. A
-# pull request whose every change is documentation (tools/policy/docs_only.sh,
-# the one rule) passes at its first step: the job still runs and reports, so
-# the required check is never left waiting, as a path filter or a skipped job
-# would leave it. The release-candidate runs `make test-rc`; the nightly
-# `make test-nightly` (docs/MAKE.md).
+# Every test on a pull request (docs/details/TESTING.md), on its merge with
+# staging: suite.yml, the parts the release-candidate runs, with each end-to-end
+# flow's frames captured on two runners, which must match. A change is proved here
+# before it reaches staging. A pull request whose every change is documentation
+# (tools/policy/docs_only.sh, the one rule) runs none of it; the required check,
+# `pr test`, still reports, so it is never left waiting.
 #
-# Billed minutes: it installs and restores only what `make test` needs.
+# Billed minutes: every push to a pull request runs it, so work is pushed once,
+# when it is done.
 name: pr-test
 
 on:
@@ -30,17 +29,17 @@ env:
   BASH_ENV: ${{ github.workspace }}/.github/net-retry.bash
 
 jobs:
-  test:
-    name: pr test
+  docs:
+    name: documentation only
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    outputs:
+      only: ${{ steps.docs.outputs.only }}
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - id: docs
         name: Documentation only
-        timeout-minutes: 5
         env:
           BASE: ${{ github.base_ref }}
         run: |
@@ -48,55 +47,30 @@ jobs:
           base=$(git merge-base "origin/${BASE}" HEAD)
           if tools/policy/docs_only.sh "$base" HEAD > /dev/null; then
             echo "only=true" >> "$GITHUB_OUTPUT"
-            echo "documentation only: the test suite is not run"
+            echo "documentation only: no test is run"
           else
             echo "only=false" >> "$GITHUB_OUTPUT"
           fi
-      - name: Install build deps
-        if: steps.docs.outputs.only != 'true'
-        timeout-minutes: 20
+
+  suite:
+    needs: docs
+    if: needs.docs.outputs.only == 'false'
+    uses: ./.github/workflows/suite.yml
+    with:
+      frames: twice
+
+  test:
+    name: pr test
+    needs: [docs, suite]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Every part passed
+        env:
+          DOCS: ${{ needs.docs.result }}
+          ONLY: ${{ needs.docs.outputs.only }}
+          SUITE: ${{ needs.suite.result }}
         run: |
-          tools/build/apt.sh bzip2 nasm gdb xz-utils ffmpeg \
-            libfreetype-dev libharfbuzz-dev libfontconfig-dev libglib2.0-dev libsecret-1-dev libpipewire-0.3-dev \
-            fonts-dejavu-core dbus pipewire wireplumber cmake \
-            libx11-dev libxext-dev libxcursor-dev libxfixes-dev libxi-dev libxrandr-dev libxss-dev \
-            libwayland-dev libxkbcommon-dev libegl-dev libgl-dev libdecor-0-dev
-      # The vendored libraries the test suite links, from the caches the
-      # release-candidate saves (test.yml), under the same keys. Restored only:
-      # a pull request never writes a cache.
-      - name: Restore mbedTLS
-        if: steps.docs.outputs.only != 'true'
-        uses: actions/cache/restore@v6
-        with:
-          path: build/deps/mbedtls-3.6.7
-          key: mbedtls-3.6.7-${{ runner.os }}-24.04-${{ runner.arch }}-gcc-${{ hashFiles('tools/build/mbedtls.sh') }}
-      - name: Restore libvpx
-        if: steps.docs.outputs.only != 'true'
-        uses: actions/cache/restore@v6
-        with:
-          path: build/deps/libvpx-1.17.0
-          key: libvpx-1.17.0-${{ runner.os }}-24.04-${{ runner.arch }}-gcc-${{ hashFiles('tools/build/libvpx.sh') }}
-      - name: Restore opus
-        if: steps.docs.outputs.only != 'true'
-        uses: actions/cache/restore@v6
-        with:
-          path: build/deps/opus-1.6.1
-          key: opus-1.6.1-${{ runner.os }}-24.04-${{ runner.arch }}-gcc-${{ hashFiles('tools/build/opus.sh') }}
-      - name: Restore speexdsp
-        if: steps.docs.outputs.only != 'true'
-        uses: actions/cache/restore@v6
-        with:
-          path: build/deps/speexdsp-1.2.1
-          key: speexdsp-1.2.1-${{ runner.os }}-24.04-${{ runner.arch }}-gcc-${{ hashFiles('tools/build/speexdsp.sh') }}
-      - name: Restore SDL3 for Linux
-        if: steps.docs.outputs.only != 'true'
-        uses: actions/cache/restore@v6
-        with:
-          path: |
-            build/deps/sdl3-3.4.14/lib
-            build/deps/sdl3-3.4.14/include
-          key: linux-sdl3-3.4.14-${{ runner.os }}-24.04-${{ runner.arch }}-gcc-${{ hashFiles('tools/build/sdl3_linux.sh') }}
-      - name: make test
-        if: steps.docs.outputs.only != 'true'
-        timeout-minutes: 90
-        run: make test
+          echo "documentation only: ${ONLY}; the suite: ${SUITE}"
+          [ "$DOCS" = success ] || exit 1
+          [ "$ONLY" = true ] || [ "$SUITE" = success ]

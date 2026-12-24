@@ -419,7 +419,7 @@ static void test_audio_clip_app(void) {
         CHECK(ui_click_at(c, sk, 0.5, 0.5) == 0 && ui_sync(c) == 0 && step(&r, c, 100) == 0);
         CHECK_SCREEN(c, ui_tree_has(c, id, nm, sizeof nm) && !strncmp(nm, "Play audio clip, 0:01 / 0:0", 27));
     }
-    if (c) CHECK(ui_check(c, "video_messages", "audio_clip_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "video_messages", "audio_clip_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -519,7 +519,7 @@ static void test_player_app(void) {
             CHECK(video);
         }
     }
-    if (c) CHECK(ui_check(c, "video_messages", "player_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "video_messages", "player_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -602,7 +602,7 @@ static void test_export_app(void) {
         CHECK(lands_soon(c, mid, 40) && msg_menu(c, mid) == 0 && !ui_tree_has(c, "menu.50", NULL, 0));
         CHECK(ui_key(c, "Escape", 0, 0) == 0);
     }
-    if (c) CHECK(ui_check(c, "video_messages", "export_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "video_messages", "export_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -669,7 +669,7 @@ static void test_screen_recording_app(void) {
         CHECK(ui_tree_has(c, "rec.quality", nm, sizeof nm) && !strcmp(nm, "Quality: 360p"));
         CHECK(ui_click_id(c, "vm.close") == 0 && ui_sync(c) == 0);
     }
-    if (c) CHECK(ui_check(c, "video_messages", "screen_recording_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "video_messages", "screen_recording_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -697,7 +697,7 @@ static void test_recorder_denied_app(void) {
             CHECK(ui_check(c, "video_messages", "recorder_mic_denied", &UI_DEFAULT) == 0);
         }
         CHECK(ui_click_id(c, "vm.dismiss") == 0 && ui_sync(c) == 0);
-        if (which) CHECK(ui_check(c, "video_messages", "recorder_denied_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+        if (which) CHECK(ui_check_end(c, "video_messages", "recorder_denied_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     }
     room_close(&r);
 }
@@ -730,7 +730,7 @@ static void test_five_minutes_app(void) {
         CHECK_SCREEN(c, ui_shows(c, "Review your video message") && ui_shows(c, "/ 5:00"));
         CHECK(ui_click_id(c, "rec.discard") == 0 && ui_sync(c) == 0);
     }
-    if (c) CHECK(ui_check(c, "video_messages", "five_minutes_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "video_messages", "five_minutes_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 

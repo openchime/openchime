@@ -1,19 +1,15 @@
 name: test
 
-# The release-candidate's gate and its run of the suite (docs/details/TESTING.md),
-# in one job on one machine: the gate first, then `make build` and `make test-rc`
-# (docs/MAKE.md), exactly as a person runs them before cutting one, then `make dist
-# PART=linux-client` for each architecture: the Linux client's .deb, .rpm and
-# Flatpak, which build on Ubuntu 24.04 (ARCH-20) and so here, and reach
-# `stage` as an artifact, as the web client does.
+# The release-candidate's gate, its run of the suite and its Linux client
+# (docs/details/TESTING.md): the gate first; then suite.yml, every part of
+# `make test-rc` with the end-to-end frames against the commit's baseline; and
+# beside it `make dist PART=linux-client` for each architecture: the Linux
+# client's .deb, .rpm and Flatpak, which build on Ubuntu 24.04 (ARCH-20) and so
+# here, and reach `stage` as an artifact.
 # Called by release-candidate.yml, once per release-candidate, on the staging
 # tip it is cutting, before it builds anything a release ships; nothing else
-# runs it. One job, because GitHub bills each job rounded up to a whole minute
-# plus its set-up, and the steps share every tool and every cache: each is
-# installed and restored once. The job runs the targets a person could read
-# and run the same way. Every
-# vendored library and toolchain is fetched pinned, or built from the
-# committed sources, by the script that builds it (tools/make/deps.mk) and
+# runs it. Every vendored library and toolchain is fetched pinned, or built from
+# the committed sources, by the script that builds it (tools/make/deps.mk) and
 # cached by that script's hash, one cache per library. One runner image
 # everywhere, ubuntu-24.04, the same one the release builds on.
 #
@@ -27,10 +23,10 @@ on:
     outputs:
       build_id:
         description: The build id, the short commit
-        value: ${{ jobs.test.outputs.build_id }}
+        value: ${{ jobs.gate.outputs.build_id }}
       run_number:
         description: The run number the Windows file version carries
-        value: ${{ jobs.test.outputs.run_number }}
+        value: ${{ jobs.gate.outputs.run_number }}
     # A read-only key to the bucket's baseline/, for the end-to-end proof's
     # baseline frames (tools/nightly/baseline.sh); the caller hands it on.
     secrets:
@@ -54,15 +50,9 @@ env:
   BASH_ENV: ${{ github.workspace }}/.github/net-retry.bash
 
 jobs:
-  test:
-    name: suite
+  gate:
+    name: gate
     runs-on: ubuntu-24.04
-    # A warm run of the suite took about 35 minutes with the runner's CPUs
-    # compiling, and a cold cache, which builds the vendored libraries first,
-    # longer; the Linux client's two architectures take an hour more: each
-    # builds the client twice, and a cold cache fetches the Freedesktop SDK
-    # first.
-    timeout-minutes: 330
     outputs:
       build_id: ${{ steps.id.outputs.build_id }}
       run_number: ${{ steps.id.outputs.run_number }}
@@ -154,6 +144,24 @@ jobs:
             echo "::warning::the commits since the last release do not all meet the commit policy; reported, not enforced"
           fi
 
+  suite:
+    needs: gate
+    uses: ./.github/workflows/suite.yml
+    with:
+      frames: compare
+      build_id: ${{ needs.gate.outputs.build_id }}
+    secrets:
+      BASELINE_S3_ACCESS_KEY: ${{ secrets.BASELINE_S3_ACCESS_KEY }}
+      BASELINE_S3_SECRET_KEY: ${{ secrets.BASELINE_S3_SECRET_KEY }}
+
+  linux-client:
+    name: linux client
+    needs: gate
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0   # the release-* tags: the number below
       # --- The tools and the caches, once for every step -----------------------
       # No MAKEFLAGS: the Makefile sets the compile count from the runner's CPUs
       # and memory (tools/build/jobs.sh), as it does anywhere
@@ -200,235 +208,6 @@ jobs:
             flatpak ostree desktop-file-utils appstream rpm \
             libclang-rt-18-dev
           tools/build/rclone.sh
-      # Restored here and saved, each only when it missed, as soon as
-      # `make build` has built it: a cache saved at the end of
-      # the job would be lost to any later failure.
-      #
-      # The toolchain make fetches pinned (tools/make/deps.mk): Emscripten for
-      # the web client the daemon embeds, and the web widget's packages. Keyed by
-      # what pins their versions and checksums.
-      - id: c-toolchains
-        name: Restore the toolchains
-        uses: actions/cache/restore@v6
-        with:
-          path: &toolchains-path |
-            build/deps/emsdk-6.0.13
-            build/deps/widget
-          key: &toolchains-key toolchains-${{ runner.os }}-24.04-${{ hashFiles('tools/build/emsdk.sh', 'tools/build/widget_deps.sh', 'tools/build/widget_deps.sha512') }}
-      # The vendored native libraries, one cache each: each script builds only
-      # what is missing, so a hit skips the download and the build. Each is
-      # keyed by its version, its own script, which pins the version and the
-      # checksum, and the compiler that builds it (the runner's gcc), so a
-      # change to one script rebuilds that library alone. The host's mbedTLS
-      # is the same build release-candidate.yml's `stage` restores for the
-      # arm64 build's host daemon, under the same key.
-      - id: c-mbedtls
-        name: Restore mbedTLS
-        uses: actions/cache/restore@v6
-        with:
-          path: &mbedtls-path build/deps/mbedtls-3.6.7
-          key: &mbedtls-key mbedtls-3.6.7-${{ runner.os }}-24.04-${{ runner.arch }}-gcc-${{ hashFiles('tools/build/mbedtls.sh') }}
-      - id: c-libvpx
-        name: Restore libvpx
-        uses: actions/cache/restore@v6
-        with:
-          path: &libvpx-path build/deps/libvpx-1.17.0
-          key: &libvpx-key libvpx-1.17.0-${{ runner.os }}-24.04-${{ runner.arch }}-gcc-${{ hashFiles('tools/build/libvpx.sh') }}
-      - id: c-opus
-        name: Restore opus
-        uses: actions/cache/restore@v6
-        with:
-          path: &opus-path build/deps/opus-1.6.1
-          key: &opus-key opus-1.6.1-${{ runner.os }}-24.04-${{ runner.arch }}-gcc-${{ hashFiles('tools/build/opus.sh') }}
-      - id: c-speexdsp
-        name: Restore speexdsp
-        uses: actions/cache/restore@v6
-        with:
-          path: &speexdsp-path build/deps/speexdsp-1.2.1
-          key: &speexdsp-key speexdsp-1.2.1-${{ runner.os }}-24.04-${{ runner.arch }}-gcc-${{ hashFiles('tools/build/speexdsp.sh') }}
-      # SDL3 for the Linux GUI, built natively from the committed tree
-      # (tools/build/sdl3_linux.sh), keyed as the native libraries are. Only
-      # what the build installs is kept, the library and its headers, not
-      # CMake's build tree beside them.
-      - id: c-linux-sdl3
-        name: Restore SDL3 for Linux
-        uses: actions/cache/restore@v6
-        with:
-          path: &linux-sdl3-path |
-            build/deps/sdl3-3.4.14/lib
-            build/deps/sdl3-3.4.14/include
-          key: &linux-sdl3-key linux-sdl3-3.4.14-${{ runner.os }}-24.04-${{ runner.arch }}-gcc-${{ hashFiles('tools/build/sdl3_linux.sh') }}
-      # The web client's libraries (docs/details/WEB.md): the release daemon carries the
-      # client, so this job builds it too. One cache each, keyed by the
-      # pinned Emscripten, the script that builds it for wasm and the native
-      # script that pins its version; the same keys as release-candidate.yml's
-      # `stage`, which builds the same libraries. tools/build/media_wasm.sh
-      # builds whichever of libvpx, opus and speexdsp is missing, alone.
-      - id: c-wasm-mbedtls
-        name: Restore mbedTLS for wasm
-        uses: actions/cache/restore@v6
-        with:
-          path: &wasm-mbedtls-path build/deps/wasm/mbedtls
-          key: &wasm-mbedtls-key wasm-mbedtls-3.6.7-emsdk6.0.13-${{ hashFiles('tools/build/mbedtls_wasm.sh', 'tools/build/mbedtls.sh') }}
-      - id: c-wasm-sdl3
-        name: Restore SDL3 for wasm
-        uses: actions/cache/restore@v6
-        with:
-          path: &wasm-sdl3-path build/deps/wasm/sdl3
-          key: &wasm-sdl3-key wasm-sdl3-3.4.14-emsdk6.0.13-${{ hashFiles('tools/build/sdl3_wasm.sh') }}
-      - id: c-wasm-libvpx
-        name: Restore libvpx for wasm
-        uses: actions/cache/restore@v6
-        with:
-          path: &wasm-libvpx-path build/deps/wasm/libvpx
-          key: &wasm-libvpx-key wasm-libvpx-1.17.0-emsdk6.0.13-${{ hashFiles('tools/build/media_wasm.sh', 'tools/build/libvpx.sh') }}
-      - id: c-wasm-opus
-        name: Restore opus for wasm
-        uses: actions/cache/restore@v6
-        with:
-          path: &wasm-opus-path build/deps/wasm/opus
-          key: &wasm-opus-key wasm-opus-1.6.1-emsdk6.0.13-${{ hashFiles('tools/build/media_wasm.sh', 'tools/build/opus.sh') }}
-      - id: c-wasm-speexdsp
-        name: Restore speexdsp for wasm
-        uses: actions/cache/restore@v6
-        with:
-          path: &wasm-speexdsp-path build/deps/wasm/speexdsp
-          key: &wasm-speexdsp-key wasm-speexdsp-1.2.1-emsdk6.0.13-${{ hashFiles('tools/build/media_wasm.sh', 'tools/build/speexdsp.sh') }}
-
-      # --- The suite -------------------------------------------------------------
-      # `make build` and `make test`, exactly as before every push
-      # (docs/details/TESTING.md): everything the build makes, then the test
-      # suite.
-      # Built under the release's build id.
-      - name: make build
-        timeout-minutes: 120
-        env:
-          OC_BUILD_ID: ${{ steps.id.outputs.build_id }}
-        run: make build
-      - name: Save the toolchains
-        if: steps.c-toolchains.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
-        with:
-          path: *toolchains-path
-          key: *toolchains-key
-      - name: Save mbedTLS
-        if: steps.c-mbedtls.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
-        with:
-          path: *mbedtls-path
-          key: *mbedtls-key
-      - name: Save libvpx
-        if: steps.c-libvpx.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
-        with:
-          path: *libvpx-path
-          key: *libvpx-key
-      - name: Save opus
-        if: steps.c-opus.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
-        with:
-          path: *opus-path
-          key: *opus-key
-      - name: Save speexdsp
-        if: steps.c-speexdsp.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
-        with:
-          path: *speexdsp-path
-          key: *speexdsp-key
-      - name: Save SDL3 for Linux
-        if: steps.c-linux-sdl3.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
-        with:
-          path: *linux-sdl3-path
-          key: *linux-sdl3-key
-      - name: Save mbedTLS for wasm
-        if: steps.c-wasm-mbedtls.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
-        with:
-          path: *wasm-mbedtls-path
-          key: *wasm-mbedtls-key
-      - name: Save SDL3 for wasm
-        if: steps.c-wasm-sdl3.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
-        with:
-          path: *wasm-sdl3-path
-          key: *wasm-sdl3-key
-      - name: Save libvpx for wasm
-        if: steps.c-wasm-libvpx.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
-        with:
-          path: *wasm-libvpx-path
-          key: *wasm-libvpx-key
-      - name: Save opus for wasm
-        if: steps.c-wasm-opus.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
-        with:
-          path: *wasm-opus-path
-          key: *wasm-opus-key
-      - name: Save speexdsp for wasm
-        if: steps.c-wasm-speexdsp.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
-        with:
-          path: *wasm-speexdsp-path
-          key: *wasm-speexdsp-key
-      # The baseline's remote, as tools/nightly/baseline.sh reads it: its own bucket,
-      # through a read-only key.
-      - name: Configure the baseline's remote
-        timeout-minutes: 5
-        env:
-          ACCESS: ${{ secrets.BASELINE_S3_ACCESS_KEY }}
-          SECRET: ${{ secrets.BASELINE_S3_SECRET_KEY }}
-          ENDPOINT: ${{ vars.DIST_S3_ENDPOINT }}
-          REGION: ${{ vars.DIST_S3_REGION || 'auto' }}
-          BUCKET: ${{ vars.BASELINE_BUCKET }}
-        run: |
-          set -euo pipefail
-          for v in ACCESS SECRET ENDPOINT BUCKET; do
-            [ -n "${!v}" ] || { echo "::error::the baseline's remote needs ${v} (BASELINE_S3_ACCESS_KEY, BASELINE_S3_SECRET_KEY, DIST_S3_ENDPOINT, BASELINE_BUCKET)"; exit 1; }
-          done
-          mkdir -p ~/.config/rclone
-          cat > ~/.config/rclone/rclone.conf <<EOF
-          [baseline-s3]
-          type = s3
-          provider = Other
-          access_key_id = ${ACCESS}
-          secret_access_key = ${SECRET}
-          endpoint = ${ENDPOINT}
-          region = ${REGION}
-
-          [oc-baseline]
-          type = alias
-          remote = baseline-s3:${BUCKET}
-          EOF
-      # The release-candidate's suite (docs/details/TESTING.md): the test suite,
-      # the end-to-end proof, every harness over its known inputs, and the
-      # threaded suites under ThreadSanitizer. The corpora come from the public
-      # nightly's artifacts, read with the job's token.
-      - name: make test-rc
-        timeout-minutes: 150
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: make test-rc
-      # A frame that differs from the baseline, kept: what was drawn, and under
-      # changed/ its before and after with their trees (docs/details/TESTING.md
-      # §2.2c), read from the run, never drawn again anywhere else. Kept too
-      # when the run is cancelled, with the trace, so a flow that hung says where.
-      - name: Keep the frames that differ
-        if: failure() || cancelled()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
-        timeout-minutes: 10
-        with:
-          name: frames-${{ github.run_id }}
-          path: build/ui-out/
-          if-no-files-found: ignore
-          retention-days: 30
-      # The build and the suite write nothing outside build/ (docs/STRUCTURE.md §7).
-      - name: Nothing written outside build/
-        run: |
-          set -euo pipefail
-          out=$(git status --porcelain --untracked-files=all)
-          [ -z "$out" ] || { echo "::error::the build or the suite wrote outside build/:"; echo "$out"; exit 1; }
-
       # --- The Linux client ------------------------------------------------------
       # The Linux client's .deb, .rpm and Flatpak for each architecture
       # (tools/make/dist.mk, make dist PART=linux-client), built here rather than in `stage`:
@@ -555,7 +334,7 @@ jobs:
       - name: make dist PART=linux-client (amd64)
         timeout-minutes: 45
         env:
-          OC_BUILD_ID: ${{ steps.id.outputs.build_id }}
+          OC_BUILD_ID: ${{ needs.gate.outputs.build_id }}
           VERSION: ${{ steps.number.outputs.n }}
         run: make dist PART=linux-client ARCH=x86_64 PKG_VERSION="$VERSION"
       - name: Save SDL3 for the Freedesktop SDK (x86_64)
@@ -567,7 +346,7 @@ jobs:
       - name: make dist PART=linux-client (arm64)
         timeout-minutes: 45
         env:
-          OC_BUILD_ID: ${{ steps.id.outputs.build_id }}
+          OC_BUILD_ID: ${{ needs.gate.outputs.build_id }}
           VERSION: ${{ steps.number.outputs.n }}
         run: make dist PART=linux-client ARCH=aarch64 PKG_VERSION="$VERSION"
       - name: Save the Freedesktop SDK

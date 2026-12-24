@@ -442,7 +442,7 @@ static void test_reactions_app(void) {
         CHECK(item_rect(c, id, &l, &t, &rr, &b) && ui_move(c, (l + rr) / 2, (t + b) / 2) == 0 && ui_sync(c) == 0);
         CHECK(!ui_tree_has(c, "msg.react.0", NULL, 0));
     }
-    if (c) CHECK(ui_check(c, "reactions", "reactions_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "reactions", "reactions_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -485,7 +485,7 @@ static void test_ended_dm_app(void) {
         CHECK(!ui_tree_has(b, "menu.react.0", NULL, 0) && !ui_tree_has(b, "menu.7", NULL, 0));
         CHECK(ui_key(b, "Escape", 0, 0) == 0);
     }
-    if (c) CHECK(ui_check(c, "reactions", "ended_dm_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "reactions", "ended_dm_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -674,7 +674,7 @@ static void test_picker_app(void) {
         CHECK(!ui_tree_has(c, "prefs.quick.0.clear", NULL, 0));
         CHECK(ui_click_id(c, "modal.button.save") == 0 && ui_sync(c) == 0);
     }
-    if (c) CHECK(ui_check(c, "reactions", "picker_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "reactions", "picker_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -717,7 +717,7 @@ static void test_react_newest_app(void) {
         CHECK(ui_db_int(r.f.d, sql) == 1);
         snprintf(sql, sizeof sql, "SELECT COUNT(*) FROM reactions WHERE message_id=%llu", (unsigned long long)event);
         CHECK(ui_db_int(r.f.d, sql) == 0);
-        CHECK(ui_check(c, "reactions", "react_newest_app_end", &UI_DEFAULT) == 0);
+        CHECK(ui_check_end(c, "reactions", "react_newest_app_end", &UI_DEFAULT) == 0);
     }
     room_close(&r);
 }

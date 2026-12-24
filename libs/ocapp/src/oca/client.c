@@ -2930,6 +2930,11 @@ void oca_client_stop(oca_client *c) {
 
 uint64_t oca_client_cmds_sent(oca_client *c) { return c ? oca_queue_pushed(&c->cmds) : 0; }
 
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+int oca_client_idle_harness(oca_client *c) { return !c || oca_net_idle_harness(c->net); }
+int oca_client_transfers_harness(oca_client *c) { return c ? oca_net_transfers_harness(c->net) : 0; }
+#endif
+
 void oca_client_sync(oca_client *c, uint64_t token) {
     if (!c || !token) return;
     oca_cmd *cmd = oca_cmd_new(OCA_CMD_SYNC);

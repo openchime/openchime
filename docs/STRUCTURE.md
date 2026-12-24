@@ -195,7 +195,7 @@ Each suite is one folder; each job that runs them is one make command
 
 | Suite | Runs in |
 |---|---|
-| test | `make test` (before every push, and on every pull request); `make test-rc`; under the sanitizers in `make test-rc` (the threaded suites) and `make test-nightly` |
+| test | `make test-rc`, on every pull request and in every release-candidate; under the sanitizers in `make test-rc` (the threaded suites) and `make test-nightly` |
 | nightly | `make test-rc`: the end-to-end proof, the harness builds of the daemon and the graphical client driven as programs against baseline frames |
 | fuzzing | `make test-rc`, over the inputs already known; `make test-nightly`, five hours a harness: coverage-guided fuzzing |
 

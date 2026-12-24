@@ -144,6 +144,13 @@ oca_net *oca_net_start_device(const char *workspace_key, const char *host, int p
 /* Cut short the reconnect backoff so the next attempt happens immediately (no-op
  * if not currently backing off). */
 void oca_net_reconnect(oca_net *n);
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+/* 1 when the thread has nothing under way: it has ended, or it waits for the
+ * person or for a time the held clock has not reached. While a connection
+ * serves, a SYNC is what says when it is done. */
+int  oca_net_idle_harness(oca_net *n);
+int  oca_net_transfers_harness(oca_net *n);   /* its transfers not over yet */
+#endif
 
 /* Stop waiting for the browser (the person pressed cancel). */
 void oca_net_cancel_signin(oca_net *n);

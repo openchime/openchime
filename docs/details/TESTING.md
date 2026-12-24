@@ -17,8 +17,8 @@ each one make command ([MAKE.md](../MAKE.md)):
 
 | Job | Command | Runs | Where | Gate for |
 |---|---|---|---|---|
-| pull request | `make test` | the test suite | locally before every push (the pre-push hook refuses a tree `make test` has not passed on), and on every pull request into `staging` (`pr-test.yml`) | a push and a pull request |
-| release-candidate | `make test-rc` | the test suite; the end-to-end proof against the baseline; every harness over its checked-in crashes and the latest corpus, with no new fuzzing; the threaded suites under ThreadSanitizer for at most 180 seconds | the release-candidate (`test.yml`) | the `release-N-rcK` tag |
+| pull request | `make test-rc PART=<part>`, a job a part; `make test-baseline PART=flows-<n>`, twice | the test suite; every end-to-end flow, its frames captured twice on two runners and the two the same; every harness over its checked-in crashes and the latest corpus, with no new fuzzing; the threaded suites under ThreadSanitizer | every pull request into `staging` (`pr-test.yml`) | a merge |
+| release-candidate | `make test-rc PART=<part>`, a job a part | the same, each flow run once and its frames compared with the baseline | the release-candidate (`test.yml`) | the `release-N-rcK` tag |
 | nightly | `make test-nightly` | every harness for five hours, and every suite of the test suite under ThreadSanitizer and under AddressSanitizer and UndefinedBehaviorSanitizer (§2.2b) | once a night on `openchime/openchime`'s `main` (`nightly.yml`), one job a shard | nothing |
 
 A suite is found by its folder: every C file in a `test` or `nightly`
@@ -42,39 +42,47 @@ packages -- are built and checked by `make dist PART=<part>` in the
 release-candidate (§4); it runs anywhere its tools are installed. That is how a release is built, not a test of
 a change.
 
-**`make test` builds `build/tests` alone, then runs it**, the suites one
-after another in one process; on a pass it records the tree it passed on for
-the pre-push hook (`tools/build/tested_tree.sh`), which also asks for a
-`make build` of the same tree, so the whole build is proved before a push
-without the suite waiting on it. Nothing in it waits: each
-test drives the code's steps on its own thread with the clock held at a fixed
-instant and moved by the test (§2.3, [WRITING-TESTS.md](WRITING-TESTS.md)),
-so no suite sits out a timer in real time. Neither runner has a guard against
-a hang.
-On a pull request, `pr-test.yml` runs `make test` on its merge with `staging`,
-beside `pr-policy.yml`'s policy checks (the title, the attribution scan, the
-issue references, the tree's layout). No test runs in a release or in a
-promotion.
+**The tests run on GitHub's runner.** No test is run on a person's machine to
+prove a change, and none is asked for before a push: the pre-push hook asks for
+a `make build` of the tree it pushes (`tools/build/tested_tree.sh`), so a
+compile error is found before anything is billed, and the pull request runs
+everything else. The workflows call one definition of the suite,
+`.github/workflows/suite.yml`: its `build` job builds the commit once
+(`make build build/tests-tsan`) and hands the build to the others, which build
+nothing and each run one part on a runner of its own:
+
+| Part | Runs |
+|---|---|
+| `unit` | `build/tests` |
+| `pdf` | the PDF comparison |
+| `flows-1` … `flows-8` | the suites of `build/tests-nightly`, each in exactly one group (`FLOWS_<n>`, `tools/make/tests.mk`; make stops when one is in none or in two) |
+| `replay` | every harness once over its checked-in crashes and the corpus the public nightly last grew (`tools/nightly/restore.sh`, `tools/nightly/replay.sh`, `-runs=0`: no new fuzzing, so the same tree gives the same result) |
+| `threads` | `build/tests-tsan` over the suites that drive threads of their own (`ioloop`, `netloop`, `dbwriter`, `client_core`, `xferpool`, `authpool`, `tts_worker`) |
+
+**Nothing has a limit.** No test, no runner, no make target and no job or step
+of the suite has a timeout. A test acts, waits for the event itself, and looks
+once (§2.3); one that is broken waits until somebody stops it, and the last line
+of its log is where it waits. GitHub's own limit on a job, which cannot be
+turned off, is the only one there is.
+Each test of the test suite drives the code's steps on its own thread with the
+clock held at a fixed instant and moved by the test (§2.3,
+[WRITING-TESTS.md](WRITING-TESTS.md)), so no suite sits out a timer in real time.
+
+A pull request also runs `pr-policy.yml`'s policy checks (the title, the
+attribution scan, the issue references, the tree's layout). No test runs in a
+release or in a promotion.
 
 **A documentation-only change is the one exception.** A branch whose every
 change is documentation (`tools/policy/docs_only.sh`, the one rule) may be
-pushed without `make test`: the pre-push hook lets it through, `pr-test`
-passes it at its first step without running the suite, and `pr-policy` still
+pushed without a build: the pre-push hook lets it through, `pr-test`
+passes it at its first job without running the suite, and `pr-policy` still
 checks it. Once merged, `promote.yml` can put it on `main`
 without a release.
 
-**`make test-rc`** builds everything, then runs, in order, stopping at the
-first failure and printing its report: `build/tests`; the end-to-end proof
-(§2.2c), the PDF comparison and then `build/tests-nightly` against the baseline
-captured for the commit or its newest captured ancestor
-(`tools/nightly/baseline.sh fetch`); every harness
-once over its checked-in crashes and the corpus the public nightly last grew
-(`tools/nightly/restore.sh`, then `tools/nightly/replay.sh`, `-runs=0`: no new
-fuzzing, so the same tree gives the same result); and `build/tests-tsan` over
-the suites that drive threads of their own (`ioloop`, `netloop`, `dbwriter`,
-`client_core`, `xferpool`, `authpool`, `tts_worker`), which fails when it takes
-longer than 180 seconds. Every length and selection is fixed in
-`tools/make/tests.mk`.
+**`make test-rc`** runs every part one after another; with `PART=<part>`, that
+one alone, over what is already built. Every selection is fixed in
+`tools/make/tests.mk`. The flows compare with the baseline captured for the
+commit or its newest captured ancestor (`tools/nightly/baseline.sh fetch`).
 
 **`make test-nightly`** runs the nightly's shards (`make test-nightly
 SHARD=list` names them): each harness for five hours from the corpus the last
@@ -87,7 +95,10 @@ found (`tools/nightly/seal.sh`) and exits 0 either way. `SHARD=<shard>` runs one
 as the nightly's jobs do; with none, every harness runs at once on one core
 each, then both sanitizer passes.
 
-**`make test-baseline`** captures a new baseline (§2.2c), only in `test-baseline.yml`.
+**`make test-baseline`** captures frames (§2.2c), only on the runner: `PART=flows-<n>`
+one group's, which a pull request does twice to compare the two, and `PART=merge`
+puts the groups together and uploads them as the commit's baseline, only in
+`test-baseline.yml`.
 
 **After a release publishes**, `release.yml` verifies what it published
 (`tools/release/smoke.sh`, every check in `tools/release/smoke/`). That is
@@ -185,8 +196,8 @@ Chromium and the same rclone remote.
   `tools/build/` gives the library it builds the same count, and so does
   Emscripten (`EMCC_CORES`). The suites run one after another, in one process.
 - **Everything under `build/`.** Nothing the build or a suite writes is
-  outside `build/`; `test.yml` fails when `git status` shows a change after
-  `make test`. `make clean` removes everything but `build/deps/` (the
+  outside `build/`; the suite's jobs fail when `git status` shows a change after
+  them. `make clean` removes everything but `build/deps/` (the
   toolchains and the vendored builds) and the compiled speech models
   (`build/tts/`, `build/stt/`).
 
@@ -755,7 +766,7 @@ covers. The daemon's own web pages (sign-in,
 two-step, passkeys, password reset) are passed through as the person's
 browser would, by the driver, and asserted there as the browser client's work.
 
-**Nothing in it waits.** No step sleeps, polls a time or has a timeout, and no
+**Nothing in it waits for a time.** No step sleeps, polls a time or has a timeout, and no
 flow clicks by position: a control is clicked by its automation id. The daemon
 is up when it says so (`READY=1` on `NOTIFY_SOCKET`); a client's step ends when
 its command is answered; one that needs the daemon ends on its barrier
@@ -795,6 +806,9 @@ shows is the same on every run and on every machine of the same image:
 
 Frames are captured and compared on the runner only: a baseline by
 `test-baseline.yml`, the comparison in the release-candidate's `make test-rc`.
+A pull request captures every flow's frames twice, on two runners, and the two
+must be the same, byte for byte: what a frame shows that differs between runs is
+found there, before it is merged. Those captures go nowhere.
 `build/tests-nightly --baseline`, and so `make test-baseline`, stops before any
 flow anywhere but on GitHub Actions, since another machine's frames are not the
 runner's. When the comparison fails, the run keeps `build/ui-out/` as its
@@ -805,16 +819,29 @@ that differs with no change meant to alter it is a fault to fix at its source.
 **The browser.** The `web` suite and `files/pdf_web` run the web client itself:
 what only the page's own code does, its storage and its audio, runs nowhere else.
 `tests/nightly/browser.h` starts the machine's Chrome or Chromium headless,
-speaks the DevTools protocol to it on a pair of pipes, and opens the client
-`make build` made, from the harness daemon that serves it. The flow signs in on the daemon's
+speaks the DevTools protocol to it on a pair of pipes, and opens the client from
+the harness daemon that serves it: the harness build of the web client
+(`build/web-harness/`, `tools/make/web.mk`), the sources and flags of the one
+that ships with the harness compiled in, never shipped. The flow signs in on the daemon's
 own page, finds controls by their automation ids in the layer the client keeps
-for assistive technology, and presses them with the mouse. The `web/widget_*`
-flows open a site of the driver's own instead, which embeds the chat ([WEB-WIDGET.md](./WEB-WIDGET.md) §8). That client is the
-one that ships and keeps its own time, so nothing here may depend on it: a wait
-looks at the page whenever the page changes, and ends when it is as expected or
-says it failed. What is being waited for is written to the run's trace,
-`build/ui-out/trace.log`, beside every command sent to a client and its answer. The daemon's clock is
-held at the instant the run starts, for a client that compares the two. What a page looks like is not compared with a baseline frame, since the
+for assistive technology, and presses them with the browser's own mouse.
+
+The client in the page is driven as the desktop one is (`harness.web.c`): the
+driver puts an object in the page before any of its scripts, through which the
+client takes the same commands, and it has no loop of its own. A page may not
+block, so the client waits for a command, and `sync` for its answers, with its
+stack put by, the browser's own turns between. `sync` ends when nothing is under
+way: no answer owed, no connection being made, no transfer running, and nothing
+more asked for by what came. A step is the act, a `sync` and one look. The
+page's clock, its `Date` and the client's own, is held at the run's instant,
+the daemon's with it. What is not the client has no `sync`, and is waited for by
+the browser's own event: a page loaded, a file saved, a change to the document
+of the site that embeds the chat, so much sound gone by. A page that crashes, a browser that is gone, and a client whose code
+stopped or could not load each fail the step at once, saying so.
+
+The `web/widget_*`
+flows open a site of the driver's own instead, which embeds the chat ([WEB-WIDGET.md](./WEB-WIDGET.md) §8). Each command and each wait is written to the run's trace,
+`build/ui-out/trace.log`, as a desktop client's are. What a page looks like is not compared with a baseline frame, since the
 browser's version is the machine's; the flow asserts what was drawn and saved.
 
 **The clocks are held, all of them.** The daemon holds both its clocks from its
@@ -906,6 +933,7 @@ text size 1, cozy); each setting's own behaviours are the shell suite's.
 | `clock` | `set_ms`, or `advance_ms` once set | holds or steps the client's clocks and the media clock |
 | `signin` | `ws`, `host`, `port`, `fp`, `source`, `verifier`, `token` | signs in with a browser sign-in's result; `fp` pins the daemon's certificate |
 | `sync` | | the barrier, above |
+| `settle` | | the same when connected, and answered at once when not: `ui_check` sends it to every client running, where there are several, so that what each was still sending the others is on the frame |
 | `click` | `id`, or `x` and `y`; `fx`, `fy`; `button` (`left`, `right`), `clicks` | by automation id runs what the accessibility invoke runs (a left single click), else a click in the item (at `fx`, `fy` of its width and height, its centre by default); by position, in the frame's pixels |
 | `move` | `x`, `y` | the pointer |
 | `drag` | `x`, `y`, `x2`, `y2` | the left button pressed, carried and let go, as a hand drags |
@@ -993,18 +1021,10 @@ have no suite: no client flow reaches them, and `make dist` and the release's
 checks cover them.
 
 **A screenshot per flow.** Every flow that drives a client ends on
-`ui_check(c, suite, "<flow>_end", &UI_DEFAULT)`; a flow with no client (a server
-flow that checks an exit code or a log) ends on its assertions. A flow may
+`ui_check_end(c, suite, "<flow>_end", &UI_DEFAULT)`, which settles the client
+first, so that what someone else did last is in the frame; a flow with no client
+(a server flow that checks an exit code or a log) ends on its assertions. A flow may
 compare key frames before its end too.
-
-**A flow's limit.** No wait in a flow has a limit of its own: it ends when
-the state comes, or when the page or a program says it failed. So that a
-state that never comes fails the run instead of holding it to the job's end,
-each flow runs under a limit, `OC_FLOW_SECONDS` (600 s; the longest flow takes
-about 190), set by `FLOW` (`tests/nightly/check.h`). A flow still running then
-is stopped: the runner prints the flow, the last lines of
-`build/ui-out/trace.log` and every thread's stack, and the run fails. The
-release-candidate keeps `build/ui-out/` when the run fails or is cancelled.
 
 **The baseline.** `ui_check(client, test, step, settings)` compares the tree and
 the frame with `build/nightly-store/baseline/<test>/<step>_<settings>.tree.json`
@@ -1036,7 +1056,8 @@ flow shows) or a new runner image draws differently, before the release is
 graded; never on a schedule, a feature branch, `main` or a person's machine,
 whose frames would not be the runner's. The run stops when the commit it
 checked out is not the one named, so the frames are always that commit's. It
-runs `make build` and `make test-baseline`, and keeps the frames, the manifest
+builds the commit, captures each group of flows (`make test-baseline
+PART=flows-<n>`) and puts them together (`PART=merge`), and keeps the frames, the manifest
 and the report as the run's artifact, `baseline-<short commit>`, where the
 frames are reviewed; it commits nothing and opens no pull request. A frame that differs in `make test-rc` with no such change is a
 regression, not a reason to capture. `make test-baseline` first fetches the capture the commit would use now, when
@@ -1634,13 +1655,12 @@ answer in frames, a ping's pong, and an unmasked frame ending the connection.
 
 ## 4. Continuous integration
 
-**Three suites, each one make command** (§1), and the workflows call only
-the commands ([MAKE.md](../MAKE.md)). Nothing runs a test on a pull request:
-`pr-policy.yml` checks policy, the tree's layout among it
+**Three suites** (§1), and the workflows call only the make commands
+([MAKE.md](../MAKE.md)). A pull request runs the whole suite (`pr-test.yml`)
+beside the policy checks (`pr-policy.yml`), the tree's layout among them
 (`tools/policy/structure.sh`). The release-candidate
-(`release-candidate.yml`) runs `make build` and `make test` once, through
-`test.yml`, exactly as they run before a push; the workflows and what each
-job covers are [CONTRIBUTING.md](./CONTRIBUTING.md) "CI".
+(`release-candidate.yml`) runs it once more on the tip it cuts, through
+`test.yml`; the workflows and what each job covers are [CONTRIBUTING.md](./CONTRIBUTING.md) "CI".
 
 **The release's artifacts** are built and checked by `make dist
 PART=packages|image|windows|linux-client` (`tools/make/dist.mk`, the checks in
@@ -1648,13 +1668,13 @@ PART=packages|image|windows|linux-client` (`tools/make/dist.mk`, the checks in
 suite, the rest in `release-candidate.yml`'s `stage` job on the artifacts it
 then stores. That is how a release is built, not a suite.
 
-**`make test`** runs on every pull request (`pr-test.yml`) and **`make
-test-rc`** in every release-candidate (`test.yml`). **`make test-nightly`**
+**`make test-rc`**, a job a part, runs on every pull request (`pr-test.yml`) and
+in every release-candidate (`test.yml`). **`make test-nightly`**
 runs in `nightly.yml` on `openchime/openchime`, one job a shard; its findings
 are filed by `nightly-findings.yml` in the private repository (§2.2b). It
 gates nothing.
 
-Nothing is checked twice without a reason: each suite runs in `make test`,
+Nothing is checked twice without a reason: each suite runs on the pull request,
 again in the release-candidate on the tip it cuts, and under the sanitizers
 (the threaded suites briefly in the release-candidate, every suite at night), which judge races and memory and not speed (§2.4); the release compiles with the same gcc as `make build`, so
 there is no second release-compiler pass, and the daemon's release compile is

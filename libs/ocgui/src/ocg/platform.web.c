@@ -481,7 +481,6 @@ void ocg_plat_file_saved(const char *path) {
             a.download = path.split("/").pop();
             document.body.appendChild(a); a.click(); a.remove();
             setTimeout(() => URL.revokeObjectURL(a.href), 10000);
-            window.ocSaved = (window.ocSaved || 0) + 1;       /* what the test reads */
         } catch (e) { console.error("file_saved: " + e); }
     }, path);
 }

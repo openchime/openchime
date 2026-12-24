@@ -7,8 +7,8 @@ reviewed; one that is taken is included in the next release candidate, with its
 author kept and their `Signed-off-by` beside the maintainer's, and its pull
 request is then closed, since its change reaches `staging` with that candidate.
 No automated check runs on a pull request on `openchime/openchime`: the checks
-under "CI" run where the maintainers integrate a change, so run the suite
-(`make test`, below) yourself before opening one.
+under "CI" run where the maintainers integrate a change, so build it
+(`make build`, below) before opening one.
 Most of this document is the maintainers' own workflow; an outside contributor
 needs "Before a pull request" and "Commits" (and "Adding a setting" for a new
 setting).
@@ -42,13 +42,13 @@ setting).
   say everything ("Before a pull request").
 - **Merge with a squash merge** once the required check passes ("CI") — no
   merge commits, history stays linear. What stands between a change and
-  `staging` is the suite, run locally (below). Delete the branch, local
+  `staging` is the suite, run on its pull request (below). Delete the branch, local
   and remote, after.
 - **Documentation and workflow changes take the same path**: a branch, a pull
   request into `staging`, the same checks. A documentation-only change (`*.md`
   and `docs/`, except [`docs/details/CONFIG.md`](./CONFIG.md), which follows the daemon's settings,
   and [`docs/details/LICENSING.md`](./LICENSING.md); the one rule is `tools/policy/docs_only.sh`) can be
-  pushed without `make test`, and once merged can be put on `main` by the
+  pushed without a build, and once merged can be put on `main` by the
   maintainers without a release (`promote.yml`); anything else, workflows
   included, goes out with the next release.
 - **Sign off every commit** (`git commit -s`) — the DCO applies to every path
@@ -92,17 +92,15 @@ migration, never an edit to an existing one ([SCHEMA.md](./SCHEMA.md) §1).
 
 ## Before a pull request — the minimal set
 
-Locally, within the suite's budget ([TESTING.md](./TESTING.md)), a pull request needs
-exactly this:
+Locally, a pull request needs exactly this:
 
-1. `make build`, then `make test`. `make build` builds everything -- the
+1. `make build`. It builds everything -- the
    daemon, the Linux, Windows and web clients, the test binaries and the
    fuzzing harnesses -- and records the tree it built (`built: tree …
-   recorded`). `make test`, the test suite, builds only `build/tests`, runs
-   every suite in it, and records the tree it passed on (`OK: all suites
-   passed`, then `tested: tree … recorded`). Zero warnings. Any change after
-   them means running them again; a documentation-only change alone may skip
-   them.
+   recorded`). Zero warnings. Any change after it means running it again; a
+   documentation-only change alone may skip it. No test is run here: the
+   pull request runs them all, on GitHub's runner
+   ([TESTING.md](./TESTING.md) §1).
 2. One commit ahead of `origin/staging`, signed off, no body, its subject the
    pull request's title: `OC-<n>: <Capitalised imperative summary>`
    (`tools/policy/subject.sh "<subject>"` checks it as `pr-policy` will).
@@ -112,7 +110,7 @@ exactly this:
        git commit -s -m "OC-<n>: <Capitalised imperative summary>"
 
 3. `git status --porcelain` prints nothing; push. The pre-push hook refuses a
-   tree `make test` did not pass on or `make build` did not build, and a
+   tree `make build` did not build, and a
    subject `pr-policy` would refuse.
    `git push --force-with-lease` only when step 2 rewrote a branch already
    pushed.
@@ -121,10 +119,10 @@ exactly this:
 After a policy failure on the pull request (`pr policy`), fix it, run
 step 1 again if anything but the title changed, and push once.
 
-That is all locally. **Before every push, `make build` and `make test`**,
-here; `make test` runs again on the pull request (`pr-test.yml`). The
-release-candidate runs `make test-rc` ([TESTING.md](./TESTING.md)) and builds
-and checks what a release ships (`make dist`), and a nightly run
+That is all locally. **Before every push, `make build`**; the pull request then
+runs the whole suite (`pr-test.yml`), and the release-candidate runs it again
+on the tip it cuts, comparing the end-to-end flows with the baseline, and builds
+and checks what a release ships (`make dist`). A nightly run
 (`make test-nightly`) fuzzes and runs the sanitizers on `openchime/openchime`,
 gating nothing.
 
@@ -194,25 +192,26 @@ does nothing unless `OPENCHIME_MODE=development` ([CONFIG.md](./CONFIG.md) "Mode
 
 ## Keeping CI small
 
-One suite, and nothing else runs a test ([TESTING.md](./TESTING.md)): `make test`, locally
-before every push and once per release-candidate on the staging tip. The
+One suite, defined once (`.github/workflows/suite.yml`), and nothing else runs a
+test ([TESTING.md](./TESTING.md) §1): on every pull request into `staging`, and
+once per release-candidate on the staging tip. The
 suites are under `tests/` ([STRUCTURE.md](../STRUCTURE.md) §6); the release's artifact checks are
 `tools/dist/` and the nightly suite's drivers `tools/nightly/`; the make
-targets call them, and the workflows call only the targets. No test runs on a pull request, in a release or in a
+targets call them, and the workflows call only the targets. No test runs on a person's machine, in a release or in a
 promotion. The release's check of what it published is release verification,
 not a test: `tools/release/smoke.sh`, which runs every check in
 `tools/release/smoke/`.
 
-A compile error or a failing test is found locally, not in CI: `make test`
-and `make build` run before the commit, and `.githooks/pre-push` refuses a
-tree either did not pass on (a documentation-only change excepted). The hooks are on once per
-clone: `git config core.hooksPath .githooks` ("Starting a feature"). Every job
-has a timeout, set a little above its longest run, so a hang is stopped
-rather than billed.
+A compile error is found locally, not in CI: `make build` runs before the
+commit, and `.githooks/pre-push` refuses a
+tree it did not build (a documentation-only change excepted). The hooks are on once per
+clone: `git config core.hooksPath .githooks` ("Starting a feature"). A pull
+request is pushed once its work is complete, since each push runs the suite.
+The suite's jobs have no timeout ([TESTING.md](./TESTING.md) §1): a hang is a broken test, and is seen as one.
 
 ## Billed minutes
 
-GitHub bills every job rounded up to a whole minute, plus its set-up. So each workflow has the fewest jobs its environments allow: `release-candidate.yml` runs `test`, `stage` and `publish`; `release.yml` runs `prepare`, `deploy` and `finish`, and `unreserve` only after a failure; `pr-policy.yml` and `promote.yml` run one job each. There is no dry run: `prepare` refuses before anything changes. A failure is found locally first: the suite runs before every push.
+GitHub bills every job rounded up to a whole minute, plus its set-up. So each workflow has the fewest jobs its environments allow: `release-candidate.yml` runs `test`, `stage` and `publish`, and `test` the suite's parts, a job each, since two of them on one runner would share its ports and wait on each other; `release.yml` runs `prepare`, `deploy` and `finish`, and `unreserve` only after a failure; `pr-policy.yml` and `promote.yml` run one job each. There is no dry run: `prepare` refuses before anything changes.
 
 The same eight rules hold in all three repositories, in these words:
 
@@ -220,43 +219,46 @@ The same eight rules hold in all three repositories, in these words:
 2. **The release repeats no work the release-candidate did.** It checks what it was given, by digest, and publishes it.
 3. **No duplicate checks.** One step owns each check, and no other step repeats it.
 4. **Tools are pinned binaries in a cache.** An `apt` install is only for a package the runner image lacks, and says why on the line before (`# apt: …`).
-5. **The suite stops at its first failure.** A failed run bills no further than the failure.
-6. **Every network step has a timeout.** Every job, and every step that reaches the network, has `timeout-minutes`; an advisory step has one attempt and a minute.
+5. **A part of the suite stops at its first failure.** A failed run bills no further than the failure.
+6. **Every network step has a timeout.** Every step that reaches the network, and every job but the suite's, has `timeout-minutes`; an advisory step has one attempt and a minute.
 7. **The same job shape in all three.** No job is merged across environments.
 8. **The suite prints its parts' times**, so where the time goes is in its log.
 
 ## CI
 
-One workflow runs on a pull request, and nothing runs on a push.
+Two workflows run on a pull request, and nothing runs on a push.
+`pr-test.yml` runs the suite ([TESTING.md](./TESTING.md) §1), every part on a
+runner of its own and every flow's frames captured twice, the two compared; its
+last job, `pr test`, passes only when all of them did.
 `pr-policy.yml` runs the policy checks, not tests: the pull request's title
 (`tools/policy/subject.sh`) and empty body, that the title names an open
 issue, the tree's issue references (`tools/policy/refs.sh`, from the base
 branch), and the attribution scan, all steps of one job, `pr policy`, the
-required check on `staging`; the branch need not be up to date to merge.
+other required check on `staging`; the branch need not be up to date to merge.
 
-The suite runs once more in the **release-candidate** (`release-candidate.yml`),
+The suite runs again in the **release-candidate** (`release-candidate.yml`),
 dispatched by hand on `staging` for its tip once the maintainers have graded
 it and approved it:
 
     gh workflow run release-candidate.yml --ref staging
 
-It runs three jobs, each its steps one after another on one runner:
+It runs three stages:
 
 | Job | Environment | What it does |
 |---|---|---|
-| `test` (`test.yml`) | none | On `ubuntu-24.04`. The gate, then the suite (below), then the Linux client's `.deb`, `.rpm` and Flatpak for amd64 and arm64, built and checked (`make dist PART=linux-client`) on Ubuntu 24.04, the client's floor, and handed to `stage`. |
+| `test` (`test.yml`) | none | On `ubuntu-24.04`. The gate, then the suite's jobs (below), and beside them the Linux client's `.deb`, `.rpm` and Flatpak for amd64 and arm64, built and checked (`make dist PART=linux-client`) on Ubuntu 24.04, the client's floor, and handed to `stage`. |
 | `stage` | `release` | On `ubuntu-24.04`, whose glibc 2.39 is the release binary's floor. Reports the release credentials; builds what a release ships — both daemons with their data and packages, the images and their manifest list, and the Windows clients with their installer and MSIX — each built and checked by `make dist` (PART=packages, image, windows); takes the Linux client's packages from `test` as they are; stores the daemon trees and packages, the client's packages, the Windows binaries and the images by commit, in the signed manifest. |
 | `publish` | `release` | Reads the stored build back and verifies it, tags the commit `release-N-rcK`, tags the image, publishes the prerelease, and copies all of it to the public repository. |
 
 The gate refuses any ref but staging's tip, a commit already released or
 already a release-candidate, and one `main` cannot take next; it checks the
 commits since the last release (the attribution scan refuses; the commit
-policy warns). Then, in the same job:
+policy warns). Then:
 
-- **`make build` and `make test`**, exactly as before a push ([TESTING.md](./TESTING.md) §1):
-  everything the build makes, then the test suite; then a check that nothing
-  was written outside `build/`.
-- **then `make dist PART=linux-client`**, for `ARCH=x86_64` and then `ARCH=aarch64` —
+- **the suite** ([TESTING.md](./TESTING.md) §1): the commit built once, then each
+  part on a runner of its own, the flows against the baseline; each job checks
+  that nothing was written outside `build/`.
+- **`make dist PART=linux-client`**, for `ARCH=x86_64` and then `ARCH=aarch64` —
   the Linux client's `.deb`, `.rpm` and Flatpak, under the number a release
   of the build takes, and their checks; arm64 cross-compiled on the same
   x86 runner against pinned sysroots, with no emulation and no arm64
@@ -314,7 +316,7 @@ proof's baseline frames are kept by their manifest's hash in a bucket of their
 own, which the `BASELINE_BUCKET` variable names, apart from the release's
 buckets ([TESTING.md](./TESTING.md) §2.2c). They are captured only by `test-baseline.yml`,
 started by hand on `staging` for its tip, named as its `commit` input, which
-runs `make test-baseline` on the runner with `BASELINE_S3_WRITE_ACCESS_KEY` and
+runs the suite's `capture` (`make test-baseline`) on the runner with `BASELINE_S3_WRITE_ACCESS_KEY` and
 `BASELINE_S3_WRITE_SECRET_KEY`, the one key that may write the bucket's
 `baseline/`; the release-candidate reads them with `BASELINE_S3_ACCESS_KEY` and
 `BASELINE_S3_SECRET_KEY`, a read-only key. `nightly-findings.yml` runs in the private repository at 05:17

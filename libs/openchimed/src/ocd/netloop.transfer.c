@@ -1168,6 +1168,19 @@ static void preview_done(ocd_dbwriter *dbw, ocd_xfer_job *j) {
     ocd_dbwriter_submit(dbw, sj);
 }
 
+/* A connection's blob job is over, whichever it was: the frames that came while
+ * it ran are taken up, its answer sent, and it is read again. Without this a
+ * frame sent as an upload opens or ends would wait for the next one to come. */
+static void xfer_resume(int ep, conn **conns, conn *c, ocd_dbwriter *dbw) {
+    int fd = c->fd;
+    if (!c->xfer.in_flight) {
+        if (ocd_nl_drain_frames(ep, conns, c, dbw) < 0) { ocd_nl_flush_out(c); ocd_nl_conn_close(ep, conns, fd); return; }
+        if (!conns[fd]) return;
+    }
+    if (ocd_nl_flush_out(c) < 0) { ocd_nl_conn_close(ep, conns, fd); return; }
+    ocd_nl_update_interest(ep, c);
+}
+
 /* Collect one finished blob job (ARCH-69) and advance that transfer.
  *
  * The connection may have closed while the job was with a worker, which is the
@@ -1223,7 +1236,7 @@ void ocd_nl_deliver_xfer_result(int ep, conn **conns, ocd_dbwriter *dbw, ocd_xfe
             ocd_xfer_job *cl = ocd_xfer_job_new(OCD_XFER_CLOSE, 0);
             if (cl) { cl->br = j->br; ocd_xferpool_submit(ocd_nl_xfers, cl); }
         }
-        ocd_nl_update_interest(ep, c);
+        xfer_resume(ep, conns, c, dbw);
         return;
     }
 
@@ -1392,12 +1405,5 @@ void ocd_nl_deliver_xfer_result(int ep, conn **conns, ocd_dbwriter *dbw, ocd_xfe
     }
 
     if (!conns[fd]) return;                     /* closed above */
-    /* An upload write just finished: resume draining the frames that arrived
-     * while we were paused, then re-arm EPOLLIN via ocd_nl_update_interest. */
-    if (j->op == OCD_XFER_WRITE && !x->in_flight) {
-        if (ocd_nl_drain_frames(ep, conns, c, dbw) < 0) { ocd_nl_conn_close(ep, conns, fd); return; }
-        if (!conns[fd]) return;
-    }
-    if (ocd_nl_flush_out(c) < 0) { ocd_nl_conn_close(ep, conns, fd); return; }
-    if (conns[fd]) ocd_nl_update_interest(ep, c);
+    xfer_resume(ep, conns, c, dbw);
 }

@@ -527,7 +527,7 @@ static void test_todo_card_app(void) {
         CHECK(ui_key(c, "a", 1, 0) == 0 && ui_text(c, "Big party") == 0 && ui_click_id(c, "modal.button.ok") == 0 && synced_soon(c, 20));
         CHECK(qs(r.f.d, "SELECT COUNT(*) FROM todo_lists WHERE message_id=%llu AND title='Big party' AND %llu>0", t, 1) == 1);
     }
-    if (c) CHECK(ui_check(c, "structured", "todo_card_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "structured", "todo_card_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -629,7 +629,7 @@ static void test_snippet_edit_app(void) {
         CHECK(ui_db_int(r.f.d, sql) == 9);
         CHECK_SCREEN(c, !ui_tree_has(c, eid, NULL, 0));                        /* and Edit is no longer offered */
     }
-    if (c) CHECK(ui_check(c, "structured", "snippet_edit_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "structured", "snippet_edit_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -712,7 +712,7 @@ static void test_snippets_app(void) {
             CHECK(ui_key(c, "Escape", 0, 0) == 0 && ui_sync(c) == 0 && ui_composer_has(c, "row 44"));
         }
     }
-    if (c) CHECK(ui_check(c, "structured", "snippets_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "structured", "snippets_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -846,7 +846,7 @@ static void test_poll_composer_app(void) {
         CHECK(bp && lands_soon(c, bp, 40) && !ui_tree_has(c, eid, NULL, 0));
         /* In an encrypted DM, no New poll. (Its card is the direct suite's; here only the menu.) */
     }
-    if (c) CHECK(ui_check(c, "structured", "poll_composer_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "structured", "poll_composer_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -883,7 +883,7 @@ static void test_encrypted_app(void) {
         CHECK_SCREEN(b, shows_soon_with(b, c, "/todo Secret plans", 40));
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM todo_lists") == 0);
     }
-    if (c) CHECK(ui_check(c, "structured", "encrypted_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "structured", "encrypted_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 

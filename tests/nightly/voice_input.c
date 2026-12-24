@@ -447,7 +447,7 @@ static void test_dictation_app(void) {
         CHECK(ui_click_id(c, "composer.video") == 0 && ui_sync(c) == 0 && step(&r, c, 1000) == 0);
         CHECK(ui_click_id(c, "vm.close") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, name_is(c, "composer.freetalk", "Free talk, off"));
-        CHECK(ui_check(c, "voice_input", "dictation_app_end", &UI_DEFAULT) == 0);
+        CHECK(ui_check_end(c, "voice_input", "dictation_app_end", &UI_DEFAULT) == 0);
     }
     /* A microphone the system blocks: said, naming where to allow it. */
     ui_client *d = talker_as(&r, "dave", 1);

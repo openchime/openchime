@@ -34,6 +34,8 @@ static char  *g_wasm;
 static size_t g_wasm_len;
 static char  *g_wasm_gz;       /* openchime.wasm.gz, when it matches the wasm */
 static size_t g_wasm_gz_len;
+static char  *g_js;            /* the harness client's own loader (js_beside) */
+static size_t g_js_len;
 /* Each route's ETags (its body's, its gzip copy's) and the wasm's headers. */
 static char   g_etag[3][24], g_etag_gz[3][28];
 static char   g_wasm_extra[256];
@@ -109,6 +111,23 @@ static void route(const char *path, const char *ctype, const void *body, size_t 
     if (gz && gz_len) { r->gz_body = gz; r->gz_len = gz_len; r->etag_gz = g_etag_gz[i]; }
 }
 
+/* A loader is of the module it was linked with. The one compiled in is of the
+ * module that ships; where the run names another module's folder
+ * (OPENCHIME_DEV_HARNESS_WEB), the loader beside it, when there is one, goes
+ * with it. */
+static int js_beside(const char *dir) {
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+    const char *web = ocd_config_get()->harness.web;
+    char path[1200];
+    if (!web || !web[0]) return 0;
+    snprintf(path, sizeof path, "%s/openchime.js", dir);
+    g_js = read_file(path, &g_js_len);
+#else
+    (void)dir;
+#endif
+    return g_js != NULL;
+}
+
 int ocd_webapp_built(void) { return ocd_webapp_js_len > 0; }
 
 int ocd_webapp_load(const char *exe_dir, char *err, size_t errcap) {
@@ -155,8 +174,11 @@ int ocd_webapp_load(const char *exe_dir, char *err, size_t errcap) {
     }
     g_n_routes = 0;
     route(OCD_WEBAPP_PATH,                  "text/html; charset=utf-8",       html,         html_len, NULL, 0);
-    route(OCD_WEBAPP_PATH "openchime.js",   "text/javascript; charset=utf-8", ocd_webapp_js, ocd_webapp_js_len,
-          ocd_webapp_js_gz, ocd_webapp_js_gz_len);
+    if (js_beside(dir))
+        route(OCD_WEBAPP_PATH "openchime.js", "text/javascript; charset=utf-8", g_js, g_js_len, NULL, 0);
+    else
+        route(OCD_WEBAPP_PATH "openchime.js", "text/javascript; charset=utf-8", ocd_webapp_js, ocd_webapp_js_len,
+              ocd_webapp_js_gz, ocd_webapp_js_gz_len);
     route(OCD_WEBAPP_PATH "openchime.wasm", "application/wasm",               g_wasm,       g_wasm_len,
           g_wasm_gz, g_wasm_gz_len);
     /* The wasm's size as it will be once decoded, for the page's progress: with

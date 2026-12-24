@@ -881,7 +881,7 @@ static void test_message_menu_app(void) {
         CHECK_SCREEN(c, ui_tree_has(c, "menu.105", NULL, 0) && ui_tree_has(c, "menu.20", NULL, 0));
         ui_key(c, "Escape", 0, 0);
     }
-    if (c) CHECK(ui_check(c, "messages", "message_menu_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "messages", "message_menu_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -968,7 +968,7 @@ static void test_edit_delete_app(void) {
         CHECK_SCREEN(c, ui_shows(c, "Ctrl+Z (in an empty message box)") && ui_shows(c, "Delete your last message"));
         CHECK(ui_click_id(c, "modal.button.close") == 0 && ui_sync(c) == 0);
     }
-    if (c) CHECK(ui_check(c, "messages", "edit_delete_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "messages", "edit_delete_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -1082,7 +1082,7 @@ static void test_forward_move_app(void) {
         CHECK_SCREEN(c, !ui_shows(c, "Moved to #inner-room."));
         CHECK(q(r.f.d, "SELECT channel_id FROM messages WHERE id=%llu%.0llu", third, 0) == 1);
     }
-    if (c) CHECK(ui_check(c, "messages", "forward_move_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "messages", "forward_move_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -1212,7 +1212,7 @@ static void test_permalinks_app(void) {
         CHECK(follow(o, url) == 0);
         CHECK_SCREEN(o, shows_soon(o, "Sign in to open a link.", 20));
     }
-    if (c) CHECK(ui_check(c, "messages", "permalinks_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "messages", "permalinks_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
     stub_central_stop(cen);
 }
@@ -1281,7 +1281,7 @@ static void test_history_app(void) {
         CHECK(ch_member(&r.alice, OCW_MSG_REMOVE_FROM_CHANNEL, priv.channel_id, r.carol.id, NULL) == 0);
         CHECK_SCREEN(c, shows_soon(c, "Select a channel to start reading.", 40));
     }
-    if (c) CHECK(ui_check(c, "messages", "history_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "messages", "history_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -1375,7 +1375,7 @@ static void test_refused_reply(void) {
         CHECK_SCREEN(c, !ui_composer_has(c, "it is 4411"));
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM messages WHERE CAST(body AS TEXT)='it is 4411'") == 0);
     }
-    if (c) CHECK(ui_check(c, "messages", "refused_reply_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "messages", "refused_reply_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
     stub_web_stop(web);
 }
@@ -1456,7 +1456,7 @@ static void test_offline_app(void) {
         CHECK(times == 1);
         (void)nm;
     }
-    if (c) CHECK(ui_check(c, "messages", "offline_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "messages", "offline_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -1561,7 +1561,7 @@ static void test_jump_date_app(void) {
         CHECK_SCREEN(c, lands_soon(c, next, 40) && !on_screen(c, first));
         CHECK(ui_check(c, "messages", "thread_reply_landed", &UI_DEFAULT) == 0);
     }
-    if (c) CHECK(ui_check(c, "messages", "jump_date_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "messages", "jump_date_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -1645,7 +1645,7 @@ static void test_message_focus_app(void) {
         for (int i = 0; i < 80 && !focus_is(c, m[0]); i++) { ui_key(c, "Up", 1, 0); ui_sync(c); }
         CHECK_SCREEN(c, focus_is(c, m[0]) && on_screen(c, m[0]));
     }
-    if (c) CHECK(ui_check(c, "messages", "message_focus_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "messages", "message_focus_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -1804,7 +1804,7 @@ static void test_display_app(void) {
               ui_click_id(c, "prefs.daysep.1") == 0 && ui_click_id(c, "modal.button.save") == 0 && ui_sync(c) == 0 && open_conv(c, 1) == 0);
         CHECK_SCREEN(c, ui_tree_has(c, "datesep.0", NULL, 0));
     }
-    if (c) CHECK(ui_check(c, "messages", "display_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "messages", "display_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -1932,7 +1932,7 @@ static void test_error_words_app(void) {
         CHECK_SCREEN(n, shows_soon(n, "Messages from the workspace take no replies.", 20));
     }
     ui_wire_close(&nu.w);
-    if (c) CHECK(ui_check(c, "messages", "error_words_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "messages", "error_words_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -2076,7 +2076,7 @@ static void test_linkifiers_app(void) {
         CHECK_SCREEN(c, found && !coded);
         CHECK(ui_check(c, "messages", "linkifiers_message", &UI_DEFAULT) == 0);
     }
-    if (c) CHECK(ui_check(c, "messages", "linkifiers_app_end", &UI_DEFAULT) == 0);
+    if (c) CHECK(ui_check_end(c, "messages", "linkifiers_app_end", &UI_DEFAULT) == 0);
     room_close(&r);
 }
 
@@ -2112,7 +2112,7 @@ static void test_edit_history_app(void) {
         CHECK(ui_click_id(c, "modal.button.done") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, !ui_shows(c, "Earlier versions"));
     }
-    if (c) CHECK(ui_check(c, "messages", "edit_history_app_end", &UI_DEFAULT) == 0);
+    if (c) CHECK(ui_check_end(c, "messages", "edit_history_app_end", &UI_DEFAULT) == 0);
     room_close(&r);
 }
 
@@ -2269,7 +2269,7 @@ static void test_catch_up(void) {
         CHECK(ui_clock_advance(c, 1500) == 0);
         for (int k = 0; k < 80 && !ui_shows(c, "The launch was planned for Friday."); k++) { ui_daemon_clock(r.f.d, 100); ui_clock_advance(c, 100); ui_sync(c); }
         CHECK_SCREEN(c, ui_shows(c, "The launch was planned for Friday.") && stub_summary_count(st) > asked);
-        CHECK(ui_check(c, "messages", "catch_up_end", &UI_DEFAULT) == 0);
+        CHECK(ui_check_end(c, "messages", "catch_up_end", &UI_DEFAULT) == 0);
     }
     room_close(&r);
     stub_summary_stop(st);

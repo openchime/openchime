@@ -156,7 +156,7 @@ struct occ_call_engine {
     ocs_mutex  mu;
 
     /* The call. */
-    int         active;
+    atomic_int  active;   /* read by the threads, set by whoever starts and stops them */
     atomic_int  stop;
     ocs_thread th_io, th_cap, th_play;
     int         sock;

@@ -770,7 +770,7 @@ static void test_split_view_app(void) {
         CHECK_SCREEN(a, ui_tree_has(a, "split.title", nm, sizeof nm) && !strcmp(nm, "#design"));
         CHECK(ui_click_id(a, "split.close") == 0 && ui_sync(a) == 0);
     }
-    if (a) CHECK(ui_check(a, "channels", "split_view_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (a) CHECK(ui_check_end(a, "channels", "split_view_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -824,7 +824,7 @@ static void test_post_policy_app(void) {
         for (int k = 0; k < 40 && (n = ui_db_int(r.f.d, "SELECT COUNT(*) FROM messages WHERE CAST(body AS TEXT)='hello there'")) != 1; k++) { ui_clock_advance(c, 100); ui_sync(c); }
         CHECK(n == 1);
     }
-    if (c) CHECK(ui_check(c, "channels", "post_policy_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "channels", "post_policy_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -904,7 +904,7 @@ static void test_bookmarks_app(void) {
         for (int k = 0; k < 40 && ui_tree_has(b, "bookmark.1", NULL, 0); k++) { ui_clock_advance(b, 100); ui_sync(b); }
         CHECK_SCREEN(b, ui_tree_has(b, "bookmark.0", NULL, 0) && !ui_tree_has(b, "bookmark.1", NULL, 0));
     }
-    if (a) CHECK(ui_check(a, "channels", "bookmarks_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (a) CHECK(ui_check_end(a, "channels", "bookmarks_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -1013,7 +1013,7 @@ static void test_link_tabs_app(void) {
         CHECK_SCREEN(b, ui_tree_has(b, "linktab.why", nm, sizeof nm) && !strcmp(nm, "This message is in another workspace.") &&
                         ui_tree_has(b, "linktab.open", NULL, 0));
     }
-    if (b) CHECK(ui_check(b, "channels", "link_tabs_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (b) CHECK(ui_check_end(b, "channels", "link_tabs_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -1078,7 +1078,7 @@ static void test_channel_templates_app(void) {
         for (int k = 0; k < 10; k++) { ui_clock_advance(c, 100); ui_sync(c); }
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM messages m JOIN channels c ON c.id=m.channel_id WHERE c.name='plain' AND CAST(m.body AS TEXT)<>''") == 0);
     }
-    if (c) CHECK(ui_check(c, "channels", "channel_templates_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "channels", "channel_templates_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -1161,7 +1161,7 @@ static void test_creating_channels_app(void) {
         CHECK_SCREEN(c, !ui_tree_has(c, "members.add.people", NULL, 0));
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM channel_members m JOIN channels c ON c.id=m.channel_id WHERE c.name='quiet-corner'") == 1);
     }
-    if (c) CHECK(ui_check(c, "channels", "creating_channels_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "channels", "creating_channels_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -1279,7 +1279,7 @@ static void test_members_app(void) {
     CHECK(ui_click_id(c, "header.addpeople") == 0);                    /* asked for, where there is no room */
     CHECK_SCREEN(c, shows_soon(c, "Widen the window to show the channel's members.", 20));
     CHECK(ui_settings_apply(c, &UI_DEFAULT) == 0);
-    if (c) CHECK(ui_check(c, "channels", "members_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "channels", "members_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -1402,7 +1402,7 @@ static void test_about_actions(void) {
     CHECK(ui_click_id(c, "tab.about") == 0 && ui_click_id(c, "about.archive") == 0 && ui_sync(c) == 0);
     snprintf(sql, sizeof sql, "SELECT archived_at_ms IS NULL FROM channels WHERE id=%llu", (unsigned long long)id);
     CHECK(ui_db_int(r.f.d, sql) == 1);
-    if (c) CHECK(ui_check(c, "channels", "about_actions_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "channels", "about_actions_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -1532,7 +1532,7 @@ static void test_browsing_channels(void) {
         CHECK(ui_click_id(c, ja) == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, shows_soon(c, "Message #to-browse", 20));
     }
-    if (c) CHECK(ui_check(c, "channels", "browsing_channels_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "channels", "browsing_channels_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -1584,7 +1584,7 @@ static void test_directory_app(void) {
         CHECK(ui_click_id(a, "dir.tab.groups") == 0 && ui_sync(a) == 0);
         CHECK_SCREEN(a, ui_tree_has(a, "dir.groups.sort", NULL, 0));
     }
-    if (a) CHECK(ui_check(a, "channels", "directory_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (a) CHECK(ui_check_end(a, "channels", "directory_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -1635,7 +1635,7 @@ static void test_adding_people_app(void) {
         CHECK(open_conv(c, ch.channel_id) == 0 && ui_click_id(c, "header.addpeople") == 0 && ui_click_id(c, "members.add.people") == 0);
         CHECK_SCREEN(c, !ui_shows(c, "Agent"));
     }
-    if (c) CHECK(ui_check(c, "channels", "adding_people_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "channels", "adding_people_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -1679,7 +1679,7 @@ static void test_groups_in_channels_app(void) {
         snprintf(sql, sizeof sql, "SELECT COUNT(*) FROM channel_groups WHERE channel_id=%llu", (unsigned long long)ch.channel_id);
         CHECK(ui_db_int(r.f.d, sql) == 0);
     }
-    if (c) CHECK(ui_check(c, "channels", "groups_in_channels_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "channels", "groups_in_channels_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -1739,7 +1739,7 @@ static void test_leaving_and_removing_app(void) {
         CHECK_SCREEN(c, ui_shows(c, "Remove from channel"));
         ui_key(c, "Escape", 0, 0);
     }
-    if (c) CHECK(ui_check(c, "channels", "leaving_and_removing_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "channels", "leaving_and_removing_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -1766,7 +1766,7 @@ static void test_channel_links(void) {
         CHECK(ui_click_id(c, ref) == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_shows(c, "Message #linked-to"));
     }
-    if (c) CHECK(ui_check(c, "channels", "channel_links_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "channels", "channel_links_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -1798,7 +1798,7 @@ static void test_about_scrolls(void) {
         CHECK_SCREEN(c, ui_tree_has(c, "about.webhooks", NULL, 0));               /* the bottom, now in view */
         CHECK(ui_settings_apply(c, &UI_DEFAULT) == 0);
     }
-    if (c) CHECK(ui_check(c, "channels", "about_scrolls_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "channels", "about_scrolls_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -1824,7 +1824,7 @@ static void test_member_profiles(void) {
         CHECK(ui_sync(c) == 0 && open_conv(c, dm) == 0);
         CHECK_SCREEN(c, shows_soon(c, "dave (deactivated)", 20));
     }
-    if (c) CHECK(ui_check(c, "channels", "member_profiles_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "channels", "member_profiles_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -1856,7 +1856,7 @@ static void test_preview_holds(void) {
         /* Scrolled back to the start, the list's preview still the newest. */
         CHECK_SCREEN(c, ui_shows(c, "said 00") && ui_shows(c, "said 89"));
     }
-    if (c) CHECK(ui_check(c, "channels", "preview_holds_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "channels", "preview_holds_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -1915,7 +1915,7 @@ static void test_tidy_app(void) {
         CHECK(ui_db_int(r.f.d, q) == 1);                  /* old-quiet kept; old-news left */
         CHECK(!ui_shows(c, "Ready to clean them up?"));   /* not offered again this session */
     }
-    if (c) CHECK(ui_check(c, "channels", "tidy_app_end", &UI_DEFAULT) == 0);
+    if (c) CHECK(ui_check_end(c, "channels", "tidy_app_end", &UI_DEFAULT) == 0);
     /* bob answers Later: a month's snooze, kept with his settings. */
     /* Signed in; the prompt may stand over the composer the sign-in looks for. */
     ui_client *cb = named_client(&r.f, r.f.now);
@@ -2047,7 +2047,7 @@ static void test_properties_app(void) {
         for (int k = 0; k < 40 && !ui_shows(a, "launch-day"); k++) { ui_clock_advance(a, 100); ui_sync(a); }
         CHECK_SCREEN(a, ui_tree_has(a, "chprops.tab.about", NULL, 0) && ui_shows(a, "launch-day"));
     }
-    if (a) CHECK(ui_check(a, "channels", "properties_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (a) CHECK(ui_check_end(a, "channels", "properties_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 

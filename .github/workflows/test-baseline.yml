@@ -1,5 +1,6 @@
 # A new baseline for the end-to-end proof (docs/details/TESTING.md §2.2c):
-# `make build`, then `make test-baseline`, on the runner image `make test-rc`
+# suite.yml's build, then each group of flows capturing its frames on a runner of
+# its own, then all of them put together, on the runner image `make test-rc`
 # compares on, so the frames are the runner's own. Started only by hand, on
 # staging, for staging's tip, named as the `commit` input: the code the next
 # release-candidate compares; never on a schedule, a feature branch or main.
@@ -7,7 +8,7 @@
 # what a flow shows) or a new runner image draws differently, before the
 # release is graded. The job stops when the commit it checked out is not the
 # one named, so the frames are always those of the commit that was asked for.
-# `make test-baseline` uploads the frames and their manifest to the bucket as
+# `make test-baseline PART=merge` uploads the frames and their manifest to the bucket as
 # this commit's capture, which `make test-rc` uses for this commit and every
 # later one until the next capture. The frames, the manifest and the report are
 # kept as this run's artifact, `baseline-<short commit>`, for review. Nothing
@@ -16,10 +17,7 @@
 #
 #   gh workflow run test-baseline.yml --ref staging -f commit=<staging's tip>
 #
-# Billed minutes: at most one run per release whose frames change. It
-# installs what `make build` and the end-to-end proof need and restores the
-# caches the release-candidate saves (test.yml), under the same keys; it saves
-# none.
+# Billed minutes: at most one run per release whose frames change.
 name: test-baseline
 
 on:
@@ -45,16 +43,11 @@ env:
   BASH_ENV: ${{ github.workspace }}/.github/net-retry.bash
 
 jobs:
-  baseline:
-    name: test baseline
+  gate:
+    name: the commit named
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
     steps:
-      # Staging only, and exactly the commit named: a push to staging between
-      # the dispatch and this run, or a mistyped id, stops it before anything
-      # is built or uploaded.
       - name: Staging's named commit, and nothing else
-        timeout-minutes: 5
         env:
           REF: ${{ github.ref }}
           WANT: ${{ inputs.commit }}
@@ -63,134 +56,12 @@ jobs:
             echo "::error::a baseline is captured on staging only (this run is on $REF)"; exit 1; }
           [ "$GITHUB_SHA" = "$WANT" ] || {
             echo "::error::this run is on ${GITHUB_SHA}, not the commit named, ${WANT}: staging moved, or the id is wrong"; exit 1; }
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.commit }}
-      - name: The checkout is the commit named
-        timeout-minutes: 5
-        env:
-          WANT: ${{ inputs.commit }}
-        run: |
-          got=$(git rev-parse HEAD)
-          [ "$got" = "$WANT" ] || { echo "::error::checked out ${got}, not ${WANT}"; exit 1; }
-      # What `make build` needs, as pr-test.yml installs it, and rclone for the
-      # upload. Chrome, which the end-to-end proof drives for the web client,
-      # is on the runner image.
-      - name: Install build deps
-        timeout-minutes: 20
-        run: |
-          tools/build/apt.sh bzip2 nasm gdb xz-utils ffmpeg \
-            libfreetype-dev libharfbuzz-dev libfontconfig-dev libglib2.0-dev libsecret-1-dev libpipewire-0.3-dev \
-            fonts-dejavu-core dbus pipewire wireplumber cmake \
-            libx11-dev libxext-dev libxcursor-dev libxfixes-dev libxi-dev libxrandr-dev libxss-dev \
-            libwayland-dev libxkbcommon-dev libegl-dev libgl-dev libdecor-0-dev
-          tools/build/rclone.sh
-      # Restored only, under test.yml's keys.
-      - name: Restore the toolchains
-        uses: actions/cache/restore@v6
-        with:
-          path: |
-            build/deps/emsdk-6.0.13
-            build/deps/widget
-          key: toolchains-${{ runner.os }}-24.04-${{ hashFiles('tools/build/emsdk.sh', 'tools/build/widget_deps.sh', 'tools/build/widget_deps.sha512') }}
-      - name: Restore mbedTLS
-        uses: actions/cache/restore@v6
-        with:
-          path: build/deps/mbedtls-3.6.7
-          key: mbedtls-3.6.7-${{ runner.os }}-24.04-${{ runner.arch }}-gcc-${{ hashFiles('tools/build/mbedtls.sh') }}
-      - name: Restore libvpx
-        uses: actions/cache/restore@v6
-        with:
-          path: build/deps/libvpx-1.17.0
-          key: libvpx-1.17.0-${{ runner.os }}-24.04-${{ runner.arch }}-gcc-${{ hashFiles('tools/build/libvpx.sh') }}
-      - name: Restore opus
-        uses: actions/cache/restore@v6
-        with:
-          path: build/deps/opus-1.6.1
-          key: opus-1.6.1-${{ runner.os }}-24.04-${{ runner.arch }}-gcc-${{ hashFiles('tools/build/opus.sh') }}
-      - name: Restore speexdsp
-        uses: actions/cache/restore@v6
-        with:
-          path: build/deps/speexdsp-1.2.1
-          key: speexdsp-1.2.1-${{ runner.os }}-24.04-${{ runner.arch }}-gcc-${{ hashFiles('tools/build/speexdsp.sh') }}
-      - name: Restore SDL3 for Linux
-        uses: actions/cache/restore@v6
-        with:
-          path: |
-            build/deps/sdl3-3.4.14/lib
-            build/deps/sdl3-3.4.14/include
-          key: linux-sdl3-3.4.14-${{ runner.os }}-24.04-${{ runner.arch }}-gcc-${{ hashFiles('tools/build/sdl3_linux.sh') }}
-      - name: Restore mbedTLS for wasm
-        uses: actions/cache/restore@v6
-        with:
-          path: build/deps/wasm/mbedtls
-          key: wasm-mbedtls-3.6.7-emsdk6.0.13-${{ hashFiles('tools/build/mbedtls_wasm.sh', 'tools/build/mbedtls.sh') }}
-      - name: Restore SDL3 for wasm
-        uses: actions/cache/restore@v6
-        with:
-          path: build/deps/wasm/sdl3
-          key: wasm-sdl3-3.4.14-emsdk6.0.13-${{ hashFiles('tools/build/sdl3_wasm.sh') }}
-      - name: Restore libvpx for wasm
-        uses: actions/cache/restore@v6
-        with:
-          path: build/deps/wasm/libvpx
-          key: wasm-libvpx-1.17.0-emsdk6.0.13-${{ hashFiles('tools/build/media_wasm.sh', 'tools/build/libvpx.sh') }}
-      - name: Restore opus for wasm
-        uses: actions/cache/restore@v6
-        with:
-          path: build/deps/wasm/opus
-          key: wasm-opus-1.6.1-emsdk6.0.13-${{ hashFiles('tools/build/media_wasm.sh', 'tools/build/opus.sh') }}
-      - name: Restore speexdsp for wasm
-        uses: actions/cache/restore@v6
-        with:
-          path: build/deps/wasm/speexdsp
-          key: wasm-speexdsp-1.2.1-emsdk6.0.13-${{ hashFiles('tools/build/media_wasm.sh', 'tools/build/speexdsp.sh') }}
-      - name: make build
-        timeout-minutes: 120
-        run: make build
-      # The baseline's remote, as tools/nightly/baseline.sh reads it: its own
-      # bucket, through the one key that may write its baseline/.
-      - name: Configure the baseline's remote
-        timeout-minutes: 5
-        env:
-          ACCESS: ${{ secrets.BASELINE_S3_WRITE_ACCESS_KEY }}
-          SECRET: ${{ secrets.BASELINE_S3_WRITE_SECRET_KEY }}
-          ENDPOINT: ${{ vars.DIST_S3_ENDPOINT }}
-          REGION: ${{ vars.DIST_S3_REGION || 'auto' }}
-          BUCKET: ${{ vars.BASELINE_BUCKET }}
-        run: |
-          set -euo pipefail
-          for v in ACCESS SECRET ENDPOINT BUCKET; do
-            [ -n "${!v}" ] || { echo "::error::the baseline's remote needs ${v} (BASELINE_S3_WRITE_ACCESS_KEY, BASELINE_S3_WRITE_SECRET_KEY, DIST_S3_ENDPOINT, BASELINE_BUCKET)"; exit 1; }
-          done
-          mkdir -p ~/.config/rclone
-          cat > ~/.config/rclone/rclone.conf <<EOF
-          [baseline-s3]
-          type = s3
-          provider = Other
-          access_key_id = ${ACCESS}
-          secret_access_key = ${SECRET}
-          endpoint = ${ENDPOINT}
-          region = ${REGION}
 
-          [oc-baseline]
-          type = alias
-          remote = baseline-s3:${BUCKET}
-          EOF
-      - name: make test-baseline
-        timeout-minutes: 120
-        run: make test-baseline
-      # For review: the frames, their manifest, and the baseline
-      # report's before and after of every changed frame (build/ui-out/changed/).
-      - id: name
-        name: The artifact's name
-        run: echo "name=baseline-${GITHUB_SHA:0:7}" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@v7
-        with:
-          name: ${{ steps.name.outputs.name }}
-          path: |
-            build/nightly-store/baseline
-            build/nightly-store/baseline.manifest
-            build/ui-out/changed
-          if-no-files-found: error
-          retention-days: 30
+  baseline:
+    needs: gate
+    uses: ./.github/workflows/suite.yml
+    with:
+      frames: capture
+    secrets:
+      BASELINE_S3_ACCESS_KEY: ${{ secrets.BASELINE_S3_WRITE_ACCESS_KEY }}
+      BASELINE_S3_SECRET_KEY: ${{ secrets.BASELINE_S3_WRITE_SECRET_KEY }}

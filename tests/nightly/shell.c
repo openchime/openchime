@@ -158,7 +158,7 @@ static void test_sidebar_app(void) {
         }
         CHECK(ui_check(c, "shell", "sidebar_unreads", &UI_DEFAULT) == 0);
         CHECK(ui_click_id(c, "sidebar.unreads") == 0 && ui_sync(c) == 0);
-        CHECK(ui_check(c, "shell", "sidebar_app_end", &UI_DEFAULT) == 0);
+        CHECK(ui_check_end(c, "shell", "sidebar_app_end", &UI_DEFAULT) == 0);
     }
     room_close(&r);
 }
@@ -248,7 +248,7 @@ static void test_multi_select_app(void) {
         snprintf(id, sizeof id, "conv.%llu", (unsigned long long)a[3]);
         CHECK_SCREEN(c, ui_tree_has(c, id, nm, sizeof nm) && !strstr(nm, ", selected"));
     }
-    if (c) CHECK(ui_check(c, "shell", "multi_select_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "shell", "multi_select_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -315,7 +315,7 @@ static void test_suggested_sections_app(void) {
             CHECK_SCREEN(d, !ui_tree_has(d, "suggest", NULL, 0));
         }
     }
-    if (c) CHECK(ui_check(c, "shell", "suggested_sections_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "shell", "suggested_sections_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -372,7 +372,7 @@ static void test_sidebar_options_app(void) {
         CHECK_SCREEN(c, menu_id_named(c, "\xE2\x9C\x93 Hide muted", id, sizeof id) && menu_id_named(c, "\xE2\x9C\x93 Mentions first", id, sizeof id));
         CHECK(ui_key(c, "Escape", 0, 0) == 0);
     }
-    if (c) CHECK(ui_check(c, "shell", "sidebar_options_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "shell", "sidebar_options_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -541,7 +541,7 @@ static void test_sections_app(void) {
         CHECK(item_rect(c, "menu.3", &l, &t, &rr, &b) && t >= 820);              /* below the window's edge */
         CHECK(ui_wheel(c, (l + rr) / 2, 400, -40) == 0 && ui_sync(c) == 0);
         CHECK(item_rect(c, "menu.3", &l, &t, &rr, &b) && t > 0 && b <= 820);
-        CHECK(ui_check(c, "shell", "long_menu_end", &UI_DEFAULT) == 0);
+        CHECK(ui_check_end(c, "shell", "long_menu_end", &UI_DEFAULT) == 0);
         CHECK(ui_key(c, "Escape", 0, 0) == 0 && ui_sync(c) == 0 && conv_menu(c, ids[33]) == 0 && ui_sync(c) == 0);
         CHECK(item_rect(c, "menu.3", &l, &t, &rr, &b) && t >= 820);              /* from its top again */
         CHECK(ui_key(c, "Up", 0, 0) == 0 && ui_sync(c) == 0 && item_rect(c, "menu.3", &l, &t, &rr, &b) && b <= 820);
@@ -550,7 +550,7 @@ static void test_sections_app(void) {
         snprintf(in, sizeof in, "SELECT COUNT(*) FROM channel_members WHERE channel_id=%llu", (unsigned long long)ids[33]);
         for (int k = 0; k < 40 && ui_db_int(r.f.d, in) != 0; k++) { ui_clock_advance(c, 100); ui_sync(c); }
         CHECK(ui_db_int(r.f.d, in) == 0);   /* she left it */
-        CHECK(ui_check(c, "shell", "sections_app_end", &UI_DEFAULT) == 0);
+        CHECK(ui_check_end(c, "shell", "sections_app_end", &UI_DEFAULT) == 0);
     }
     room_close(&r);
 }
@@ -693,7 +693,7 @@ static void test_rail_and_menus_app(void) {
                 flow_end_client(&r.f, c2);
             }
         }
-        CHECK(ui_check(c, "shell", "rail_and_menus_app_end", &UI_DEFAULT) == 0);
+        CHECK(ui_check_end(c, "shell", "rail_and_menus_app_end", &UI_DEFAULT) == 0);
     }
     /* An admin has Admin on the rail. */
     ui_client *d = app_as(&r, "dave");
@@ -835,7 +835,7 @@ static void test_keyboard_app(void) {
             for (int k = 0; k < 40 && ui_db_int(r.f.d, sql) == 0; k++) ui_sync(c);
             CHECK(ui_db_int(r.f.d, sql) == 1);
         }
-        CHECK(ui_check(c, "shell", "keyboard_app_end", &UI_DEFAULT) == 0);
+        CHECK(ui_check_end(c, "shell", "keyboard_app_end", &UI_DEFAULT) == 0);
     }
     room_close(&r);
 }
@@ -935,7 +935,7 @@ static void test_prefs_app(void) {
         CHECK(ui_click_id(c, "prefs.cat.appearance") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, selected(c, "prefs.scheme.0") && selected(c, "prefs.font.0"));
         CHECK(ui_click_id(c, "modal.button.save") == 0 && ui_sync(c) == 0);
-        CHECK(ui_check(c, "shell", "prefs_app_end", &UI_DEFAULT) == 0);
+        CHECK(ui_check_end(c, "shell", "prefs_app_end", &UI_DEFAULT) == 0);
     }
     room_close(&r);
 }
@@ -988,7 +988,7 @@ static void test_appearance_app(void) {
         b = ui_shot(c, &w, &h);
         CHECK(a && b && memcmp(a, b, (size_t)w * (size_t)h * 4) == 0);                /* steady */
         free(a); free(b);
-        CHECK(ui_settings_apply(c, &UI_DEFAULT) == 0 && ui_check(c, "shell", "appearance_app_end", &UI_DEFAULT) == 0);
+        CHECK(ui_settings_apply(c, &UI_DEFAULT) == 0 && ui_check_end(c, "shell", "appearance_app_end", &UI_DEFAULT) == 0);
     }
     room_close(&r);
 }
@@ -1096,7 +1096,7 @@ static void test_about_app(void) {
         CHECK_SCREEN(c, ui_shows(c, "This build is not a release.") && ui_shows(c, "Open on openchime.io"));
         CHECK(ui_check(c, "shell", "whats_new_source_build", &UI_DEFAULT) == 0);
         CHECK(ui_key(c, "Escape", 0, 0) == 0 && ui_sync(c) == 0);
-        CHECK(ui_check(c, "shell", "about_app_end", &UI_DEFAULT) == 0);
+        CHECK(ui_check_end(c, "shell", "about_app_end", &UI_DEFAULT) == 0);
     }
     room_close(&r);
 }
@@ -1273,7 +1273,7 @@ static void test_dialogs_app(void) {
         CHECK(ui_key(c, "a", 1, 0) == 0 && ui_platform_set(c, "clipboard_text", "first line\nsecond line") == 0 && ui_key(c, "v", 1, 0) == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_shows(c, "first line") && !ui_shows(c, "second line"));
         CHECK(ui_key(c, "Escape", 0, 0) == 0 && ui_sync(c) == 0);
-        CHECK(ui_check(c, "shell", "dialogs_app_end", &UI_DEFAULT) == 0);
+        CHECK(ui_check_end(c, "shell", "dialogs_app_end", &UI_DEFAULT) == 0);
     }
     room_close(&r);
 }
@@ -1434,7 +1434,7 @@ static void test_window_app(void) {
         CHECK_SCREEN(c, ui_shows(c, "MEMBERS"));
         CHECK(ui_click_id(c, "header.members") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, !ui_shows(c, "MEMBERS"));
-        CHECK(ui_check(c, "shell", "window_app_end", &UI_DEFAULT) == 0);
+        CHECK(ui_check_end(c, "shell", "window_app_end", &UI_DEFAULT) == 0);
     }
     room_close(&r);
     /* --version: the build and the protocol. */
@@ -1491,7 +1491,7 @@ static void test_sidebar_folders_app(void) {
         for (int k = 0; k < 40 && !ui_tree_has(c, "sidebar.section.24", NULL, 0); k++) { ui_clock_advance(c, 100); ui_sync(c); }
         CHECK_SCREEN(c, ui_tree_has(c, "sidebar.section.24", nm, sizeof nm) && !strcmp(nm, "Engineering, collapsed"));
     }
-    if (c) CHECK(ui_check(c, "shell", "sidebar_folders_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "shell", "sidebar_folders_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 

@@ -1235,7 +1235,7 @@ static void test_new_call_app(void) {
         CHECK(ui_check(c, "calls", "new_call_elsewhere", &UI_DEFAULT) == 0);
         CHECK(ui_key(c, "Escape", 0, 0) == 0);
     }
-    if (c) CHECK(ui_check(c, "calls", "new_call_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "calls", "new_call_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -1275,7 +1275,7 @@ static void test_header_title_app(void) {
         CHECK(ui_click_id(c, "call.chat") == 0 && ui_sync(c) == 0);
         CHECK(ui_check(c, "calls", "header_title", &UI_DEFAULT) == 0);
     }
-    if (c) CHECK(ui_check(c, "calls", "header_title_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "calls", "header_title_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -1337,7 +1337,7 @@ static void test_call_status_app(void) {
         CHECK(st[0] == '\0');
         CHECK(ui_click_id(c, "call.leave") == 0 && ui_sync(c) == 0);
     }
-    if (c) CHECK(ui_check(c, "calls", "call_status_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "calls", "call_status_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -1492,7 +1492,7 @@ static void test_call_view_app(void) {
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM call_participants WHERE user_id=(SELECT id FROM users WHERE subject='local:bob') AND left_at_ms IS NULL") == 0);
         CHECK(ui_click_id(c, "call.leave") == 0 && ui_sync(c) == 0);
     }
-    if (c) CHECK(ui_check(c, "calls", "call_view_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "calls", "call_view_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -1641,7 +1641,7 @@ static void test_calls_home_app(void) {
         CHECK_SCREEN(c, ui_shows(c, "New call") && ui_shows(c, "Old missed") && ui_tree_has(c, "call.pick.chip.4", NULL, 0));
         CHECK(ui_key(c, "Escape", 0, 0) == 0);
     }
-    if (c) CHECK(ui_check(c, "calls", "calls_home_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "calls", "calls_home_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -1742,7 +1742,7 @@ static void test_call_settings_app(void) {
         CHECK(ui_check(c, "calls", "settings_camera_menu", &UI_DEFAULT) == 0);
         CHECK(ui_key(c, "Escape", 0, 0) == 0 && ui_sync(c) == 0);
     }
-    if (c) CHECK(ui_check(c, "calls", "call_settings_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "calls", "call_settings_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -1820,7 +1820,7 @@ static void test_call_page_app(void) {
             CHECK(ui_settings_apply(c, &UI_DEFAULT) == 0);
         }
     }
-    if (c) CHECK(ui_check(c, "calls", "call_page_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "calls", "call_page_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -1918,7 +1918,7 @@ static void test_camera_share_app(void) {
         CHECK(platform_has(b, "You stopped sharing"));
         CHECK_SCREEN(c, !ui_shows(c, "bob is sharing their screen"));
     }
-    if (c) CHECK(ui_check(c, "calls", "camera_share_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "calls", "camera_share_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -1995,7 +1995,7 @@ static void test_share_drawing_app(void) {
         CHECK_SCREEN(b, ui_shows(b, "You're sharing") && ui_tree_has(b, "sharebar.stop", NULL, 0) && !ui_tree_has(b, "shareover", NULL, 0));
         CHECK(ui_click_id(b, "call.share.banner.stop") == 0 && ui_sync(b) == 0 && both_advance(&r, c, b, 500) == 0);
     }
-    if (c) CHECK(ui_check(c, "calls", "share_drawing_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "calls", "share_drawing_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -2047,7 +2047,7 @@ static void test_hands_app(void) {
         CHECK(both_advance(&r, c, b, 1500) == 0);
         CHECK_SCREEN(b, !ui_tree_has(b, id, NULL, 0));
     }
-    if (b) CHECK(ui_check(b, "calls", "hands_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (b) CHECK(ui_check_end(b, "calls", "hands_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -2157,7 +2157,7 @@ static void test_captions_app(void) {
         CHECK(seen && ui_click_id(c, "call.transcribe") == 0 && ui_sync(c) == 0 && both_advance(&r, c, b, 500) == 0);
         CHECK_SCREEN(b, !ui_tree_has(b, "call.caption.0", NULL, 0) && !ui_tree_has(b, "call.caption.1", NULL, 0));
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM client_settings s JOIN users u ON u.id=s.user_id WHERE u.subject='local:bob' AND s.value LIKE '%;T:1%'") == 1);
-        CHECK(ui_check(b, "calls", "captions_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+        CHECK(ui_check_end(b, "calls", "captions_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     }
     room_close(&r);
     oc_test_rmtree(data);
@@ -2276,7 +2276,7 @@ static void test_rejoining_app(void) {
                         ui_tree_has(b, "call.start", NULL, 0));
     }
     proxy_stop(&x);
-    if (c) CHECK(ui_check(c, "calls", "rejoining_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "calls", "rejoining_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -2502,7 +2502,7 @@ static void test_call_cards_app(void) {
         }
         CHECK_SCREEN(c, !ui_tree_has(c, "callpage.transcript.more", NULL, 0));
     }
-    if (c) CHECK(ui_check(c, "calls", "call_cards_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "calls", "call_cards_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -2531,7 +2531,7 @@ static void test_devices_denied_app(void) {
         CHECK(ui_check(c, "calls", "devices_denied", &UI_DEFAULT) == 0);
         CHECK(ui_click_id(c, "call.leave") == 0 && ui_sync(c) == 0);
     }
-    if (c) CHECK(ui_check(c, "calls", "devices_denied_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "calls", "devices_denied_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -2626,7 +2626,7 @@ static void test_call_policy_app(void) {
         CHECK_SCREEN(c, ui_tree_has(c, "about.call_policy.state", nm, sizeof nm) && strstr(nm, "nobody"));
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM calls") == 0);
     }
-    if (c) CHECK(ui_check(c, "calls", "call_policy_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    if (c) CHECK(ui_check_end(c, "calls", "call_policy_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
